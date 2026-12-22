@@ -118,6 +118,16 @@ class Waiting(Contract):
 Decision = Held | Starting | Waiting
 
 
+class Cancel(Contract):
+    kind: Literal["ci", "bot"]
+    work_id: ID
+    generation: Amount
+
+
+class Cancellation(Contract):
+    status: Literal["stopping", "released"]
+
+
 class Operation(Contract):
     reservation_id: ID
     machine_epoch: ID
@@ -207,6 +217,32 @@ class Service:
         if row["rental"]:
             self.stop(row["rental"])
         return Receipt(status="released")
+
+    def cancel(self, op: Cancel) -> Cancellation:
+        """Withdraw unconfirmed demand even when the caller lost its reserve reply."""
+        key = (op.kind, op.work_id, op.generation)
+        with self.ledger.write(int(self.clock())) as c:
+            work = c.execute("SELECT id,state FROM work WHERE kind=? AND work_id=? AND generation=?", key).fetchone()
+            if work and work["state"] in ("confirmed", "fenced"):
+                raise Conflict("release_required")
+            if not work:
+                c.execute("INSERT OR IGNORE INTO cancelled(kind,work_id,generation) VALUES(?,?,?)", key)
+                return Cancellation(status="released")
+            c.execute("UPDATE work SET state='released' WHERE id=?", (work["id"],))
+            launch = c.execute(
+                """UPDATE launches SET refusal='cancelled' WHERE work=? AND state NOT IN ('refused','stopped')
+                   RETURNING request,state""",
+                (work["id"],),
+            ).fetchone()
+        if launch:
+            request_id = launch["request"]
+            if launch["state"] == "started":
+                self.stop(request_id)
+            else:
+                self.reconcile(request_id)
+            if self._launch(request_id)["state"] not in ("refused", "stopped"):
+                return Cancellation(status="stopping")
+        return Cancellation(status="released")
 
     def lost(self, runner_id: str, epoch: str):
         """Fencing blocks replacement even after the missing host comes back."""
@@ -633,6 +669,8 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                     result = service.confirm(Confirm.model_validate_json(body))
                 elif self.path == "/v1/renew":
                     result = service.renew(Operation.model_validate_json(body))
+                elif self.path == "/v1/cancel":
+                    result = service.cancel(Cancel.model_validate_json(body))
                 elif self.path == "/v1/release":
                     result = service.release(Operation.model_validate_json(body))
                 else:

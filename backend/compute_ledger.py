@@ -60,6 +60,10 @@ class Ledger:
     @staticmethod
     def work(c, request):
         key = (request.kind, request.work_id)
+        if c.execute(
+            "SELECT 1 FROM cancelled WHERE kind=? AND work_id=? AND generation=?", (*key, request.generation)
+        ).fetchone():
+            raise Conflict("cancelled")
         row = c.execute(
             "SELECT * FROM work WHERE kind=? AND work_id=? ORDER BY generation DESC LIMIT 1", key
         ).fetchone()
@@ -71,12 +75,11 @@ class Ledger:
                 return row
             if row["generation"] > request.generation:
                 raise Conflict("stale_generation")
-            if (
-                row["state"] == "waiting"
-                and not c.execute(
-                    "SELECT 1 FROM launches WHERE work=? AND state NOT IN ('refused','stopped')", (row["id"],)
-                ).fetchone()
-            ):
+            if c.execute(
+                "SELECT 1 FROM launches WHERE work=? AND state NOT IN ('refused','stopped')", (row["id"],)
+            ).fetchone():
+                raise Conflict("work_outstanding")
+            if row["state"] == "waiting":
                 c.execute("UPDATE work SET state='expired' WHERE id=?", (row["id"],))
             elif row["state"] not in ("released", "expired"):
                 raise Conflict("work_outstanding")

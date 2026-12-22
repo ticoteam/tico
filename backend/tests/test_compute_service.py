@@ -6,7 +6,18 @@ import pytest
 
 from backend.compute_ledger import Conflict
 from backend.compute_provider import Instance, Quote, Refused, Resources, Started, Unknown
-from backend.compute_service import Confirm, Entry, Held, Machine, Operation, Reserve, Service, Starting, Waiting
+from backend.compute_service import (
+    Cancel,
+    Confirm,
+    Entry,
+    Held,
+    Machine,
+    Operation,
+    Reserve,
+    Service,
+    Starting,
+    Waiting,
+)
 
 VM = ("isolation=vm",)
 SIZE = Resources(cpu_millis=2000, memory_bytes=4000, disk_bytes=8000)
@@ -52,11 +63,11 @@ class Cloud:
         self.starts = []
         self.stops = []
         self.inventory = []
-        self.result = Started(machine_id="m1")
+        self.result: Started | Refused | Unknown | OSError = Started(machine_id="m1")
         self.final = 25
 
     def price(self, profile, resources):
-        return Quote(hourly_microusd=50, max_charge_microusd=100, expires_at=200000)
+        return Quote(hourly_microusd=50, max_charge_microusd=100, expires_at=2**62)
 
     def start(self, request_id, profile, resources, boot):
         self.starts.append(request_id)
@@ -367,6 +378,7 @@ def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monke
             assigned = send("ready", ready)
             assert assigned["status"] == "confirmed" and assigned["expires_at"] == clock[0] + 90
             assert send("ready", ready) == assigned
+            send("cancel", dict(kind="ci", work_id=job().work_id, generation=1), 409)
             send("ready", {**ready, "machine_epoch": "stale"}, 409)
             lease = dict(reservation_id=assigned["reservation_id"], machine_epoch="epoch")
             clock[0] += 30
@@ -606,3 +618,101 @@ def test_older_duplicate_discovered_after_ready_cannot_displace_running_job(flee
     assert cloud.stops == [("late", key)]
     assert service._launch(key)["machine"] == "m1"
     assert service.renew(op(receipt, "tick")).status == "confirmed"
+
+
+def test_cancel_wins_race_with_delayed_reserve_and_survives_restart(fleet):
+    open_service, _, clouds = fleet
+    service = open_service()
+    cancel = Cancel(kind="ci", work_id=job().work_id, generation=1)
+    assert service.cancel(cancel).status == "released"
+    service.close()
+    service = open_service()
+    assert service.reserve(job()).reason == "cancelled"
+    assert not clouds["spot"].starts
+    assert isinstance(service.reserve(job().model_copy(update={"generation": 2})), Starting)
+    assert service.cancel(cancel).status == "released"
+    assert not clouds["spot"].stops
+
+
+def test_cancel_pending_waits_for_teardown_and_rejects_late_ready(fleet):
+    open_service, _, clouds = fleet
+    service = open_service()
+    spot = clouds["spot"]
+    spot.final = None
+    key = service.reserve(job()).request_id
+    cancel = Cancel(kind="ci", work_id=job().work_id, generation=1)
+    assert service.cancel(cancel).status == "stopping"
+    assert spot.stops == [("m1", key)]
+    assert service.reserve(job()).reason == "released"
+    retry = job().model_copy(update={"generation": 2})
+    assert service.reserve(retry).reason == "work_outstanding"
+    with pytest.raises(Conflict):
+        service.ready(key, "stale")
+    spot.inventory = [Instance(request_id=key, machine_id="m1", state="stopped", market="spot", charge_microusd=20)]
+    assert service.cancel(cancel).status == "released"
+    assert service.cancel(cancel).status == "released"
+    assert service.reserve(retry).entry_id == "spot"
+
+
+def test_cancel_releases_owned_hold_but_cannot_replace_fenced_execution(fleet):
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL])
+    service.report(machine())
+    held = service.reserve(job())
+    assert service.cancel(Cancel(kind="ci", work_id=job().work_id, generation=1)).status == "released"
+    with pytest.raises(Conflict):
+        service.confirm(op(held, "go", "stale"))
+    active = service.reserve(job("next"))
+    service.confirm(op(active, "go", "running"))
+    clock[0] += 91
+    with pytest.raises(Conflict, match="release_required"):
+        service.cancel(Cancel(kind="ci", work_id=job("next").work_id, generation=1))
+    assert service.reserve(job("third")).reason == "no_capacity"
+
+
+def test_host_recovers_dead_socket_and_reaps_late_machine_while_idle(monkeypatch):
+    from pathlib import Path
+    import socket
+    import tempfile
+
+    from backend import compute_host
+
+    monkeypatch.setattr(compute_host, "SCAN_SECONDS", 0)
+    spot = Cloud()
+    spot.result = Refused(reason="quota")
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        home = Path(directory)
+        path = home / "compute.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
+            dead.bind(str(path))
+        passes = []
+
+        def refresh(service):
+            passes.append(True)
+            if len(passes) == 1:
+                assert service.reserve(job()).reason == "quota"
+                with pytest.raises(BlockingIOError):
+                    compute_host.serve(home, [], {}, stopping=lambda: True)
+            elif len(passes) == 2:
+                spot.inventory = [
+                    Instance(request_id=spot.starts[0], machine_id="late", state="running", market="spot")
+                ]
+
+        compute_host.serve(home, [SPOT], {"spot": spot}, stopping=lambda: len(passes) >= 2, refresh=refresh)
+        assert spot.stops == [("late", spot.starts[0])]
+        assert not path.exists()
+        path.write_text("unrelated")
+        with pytest.raises(FileExistsError):
+            compute_host.serve(home, [], {}, stopping=lambda: True)
+        assert path.read_text() == "unrelated"
+
+
+def test_host_rejects_shared_directory_before_opening_ledger(tmp_path):
+    from backend.compute_host import serve
+
+    home = tmp_path / "unsafe"
+    home.mkdir()
+    home.chmod(0o755)
+    with pytest.raises(ValueError, match="owner-only"):
+        serve(home, [], {}, stopping=lambda: True)
+    assert not (home / "compute.sqlite").exists()
