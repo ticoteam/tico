@@ -524,6 +524,35 @@ def test_busy_pool_member_keeps_claiming_until_quiet_or_the_notice_deadline(clou
     assert wanted(api, busy) == "0.6.530"
 
 
+def test_requested_restart_still_skips_busy_wait_after_peer_finishes(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.500")
+    pid = pool(api)
+    busy, peer = add(api, pid), add(api, pid)
+    host(api, pid, busy, "ops", "finance")
+    version(api, busy)
+    version(api, peer)
+    post(api, "chat/ops", {"text": "Long turn"})
+    ready(api, busy, ["ops", "finance"])
+    first = claim(api, busy)
+    post(api, f"attempts/{first['id']}/started", {"thread_id": "long"}, busy["token"])
+    post(api, "chat/finance", {"text": "A queued review"})
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    version(api, peer, state="waiting")
+
+    post(api, f"computers/{busy['runner_id']}/restart", {})
+    body = dict(version="test", platform="test", release="0.6.500", kind="docker", update={"state": "idle"})
+    assert post(api, "runners/heartbeat", body, token=busy["token"])["restart"]
+    since = H.now()
+    body["restart"] = {"since": since}
+    assert not post(api, "runners/heartbeat", body, token=busy["token"]).get("restart")
+    assert wanted(api, busy) == "0.6.500"
+
+    version(api, peer, "0.6.501")
+    assert not post(api, "runners/heartbeat", body, token=busy["token"]).get("restart")
+    assert wanted(api, busy) == "0.6.501"
+
+
 def test_update_stall_and_compatibility_escape(cloud, monkeypatch):
     api = cloud.api
     monkeypatch.setenv("TICO_VERSION", "0.6.501")

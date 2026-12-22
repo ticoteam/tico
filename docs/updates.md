@@ -77,7 +77,8 @@ health check and automatic rollback described below.
 - Computers in a Pool take turns updating. Before granting a compatible update, Tico waits for a busy
   computer to have at most one live turn and no other unheld queued work behind it, or to be idle.
   A quieter computer can update first. The busy computer keeps claiming while it waits. The wait ends
-  at the one-hour notice threshold for that server release. A requested restart skips this extra wait.
+  at the one-hour notice threshold for that server release. A requested restart skips this extra wait
+  while it drains, even if another computer had the update slot when the request arrived.
   Required compatibility updates still proceed immediately. An update already underway still waits for
   its running turns to finish.
 - Every heartbeat carries the computer's release, the commit it runs (an image's `release-manifest.json`, else the
