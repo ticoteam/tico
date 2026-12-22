@@ -25,6 +25,8 @@ This module imports nothing from hubdb at load, so hubdb can import it; the writ
 through `_H()`.
 """
 
+import json
+
 KINDS = ("parent", "related", "duplicate_of", "follow_up", "after", "depends_on")
 # The kinds `relate` writes: a parent is set when the task is filed, or by a person through task_merge.set_parent.
 RELATED = ("related", "duplicate_of", "follow_up", "after", "depends_on")
@@ -133,6 +135,22 @@ def _parts(values):
         yield values[i : i + 400]
 
 
+def readable_statuses(conn, task_ids, visible_sql="1"):
+    """{id: status} of those of `task_ids` that exist and are in `visible_sql` (the reader's auth.task_sql).
+
+    The ids go in as one value, so the text is the same however many there are: preparing the reader's whole rule costs
+    more than the few rows it is asked about, and the connection keeps the prepared statement for the next call."""
+    if not task_ids:
+        return {}
+    return {
+        row[0]: row[1]
+        for row in conn.execute(
+            f"SELECT id,status FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND ({visible_sql})",
+            (json.dumps(list(task_ids)),),
+        )
+    }
+
+
 PRIVATE_PARENT = "a private task"
 
 
@@ -144,74 +162,59 @@ def grouped(conn, task_ids, visible_sql="1"):
     `both`. A task's own subtasks are left out (they are `children`). The other end must be in
     `visible_sql` (the reader's auth.task_sql), so a task the reader cannot open is never listed."""
     out = {tid: {} for tid in task_ids}
-    for part in _parts(task_ids):
-        marks = ",".join("?" * len(part))
-        # Which kinds of edge there are, from the indexes alone: most tasks have none, and each statement below prepares
-        # the reader's whole rule (`visible_sql`), which costs more than the rows it reads.
-        edges = conn.execute(
-            f"SELECT 'out',kind FROM task_relations WHERE from_task IN ({marks}) "
-            f"UNION SELECT 'in',kind FROM task_relations WHERE to_task IN ({marks}) AND kind<>'parent'",
-            (*part, *part),
-        ).fetchall()
-        if not edges:
+    if not out:
+        return out
+    # Enumerate existing edges before targets: otherwise large IN lists can make SQLite
+    # probe every page/visible-task pair through the composite relationship key.
+    rows = conn.execute(
+        "SELECT r.from_task AS here, CASE WHEN r.kind='related' THEN 'both' ELSE 'out' END "
+        "AS direction, r.kind, r.created_at AS at, r.rowid AS rid, r.until, t.id, t.title, t.status, t.owner_id, "
+        "t.number, s.name AS stage, t.private, CASE WHEN r.kind='parent' THEN "
+        "(SELECT c.private FROM tasks c WHERE c.id=r.from_task) END AS child_private "
+        "FROM task_relations r INDEXED BY task_relations_from CROSS JOIN tasks t ON t.id=r.to_task "
+        "LEFT JOIN stages s ON s.id=t.stage_id "
+        "WHERE r.from_task IN (SELECT value FROM json_each(?1)) "
+        "UNION ALL SELECT r.to_task, CASE WHEN r.kind='related' THEN 'both' ELSE 'in' END, r.kind, r.created_at, "
+        "r.rowid, r.until, t.id, t.title, t.status, t.owner_id, t.number, s.name, t.private, NULL "
+        "FROM task_relations r INDEXED BY task_relations_to CROSS JOIN tasks t ON t.id=r.from_task "
+        "LEFT JOIN stages s ON s.id=t.stage_id "
+        "WHERE r.to_task IN (SELECT value FROM json_each(?1)) AND r.kind<>'parent' ORDER BY at, rid",
+        (json.dumps(list(out)),),
+    ).fetchall()
+    # The reader's rule is asked once, about the other ends alone; most tasks have none.
+    seen = None if visible_sql == "1" else readable_statuses(conn, {row["id"] for row in rows}, visible_sql)
+    for row in rows:
+        if seen is not None and row["id"] not in seen:
+            if row["kind"] == "parent" and row["child_private"] == 0 and row["private"] != 0:
+                # A company-visible task under a private parent (privacy does not spread, hubdb.new_task_private)
+                # that the reader cannot open: the parent is there, as "a private task", with nothing of it but that.
+                out[row["here"]]["parent"] = [
+                    {
+                        "id": None,
+                        "title": PRIVATE_PARENT,
+                        "status": None,
+                        "owner_id": None,
+                        "direction": "out",
+                        "private": True,
+                    }
+                ]
             continue
-        # Enumerate existing edges before targets: otherwise large IN lists can make SQLite
-        # probe every page/visible-task pair through the composite relationship key.
-        rows = conn.execute(
-            "SELECT * FROM (SELECT r.from_task AS here, CASE WHEN r.kind='related' THEN 'both' ELSE 'out' END "
-            "AS direction, r.kind, r.created_at AS at, r.rowid AS rid, r.until, t.id, t.title, t.status, t.owner_id, "
-            "t.number, s.name AS stage "
-            "FROM task_relations r INDEXED BY task_relations_from CROSS JOIN tasks t ON t.id=r.to_task "
-            "LEFT JOIN stages s ON s.id=t.stage_id "
-            f"WHERE r.from_task IN ({marks}) "
-            "UNION ALL SELECT r.to_task, CASE WHEN r.kind='related' THEN 'both' ELSE 'in' END, r.kind, r.created_at, "
-            "r.rowid, r.until, t.id, t.title, t.status, t.owner_id, t.number, s.name "
-            "FROM task_relations r INDEXED BY task_relations_to CROSS JOIN tasks t ON t.id=r.from_task "
-            "LEFT JOIN stages s ON s.id=t.stage_id "
-            f"WHERE r.to_task IN ({marks}) AND r.kind<>'parent') x "
-            # The other end's visibility by primary key, not a list of every visible task.
-            f"WHERE EXISTS (SELECT 1 FROM tasks WHERE tasks.id=x.id AND ({visible_sql})) ORDER BY at, rid",
-            (*part, *part),
-        )
-        for row in rows:
-            entry = {
-                "id": row["id"],
-                "title": row["title"],
-                "status": row["status"],
-                "owner_id": row["owner_id"],
-                "direction": row["direction"],
-            }
-            if row["kind"] in ("after", "depends_on"):
-                # An order reads "After #40 · Merge", a dependency "Blocked by #304 · Build": the other task's number
-                # and the stage it is in, read with the relation itself.
-                entry.update({"number": row["number"], "stage": row["stage"]})
-            if row["kind"] == "depends_on":
-                entry["since"] = row["at"]  # "Blocked since Nov 13"
-            if row["until"]:
-                entry["until"] = row["until"]  # a dependency held until the other task is released
-            out[row["here"]].setdefault(row["kind"], []).append(entry)
-        if visible_sql == "1" or not any(edge[0] == "out" and edge[1] == "parent" for edge in edges):
-            continue
-        # A company-visible task under a private parent (privacy does not spread, hubdb.new_task_private) that the
-        # reader cannot open: the parent is there, as "a private task", with nothing of it but that.
-        for row in conn.execute(
-            "SELECT r.from_task FROM task_relations r INDEXED BY task_relations_from "
-            "JOIN tasks c ON c.id=r.from_task JOIN tasks p ON p.id=r.to_task "
-            f"WHERE r.from_task IN ({marks}) AND r.kind='parent' AND c.private=0 "
-            "AND (p.private IS NULL OR p.private<>0) "
-            f"AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id=r.to_task AND ({visible_sql}))",
-            part,
-        ):
-            out[row["from_task"]]["parent"] = [
-                {
-                    "id": None,
-                    "title": PRIVATE_PARENT,
-                    "status": None,
-                    "owner_id": None,
-                    "direction": "out",
-                    "private": True,
-                }
-            ]
+        entry = {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            "owner_id": row["owner_id"],
+            "direction": row["direction"],
+        }
+        if row["kind"] in ("after", "depends_on"):
+            # An order reads "After #40 · Merge", a dependency "Blocked by #304 · Build": the other task's number
+            # and the stage it is in, read with the relation itself.
+            entry.update({"number": row["number"], "stage": row["stage"]})
+        if row["kind"] == "depends_on":
+            entry["since"] = row["at"]  # "Blocked since Nov 13"
+        if row["until"]:
+            entry["until"] = row["until"]  # a dependency held until the other task is released
+        out[row["here"]].setdefault(row["kind"], []).append(entry)
     return out
 
 

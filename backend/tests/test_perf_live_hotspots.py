@@ -275,7 +275,7 @@ def test_a_task_with_no_relations_never_prepares_the_readers_rule_for_them(api):
             assert set(H.children_summary(c, lone, visible).values()) == {0}
         finally:
             c.set_trace_callback(None)
-        assert ran and not any("SELECT 1 FROM tasks WHERE tasks.id=" in sql for sql in ran), ran
+        assert ran and not any(visible in sql for sql in ran), ran
         both = H.children_summaries(c, [lone, parent], visible)
         assert (both[lone]["total"], both[parent]["total"], both[parent]["open"]) == (0, 1, 1)
         assert task_relations.grouped(c, [child, lone], visible)[child]["parent"][0]["id"] == parent

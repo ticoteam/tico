@@ -766,43 +766,60 @@ def descendants(conn: Any, task_id: Any):
 
 
 def children_summaries(conn: Any, task_ids: Any, visible_sql: Any = "1") -> dict[Any, Any]:
+    """{task id: how many tasks are below it, open, done and with pull requests} over the ones in `visible_sql` (the
+    reader's auth.task_sql). A task the reader cannot open is not counted, nor is anything reached only through it."""
     if not task_ids:
         return {}
+    H = _H()
     keys = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
     result = {tid: dict.fromkeys(keys, 0) for tid in task_ids}
-    marks = ",".join("?" * len(task_ids))
-    # Most tasks have no subtask: found from the index alone, without preparing the reader's whole rule below.
-    parents = [
-        row[0]
-        for row in conn.execute(
-            f"SELECT DISTINCT to_task FROM task_relations WHERE to_task IN ({marks}) AND kind='parent'", tuple(task_ids)
-        )
-    ]
-    if not parents:
+    # The parent links below these tasks, from task_relations alone: most tasks have none, and the reader's rule is
+    # then never prepared. UNION ends a loop.
+    children: dict[Any, list[Any]] = {}
+    for parent, child in conn.execute(
+        "WITH RECURSIVE edges(parent,child) AS ("
+        "SELECT to_task,from_task FROM task_relations WHERE kind='parent' "
+        "AND to_task IN (SELECT value FROM json_each(?)) UNION "
+        "SELECT r.to_task,r.from_task FROM edges CROSS JOIN task_relations r "
+        "ON r.to_task=edges.child AND r.kind='parent') SELECT parent,child FROM edges",
+        (json.dumps(list(result)),),
+    ):
+        children.setdefault(parent, []).append(child)
+    if not children:
         return result
-    marks = ",".join("?" * len(parents))
-    # Visibility is checked per child by primary key. A `visible` CTE over the whole tasks table was
-    # materialized on every call by older SQLite (the server image's), a full scan for one task page.
-    seen = "EXISTS (SELECT 1 FROM tasks WHERE tasks.id=r.from_task AND (" + visible_sql + "))"
-    rows = conn.execute(
-        "WITH RECURSIVE tree(root,id,live,direct) AS ("
-        f"SELECT r.to_task,r.from_task,1,1 FROM task_relations r WHERE r.to_task IN ({marks}) "
-        f"AND r.kind='parent' AND {seen} UNION "
-        "SELECT tree.root,r.from_task,tree.live AND parent.status='open',0 "
-        "FROM tree JOIN tasks parent ON parent.id=tree.id "
-        f"JOIN task_relations r ON r.to_task=tree.id AND r.kind='parent' WHERE {seen}), "
-        "prs AS (SELECT task_id,count(*) total,sum(state IN ('merged','shipped')) merged "
-        "FROM task_links WHERE kind='pr' AND coalesce(state,'open')!='closed' "
-        "AND task_id IN (SELECT id FROM tree) GROUP BY task_id) "
-        "SELECT tree.root,count(*) total,sum(t.status IN ('done','closed')) done,"
-        "sum(tree.live AND t.status='open') open,"
-        "sum(tree.direct) direct_total,sum(tree.direct AND t.status IN ('done','closed')) direct_done,"
-        "sum(coalesce(prs.total,0)) prs_total,sum(coalesce(prs.merged,0)) prs_merged "
-        "FROM tree JOIN tasks t ON t.id=tree.id LEFT JOIN prs ON prs.task_id=t.id GROUP BY tree.root",
-        parents,
-    )
-    for row in rows:
-        result[row["root"]] = {key: row[key] for key in keys}
+    status = H.TR.readable_statuses(conn, {child for below in children.values() for child in below}, visible_sql)
+    if not status:
+        return result
+    prs = {
+        task_id: (total, merged)
+        for task_id, total, merged in conn.execute(
+            # `+kind`: found by task, never by walking every pull request there is.
+            "SELECT task_id,count(*),coalesce(sum(state IN ('merged','shipped')),0) FROM task_links "
+            "WHERE task_id IN (SELECT value FROM json_each(?)) AND +kind='pr' AND coalesce(state,'open')!='closed' "
+            "GROUP BY task_id",
+            (json.dumps(list(status)),),
+        )
+    }
+    for root, counts in result.items():
+        # (task, every task between it and the root is open, it is the root's own child), each counted once.
+        frontier = [(child, True, True) for child in children.get(root, ()) if child in status]
+        reached = set(frontier)
+        while frontier:
+            task_id, live, direct = frontier.pop()
+            is_open, done = status[task_id] == "open", status[task_id] in ("done", "closed")
+            total, merged = prs.get(task_id, (0, 0))
+            counts["total"] += 1
+            counts["open"] += live and is_open
+            counts["done"] += done
+            counts["prs_total"] += total
+            counts["prs_merged"] += merged
+            counts["direct_total"] += direct
+            counts["direct_done"] += direct and done
+            for child in children.get(task_id, ()):
+                below = (child, live and is_open, False)
+                if child in status and below not in reached:
+                    reached.add(below)
+                    frontier.append(below)
     return result
 
 
