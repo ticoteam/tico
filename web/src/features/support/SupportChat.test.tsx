@@ -120,6 +120,24 @@ describe('Tico support', () => {
     await waitFor(() => expect(posts().map((c) => c.url)).toContain('/api/v2/support/tickets/t1/read'));
   });
 
+  it('names who wrote each reply: Tico AI, a person on the team, or the team when support did not say', async () => {
+    list = {
+      ...OPEN,
+      tickets: [{ ...OPEN.tickets[0]!, messages: [
+        { id: 1, from: 'staff', by: 'ai', body: 'An answer from the AI', created_at: at(2) },
+        { id: 2, from: 'staff', by: 'human', body: 'Chris here, looking now', created_at: at(3) },
+        { id: 3, from: 'staff', body: 'An older reply', created_at: at(4) },
+      ] }],
+    };
+    show();
+    const said = async (body: string) => (await screen.findByText(body)).closest('.msg, [data-msg], article, li') ?? document.body;
+    expect((await said('An answer from the AI')).textContent).toContain('Tico AI');
+    expect((await said('Chris here, looking now')).textContent).toContain('Tico team');
+    const older = await said('An older reply');
+    expect(older.textContent).toContain('Tico support');
+    expect(older.textContent).not.toContain('Tico team');
+  });
+
   it('its × closes the popover', async () => {
     setSupportOpen(true);
     show();
