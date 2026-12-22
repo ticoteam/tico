@@ -419,7 +419,7 @@ def _replays(m: _Moves) -> None:
             who = _acting(m, c, bot, body)
             task_id = cast(str, auth.resolve_task(c, who, data["task"]))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
             auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-            row = H.task(c, task_id)
+            row = H.task_untagged(c, task_id)
             if row and getattr(body, "version", None) is not None:
                 body = body.model_copy(update={"version": row["version"]})
             decided = org_rule_check.decided(gate)
@@ -502,7 +502,7 @@ def _move_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, 
 
 
 def _version(c: Any, task_id: str) -> int:
-    row: Row = H.task(c, task_id) or {}
+    row: Row = H.task_untagged(c, task_id) or {}
     return int(row.get("version") or 0)
 
 
@@ -633,7 +633,7 @@ def _many(m: _Moves, c: Any, who: Any, body: Any, batch: str, one: Callable[[str
             c.execute("SAVEPOINT tasks_many_one")
             before = len(c.after_commit)
             try:
-                current: Any = H.task(c, task_id)
+                current: Any = H.task_untagged(c, task_id)
                 done = one(task_id, current["version"] if current else None)
             except H.Refused as exc:
                 del c.after_commit[before:]
@@ -724,7 +724,7 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
     def reached(c: Any) -> list[tuple[Any, list[str]]]:
         out: list[tuple[Any, list[str]]] = []
         for task_id in readable(c, _acting(m, c, caller, body)):
-            row: Any = H.task(c, task_id)
+            row: Any = H.task_untagged(c, task_id)
             if row:
                 out.append((row, [a for a in (row["owner_id"], row["requester_id"]) if a]))
         return out
@@ -846,14 +846,14 @@ def tasks_owner(request: Request, body: M.TaskOwnerMany, deps: Injected):
         verdicts = {tid: _owner_verdict(m, who, tid, owner) for tid in ids}
 
     def one(c: Any, who: Any, task_id: str, version: Any, why: Any) -> bool:
-        before: Any = H.task(c, task_id)
+        before: Any = H.task_untagged(c, task_id)
         try:
             _reassign(
                 m, c, who, task_id, M.TaskOwner(owner=body.owner, why=why, version=version), verdicts.get(task_id)
             )
         except task_creation_rule.StaleVerdict:
             raise Problem("rule_changed", "Task creation rules changed while handing over; try again.", 409) from None
-        after: Any = H.task(c, task_id)
+        after: Any = H.task_untagged(c, task_id)
         return bool(after and before and after["version"] != before["version"])
 
     return _write_many(m, request, body, "task_owner", [("Why", body.why)], body.owner, one)
@@ -909,7 +909,7 @@ def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, verdict: Any
     charged to the person's `task.for_person` limit as a task the bot files for them is."""
     auth = m.deps.auth
     mover = m.services.mover
-    row = H.task(c, task_id)
+    row = H.task_untagged(c, task_id)
     if not row:
         raise Problem("not_found", "No such task", 404)
     target = auth.target(c, who, body.owner, need="write")  # pyright: ignore[reportUnknownMemberType] - untyped Auth.target
@@ -1033,7 +1033,7 @@ def _customer_wait(m: _Moves, c: Any, who: Any, task_id: str, body: M.TaskSnooze
     missing = Problem("not_found", "Outbound message not found in that thread", 404)
     bot = H.is_bot(who.actor)
     if bot:
-        task = H.task(c, task_id)
+        task = H.task_untagged(c, task_id)
         if not task or not H.task_can_work(c, who.actor, task):
             raise missing
         try:
@@ -1570,7 +1570,7 @@ def _ok_ask_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
 
     lifecycle: Any = _lifecycle
     lifecycle.refuse_send(c, who, H.resolve_actor(c, body.to) or body.to, what="an ask for an OK")
-    row = H.task(c, task_id)
+    row = H.task_untagged(c, task_id)
     if not row:
         raise Problem("not_found", "No such task", 404)
     task_engine.check_version(c, who.actor, row, body.version)
