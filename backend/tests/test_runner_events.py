@@ -234,7 +234,7 @@ def test_the_runner_bell_wakes_the_named_computer_everyone_on_an_unnamed_ring_an
     # Another process's write: the shared reader's look names its computer, and only that one wakes.
     c = sqlite3.connect(":memory:", check_same_thread=False)
     c.execute("CREATE TABLE changes(seq INTEGER PRIMARY KEY, topic TEXT, subject_id TEXT)")
-    c.execute("CREATE INDEX changes_topic ON changes(topic, seq)")
+    c.execute("CREATE INDEX changes_runner_seq ON changes(seq, subject_id) WHERE topic='runner'")
     c.executemany("INSERT INTO changes VALUES(?,?,?)", [(8, "runner", "b"), (9, "tasks", "a"), (10, "runner", "b")])
     assert asyncio.run(waits(lambda: bell._noticed(bell._news(c)))) == {"a": False, "b": True}
     assert bell.due("b", 9) and not bell.due("a", 9)

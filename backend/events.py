@@ -212,9 +212,8 @@ TABLE = [
     "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
     "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS changes_at ON changes(created_at)",
-    # A task list's version and its delta read only the tasks rows (backend/task_reads.py), among
-    # far more run output.
-    "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
+    # RUNNER_NEWS names this one, so it is here too. The table's other indexes are the migrations' alone.
+    "CREATE INDEX IF NOT EXISTS changes_runner_seq ON changes(seq, subject_id) WHERE topic='runner'",
 ]
 
 
@@ -370,10 +369,10 @@ def claim(c, since, actor):
 
 
 # The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
-# process wrote since the last look (RunnerDoorbell). On changes_topic, so it reads only the rows past that number: the
-# planner would otherwise walk all of changes_runner for the grouping it is ordered by.
+# process wrote since the last look (RunnerDoorbell). On changes_runner_seq, so it reads only the entries past that
+# number and never the table: the planner would otherwise walk all of changes_runner for the grouping it is ordered by.
 RUNNER_NEWS = (
-    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_topic WHERE topic='runner' AND seq>? "
+    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_runner_seq WHERE topic='runner' AND seq>? "
     "GROUP BY subject_id"
 )
 
@@ -696,7 +695,8 @@ class RunnerDoorbell(Doorbell):
     def _news(self, c):
         found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
         if found:
-            self._looked = max(self._looked, *found.values())
+            with self._lock:  # a ring meanwhile may have moved it further
+                self._looked = max(self._looked, *found.values())
         return found
 
     def _prune_subjects(self):
@@ -725,6 +725,9 @@ class RunnerDoorbell(Doorbell):
         with self._lock:
             if seq is not None and seq > self._everyone:
                 self._everyone = seq
+            # Every stream behind `seq` is due now, so the shared reader has nothing to find up to it.
+            if seq is not None and seq > self._looked:
+                self._looked = seq
         super().ring(seq)
 
     def ring_for(self, newest):

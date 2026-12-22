@@ -1045,7 +1045,7 @@ class TestRetentionIndexes:
 
     def test_the_runner_bell_reads_only_the_rows_past_its_last_look(self, c):
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + events.RUNNER_NEWS, (0,)))
-        assert plan.startswith("SEARCH changes USING INDEX changes_topic (topic=? AND seq>?)"), plan
+        assert plan.startswith("SEARCH changes USING COVERING INDEX changes_runner_seq (seq>?)"), plan
 
     def test_the_diagnostics_sweep_seeks_old_failed_tool_summaries(self, c):
         found = retention_plans(c, lambda: run_diagnostics.sweep(c, H.now(), H.now()))
