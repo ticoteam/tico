@@ -24,6 +24,7 @@ from .channel_hooks import calls
 from . import models as M
 from . import task_text_keys
 from . import note_outcomes
+from . import read_cache
 from .blobs import Blobs, brief, register
 from .file_metadata import PREVIEW_PENDING, Metadata, preview_missing
 from .files import adopt_title, is_file_id
@@ -428,68 +429,58 @@ def shared_meeting(record, who):
     return visibility.saved_meeting_readable(record, who)
 
 
+CONTROL_SQL = "SELECT * FROM media_control WHERE meeting_id=?"
+
+
 def authorized(c, who, rid, *, include_deleted=False, write=False):
-    from . import visibility
-
-    def _grant(rec):
-        # Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
-        # `meeting_items.listing`, `meeting_review._apply`, bot reads, etc.). Passing `c` directly avoids
-        # deadlocking when called inside `store.mutate()`.
-        if not write and (rec.get("metadata") or {}).get("source") == "granola" and getattr(who, "attempt_id", ""):
-            visibility.taint_assistant_turn(c, who, source="granola")
-        return rec
-
     if who.role == "bot" and not write:
         from .context_search import readable
 
-        return _grant(readable(c, who, rid))
-    record = calls().meeting(c, rid)
-    if not record:
-        raise Problem("not_found", "Note or meeting not found", 404)
-    state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
-    if state and state["deleted_at"] and not include_deleted:
-        raise Problem("not_found", "Note or meeting not found", 404)
+        record = readable(c, who, rid)
+    else:
+        record = calls().meeting(c, rid)
+        state = read_cache.one(c, CONTROL_SQL, (rid,)) if record else None
+        if not record or (state and state["deleted_at"] and not include_deleted):
+            raise Problem("not_found", "Note or meeting not found", 404)
+        _check(who, record, write=write)
+    if not write:
+        _taint(c, who, [record])
+    return record
+
+
+def _check(who, record, *, write=False):
+    """Refuse a person or guest who may not read this record (with `write`, change it)."""
+    from . import visibility
+
     if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
     if may_write(who, record):
-        return _grant(record)
+        return
     if (
         not write
         and (who.role in ("human", "owner", "guest") or visibility.is_guest_actor(who.actor))
         and shared_meeting(record, who)
     ):
-        return _grant(record)
+        return
     raise Problem("forbidden", "This source belongs to another person", 403)
+
+
+def _taint(c, who, records):
+    """Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
+    `meeting_items.listing`, `meeting_review._apply`, bot reads, etc.). Passing `c` directly avoids deadlocking when
+    called inside `store.mutate()`. Once for a whole list: its snapshot does not see the taint the first record wrote,
+    so each further record would take the write lock again."""
+    from . import visibility
+
+    if getattr(who, "attempt_id", "") and any((r.get("metadata") or {}).get("source") == "granola" for r in records):
+        visibility.taint_assistant_turn(c, who, source="granola")
 
 
 def view(c, who, rid, *, auth, include_transcripts=False):
     record = authorized(c, who, rid)
     meta = record["metadata"]
-    state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
-    delivery = record["delivery"]
-    if delivery and delivery["task_id"]:
-        meta["sent"] = {
-            "task": delivery["task_id"],
-            "bot": delivery["destination"],
-            "sent_by": delivery["requested_by"],
-        }
-    result = {
-        **meta,
-        "notes": record["notes"],
-        "transcript_readable": record["transcript_readable"],
-        "meeting_context": calls().meeting_context(record),
-        "delivery": delivery,
-        "version": state["version"] if state else 1,
-        "turns": meta.get("turns", []),
-        "can_edit": may_write(who, record),
-    }
-    result["outcome"] = note_outcomes.outcome(c, result, who.actor, who.role == "owner")
-    result["outbox"] = outbox(c, rid, who, auth)
-    # The live meeting it was filed from holds its chat and attached bots; that read keeps the live meeting's own rules.
-    live = c.execute(
-        "SELECT id FROM live_meetings WHERE imported_meeting_id=? AND discarded_at IS NULL", (rid,)
-    ).fetchone()
-    result["live_meeting_id"] = live["id"] if live else None
+    state = read_cache.one(c, CONTROL_SQL, (rid,))
+    result = _views(c, who, [record], {rid: state["version"] if state else 1}, auth)[0]
     if include_transcripts:
         result["transcript_sources"] = [
             {
@@ -515,20 +506,66 @@ def view(c, who, rid, *, auth, include_transcripts=False):
     return result
 
 
-def outbox(c, rid, who, auth):
-    """Doc updates, tasks and feature requests still on this meeting — the structured outcomes."""
-    groups = {"doc": [], "task": [], "feature": []}
+def _views(c, who, records, versions, auth):
+    """These readable records as the list and the detail show them, what each one needs read together."""
+    results = []
+    for record in records:
+        meta, delivery = record["metadata"], record["delivery"]
+        if delivery and delivery["task_id"]:
+            meta["sent"] = {
+                "task": delivery["task_id"],
+                "bot": delivery["destination"],
+                "sent_by": delivery["requested_by"],
+            }
+        results.append(
+            {
+                **meta,
+                "notes": record["notes"],
+                "transcript_readable": record["transcript_readable"],
+                "meeting_context": calls().meeting_context(record),
+                "delivery": delivery,
+                "version": versions[record["id"]],
+                "turns": meta.get("turns", []),
+                "can_edit": may_write(who, record),
+            }
+        )
+    ids = [record["id"] for record in records]
+    outcomes = note_outcomes.outcomes(c, results, who.actor, who.role == "owner")
+    boxes = _outboxes(c, ids, who, auth)
+    # The live meeting it was filed from holds its chat and attached bots; that read keeps the live meeting's own rules.
+    live = {}
+    for row in _for_meetings(
+        c,
+        "SELECT imported_meeting_id,id FROM live_meetings WHERE imported_meeting_id IN (%s) "
+        "AND discarded_at IS NULL ORDER BY rowid",
+        ids,
+    ):
+        live.setdefault(row["imported_meeting_id"], row["id"])
+    for rid, result, outcome in zip(ids, results, outcomes, strict=True):
+        result.update(outcome=outcome, outbox=boxes[rid], live_meeting_id=live.get(rid))
+    return results
+
+
+def _for_meetings(c, statement, ids):
+    """The rows of `statement` for these meetings; its `%s` takes their placeholders."""
+    return [row for part in H.chunks(ids) for row in c.execute(statement % ",".join("?" * len(part)), part)]
+
+
+def _outboxes(c, ids, who, auth):
+    """Doc updates, tasks and feature requests still on each meeting — the structured outcomes, by meeting."""
+    boxes = {rid: {"doc": [], "task": [], "feature": []} for rid in ids}
     try:
-        rows = c.execute(
-            "SELECT * FROM meeting_items WHERE meeting_id=? "
+        rows = _for_meetings(
+            c,
+            "SELECT * FROM meeting_items WHERE meeting_id IN (%s) "
             "AND status!='dismissed' AND section IN ('doc','task','feature') "
-            "ORDER BY created_at",
-            (rid,),
-        ).fetchall()
+            "ORDER BY created_at,rowid",
+            ids,
+        )
     except Exception:
-        return groups
+        return boxes
     for row in rows:
-        groups[row["section"]].append(
+        boxes[row["meeting_id"]][row["section"]].append(
             {
                 "id": row["id"],
                 "text": row["text"],
@@ -537,7 +574,10 @@ def outbox(c, rid, who, auth):
                 **({"proposed_task_id": row["proposed_task_id"]} if "proposed_task_id" in row.keys() else {}),
             }
         )
-    return calls().redact(c, who, auth, groups)
+    # Redacting checks each task an item names (auth.task): their rows and tags are read together first.
+    items = [item for groups in boxes.values() for group in groups.values() for item in group]
+    H.prime_tasks(c, [item.get(field) for item in items for field in ("proposed_task_id", "result_ref")])
+    return {rid: calls().redact(c, who, auth, groups) for rid, groups in boxes.items()}
 
 
 def attachments(c, who, rid, uploads):
@@ -1243,25 +1283,33 @@ def listing(request: Request, deps: Injected, q: str = "", review: str = "live")
     human_only(who)
     if review not in ("live", "pending", "dismissed"):
         raise Problem("review", "review is pending, live or dismissed", 422)
-    with store.read() as c:
-        rows = []
-        for r in c.execute("SELECT id FROM meetings ORDER BY created_at DESC"):
+    with store.read_transaction() as c:
+        records, versions = {}, {}
+        for row in c.execute(
+            "SELECT m.id,m.title,m.owner,m.recorded_by,m.metadata,m.notes,m.transcript_readable,m.review_state,"
+            "COALESCE(mc.version,1) AS version FROM meetings m LEFT JOIN media_control mc ON mc.meeting_id=m.id "
+            "WHERE m.review_state=? AND COALESCE(mc.deleted_at,'')='' ORDER BY m.created_at DESC,m.id",
+            (review,),
+        ):
+            record = {**dict(row), "metadata": json.loads(row["metadata"]), "delivery": None}
+            record["metadata"]["review_state"] = record["review_state"]
             try:
-                item = view(c, who, r[0], auth=auth)
+                _check(who, record)
             except Problem:
                 continue
-            if item["review_state"] != review:
-                continue
-            if q and q.lower() not in encode(item).lower():
-                continue
-            rows.append(item)
-        return rows
+            records[row["id"]], versions[row["id"]] = record, record.pop("version")
+        for row in _for_meetings(c, "SELECT * FROM meeting_deliveries WHERE meeting_id IN (%s)", list(records)):
+            records[row["meeting_id"]]["delivery"] = {**dict(row), "attachments": json.loads(row["attachments"])}
+        found = list(records.values())
+        _taint(c, who, found)
+        items = _views(c, who, found, versions, auth)
+        return [item for item in items if not q or q.lower() in encode(item).lower()]
 
 
 @router.get("/api/meetings/{rid}")
 def read(request: Request, rid: str, deps: Injected):
     store, auth = deps.store, deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return view(c, request.state.identity, rid, include_transcripts=True, auth=auth)
 
 
