@@ -163,7 +163,7 @@ function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void 
   );
 }
 
-function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) {
+function RenameDialog({ s, title, onClose }: { s: Subscription; title: string; onClose: () => void }) {
   const [name, setName] = useState(s.name);
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -178,7 +178,7 @@ function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) 
     <Dialog
       open
       onOpenChange={(o) => !o && !busy && onClose()}
-      title={`Rename ${s.name}`}
+      title={`Rename ${title}`}
       actions={
         <>
           <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -191,7 +191,7 @@ function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) 
   );
 }
 
-function MaxLiveTurnsDialog({ s, onClose }: { s: Subscription; onClose: () => void }) {
+function MaxLiveTurnsDialog({ s, title, onClose }: { s: Subscription; title: string; onClose: () => void }) {
   const current = s.max_live_turns ?? 20;
   const [value, setValue] = useState(String(current));
   const [busy, setBusy] = useState(false);
@@ -211,7 +211,7 @@ function MaxLiveTurnsDialog({ s, onClose }: { s: Subscription; onClose: () => vo
       open
       onOpenChange={(o) => !o && !busy && onClose()}
       title="Max live turns"
-      description={s.preview || s.name}
+      description={title}
       actions={
         <>
           <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -414,13 +414,13 @@ function ProviderRow({
       )}
       {changing === 'reconnect' && manage && isPlan(s.kind) && <ConnectPlan kind={s.kind} subscription={s.id} onClose={close} />}
       {changing === 'replace' && manage && <KeyDialog kind={s.kind} label="API key" subscription={s} onClose={close} />}
-      {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} onClose={close} />}
-      {changing === 'rename' && manage && <RenameDialog s={s} onClose={close} />}
+      {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} title={primary} onClose={close} />}
+      {changing === 'rename' && manage && <RenameDialog s={s} title={primary} onClose={close} />}
       <Dialog
         open={changing === 'remove' && mayRemove}
         onOpenChange={(o) => !o && close()}
         alert
-        title={`Remove ${s.name}?`}
+        title={`Remove ${primary}?`}
         description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
         actions={
           <>

@@ -570,14 +570,14 @@ describe('Settings › Providers › a subscription', () => {
   it('Rename saves the name without changing ownership @s747', async () => {
     serve((url, method) => (method === 'POST' ? { status: 200, body: {} } : url.startsWith('/api/v2/access') ? { status: 200, body: ACCESS } : { status: 404, body: { detail: 'not_found' } }));
     const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
-    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample' });
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', preview: 'ben@acme.test', owner_id: 'human:p2', owner_name: 'Ben Sample' });
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
-    fireEvent.click(await screen.findByRole('button', { name: 'More for Plan One' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More for ben@acme.test' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
-    const edit = await screen.findByRole('dialog', { name: 'Rename Plan One' });
+    const edit = await screen.findByRole('dialog', { name: 'Rename ben@acme.test' });
     expect(within(edit).queryByRole('combobox', { name: 'Held by' })).toBeNull();
     const field = within(edit).getByLabelText('Name');
     const save = within(edit).getByRole<HTMLButtonElement>('button', { name: 'Save' });
