@@ -255,9 +255,11 @@ def test_bots_whose_tools_could_not_be_read_are_named_in_a_cant_tell_row(environ
 
     api = environment()
     runner = enrolled(api)
-    deny = "Claude Code settings deny: gh pr create, git push"
     readiness = {}
-    for slug in ("scout", "reviewer"):
+    # The writer may push, so its tools say nothing about its denies: they are not read, and it is not named.
+    denies = {"scout": "gh pr create, git push", "reviewer": "git push", "writer": "gh pr create"}
+    for slug, denied in denies.items():
+        deny = "Claude Code settings deny: " + denied
         add_bot(api, slug)
         readiness[slug] = {"ready": True, "runtime": "claude", "warnings": [deny], "tools": []}
         with api.app.state.store.transaction() as c:
@@ -271,12 +273,16 @@ def test_bots_whose_tools_could_not_be_read_are_named_in_a_cant_tell_row(environ
             (H.now(), json.dumps({"schema_version": 1, "runtimes": SIGNED_IN, "bots": readiness}), runner),
         )
 
+    asked = set()
+
     def unreadable(c, settings, bot, reads=None):
+        asked.add(bot)
         raise RuntimeError("unreadable")
 
     before = health_of(api)[0]
     monkeypatch.setattr(bot_tools, "listing", unreadable)
     body, checks = health_of(api)
+    assert asked == {"scout", "reviewer"}
     row = checks["harness_unread"]
     assert row["status"] == "unknown" and row["label"] == "Harness permissions"
     assert row["summary"] == "Could not read the tools of reviewer and scout."
