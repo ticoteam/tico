@@ -1901,7 +1901,7 @@ const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', bod
     key: mailSetupQuery(id).queryKey,
     wait: true,
     optimistic: (v: MailSetup | undefined) => v,
-    settle: (v: MailSetup | undefined, answer: MailSetup) => ({ ...v, ...answer }),
+    settle: (_: MailSetup | undefined, answer: MailSetup) => answer,
     send: (idempotencyKey) => api.post<MailSetup>(`/api/v2/mail-setups/${enc(id)}/${verb}`, body, { idempotencyKey }),
   }).then((answer) => {
     // Its history gained an event; the bot's and the mailbox's lists show its new state.

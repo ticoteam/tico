@@ -398,7 +398,6 @@ function History({ id, onClose }: { id: string; onClose: () => void }) {
   const events = q.data?.history ?? [];
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="History">
-      {q.data && !q.data.history && <p>Only the people who may confirm or revoke it read its history.</p>}
       {q.data?.lines.some((line) => line.before_hidden) && <p>{EXISTING_ADDRESSES}</p>}
       <ul className="setup-history">
         {events.map((e) => (
