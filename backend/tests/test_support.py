@@ -4,7 +4,9 @@ mode, and a person sees their own tickets and HQ's replies, and no one else's.""
 import base64
 import json
 import logging
+import threading
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -15,7 +17,7 @@ from backend.auth import Identity
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.onboarding import TOKEN, as_person, environment, signed_in  # noqa: F401
 from backend import bot_settings as BS
-from backend.tests.helpers.support import ContractHQ, TICKET_ID, documented, file, hq
+from backend.tests.helpers.support import ContractHQ, FakeHQ, TICKET_ID, documented, file, hq
 
 
 def test_submit_forwards_exactly_what_the_form_showed_and_keeps_the_secret_on_the_server(environment, hq):
@@ -910,6 +912,62 @@ def test_a_reply_says_whether_ai_or_a_person_wrote_it_and_never_who(environment,
         ("Odd", None),
     ]
     assert "chris@tico.team" not in json.dumps(listed)
+
+
+def test_a_refresh_asks_hq_a_few_at_a_time_and_keeps_every_answer_in_one_write(environment, monkeypatch):
+    """Up to 20 tickets used to be asked about one after another, each with a write of its own."""
+    api = environment()
+    hq = FakeHQ()
+    together = threading.Barrier(support.ASK_AT_ONCE, timeout=10)
+    waiting, most, lock = [0], [0], threading.Lock()
+
+    def answer(request):
+        if request.method == "GET":
+            with lock:
+                waiting[0] += 1
+                most[0] = max(most[0], waiting[0])
+            together.wait()  # breaks, and fails the refresh, unless a batch is asked at once
+            with lock:
+                waiting[0] -= 1
+        return hq(request)
+
+    monkeypatch.setattr(support, "TRANSPORT", httpx.MockTransport(answer))
+    count = support.ASK_AT_ONCE * 2
+    for n in range(count):
+        assert file(api, message=f"Problem {n}").status_code == 200
+    for ticket in hq.tickets.values():
+        ticket["status"] = "answered"
+    store, desk, writes, kept = api.app.state.store, api.app.state.support, [], []
+    transaction, keep = store.transaction, desk._keep
+    monkeypatch.setattr(store, "transaction", lambda *a, **k: writes.append(waiting[0]) or transaction(*a, **k))
+    monkeypatch.setattr(desk, "_keep", lambda answers: kept.append(len(answers)) or keep(answers))
+    told = api.post("/api/v2/support/tickets/refresh", headers=signed_in()).json()
+    assert [t["status"] for t in told["tickets"]] == ["answered"] * count and told["refresh_failed"] is False
+    assert most[0] == support.ASK_AT_ONCE
+    assert kept == [count] and set(writes) == {0}  # one write, and none while a call to HQ waits
+
+
+def test_a_refresh_stops_after_the_batch_hq_does_not_answer(environment, hq):
+    api = environment()
+    for n in range(support.ASK_AT_ONCE * 2):
+        file(api, message=f"Problem {n}")
+    hq.seen.clear()
+    hq.read_status = 429
+    assert api.post("/api/v2/support/tickets/refresh", headers=signed_in()).json()["refresh_failed"] is True
+    assert len(hq.seen) == support.ASK_AT_ONCE
+
+
+def test_an_older_answer_from_hq_never_replaces_a_newer_one(environment, hq):
+    """A message sent while a refresh waits on HQ: the refresh's answer, asked for before it, does not hide it."""
+    api = environment()
+    ticket = file(api).json()["id"]
+    desk = api.app.state.support
+    with api.app.state.store.read() as c:
+        owner = SimpleNamespace(actor=c.execute("SELECT actor FROM support_tickets").fetchone()[0])
+    before = desk._ask(desk._own(owner, ticket))
+    assert _write(api, ticket, signed_in(), message="One more thing").status_code == 200
+    desk._keep([before])
+    assert [m["body"] for m in desk.one(owner, ticket)["messages"]] == ["One more thing"]
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24

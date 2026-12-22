@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, cast
@@ -67,6 +68,7 @@ QUIET_FRESH_S = 300  # an open or answered one with nothing new for longer
 CLOSED_FRESH_S = 6 * 3600  # a closed one, in case the team reopened it
 ACTIVE_S = 3600
 ASKED = 20  # tickets asked about in one refresh, at most
+ASK_AT_ONCE = 4  # of them, at one time
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 LISTED = 50
 HQ_WAIT = 8
@@ -1319,34 +1321,50 @@ class Support:
 
     def _pull(self, row):
         """Ask HQ about one ticket and keep the answer. Returns False when HQ could not be reached."""
+        answer = self._ask(row)
+        if answer is None:
+            return False
+        self._keep([answer])
+        return True
+
+    def _ask(self, row):
+        """HQ's answer about one ticket: (its id, when it was asked, status, messages, the opening message's images), or
+        None when HQ could not be reached. Writes nothing."""
+        asked_at = H.now()
         try:
             answer = _ask_hq("GET", f"/v1/support/{row['hq_id']}", secret=self.secret(row))
         except Problem:
-            return False
+            return None
         if answer.status_code == 404:
-            status, messages, opening = "gone", None, []  # deleted at HQ: stop asking
-        elif answer.status_code == 200:
-            try:
-                data = answer.json()
-            except ValueError:
-                return False
-            status = data.get("status") if data.get("status") in ("open", "answered", "closed") else row["status"]
-            messages = _messages(data.get("messages"))
-            opening = _images(data.get("images"))  # the opening message's: the ticket's own
-        else:
-            return False
+            return row["id"], asked_at, "gone", None, []  # deleted at HQ: stop asking
+        if answer.status_code != 200:
+            return None
+        try:
+            data = answer.json()
+        except ValueError:
+            return None
+        status = data.get("status") if data.get("status") in ("open", "answered", "closed") else row["status"]
+        return row["id"], asked_at, status, _messages(data.get("messages")), _images(data.get("images"))
+
+    def _keep(self, answers):
+        """Keep HQ's answers in one write, but none asked for before the one kept now: a message sent while a refresh
+        waited on HQ stays on the page."""
         with self.store.transaction() as c:
-            c.execute(
-                "UPDATE support_tickets SET status=?, messages=COALESCE(?,messages), checked_at=? WHERE id=?",
-                (status, encode(messages) if messages is not None else None, H.now(), row["id"]),
-            )
-            if messages is not None and opening:
-                sent = json.loads(c.execute("SELECT sent FROM support_tickets WHERE id=?", (row["id"],)).fetchone()[0])
-                if sent.get("images") != opening:
-                    c.execute(
-                        "UPDATE support_tickets SET sent=? WHERE id=?", (encode({**sent, "images": opening}), row["id"])
+            for ticket_id, asked_at, status, messages, opening in answers:
+                kept = c.execute(
+                    "UPDATE support_tickets SET status=?, messages=COALESCE(?,messages), checked_at=? "
+                    "WHERE id=? AND (checked_at IS NULL OR checked_at<=?)",
+                    (status, encode(messages) if messages is not None else None, asked_at, ticket_id, asked_at),
+                ).rowcount
+                if kept and messages is not None and opening:
+                    sent = json.loads(
+                        c.execute("SELECT sent FROM support_tickets WHERE id=?", (ticket_id,)).fetchone()[0]
                     )
-        return True
+                    if sent.get("images") != opening:
+                        c.execute(
+                            "UPDATE support_tickets SET sent=? WHERE id=?",
+                            (encode({**sent, "images": opening}), ticket_id),
+                        )
 
     def refresh(self, who, ticket=""):
         """Ask HQ about the caller's tickets that are due: the person's own first, then the most recently written on. A
@@ -1372,7 +1390,7 @@ class Support:
                 )
         active_since = H.parse_ts(now) - timedelta(seconds=ACTIVE_S)
         rows = sorted(rows, key=lambda r: (r["id"] == ticket, r["own"], _last_activity(r)), reverse=True)
-        failed, asked = False, 0
+        due = []
         for row in rows:
             if row["id"] == ticket or (row["status"] != "closed" and _last_activity(row) > active_since):
                 wait = FRESH_S
@@ -1380,12 +1398,16 @@ class Support:
                 wait = CLOSED_FRESH_S if row["status"] == "closed" else QUIET_FRESH_S
             if row["checked_at"] and row["checked_at"] > H.shift(now, seconds=-wait):
                 continue
-            if asked == ASKED:
-                break
-            asked += 1
-            if not self._pull(row):
-                failed = True
-                break  # HQ is down or busy: do not ask again for every ticket
+            due.append(row)
+        due, answers = due[:ASKED], []
+        with ThreadPoolExecutor(max_workers=ASK_AT_ONCE) as pool:
+            for start in range(0, len(due), ASK_AT_ONCE):
+                answers += pool.map(self._ask, due[start : start + ASK_AT_ONCE])
+                if None in answers:
+                    break  # HQ is down or busy: do not ask again for every ticket
+        failed = None in answers
+        if kept := [answer for answer in answers if answer is not None]:
+            self._keep(kept)
         result = self.listing(who)
         result["refresh_failed"] = failed
         return result

@@ -302,7 +302,7 @@ into view, and while the chat is open every 15 seconds when your newest message 
 otherwise, or about every 5 minutes elsewhere while the app is open and you have a ticket that is not closed. It has no
 timer of its own. Each time, it asks about a ticket at most once every 30 seconds when it was written on in the last
 hour or is the one you have open, every 5 minutes when it is open or answered but quiet, and every 6 hours when it is
-closed, the most recent first.
+closed, the most recent first, four at a time.
 
 ## How the project team works tickets
 
