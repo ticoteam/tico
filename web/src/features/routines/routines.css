@@ -241,7 +241,9 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-pill:hover{color:var(--ink)}
 .rr .rr-pill.is-on{background:var(--selected);box-shadow:none;color:var(--ink);font-weight:var(--w-strong)}
 .rr .rr-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.rr .rr-pill-n{font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
+.rr .rr-pill-t{display:inline-grid;justify-items:center}   /* holds the bold width, as Segmented does, so a choice moves no other */
+.rr .rr-pill-t::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
+.rr .rr-pill-n{font-weight:var(--w-text);font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 /* suggested rules waiting: one amber line over the table, Review opens them in place */
 .rr .rr-sugg-bar{display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);margin:0 var(--s-8) var(--s-2);padding:0 var(--s-1) 0 var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 3px 0 0 var(--goal-yellow);font-size:var(--t-sm);color:var(--ink-2)}
 .rr .rr-sugg-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--goal-yellow)}

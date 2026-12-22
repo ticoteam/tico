@@ -63,9 +63,6 @@
 @container page (width <= 780px){
   .cal-tools>:is(.cal-seg,.cal-share-open){display:none}
 }
-@container page (width <= 735px){
-  .cal-page .pk-cal-grid{--wide:640px}
-}
 @container page (width <= 480px){
   .cal-page .pk-title{display:none}
   /* seven buttons and the dates share the row: the steps take the room it has left, up to a full button */

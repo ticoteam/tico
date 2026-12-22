@@ -110,6 +110,18 @@ export function SwitchLine({
   );
 }
 
+/** A switch line's place while its answer is read: the same words, unseen, so it is exactly as tall. */
+export function PendingSwitch({ label, detail }: { label: string; detail?: string }) {
+  return (
+    <div className="fact set-sw is-pending" aria-hidden="true">
+      <span className="opt">
+        <span>{label}</span>
+      </span>
+      {detail && <span className="set-sw-detail">{detail}</span>}
+    </div>
+  );
+}
+
 /** An action that is not a button until you point at it. */
 export function Verb({ children, onClick, quiet, target }: { children: ReactNode; onClick: () => void; quiet?: boolean; /** `<kind>:<id>` for Tico's flights. */ target?: string }) {
   return (

@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
+import { useQueries, useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { configQuery, meQuery, selfHosted } from '@/data';
@@ -15,7 +15,7 @@ import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { AddPersonButton } from './People';
-import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, mainQuery } from './main';
+import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, firstTry, mainQuery, topReads } from './main';
 import { NO_ACCESS, isForbidden, useAdmin } from './parts';
 import { accessQuery, gatewayQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
 import { companyLinkQuery } from './serverLink';
@@ -252,7 +252,11 @@ export function SettingsPage({
   const main = useQuery(mainQuery(section, statusView) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>);
   const forbidden = isForbidden(main.error);
   const failed = !forbidden && main.data === undefined && main.isError;
-  const loading = !forbidden && main.data === undefined && main.isPending;
+  const waiting = useQueries({
+    queries: topReads(section, statusView) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>[],
+    combine: (reads) => reads.some(firstTry),
+  });
+  const loading = !forbidden && !failed && ((main.data === undefined && main.isPending) || waiting);
   const Body = BODY[section];
   const headAction = section === 'status' ? (statusView === 'health' ? <CheckNow /> : undefined) : HEAD[section];
   const switchStatus = (next: StatusView) =>

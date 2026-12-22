@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useActorIdentity } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, selfHosted, supportOn, useActorIdentity } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -19,17 +19,19 @@ import { toast } from '@/kit/Toast';
 import type { MotionChoice } from '@/motion';
 import { Section } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
-import { PendingLine, PendingSection, Repositories, TeamIcon } from './Company';
+import { PendingSection, Repositories, TeamIcon } from './Company';
 import { CompanyLink } from './CompanyLink';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
 import { TicoSection } from './Desktop';
 import { NoticeSwitch } from './Notices';
+import { firstTry } from './main';
 import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving';
 import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
 import { Privacy } from './Privacy';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
-import { Foot, Line, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
+import { companyLinkQuery } from './serverLink';
+import { Foot, Line, PendingSwitch, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
 import {
   accessQuery,
   supportAccessQuery,
@@ -38,6 +40,7 @@ import {
   humansQuery,
   myAssistantQuery,
   pageOwnersQuery,
+  repositoriesQuery,
   screeningQuery,
   supportQuery,
   tokensQuery,
@@ -64,6 +67,11 @@ export function General() {
   const c = config.data;
   const pages = Object.entries(owners.data?.pages ?? {});
   const admin = access.data?.you === 'owner' || access.data?.you === 'admin';
+  // each part below shows once those above it have answered: nothing is pushed down as it is read or pressed
+  const repositories = useQuery({ ...repositoriesQuery, retry: false, enabled: !!access.data });
+  const link = useQuery({ ...companyLinkQuery, enabled: admin && selfHosted(c) });
+  const ownersIn = !firstTry(access) && !firstTry(owners);
+  const linkIn = ownersIn && !firstTry(repositories) && !firstTry(link);
   return (
     <>
       <Section name="Company" target="setting:company">
@@ -94,10 +102,10 @@ export function General() {
         </Section>
       )}
       {owners.isLoading && <PendingSection />}
-      {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
-      {access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
-      {admin && <CompanyLink />}
-      {access.data?.you === 'owner' && <Privacy />}
+      {ownersIn && pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
+      {ownersIn && access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
+      {linkIn && admin && <CompanyLink />}
+      {linkIn && access.data?.you === 'owner' && <Privacy />}
     </>
   );
 }
@@ -772,6 +780,9 @@ function Tokens() {
   );
 }
 
+const ASK_FIRST = { label: 'Ask before acting', detail: 'Your Assistant shows a Confirm card first.' };
+const INBOX_TIDY = { label: 'Tidy my Inbox daily', detail: 'Your Assistant clears what is past or done. Undo it from your Inbox.' };
+
 export function Account() {
   const me = useQuery(meQuery);
   const actor = useActorIdentity(me.data?.id);
@@ -820,12 +831,11 @@ export function Account() {
           )}
           {mine && <NoticeSwitch on={mine.notify_browser === true} />}
           {/* these lines arrive after the rest: their places are kept, so Sign out never moves under a press */}
-          {humans.isLoading && [0, 1].map((i) => <PendingLine key={i} />)}
-          {myAssistant.isLoading && [0, 1].map((i) => <PendingLine key={i} />)}
+          {humans.isLoading && ['Daily email summary', 'Notifications'].map((label) => <PendingSwitch key={label} label={label} />)}
+          {myAssistant.isLoading && [ASK_FIRST, INBOX_TIDY].map((line) => <PendingSwitch key={line.label} {...line} />)}
           {askFirst !== undefined && (
             <SwitchLine
-              label="Ask before acting"
-              detail="Your Assistant shows a Confirm card first."
+              {...ASK_FIRST}
               target="setting:assistant_ask_first"
               checked={askFirst}
               disabled={savingAskFirst}
@@ -834,8 +844,7 @@ export function Account() {
           )}
           {inboxTidy !== undefined && (
             <SwitchLine
-              label="Tidy my Inbox daily"
-              detail="Your Assistant clears what is past or done. Undo it from your Inbox."
+              {...INBOX_TIDY}
               target="setting:assistant_inbox_tidy"
               checked={inboxTidy}
               disabled={savingTidy}

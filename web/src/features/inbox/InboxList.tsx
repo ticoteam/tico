@@ -148,7 +148,7 @@ export function InboxList({
                   onLaneChange(t.value);
                 }}
               >
-                {t.label}
+                <span data-t={t.label}>{t.label}</span>
               </button>
             ))}
           {section !== 'main' && (

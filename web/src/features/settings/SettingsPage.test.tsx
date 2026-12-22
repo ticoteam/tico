@@ -760,6 +760,30 @@ describe('Settings › History @s1080', () => {
   });
 });
 
+describe('Settings: a part drawn above others is read before they show', () => {
+  const PLANS = { kinds: [], subscriptions: [] };
+  const providers = (answer: () => Promise<Reply>) =>
+    serve((url) => (url === '/api/v2/model-subscriptions' ? ok(PLANS) : url === '/api/v2/providers' ? answer() : undefined));
+
+  it('Providers waits for what runs Decide', async () => {
+    let finish!: (reply: Reply) => void;
+    providers(() => new Promise<Reply>((resolve) => (finish = resolve)));
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    await waitFor(() => expect(finish).toBeTruthy());
+    await waitFor(() => expect(queryClient.getQueryData(subscriptionsQuery.queryKey)).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    await act(async () => finish(ok({ decide: { label: 'Tico AI Gateway' } })));
+    expect(await screen.findByRole('region', { name: 'Decide' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add' })).toBeTruthy();
+  });
+
+  it('a read that fails holds nothing back', async () => {
+    providers(async () => ({ status: 500, body: {} }));
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    expect(await screen.findByRole('button', { name: 'Add' })).toBeTruthy();
+  });
+});
+
 describe('Settings › General @s1072', () => {
   const SETUP = {
     names: { company_name: '', app_name: 'Tico', assistant_name: 'Helper', owner_name: 'Ana Setup', team_domain: 'example.test', website: 'https://example.test' },
@@ -806,6 +830,25 @@ describe('Settings › General @s1072', () => {
     await act(async () => finish(ok({ company: null })));
     const company = await screen.findByRole('region', { name: 'Tico company' });
     expect(version.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('draws Privacy only once the company link above it has answered, so it is not pushed down', async () => {
+    let finish!: (reply: Reply) => void;
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return new Promise<Reply>((resolve) => (finish = resolve));
+      if (url.startsWith('/api/v2/repositories')) return ok(REPOS);
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      if (url === '/api/v2/system/usage-count') return ok({ enabled: true, notice: true });
+      return undefined;
+    });
+    show(<General />, '/settings/general');
+    expect(await screen.findByRole('region', { name: 'Repositories' })).toBeTruthy();
+    await waitFor(() => expect(finish).toBeTruthy());
+    expect(screen.queryByRole('region', { name: 'Privacy' })).toBeNull();
+    await act(async () => finish(ok({ company: null })));
+    const company = await screen.findByRole('region', { name: 'Tico company' });
+    const privacy = await screen.findByRole('region', { name: 'Privacy' });
+    expect(company.compareDocumentPosition(privacy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('gives the page owner picker only to whoever the server lets change it @4857-S10', async () => {
