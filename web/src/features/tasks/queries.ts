@@ -749,11 +749,11 @@ const listsHoldingAny = (ids: ReadonlySet<string>): QueryKey[] =>
 
 /** What did not change, and why: one line, for a toast. Empty when everything changed. */
 export interface Skipped {
-  n: number;
+  ids: string[];
   why: string;
 }
 
-const skippedOf = (skipped: readonly { reason: string }[]): Skipped => ({ n: skipped.length, why: skipped[0]?.reason ?? '' });
+const skippedOf = (skipped: readonly { id: string; reason: string }[]): Skipped => ({ ids: skipped.map((s) => s.id), why: skipped[0]?.reason ?? '' });
 
 /** Every key that shows one of `ids`: each changes at once; a skipped task comes back when its list is read again. */
 async function many<T extends { skipped: readonly { reason: string }[] }>(

@@ -89,18 +89,21 @@ function Choices({ children, label }: { children: ReactNode; label: string }) {
 export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', searchable: search, open, onOpenChange, finalFocus }: MenuProps) {
   const at = usePlacement();
   const rows = menuRows(children);
+  const [handle] = useState(() => BaseMenu.createHandle());
   const { searchable, hold } = useMenuSearch(rows, open, search);
   if (!rows.length) return null;
   return (
-    <Searchable enabled={searchable}>
+    <>
+      <BaseMenu.Trigger handle={handle} render={trigger} />
+      <Searchable enabled={searchable}>
       <BaseMenu.Root
+        handle={handle}
         open={open}
         onOpenChange={(next) => {
           if (open === undefined) hold(next);
           onOpenChange?.(next);
         }}
       >
-        <BaseMenu.Trigger render={trigger} />
         <BaseMenu.Portal>
           {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
           <BaseMenu.Positioner className={at.layer} style={at.style} side={side} align={align} sideOffset={6}>
@@ -110,7 +113,8 @@ export function Menu({ trigger, children, side = 'bottom', align = 'end', classN
           </BaseMenu.Positioner>
         </BaseMenu.Portal>
       </BaseMenu.Root>
-    </Searchable>
+      </Searchable>
+    </>
   );
 }
 

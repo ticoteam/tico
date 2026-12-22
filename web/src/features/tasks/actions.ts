@@ -207,7 +207,7 @@ const plural = (n: number) => `${n} task${n === 1 ? '' : 's'}`;
 
 /** Anything the server left as it was: how many, and why (the first reason). */
 function tell(left: Skipped, total: number) {
-  if (left.n) toast({ text: left.n === total ? left.why || 'Nothing changed' : `${plural(left.n)} not changed: ${left.why}`, kind: 'failed' });
+  if (left.ids.length) toast({ text: left.ids.length === total ? left.why || 'Nothing changed' : `${plural(left.ids.length)} not changed: ${left.why}`, kind: 'failed' });
   return left;
 }
 

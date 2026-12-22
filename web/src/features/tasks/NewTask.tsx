@@ -67,6 +67,7 @@ export function NewTask({
   const router = useRouter();
   const firstOf = (p: string) => pipelines.find((x) => x.id === p)?.stages[0]?.id ?? null;
   const [title, setTitle] = useState(initialTitle);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [about, setAbout] = useState('');
   const [into, setInto] = useState(pipeline);
   const [at, setAt] = useState<string | null>(stage ?? firstOf(pipeline));
@@ -150,7 +151,11 @@ export function NewTask({
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
+      onOpenChange={(next) => {
+        if (sending.current) return;
+        if (!next && (about.trim() || (title.trim() && title.trim() !== initialTitle.trim()))) setConfirmDiscard(true);
+        else onOpenChange(next);
+      }}
       title="New task"
       className="new-sheet"
     >
@@ -202,6 +207,18 @@ export function NewTask({
           </Button>
         </div>
       </form>
+      <Dialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        alert
+        title="Discard this task draft?"
+        actions={
+          <>
+            <Button onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+            <Button onClick={close}>Discard</Button>
+          </>
+        }
+      />
     </Dialog>
   );
 }
