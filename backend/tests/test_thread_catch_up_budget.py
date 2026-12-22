@@ -357,7 +357,7 @@ def test_the_count_is_the_rails_and_catch_ups_as_tasks_finish_revive_and_reopen(
     assert other_room["id"] in _agree(api)
 
 
-ORDER = "SELECT id, activity FROM (SELECT r.id"  # the walk's ordering of a phase's roots
+ORDER = "SELECT id, activity, task_id FROM (SELECT r.id"  # the walk's ordering of a phase's roots
 BATCH = "SELECT * FROM conversations WHERE id IN"  # a batch's rows, read whole
 
 
@@ -379,8 +379,8 @@ def test_catch_up_orders_each_phases_roots_once_however_many_batches_it_reads(ap
     while True:
         query = "threads/catch-up?limit=30" + (f"&cursor={cursor}" if cursor else "")
         page, statements = traced(api, lambda q=query: get(api, q, "ben-test"))
-        # The page's walk orders each phase it has left once; one from a cursor walks again from the start for the count.
-        assert len([s for s in statements if ORDER in s]) <= (2 if cursor is None else 4)
+        # A page, from a cursor too, is one walk from the start, which the count needs: each phase ordered once.
+        assert len([s for s in statements if ORDER in s]) == 2
         shown += [i["thread"]["id"] for i in page["items"]]
         cursor = page["next_cursor"]
         if not cursor:
