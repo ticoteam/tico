@@ -6,6 +6,7 @@ import { useActorIdentity, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
+import { idWords } from '@/lib/actors';
 import type { PageState } from '@/pagekinds';
 
 /* The small parts Company, Products and Risk share, ported from pages/3-company/company.js and
@@ -18,13 +19,13 @@ export function Face({ id, size = 22, live }: { id: string | null | undefined; s
   const a = useActorIdentity(id);
   const working = useWorking(id ?? '');
   if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? bare(id)} hue={a?.hue} size={size} live={live ?? working} />;
+  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? idWords(id)} hue={a?.hue} size={size} live={live ?? working} />;
 }
 
 /** A teammate's name by actor id. */
 export function NameOf({ id }: { id: string | null | undefined }) {
   const a = useActorIdentity(id);
-  return <>{a?.name ?? (id ? bare(id) : '')}</>;
+  return <>{a?.name ?? (id ? idWords(id) : '')}</>;
 }
 
 /** Where a teammate's page is: `/team/<slug or id>`. */

@@ -242,7 +242,7 @@ export function InboxList({
                           <RowSender item={item} />
                           {item.created_at && <Ago at={item.created_at} />}
                         </span>
-                        <span className="ibx-q-title">{title}</span>
+                        <span className="ibx-q-title" title={title}>{title}</span>
                       </span>
                     </label>
                   ) : (
@@ -258,7 +258,7 @@ export function InboxList({
                         <RowSender item={item} />
                         {item.created_at && <Ago at={item.created_at} />}
                       </span>
-                      <span className="ibx-q-title">{title}</span>
+                      <span className="ibx-q-title" title={title}>{title}</span>
                       {(needsYou || item.side || item.passed_from?.waiting) && (
                         <span className="ibx-q-meta">
                           {needsYou && <Pill>Needs you</Pill>}

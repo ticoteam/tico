@@ -11,6 +11,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Popover } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
+import { idWords } from '@/lib/actors';
 import { callCount, callFaces, callLength, callWhen, running } from './model';
 import { LiveMark, press, useCards, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
 import { PickRow } from './PeoplePick';
@@ -150,7 +151,7 @@ function StartHere({ thread, members, providers }: { thread: string; members: re
 
 function Member({ actor, on, off, onPress }: { actor: string; on: boolean; off?: boolean; onPress?: () => void }) {
   const a = useActorIdentity(actor);
-  const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
+  const name = a?.name ?? idWords(actor);
   const kind = a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
   return <PickRow on={on} off={off} label={name} onPress={onPress} lead={<Avatar kind={kind} name={name} hue={a?.hue} size={22} decorative />} />;
 }

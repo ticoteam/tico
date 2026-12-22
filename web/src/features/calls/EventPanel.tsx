@@ -35,6 +35,7 @@ import {
   type MeetingMore,
 } from './queries';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
+import { idWords } from '@/lib/actors';
 
 /* ---------------------------------------------------------------- an event */
 
@@ -228,7 +229,7 @@ function Fact({ k, v }: { k: string; v: string }) {
 
 function Guest({ actor }: { actor: string }) {
   const a = useActorIdentity(actor);
-  const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
+  const name = a?.name ?? idWords(actor);
   return (
     <span className="rail-row call-rail">
       <Avatar kind={a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={name} hue={a?.hue} decorative />

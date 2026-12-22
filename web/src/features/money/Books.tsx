@@ -15,6 +15,7 @@ import { toast } from '@/kit/Toast';
 import { EmptyRow, GroupRow, Table } from '@/kit/Table';
 import { VirtualList } from '@/kit/VirtualList';
 import { Segmented } from '@/kit/Segmented';
+import { idWords } from '@/lib/actors';
 import { FilterRow, List, PageMore, Section } from '@/pagekinds';
 import { AddBillDialog, EntryDialog, NewInvoiceDialog } from './BillForms';
 import { CardPanel, DocPanel, useBookSearch } from './BookPanels';
@@ -1030,7 +1031,7 @@ function Tax() {
 
 function SplitTo({ team, teammate, share }: { team: string; teammate: string; share: number }) {
   const who = useActorIdentity(teammate || null);
-  const name = teammate ? (who?.name ?? teammate.slice(teammate.indexOf(':') + 1)) : team;
+  const name = teammate ? (who?.name ?? idWords(teammate)) : team;
   return <>{share < 10_000 ? `${name} ${Math.round(share / 100)}%` : name}</>;
 }
 

@@ -3,6 +3,7 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { ApiError } from '@/api/client';
 import { directoryQuery, queryClient } from '@/data';
+import { idWords } from '@/lib/actors';
 import { budgetDay } from './model';
 import {
   addBudget,
@@ -127,7 +128,7 @@ const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a day, 
 function waits(out: Decided | undefined, done: string) {
   if (out?.status !== 'needs_approval') return done;
   const who = out.approver ?? '';
-  const name = queryClient.getQueryData(directoryQuery.queryKey)?.byId[who]?.name ?? (who.includes(':') ? who.slice(who.indexOf(':') + 1) : who);
+  const name = queryClient.getQueryData(directoryQuery.queryKey)?.byId[who]?.name ?? idWords(who);
   return name ? `Sent to ${name} for approval` : 'Sent for approval';
 }
 

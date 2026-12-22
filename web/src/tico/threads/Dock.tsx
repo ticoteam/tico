@@ -187,7 +187,7 @@ function ThreadRow({ t, tile, on, parked, dragging, onOpen, onArchive, ...dnd }:
       <div className={`th-row${on ? (parked ? ' is-parked' : ' is-on') : ''}${unseen ? ' is-unseen' : ''}${dragging ? ' is-dragging' : ''}`} aria-busy={busy || undefined} draggable={!busy} {...dnd}>
         <button type="button" className="th-go" aria-label={t.title} aria-current={on || undefined} onClick={onOpen}>
           <span className="th-ic">{tile}</span>
-          <span className="th-lb">{t.title}</span>
+          <span className="th-lb" title={t.title}>{t.title}</span>
         </button>
         {/* shown on hover, and on the keys' focus in the row: Tab reaches it after the row */}
         <button type="button" className="th-x" aria-label={`Archive ${t.title}`} title="Archive (⌘⇧S)" disabled={busy} onClick={onArchive}>
