@@ -254,7 +254,7 @@ def _mine_last(c, me, newest):
     out = set()
     for part in H.chunks(sorted(by_seq)):
         for r in c.execute(
-            # By seq: never by sender (messages_from_kind), which would read every message the person ever wrote.
+            # By seq: never by sender (messages_sender_kind_created), which would read every message the person ever wrote.
             "SELECT m.seq, COALESCE(s.root_id, s.id) AS root FROM messages m INDEXED BY messages_seq CROSS JOIN "
             "conversations s ON s.id=m.conversation_id WHERE m.seq IN (SELECT value FROM json_each(?)) "
             "AND m.seq IS NOT NULL AND m.sender_id=? AND m.deleted_at IS NULL",
