@@ -153,6 +153,8 @@
  .mc .mc-tr .mc-shortcuts{grid-row:4}
  .mc .mc-tr .mc-square{width:40px;height:40px}
 }
+html[data-layout=cards] .mc-controls button{position:relative}
+html[data-layout=cards] .mc-controls button::before{content:"";position:absolute;inset:-5px 0}
 html[data-layout=cards] .mc-dialog{height:fit-content;inset:auto 0 calc(var(--mc-keys,0px) - var(--mc-pan,0px));max-height:calc(100dvh - var(--mc-keys,0px) - env(safe-area-inset-top) - var(--s-3));width:100%;max-width:100%;border-radius:var(--r-pane);border-bottom-left-radius:0;border-bottom-right-radius:0;margin:auto 0 0;padding:var(--s-4) var(--s-5) calc(var(--s-5) + env(safe-area-inset-bottom))}
 html[data-layout=cards] .mc-dialog :is(.mc-square,form>label input,.mc-save){min-height:44px;font-size:var(--t-field)}
 html[data-layout=cards] .mc-dialog .mc-square{width:44px}
