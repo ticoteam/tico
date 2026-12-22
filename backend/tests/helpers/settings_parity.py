@@ -193,6 +193,10 @@ def _saved_subscription(api, objects):
             "ana-test",
         )
         objects["model-subscriptions"] = made["id"]
+        # The key starts Ana's agents on it (backend/first_payer.py). Not Agent Ops here: its computer reports no tools,
+        # so a turn with a payer would wait on it, and the entries after this one would never be asked.
+        with api.app.state.store.transaction() as c:
+            c.execute("DELETE FROM agent_subscriptions WHERE bot='botops'")
     return objects["model-subscriptions"]
 
 
