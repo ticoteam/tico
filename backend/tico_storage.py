@@ -508,8 +508,12 @@ def edge_link(blobs, digest, size, mime, now=None):
     return _signed(found, "/" + blobs.key(digest), now)
 
 
+def _signing_time():
+    return time.time()
+
+
 def _signed(found, path, now=None):
-    expires = int(now if now is not None else time.time()) + LINK_SECONDS
+    expires = int(now if now is not None else _signing_time()) + LINK_SECONDS
     mac = hmac.new(found["secret"].encode(), f"{found['address']}\n{path}\n{expires}".encode(), hashlib.sha256)
     sig = base64.urlsafe_b64encode(mac.digest()).rstrip(b"=").decode()
     return f"https://{found['address']}{path}?" + urllib.parse.urlencode({"e": expires, "k": found["key_id"], "s": sig})
