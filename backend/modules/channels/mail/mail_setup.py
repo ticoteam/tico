@@ -18,8 +18,9 @@ in one transaction: all or nothing. Nothing else is written: never the company o
 hold, blocked recipient or Never.
 
 Revoke (any confirmer, the mailbox's person, a bot manager, an admin, or Agent Ops for one of them) never leaves a
-value looser than it is at revoke time: each value still as the setup set it goes back to its prior value unless that
-is looser; a value changed by hand since is kept and named. A passed end date revokes the same way (`expired`).
+value looser than it is at revoke time: each value it still holds goes back to the last value that no ended setup set
+(an active setup's, one set by hand, or the one from before the first; `_holding`) unless that is looser; a value
+changed by hand since is kept and named. A passed end date revokes the same way (`expired`).
 A setup also ends by itself when what it was given for goes away (`end_for`): the bot is archived, the mailbox is
 stopped, or a personal mailbox's person leaves. Each revokes an active setup the same way and voids a proposal. A
 confirmer who no longer holds the right they used is said once to the admins (`sweep`); the setup stays until one acts.
@@ -631,19 +632,77 @@ def decline(c, auth, who, sid):
 
 
 # ----------------------------------------------------------------------------------------------------- revoke
-def _undo(c, content):
-    """Put back what the setup changed, never looser than now. Returns {restored, kept, changed_since}."""
+def _applied(c, bot):
+    """Every setup of the bot that was ever applied, ended ones too, in the order they were applied: [(row, content)]."""
+    rows = c.execute("SELECT * FROM mail_setups WHERE bot_id=? AND applied_at IS NOT NULL ORDER BY applied_at", (bot,))
+    return [(dict(row), _content(row)) for row in rows.fetchall()]
+
+
+def _change(content, key, mailbox_id):
+    """What a setup set for `key`: {before, after}, or None. Access is per mailbox; the policy layer is one per bot."""
+    if key == "access":
+        return content["access"] if content["mailbox"]["id"] == mailbox_id else None
+    return content["policy"].get(key)
+
+
+def _under(stack, start):
+    """The value in force from `stack` (applied order): its newest active setup's, or `start` when none is active."""
+    return next((s["after"] for s in reversed(stack) if s["active"]), start)
+
+
+def _holding(applied, sid, key, mailbox_id, now):
+    """(held, value): whether active setup `sid` is what holds `key` at `now`, and the value to go back to when it
+    ends: the last one that did not come from an ended setup.
+
+    Replays the setups that set `key`, as each was applied and ended. `stack` is those that overlap, `start` the value
+    under them and `expected` what the key is if nobody touched it by hand. A setup that found another value than
+    expected found one set by hand, which becomes the start. One that found no other active starts afresh. A setup
+    that ended can leave its own value behind (the one under it was looser), so the newest active setup answers for
+    a value above it too."""
+    events = []
+    for order, (row, content) in enumerate(applied):
+        change = _change(content, key, mailbox_id)
+        if change:
+            setup = {"id": row["id"], "active": True, **change}
+            events.append((row["applied_at"], 0, order, setup, None))
+            if row["state"] != "active":
+                result = json.loads(row["result"] or "{}")
+                events.append((row["ended_at"], 1, order, setup, key in result.get("restored", ())))
+    stack, start, expected = [], None, []
+    for _, ending, _, setup, restored in sorted(events, key=lambda e: e[:3]):
+        if ending:
+            setup["active"] = False
+            if restored:
+                # Or its own before value: what a version without this rule put back.
+                expected = [_under(stack, start), setup["before"]]
+            continue
+        if setup["before"] not in expected or not any(s["active"] for s in stack):
+            stack, start = [], setup["before"]
+        stack.append(setup)
+        expected = [setup["after"]]
+    newest = next((s for s in reversed(stack) if s["active"]), None)
+    if newest is None or newest["id"] != sid or now not in expected:
+        return False, None
+    newest["active"] = False
+    return True, _under(stack, start)
+
+
+def _undo(c, row):
+    """Put back what the setup changed and still holds, never looser than now. Returns {restored, kept_looser,
+    changed_since}; the last names what a newer setup or a hand holds."""
+    content = _content(row)
     bot, box = content["bot"], content["mailbox"]
     now = _now_values(c, content)
+    applied = _applied(c, bot)
     out = {"restored": [], "kept_looser": [], "changed_since": []}
-    access = content["access"]
-    if access:
-        if now["access"] != access["after"]:
+    if content["access"]:
+        held, level = _holding(applied, row["id"], "access", box["id"], now["access"])
+        if not held:
             out["changed_since"].append("access")
-        elif looser("access", access["after"], access["before"]):
+        elif looser("access", now["access"], level):
             out["kept_looser"].append("access")
         else:
-            if access["before"] == "none":
+            if level == "none":
                 c.execute(
                     "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
                     (box["id"], bot),
@@ -652,26 +711,27 @@ def _undo(c, content):
                 c.execute(
                     "UPDATE mailbox_accesses SET level=?, updated_at=? WHERE mailbox_id=? AND grantee_type='bot' "
                     "AND grantee_id=?",
-                    (access["before"], H.now(), box["id"], bot),
+                    (level, H.now(), box["id"], bot),
                 )
             MA.sync_directory_visibility(c, box["id"])
             out["restored"].append("access")
     layer = _layer(c, bot)
     scope = _scope(c, bot, box["address"])
     restore = {}
-    for key, change in content["policy"].items():
-        if now["policy"][key] != change["after"]:
+    for key in content["policy"]:
+        held, value = _holding(applied, row["id"], key, box["id"], now["policy"][key])
+        if not held:
             out["changed_since"].append(key)
             continue
         candidate = {**layer, **restore}
-        if change["before"] is None:
+        if value is None:
             candidate.pop(key, None)
         else:
-            candidate[key] = change["before"]
+            candidate[key] = value
         if _looser_anywhere(c, bot, scope, key, layer, candidate):
             out["kept_looser"].append(key)
             continue
-        restore[key] = change["before"]
+        restore[key] = value
     if restore:
         current = {**layer}
         for key, value in restore.items():
@@ -693,6 +753,8 @@ BOT_ARCHIVED = "the bot was archived"
 MAILBOX_STOPPED = "the mailbox was stopped"
 PERSON_LEFT = "the mailbox's person left"
 LOST_RIGHT = "confirmer_lost_right"
+# Setups that end together end as they were stacked, so the outcome never depends on the order rows are read in.
+NEWEST_FIRST = "ORDER BY applied_at DESC"
 
 
 def revoke(c, auth, who, sid, *, why=""):
@@ -710,7 +772,7 @@ def revoke(c, auth, who, sid, *, why=""):
     if row["state"] != "active":
         raise Problem("not_active", "This setup is " + row["state"], 409)
     kept = _keep_waiting(c, row, content)
-    result = _undo(c, content)
+    result = _undo(c, row)
     if why and not expired:
         result["why"] = why
     actor = "system" if why else who.actor
@@ -739,7 +801,9 @@ def end_for(c, why, *, bot="", mailbox_id="", person_id=""):
         args = (person_id,)
     else:
         return 0
-    rows = c.execute(f"SELECT * FROM mail_setups WHERE state IN ('active','proposed') AND {sql}", args).fetchall()
+    rows = c.execute(
+        f"SELECT * FROM mail_setups WHERE state IN ('active','proposed') AND {sql} {NEWEST_FIRST}", args
+    ).fetchall()
     for found in rows:
         if found["state"] == "active":
             revoke(c, None, None, found["id"], why=why)
@@ -794,7 +858,8 @@ def sweep(store, at=None):
     with store.transaction() as c:
         now = H.now()
         for row in c.execute(
-            "SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=?", (now,)
+            f"SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=? {NEWEST_FIRST}",
+            (now,),
         ).fetchall():
             revoke(c, None, None, row["id"], why=EXPIRED)
         for row in c.execute("SELECT * FROM mail_setups WHERE state='proposed' AND expires_at<=?", (now,)).fetchall():
