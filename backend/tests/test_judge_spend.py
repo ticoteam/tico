@@ -289,6 +289,24 @@ def test_a_call_in_flight_holds_its_most_against_the_cap_for_every_other_request
     )
 
 
+def test_overlapping_calls_release_the_full_reservation(api):
+    store = api.app.state.store
+    store.settings.decisions_monthly_usd = 1.0
+    priced(store.settings, 1, 0)
+    models = [J.MODEL]
+
+    def answer():
+        return {"model": J.MODEL, "usage": {"cost_usd": 0.0001}}
+
+    def while_first_is_in_flight():
+        B.metered(store, models, {"text": "read"}, {}, "inner", answer)
+        return answer()
+
+    # These requests reserve $0.001001 and $0.001006, whose float sum leaves a residue after both finish.
+    B.metered(store, models, {}, {}, "outer", while_first_is_in_flight)
+    assert B._RESERVED[0] == 0
+
+
 @pytest.mark.parametrize("written", [0.007999, 0.0079])
 def test_two_processes_admitted_at_once_pass_the_cap_by_at_most_the_larger_reservation(
     gateway, hub, monkeypatch, written
@@ -317,7 +335,7 @@ def test_two_processes_admitted_at_once_pass_the_cap_by_at_most_the_larger_reser
     def slack_process():
         """The gateway's container: the same audit, its own in-flight reservations."""
         real = B._RESERVED
-        monkeypatch.setattr(B, "_RESERVED", [0.0])
+        monkeypatch.setattr(B, "_RESERVED", {0: 0})
         try:
             return S.send(gateway, "please review the vendor terms", channel=S.DM, kind="message", user="U2")
         finally:
