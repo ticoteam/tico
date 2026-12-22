@@ -333,6 +333,13 @@ class Settings:
     fair_share_token_per_minute: int = 240
     fair_share_bot_concurrent: int = 8
     fair_share_bot_per_minute: int = 600
+    # Safety ceiling for human frontend sessions on /api/ routes (excluding SSE, /api/v2/me, /api/v2/mcp) and
+    # heavy full-task reads (GET /api/v2/tasks/{tid} without ?view=detail) so a polling client cannot starve workers.
+    # 24 at once: several tabs opening together over HTTP/2 stay under it.
+    fair_share_session_concurrent: int = 24
+    fair_share_session_per_minute: int = 600
+    fair_share_full_task_concurrent: int = 2
+    fair_share_full_task_per_minute: int = 60
     # First-boot seed for the owner's AI provider choice (backend/providers.py). Once the
     # database holds a choice, these are never read again.
     enabled_providers: tuple[str, ...] = ()
@@ -645,6 +652,14 @@ class Settings:
             fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 240)),
             fair_share_bot_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_CONCURRENT", "") or 8)),
             fair_share_bot_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_PER_MINUTE", "") or 600)),
+            fair_share_session_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_SESSION_CONCURRENT", "") or 24)),
+            fair_share_session_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_SESSION_PER_MINUTE", "") or 600)),
+            fair_share_full_task_concurrent=max(
+                0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_CONCURRENT", "") or 2)
+            ),
+            fair_share_full_task_per_minute=max(
+                0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_PER_MINUTE", "") or 60)
+            ),
             enabled_providers=tuple(
                 part.strip().lower() for part in os.environ.get("TICO_ENABLED_PROVIDERS", "").split(",") if part.strip()
             ),

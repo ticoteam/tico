@@ -80,6 +80,9 @@ export function forgetTagged(): void {
 // answer under it, so a resend lands once), are sent again until RETRY_FOR_MS has passed; a write without one is not,
 // since it may have landed. Reads also retry gateway errors (502 and 504). Waits grow from RETRY_FIRST_MS to RETRY_MAX_MS,
 // or follow the answer's Retry-After.
+// Too many requests at once or this minute (429, backend/fair_share.py) is sent again the same way, but only when the
+// answer says how long to wait and that ends inside RETRY_FOR_MS, and never sooner than it says: a limit with no
+// Retry-After (an hour's, a day's, "answer them first") would only refuse again.
 export const RETRY_FOR_MS = 60_000;
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 5_000;
@@ -143,12 +146,13 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
     // A missing file needs storage to be restored. Let the viewer show the failure while other reads keep retrying through a restart.
     const storageRead = method === 'GET' && failed.code === 'blob_storage';
     const gatewayRead = method === 'GET' && (failed.status === 502 || failed.status === 504);
-    const again = failed.status === 0 ? navigator.onLine !== false : (failed.status === 503 || gatewayRead) && failed.retryable && !storageRead;
     const hint = res && retryAfter(res);
+    const limited = failed.status === 429 && hint !== null;
+    const again = failed.status === 0 ? navigator.onLine !== false : (failed.status === 503 || gatewayRead || limited) && failed.retryable && !storageRead;
     const base = Math.min(hint ?? wait, RETRY_MAX_MS * 2);
     // Spread concurrent retries across a ±25% window (1.0..1.25x for explicit server Retry-After so we never
     // undercut the server's minimum wait) to avoid lockstep herds during restarts.
-    const pause = Math.min(retryJitter(base, hint ? 1 : 0.75), RETRY_MAX_MS * 2);
+    const pause = limited ? Math.max(hint, Math.min(retryJitter(hint, 1), until - Date.now())) : Math.min(retryJitter(base, hint ? 1 : 0.75), RETRY_MAX_MS * 2);
     if (!resend || !again || Date.now() + pause > until) throw gaveUp(failed, resend && again);
     await sleep(pause, opts.signal);
   }

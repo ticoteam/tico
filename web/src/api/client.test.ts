@@ -94,6 +94,62 @@ describe('the client through a restart', () => {
     expect(keys.length).toBeLessThanOrEqual(RETRY_FOR_MS / 5_000 + 1);
   });
 
+  // backend/fair_share.py's refusal: the wait in the header, and beside the code.
+  const limited = (after: number | null) => () =>
+    new Response(JSON.stringify({ error: { code: 'rate_limited', detail: 'Too many requests', retryable: true, ...(after && { retry_after: after }) } }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', ...(after && { 'Retry-After': String(after) }) },
+    });
+
+  it('sends a read and a keyed write again after a 429, no sooner than its Retry-After', async () => {
+    answers = [limited(20), () => ok({ id: 't1' })];
+    const read = api.get<{ id: string }>('/api/v2/tasks/t1');
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(keys).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5_001); // the 25% spread
+    await expect(read).resolves.toEqual({ id: 't1' });
+    expect(keys).toHaveLength(2);
+    answers = [limited(1), () => ok({ done: true })];
+    keys = [];
+    const write = api.post('/api/v2/tasks', { title: 'New' }, { idempotencyKey: 'k1' });
+    await vi.advanceTimersByTimeAsync(1_250);
+    await expect(write).resolves.toEqual({ done: true });
+    expect(keys).toEqual(['k1', 'k1']);
+  });
+
+  it('waits out nearly the whole minute when the 429 says so, whatever the spread', async () => {
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(1);
+    try {
+      answers = [limited(59), () => ok({ id: 't1' })];
+      const read = api.get<{ id: string }>('/api/v2/tasks/t1');
+      await vi.advanceTimersByTimeAsync(RETRY_FOR_MS);
+      await expect(read).resolves.toEqual({ id: 't1' });
+    } finally {
+      rand.mockRestore();
+    }
+  });
+
+  it.each([
+    ['says no wait', null],
+    ['waits longer than the minute', 3_600],
+  ])('reports a 429 at once when it %s', async (_name, after) => {
+    answers = [limited(after), () => ok({})];
+    await expect(api.get('/api/v2/tasks/t1')).rejects.toMatchObject({ status: 429, code: 'rate_limited', message: 'Too many requests' });
+    expect(keys).toHaveLength(1);
+  });
+
+  it('gives a 429 up after a minute with the server’s own words, and sends an unkeyed write or a once read one time', async () => {
+    answers = [limited(5)];
+    const read = expect(api.get('/api/v2/tasks/t1')).rejects.toMatchObject({ status: 429, message: 'Too many requests' });
+    await vi.advanceTimersByTimeAsync(RETRY_FOR_MS + 10_000);
+    await read;
+    expect(keys.length).toBeGreaterThan(5);
+    keys = [];
+    await expect(api.post('/api/v2/tasks', { title: 'New' })).rejects.toMatchObject({ status: 429 });
+    await expect(api.get('/api/v2/me', { once: true })).rejects.toMatchObject({ status: 429 });
+    expect(keys).toHaveLength(2);
+  });
+
   it('sends a write without a key once: it may have landed', async () => {
     answers = [starting, () => ok({})];
     const sent = api.post('/api/v2/tasks', { title: 'New' });

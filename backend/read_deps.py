@@ -25,10 +25,15 @@ refuses to drop a column a trigger names, so a migration dropping one of these c
 first; a rename is carried.
 """
 
+import json
+import sqlite3
 import time
 
 from . import hubdb as H
 from .store import Problem
+
+SEARCHED_KEY = "read_deps.searched"  # registry_metadata: {table: {"rowid", "id"}}, see _load_searched
+TABLES = (("messages", "m:"), ("attempts", "a:"))  # each searched table and its keys' prefix
 
 # A walk that read a message naming a file records this node; such a row is not settled, and the node is not kept.
 FILE = "file:"
@@ -279,7 +284,7 @@ def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
         if not keys:
             break
         done += _settle_some(conn, keys, gate)
-    for table, prefix in (("messages", "m:"), ("attempts", "a:")):
+    for table, prefix in TABLES:
         after = (searched or {}).get(table, 0)
         top = conn.execute(f"SELECT coalesce(max(rowid), 0) FROM {table}").fetchone()[0]
         while after < top and not stopped():
@@ -312,6 +317,61 @@ def periodic(store, stop, seconds=10, first_wait=60):
     return Periodic("read_deps", Settling(store, stop).one_pass, every=seconds, first_wait=first_wait, on_error=_failed)
 
 
+def _load_searched(conn):
+    """{table: rowid}: how far the last server searched each table (`SEARCHED_KEY`), for the tables where that still holds.
+
+    A mark is a rowid and the row that had it. `messages` and `attempts` have text keys, so a VACUUM may renumber their
+    rowids, and a copy may empty `read_deps` and keep the mark: a mark counts only while its rowid is still that row's
+    and that row was walked (it has a node of its own in `read_deps`). Otherwise the table is searched from its first row."""
+    if not hasattr(conn, "execute"):
+        return {}
+    try:
+        row = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (SEARCHED_KEY,)).fetchone()
+        stored = json.loads(row[0]) if row else {}
+    except (sqlite3.Error, ValueError, TypeError):
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    out = {}
+    for table, prefix in TABLES:
+        kept = stored.get(table)
+        mark, row_id = (kept.get("rowid"), kept.get("id")) if isinstance(kept, dict) else (None, None)
+        if isinstance(mark, bool) or not isinstance(mark, int) or mark <= 0 or not isinstance(row_id, str):
+            continue
+        found = conn.execute(f"SELECT id FROM {table} WHERE rowid=?", (mark,)).fetchone()
+        if found is None or found[0] != row_id:
+            continue
+        if conn.execute("SELECT 1 FROM read_deps WHERE key=? LIMIT 1", (prefix + row_id,)).fetchone():
+            out[table] = mark
+    return out
+
+
+def _marks(conn, searched):
+    """`searched` as it is kept: each table's last row at or before its rowid (the row at a mark may be deleted, and a
+    pass stopped part way ends between rows)."""
+    if not hasattr(conn, "execute"):
+        return {}
+    out = {}
+    for table, _prefix in TABLES:
+        row = conn.execute(
+            f"SELECT rowid,id FROM {table} WHERE rowid<=? ORDER BY rowid DESC LIMIT 1", (searched.get(table, 0),)
+        ).fetchone()
+        if row:
+            out[table] = {"rowid": row[0], "id": row[1]}
+    return out
+
+
+def _save_searched(store, marks):
+    try:
+        with store.transaction() as c:
+            c.execute(
+                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (SEARCHED_KEY, json.dumps(marks, sort_keys=True)),
+            )
+    except sqlite3.Error:
+        pass  # the next pass that moves saves it; until then a restart searches again
+
+
 class Settling:
     """What one sweep leaves the next: how far every row was searched, in which database file."""
 
@@ -323,12 +383,20 @@ class Settling:
         with self.store.read() as conn:
             # The pool's identity is (file, age): retire_pool (after every hourly planner statistics refresh) ages the
             # pool on the same file, whose rows stay searched. A restored or replaced file is searched from its first
-            # row again.
+            # row again. On a fresh start (`self.file is None`), resume from the persisted high-water mark so deploys
+            # do not rescan historical rows.
             pool = getattr(conn, "pool_file", None)
             file = pool[0] if isinstance(pool, tuple) else pool
-            if file != self.file:
+            if self.file is None:
+                self.file = file
+                self.searched = _load_searched(conn)
+            elif file != self.file:
                 self.searched, self.file = {}, file
+            before = dict(self.searched)
             sweep(conn, stop=self.stop, gate=self.store.writer, searched=self.searched)
+            marks = _marks(conn, self.searched) if self.searched != before else None
+        if marks:
+            _save_searched(self.store, marks)
 
 
 def _failed(exc):

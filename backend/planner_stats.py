@@ -53,7 +53,10 @@ _LISTED = re.compile(r'ANALYZE "main"\."((?:[^"]|"")+)"')
 # wait: past it the scan is interrupted and the table is analysed again from a sample of LIMITED rows per index.
 HOLD_MAX = 3.0
 LIMITED = 1000
-STEPS = 1_000  # SQLite VM steps between deadline checks
+STEPS = 250  # SQLite VM steps between deadline checks
+# Tables already known to exceed this row count skip the unbounded full scan and go straight to a bounded sample, so
+# million-row tables (events, audit_log, attempt_events) never hold the single write lock for tens of seconds.
+LARGE_TABLE_ROWS = 200_000
 # When the last full pass finished (registry_metadata), so a release does not start one.
 FULL_KEY = "planner_stats.full_at"
 FULL_EVERY = timedelta(days=7)
@@ -226,12 +229,16 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
         every = every or (not start and _full_due(c, now))
         names, listed = _stale(c, every, now)
         before = {name: _rows(c, name) for name in listed}
+        has_stat1 = bool(c.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").fetchone())
+        known_rows = {name: (r[1] if (r := _rows(c, name)) else 0) for name in names} if has_stat1 else {}
         kept = passes(c)
     done, at = 0, now.isoformat()
     try:
         for name in names:
-            # The weekly pass tries a full scan again: a table can shrink, and a warm cache can finish one.
-            full = every or not (kept.get(name) or {}).get("sampled")
+            # Tables past LARGE_TABLE_ROWS go straight to a bounded sample so ANALYZE never stalls writers for tens of
+            # seconds; smaller tables still try a full scan (and retry full on the weekly pass).
+            too_large = known_rows.get(name, 0) >= LARGE_TABLE_ROWS
+            full = not too_large and (every or not (kept.get(name) or {}).get("sampled"))
             was = before.get(name)
             if (full and _analyse(store, name, 0, at, was)) or _analyse(store, name, LIMITED, at, was):
                 done += 1
