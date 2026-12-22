@@ -20,9 +20,9 @@ const FACES = 6;
 
 /** The open thread's head: its name (renamed in place), who is in it, and "⋯". */
 export function ThreadHead({ id }: { id: string }) {
-  const { data: t } = useQuery(threadQuery(id));
+  const { data: t, isPending } = useQuery(threadQuery(id));
   const me = useMe();
-  const title = useTitle(t) || 'Thread';
+  const title = useTitle(t) || (isPending ? '' : 'Thread');
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState<'people' | 'add' | 'settings' | 'outline' | 'browse' | null>(null);
   const close = () => setOpen(null);

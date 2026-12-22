@@ -10,7 +10,8 @@ interface MessagingSearch {
 
 export const Route = createFileRoute('/threads/messaging')({
   validateSearch: (s: Record<string, unknown>): MessagingSearch => ({ open: typeof s.open === 'string' && s.open ? s.open : undefined }),
-  loader: ({ context: { queryClient } }) => queryClient.ensureInfiniteQueryData(textListQuery),
+  // not waited for: the page has its own loading and failed states
+  loader: ({ context: { queryClient } }) => void queryClient.prefetchInfiniteQuery(textListQuery),
   component: MessagingRoute,
 });
 

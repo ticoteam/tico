@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { ThreadsPage } from '@/features/threads/exports';
-import { loadThreads } from '@/features/threads/routing';
+import { loadThread } from '@/features/threads/routing';
 import { pageSearch } from '@/lib';
 
 interface ThreadSearch {
@@ -11,7 +11,7 @@ interface ThreadSearch {
 /* One thread. New message, Mail and Messaging have routes of their own, which win over this one. */
 export const Route = createFileRoute('/threads/$thread')({
   validateSearch: (s: Record<string, unknown>): ThreadSearch => ({ m: typeof s.m === 'string' && s.m ? s.m : undefined }),
-  loader: ({ params, context: { queryClient }, preload }) => loadThreads(queryClient, { thread: params.thread, preload }),
+  loader: ({ params, context: { queryClient }, preload }) => loadThread(queryClient, params.thread, preload),
   component: ThreadRoute,
 });
 

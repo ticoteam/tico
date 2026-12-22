@@ -31,16 +31,16 @@ export function List({ tabs, filter, figures, sections, panel, ...page }: ListPr
   );
 }
 
-/* The pages under an area that are named by their own step (the menu's Company and Library rows): their bars carry
+/* The pages under an area that are named by their own step (the menu's Company and Library rows, Mail and Messaging): their bars carry
    the page's name, so the title does not change when the page arrives. */
-const NAMED = new Set(['finance', 'products', 'risk', 'routines', 'listening', 'rules', 'usage', 'files', 'docs', 'tools', 'skills', 'contacts', 'pages']);
+const NAMED = new Set(['finance', 'products', 'risk', 'routines', 'listening', 'rules', 'usage', 'files', 'docs', 'tools', 'skills', 'contacts', 'pages', 'mail', 'messaging']);
 const word = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** The title a page has before its reads arrive: its own name where the address says it ("/library/docs" is Docs),
     else its area's ("/settings/people" is Settings). */
 export function pendingTitle(path: string): string {
   const [, area = '', step = ''] = path.split('/');
-  if ((area === 'company' || area === 'library') && NAMED.has(step)) return word(step);
+  if ((area === 'company' || area === 'library' || area === 'threads') && NAMED.has(step)) return word(step);
   return area ? word(area) : 'Tico';
 }
 
