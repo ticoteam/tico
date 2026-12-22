@@ -13,6 +13,7 @@ import { Link } from '@/kit/Link';
 import { SettledSearch } from '@/kit/Field';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { LimitsBody, type LimitsSearch } from '@/features/limits/exports';
 import { List, Section } from '@/pagekinds';
@@ -219,7 +220,7 @@ function PeopleCard({ query, onSelect }: { query: string; onSelect: (actor: stri
   );
 
   return (
-    <Section name="People & agents" count={actors.length}>
+    <Section name="People & agents" count={shape && actors.length}>
       <div className="perm-card">
         {me.isError && !isNotFound(me.error) && (
           <div role="alert" className="perm-card-top perm-alert">
@@ -229,8 +230,14 @@ function PeopleCard({ query, onSelect }: { query: string; onSelect: (actor: stri
             </Button>
           </div>
         )}
-        {group('People', people, 'No matching people')}
-        {group('Agents', agents, 'No matching agents')}
+        {shape ? (
+          <>
+            {group('People', people, 'No matching people')}
+            {group('Agents', agents, 'No matching agents')}
+          </>
+        ) : (
+          <SkeletonRows label="Loading people and agents" />
+        )}
       </div>
     </Section>
   );
@@ -528,7 +535,7 @@ function RequestsView() {
       <Section name="Access requests" count={reqs.isError ? undefined : reqs.data?.requests.length}>
         <div className="perm-card">
           {reqs.isPending ? (
-            <p className="perm-card-none">Loading access requests...</p>
+            <SkeletonRows rows={2} label="Loading access requests" />
           ) : reqs.isError ? (
             <div role="alert" className="perm-card-top perm-alert">
               <p className="perm-note">{errorText(reqs.error, "Couldn't load access requests")}</p>
