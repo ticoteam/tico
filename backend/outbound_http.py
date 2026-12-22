@@ -276,9 +276,15 @@ def _once(
             request = client.build_request(
                 method, url, headers=sent, params=params, content=content, data=data, json=json, timeout=timeout
             )
-            response = client.send(request, stream=True)
-            answered.append(response)
-            return _read_body(response, max_bytes, body)
+            try:
+                response = client.send(request, stream=True)
+                answered.append(response)
+                return _read_body(response, max_bytes, body)
+            except TypeError:
+                # httpcore 1.0.9 reads a pooled connection's expiry twice (`is not None and now > it`); without the GIL
+                # another call can take that connection in between and clear it. This read is safe to send again, below.
+                answered.clear()
+                body.clear()
         with httpx.Client(
             timeout=timeout,
             follow_redirects=follow_redirects,
