@@ -21,6 +21,7 @@ type Pool struct {
 	http  *http.Client
 
 	renewed sync.Map // name to the time of its last renewal
+	asked   sync.Map // name to the time its starting machine was last asked about
 }
 
 // Shape is the machine a job gets.
@@ -32,6 +33,10 @@ type Shape struct {
 }
 
 const renewEvery = 30 * time.Second
+
+// checkEvery is how often to ask about a machine that is starting. The service may read the whole inventory to answer,
+// and it takes no new request meanwhile.
+const checkEvery = 10 * time.Second
 
 func newPool(id, socket string, shape Shape) *Pool {
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -82,6 +87,9 @@ func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 }
 
 func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
+	if last, ok := p.asked.Load(runner.Name); ok && runner.Request != "" && time.Since(last.(time.Time)) < checkEvery {
+		return Place{Request: runner.Request}, nil
+	}
 	boot, err := bootScript(runner.Config)
 	if err != nil {
 		return Place{}, err
@@ -101,6 +109,7 @@ func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
 	case err != nil:
 		return Place{}, err
 	case answer.Status == "starting" && answer.RequestID != "":
+		p.asked.Store(runner.Name, time.Now())
 		return Place{Request: answer.RequestID}, nil
 	case answer.Status == "waiting", answer.Status == "blocked" && answer.RetryAt != nil:
 		return Place{Why: answer.Reason}, nil
@@ -148,7 +157,11 @@ func (p *Pool) End(ctx context.Context, runner Runner) (bool, error) {
 		err := p.post(ctx, "/v1/cancel", map[string]any{"kind": "ci", "work_id": runner.Name, "generation": 0}, &answer)
 		no, refused := err.(refusal)
 		if !refused {
-			return err == nil && answer.Status == "released", err
+			if err == nil && answer.Status == "released" {
+				p.asked.Delete(runner.Name)
+				return true, nil
+			}
+			return false, err
 		}
 		// Its job started and the answer to Ready was lost.
 		if no.Reason != "release_required" || no.Reservation == "" || no.Epoch != runner.Name {
@@ -160,5 +173,6 @@ func (p *Pool) End(ctx context.Context, runner Runner) (bool, error) {
 		return false, err
 	}
 	p.renewed.Delete(runner.Name)
+	p.asked.Delete(runner.Name)
 	return true, nil
 }

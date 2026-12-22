@@ -95,6 +95,25 @@ func TestARunnerIsGivenBackWhateverIsKnownAboutIt(t *testing.T) {
 	}
 }
 
+func TestAStartingMachineIsAskedAboutNowAndThen(t *testing.T) {
+	pool, asked := service(t, map[string][]string{"/v1/reserve": {`{"status":"starting","request_id":"r1"}`}})
+	runner := Runner{Name: "a", QueuedAt: noon, Config: "abc="}
+	for range 3 {
+		place, err := pool.Want(t.Context(), runner)
+		if err != nil || place.Request != "r1" {
+			t.Fatalf("got %+v, %v", place, err)
+		}
+		runner.Request = place.Request
+	}
+	if len(*asked) != 1 {
+		t.Fatalf("asked %d times", len(*asked))
+	}
+	pool.asked.Store("a", time.Now().Add(-checkEvery))
+	if _, err := pool.Want(t.Context(), runner); err != nil || len(*asked) != 2 {
+		t.Fatalf("asked %d times, %v", len(*asked), err)
+	}
+}
+
 func TestALapsedLeaseIsNoTroubleAndRenewalsArePaced(t *testing.T) {
 	pool, asked := service(t, map[string][]string{"/v1/renew": {`{"reason":"invalid_transition"}`}})
 	for range 3 {
