@@ -1814,7 +1814,8 @@ export const renameCompany = (name: string) =>
 /** One setting's before and after: `access` (none, read, read_write) or a bot-layer policy key, as it applies. */
 export interface MailSetupLine {
   setting: string;
-  before: unknown;
+  before?: unknown;
+  before_hidden?: boolean;
   after: unknown;
 }
 
@@ -1840,12 +1841,12 @@ export interface MailSetup {
   bot: string;
   mailbox: string;
   mailbox_kind: 'personal' | 'shared' | string;
-  content_sha256: string;
+  content_sha256?: string;
   /** Each line as it applies, after anything above the bot (a company or inbox Never, a lower cap). */
   lines: MailSetupLine[];
   /** The values it saves on the bot's own layer, before and after; a line whose saved value differs is kept by a
       setting above the bot. */
-  policy?: Record<string, { before: unknown; after: unknown }>;
+  policy?: Record<string, { before?: unknown; before_hidden?: boolean; after: unknown }>;
   loosens: string[];
   /** The setup sets the bot to send, but a Never above the bot (company or inbox) still wins. */
   never_stays: boolean;
@@ -1870,7 +1871,7 @@ export interface MailSetup {
   /** failed: {value, why}; voided: {why}; revoked or expired: {restored, kept_looser, changed_since}. */
   result: { value?: string; why?: string; restored?: string[]; kept_looser?: string[]; changed_since?: string[] } | null;
   created_at: string;
-  /** Oldest first; only for the people who may confirm or revoke it. */
+  /** Oldest first, shown with the reader's rights. */
   history?: MailSetupEvent[];
 }
 

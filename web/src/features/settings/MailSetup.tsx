@@ -168,11 +168,17 @@ function useNamer(s: MailSetup | undefined) {
   return (actor: string) => known.get(actor) ?? known.get(`bot:${actor}`) ?? actor.replace(/^(bot|human):/, '');
 }
 
+const EXISTING_ADDRESSES = 'Addresses already on the list are not shown.';
+
+const requestedAddresses = (line: MailSetupLine) =>
+  Array.isArray(line.after) && line.after.length ? `${EXISTING_ADDRESSES} Requested additions: ${line.after.join(', ')}` : EXISTING_ADDRESSES;
+
 /** One line of the card: the setting as it applies, before → after. When a setting above the bot keeps it (a company
     Never, a lower cap), what it saves on the bot's own layer is said beside it, so the person confirms what is saved. */
 const lineStep =
   (s: Pick<MailSetup, 'policy'>) =>
   (l: MailSetupLine): ConfirmStep => {
+    if (l.before_hidden) return { icon: 'send', title: settingWord(l.setting), detail: requestedAddresses(l) };
     const saved = l.setting === 'access' ? undefined : s.policy?.[l.setting];
     const applies = `${valueWord(l.setting, l.before)} → ${valueWord(l.setting, l.after)}`;
     const differs = saved && (saved.after !== l.after || (saved.before ?? l.before) !== l.before);
@@ -194,6 +200,7 @@ function useAnswer(s: MailSetup | undefined) {
   const yes = useAction('settings.confirmMailSetup');
   const no = useAction('settings.declineMailSetup');
   const [said, setSaid] = useState<string | null>(null);
+  const sha = s?.content_sha256;
   const take = (r: { ok: boolean; why?: string; error?: string; out?: unknown }) => {
     setSaid(r.ok ? null : (r.why ?? r.error ?? 'Not done'));
     return r.ok ? (r.out as MailSetup | undefined) : undefined;
@@ -201,7 +208,7 @@ function useAnswer(s: MailSetup | undefined) {
   return {
     said,
     busy: yes.pending || no.pending,
-    confirm: s?.may_confirm ? () => yes.run({ setup: s.id, sha: s.content_sha256 }).then(take) : undefined,
+    confirm: s?.may_confirm && sha ? () => yes.run({ setup: s.id, sha }).then(take) : undefined,
     decline: s?.may_decline ? () => no.run({ setup: s.id }).then(take) : undefined,
   };
 }
@@ -228,6 +235,7 @@ export function MailSetupCard({ id }: { id: string }) {
         <p className="ask-said">
           {bot} on {s.mailbox}: {stateWords(s, name, s.ended_by)}
         </p>
+        {s.lines.some((line) => line.before_hidden) && <p className="ask-said">{EXISTING_ADDRESSES}</p>}
       </div>
     );
   }
@@ -263,7 +271,11 @@ export function MailSetupCard({ id }: { id: string }) {
 
 /** "Read and write · Replies and new · Known addresses · 20 a day": what the setup set, after. */
 export function summaryWords(s: Pick<MailSetup, 'lines'>): string {
-  return s.lines.map((l) => (l.setting === 'daily_cap' ? `${valueWord(l.setting, l.after)} a day` : `${settingWord(l.setting)}: ${valueWord(l.setting, l.after)}`)).join(' · ');
+  return s.lines.map((l) => {
+    if (l.before_hidden) return `${settingWord(l.setting)}: ${requestedAddresses(l)}`;
+    if (l.setting === 'daily_cap') return `${valueWord(l.setting, l.after)} a day`;
+    return `${settingWord(l.setting)}: ${valueWord(l.setting, l.after)}`;
+  }).join(' · ');
 }
 
 function confirmedWords(s: MailSetup, name: (a: string) => string): string {
@@ -387,6 +399,7 @@ function History({ id, onClose }: { id: string; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="History">
       {q.data && !q.data.history && <p>Only the people who may confirm or revoke it read its history.</p>}
+      {q.data?.lines.some((line) => line.before_hidden) && <p>{EXISTING_ADDRESSES}</p>}
       <ul className="setup-history">
         {events.map((e) => (
           <EventRow key={e.id} e={e} />

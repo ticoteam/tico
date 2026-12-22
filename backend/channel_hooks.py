@@ -162,6 +162,10 @@ class Mail(Protocol):
         """Whether Tico already posted this setup's Confirm card to `actor`."""
         ...
 
+    def show_setup_event(self, c: Any, auth: Any, who: Any, event: dict[str, Any]) -> dict[str, Any]:
+        """What `who` can see of a mail setup event in the team audit."""
+        ...
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:

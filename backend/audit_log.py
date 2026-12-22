@@ -49,7 +49,7 @@ def _row(r):
     }
 
 
-def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=None):
+def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=None, present=None):
     """Newest first, paged by `before`: the last row's `<at>|<id>`, so rows sharing a time are never skipped. A page
     stops at LIST_BYTES too (a row carries whole objects), and the next page starts at the first row it left out.
     `versions`: only the rows whose object carries a version (an org rule's own, not its due dates')."""
@@ -90,9 +90,17 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
         sql += " AND created_at<=? AND (created_at<? OR id<?)"
         args += [at, at, row_id]
     limit = max(1, min(int(limit or LIMIT), 200))
-    found = [_row(r) for r in c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1))]
+    found = c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1)).fetchall()
+    return page(found, limit, present=present)
+
+
+def page(found, limit, *, present=None):
+    """Apply the byte limit to events as presented to the reader."""
     shown, used = [], 256
-    for row in found[:limit]:
+    for stored in found[:limit]:
+        row = _row(stored)
+        if present is not None:
+            row = present(row)
         size = len(json.dumps(row, default=str).encode()) + 1
         if shown and used + size > LIST_BYTES:
             break  # the first row of a page always fits
@@ -124,10 +132,17 @@ def audit_view(
     deps.auth.domain(who)
     from .org_rules import redact_audit
     from . import risk
+    from . import channel_hooks
 
     with deps.store.read() as c:
+
+        def present(event):
+            if event["object"].startswith("mail_setup:"):
+                return channel_hooks.mail().show_setup_event(c, deps.auth, who, event)
+            return event
+
         mine = None if who.role == "owner" else who.actor
-        page = rows(c, obj=object, actor=mine, limit=limit, before=before, who=who)
+        page = rows(c, obj=object, actor=mine, limit=limit, before=before, who=who, present=present)
         redact_audit(c, deps.auth, who, page["rows"])
         risk.redact_audit(c, deps.auth, who, page["rows"])  # a matter's facts follow its task's privacy
         return page

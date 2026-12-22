@@ -247,6 +247,33 @@ describe('the Confirm card', () => {
 });
 
 describe('Current setup', () => {
+  it.each([{ entries: [] }, { entries: ['sales@acme.example'] }])('shows the same address note on the card and in history (%j)', async ({ entries }) => {
+    const setup: MailSetup = {
+      ...PROPOSED,
+      content_sha256: undefined,
+      may_confirm: false,
+      may_decline: false,
+      lines: [
+        { setting: 'blocked_recipients', before_hidden: true, after: entries },
+        { setting: 'owner_handles', before_hidden: true, after: entries },
+      ],
+      history: [{ id: 'e1', actor: 'bot:botops', created_at: PROPOSED.created_at, after: { event: 'proposed' } }],
+    };
+    serve((url) => {
+      if (url === '/api/v2/bots/outreach/mail-setups') return ok({ setups: [setup] });
+      if (url === '/api/v2/mail-setups/s1') return ok(setup);
+      return undefined;
+    });
+    show(<><MailSetupCard id="s1" /><CurrentSetup bot="outreach" /></>);
+    const card = await screen.findByRole('region', { name: 'Tico asks first' });
+    const notice = 'Addresses already on the list are not shown.';
+    expect(within(card).getAllByText(new RegExp(notice))).toHaveLength(2);
+    expect(card.textContent).not.toMatch(/None|Not set|→/);
+    fireEvent.click(await screen.findByRole('button', { name: 'History' }));
+    const history = await screen.findByRole('dialog', { name: 'History' });
+    expect(within(history).getByText(notice)).toBeTruthy();
+  });
+
   it('lists the active setup with who confirmed it, what it set, History and Revoke; Revoke names what it left', async () => {
     let list = [ACTIVE];
     serve((url, method) => {
