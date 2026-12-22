@@ -326,7 +326,22 @@ def members(c: Any, v: Any, thread_id: Any, *, cursor: Any = None, limit: Any = 
         page = [participant(a) for a in cast("list[Any]", root.get("participants") or [])][:limit]
     # The cursor keeps to the stored rows, so what this viewer may not be told does not move it.
     next_cursor = page[-1]["actor"] if len(rows) > limit else None
-    return {"members": v.known(c).members(page, root["id"]), "next_cursor": next_cursor}
+    return {"members": _name_channels(c, v.known(c).members(page, root["id"]), root["id"]), "next_cursor": next_cursor}
+
+
+def _name_channels(c: Any, rows: list[dict[str, Any]], root_id: Any) -> list[dict[str, Any]]:
+    """`rows` with a linked Slack channel's `name` ("#marketing"): it is in no roster, so its id names nobody."""
+    if not any(r["actor"].startswith("slack:") for r in rows):
+        return rows
+    names = {
+        "slack:" + r["channel_id"]: "#" + r["channel_name"]
+        for r in c.execute(
+            "SELECT channel_id, channel_name FROM slack_thread_links WHERE thread_id=? AND channel_id<>'' "
+            "AND channel_name<>'' ORDER BY created_at",
+            (root_id,),
+        )
+    }
+    return [{**r, "name": names[r["actor"]]} if r["actor"] in names else r for r in rows]
 
 
 def follow(c: Any, v: Any, thread_id: Any, *, notify: Any = "live"):

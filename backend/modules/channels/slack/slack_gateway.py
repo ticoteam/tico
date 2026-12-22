@@ -128,6 +128,9 @@ USER_RE = MENTION_RE
 CHAN_RE = re.compile(r"<#([A-Z0-9]+)(?:\|([^>]*))?>")
 LINK_RE = re.compile(r"<((?:https?|mailto):[^|>]+)(?:\|([^>]*))?>")
 BANG_RE = re.compile(r"<!(here|channel|everyone)(?:\|[^>]*)?>")
+# A user group's mention. Slack sends its handle only sometimes, and never says it to an app without `usergroups:read`.
+GROUP_RE = re.compile(r"<!subteam\^[A-Z0-9]+(?:\|@?([^>]*))?>")
+DATE_RE = re.compile(r"<!date\^[^|>]*\|([^>]*)>")  # a date carries the text to show in its place
 
 
 # ----------------------------------------------------------------------------- the Slack side
@@ -425,6 +428,8 @@ def humanize(text, names=None):
     s = CHAN_RE.sub(lambda m: "#" + (m.group(2) or m.group(1)), s)
     s = LINK_RE.sub(lambda m: f"{m.group(2)} ({m.group(1)})" if m.group(2) else m.group(1), s)
     s = BANG_RE.sub(lambda m: "@" + m.group(1), s)
+    s = GROUP_RE.sub(lambda m: "@" + (m.group(1) or "group"), s)
+    s = DATE_RE.sub(lambda m: m.group(1), s)
     return s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").strip()
 
 

@@ -180,6 +180,20 @@ def test_a_stored_message_and_its_edit_name_the_people_they_mention_asking_slack
     assert [call[1] for call in slack.calls if call[0] == "users.info"].count("U2") == 2
 
 
+@pytest.mark.parametrize(
+    "said, shown",
+    [
+        ("<!subteam^S0ACME1> please check", "@group please check"),
+        ("<!subteam^S0ACME1|@support> please check", "@support please check"),
+        ("<!subteam^S0ACME1|support> please check", "@support please check"),
+        ("Due <!date^1700000000^{date_short}|Nov 14, 2023>", "Due Nov 14, 2023"),
+        ("<!here> and &lt;!subteam^S0ACME1&gt;", "@here and <!subteam^S0ACME1>"),
+    ],
+)
+def test_a_group_mention_and_a_date_are_shown_as_words(said, shown):
+    assert G.humanize(said) == shown
+
+
 # ----------------------------------------------------------------------------- routing
 # ----------------------------------------------------------------------------- egress
 def _thread_of_reply(hub, message_id):

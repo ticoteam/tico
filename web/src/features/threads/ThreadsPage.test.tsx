@@ -608,6 +608,20 @@ describe('People in a thread @s177', () => {
     expect(screen.queryByRole('button', { name: 'People' })).toBeNull();
   });
 
+  it('names a linked Slack channel, which is in no roster', async () => {
+    serve(() => undefined);
+    queryClient.setQueryData(threadKeys.view('t1'), thread());
+    queryClient.setQueryData(membersQuery('t1').queryKey, {
+      pages: [{ members: [{ actor: 'slack:C0ACME1', name: '#marketing', role: 'member' }], next_cursor: null }],
+      pageParams: [null],
+    });
+    show(<ThreadHead id="t1" />, '/threads/t1');
+    fireEvent.click(await screen.findByRole('button', { name: 'People' }));
+    const dialog = await screen.findByRole('dialog', { name: 'People' });
+    expect(within(dialog).getByText('#marketing')).toBeTruthy();
+    expect(dialog.textContent).not.toContain('C0ACME1');
+  });
+
   it('opens from the faces under the title; someone being taken out stays, busy, until the server answers', async () => {
     let refuse!: () => void;
     serve((_url, method) => (method === 'DELETE' ? new Promise<Reply>((r) => (refuse = () => r({ status: 403, body: { detail: 'no' } }))) : undefined));

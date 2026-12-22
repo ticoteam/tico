@@ -683,6 +683,15 @@ def test_a_sub_thread_made_before_the_link_gets_the_channel_as_an_outside_member
     assert outside_members(world) == [f"slack:{MARKETING}"]
 
 
+def test_a_threads_member_list_names_its_linked_channel(world):
+    """A linked channel is in no roster, so the People list has only this name for it."""
+    activate_marketing(world)
+    with world.hub.read() as c:
+        rows = TH.members(c, TH.viewer(Auth(world.hub), OWNER), COMPANY)["members"]
+    assert [r["name"] for r in rows if r["actor"] == f"slack:{MARKETING}"] == ["#marketing"]
+    assert all("name" not in r for r in rows if not r["actor"].startswith("slack:"))
+
+
 def test_unlinking_takes_the_channel_off_every_sub_thread_in_the_same_pass(world):
     link_id = activate_marketing(world)
     root = send_as_ana(world, "Kickoff")
