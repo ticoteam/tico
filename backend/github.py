@@ -77,7 +77,7 @@ def _links_for(c, url):
         p
         for p in H._rows(
             c.execute(
-                "SELECT * FROM task_links WHERE kind='pr' AND lower(repo)=? AND number=?",
+                "SELECT * FROM task_links WHERE kind='pr' AND repo=? COLLATE NOCASE AND number=?",
                 (f"{identity[1]}/{identity[2]}", identity[3]),
             )
         )
@@ -1671,13 +1671,18 @@ def _own_app(c, suite):
     return bool(slug and app and str(app["slug"]).lower() == slug)
 
 
-def pr_signal(c, event, payload):
-    """Checks, commit statuses, reviews and review comments update every attached PR."""
+def _signal_of(payload):
+    """The part of a signal's payload that carries its state, its commit and the pull requests it names."""
+    return payload.get("check_run") or payload.get("check_suite") or payload.get("workflow_run") or payload
+
+
+def _signal_links(c, event, payload):
+    """The PR links a signal is about: the pull requests it names, else the ones whose head it is on."""
     repo = str((payload.get("repository") or {}).get("full_name") or "")
     pr = payload.get("pull_request") or {}
-    signal = payload.get("check_run") or payload.get("check_suite") or payload.get("workflow_run") or payload
+    signal = _signal_of(payload)
     if event == "workflow_run" and (payload.get("action") != "completed" or not payload.get("workflow_run")):
-        return {"tasks": 0}  # only a finished workflow run is news; a started one is a check still going
+        return []  # only a finished workflow run is news; a started one is a check still going
     prs = signal.get("pull_requests") or ([pr] if pr else [])
 
     def base_repo(p):
@@ -1702,11 +1707,40 @@ def pr_signal(c, event, payload):
         still_open = " AND state IN ('open','draft')" if event == "workflow_run" else ""
         links = H._rows(
             c.execute(
-                "SELECT * FROM task_links WHERE kind='pr' AND lower(repo)=? AND json_extract(detail,'$.head_sha')=?"
-                + still_open,
-                (repo.lower(), sha),
+                "SELECT * FROM task_links WHERE kind='pr' AND repo=? COLLATE NOCASE "
+                "AND json_extract(detail,'$.head_sha')=?" + still_open,
+                (repo, sha),
             )
         )
+    return links
+
+
+def _signal_matches(c, event, payload):
+    """Whether a signal is about anything Tico keeps: a PR link (`pr_signal`), or the PR metadata `GS.webhook` saves or
+    marks due. False means neither would write."""
+    from . import item_metadata as IM
+    from .item_sources import github as GS
+
+    if _signal_links(c, event, payload):
+        return True
+    repo = str((payload.get("repository") or {}).get("full_name") or "")
+    if not repo or event not in ("pull_request_review", "check_run", "status"):
+        return False
+    if event == "pull_request_review":
+        number = int((payload.get("pull_request") or {}).get("number") or 0)
+        return bool(number) and IM.linked(c, GS.SOURCE, GS.PR, GS.pr_key(repo, number))
+    run = payload.get("check_run") or {}
+    sha = payload.get("sha") if event == "status" else run.get("head_sha")
+    if GS._open_at_head(c, repo, str(sha or "")):
+        return True
+    named = (int(p.get("number") or 0) for p in run.get("pull_requests") or [])
+    return any((GS.pr(c, repo, number) or {}).get("state") == "open" for number in named if number)
+
+
+def pr_signal(c, event, payload):
+    """Checks, commit statuses, reviews and review comments update every attached PR."""
+    signal = _signal_of(payload)
+    links = _signal_links(c, event, payload)
     for link in links:
         task = H.task(c, link["task_id"])
         if not task:
@@ -2788,6 +2822,12 @@ def _handle(headers, body, app: FastAPI, settings, store):
         return Response(status_code=204)
     if event == "workflow_run" and payload.get("action") != "completed":
         return {"ok": True, "tasks": 0}
+    # Most checks and statuses are on commits no task links (merge queue branches, main). One that matches nothing is
+    # not recorded as taken either: sent again once its PR is linked, it counts.
+    if event in PR_SIGNALS:
+        with store.read() as c:
+            if not _signal_matches(c, event, payload):
+                return {"ok": True, "tasks": 0}
     # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
     with store.transaction(notify=True) as c:
         from .item_sources import github as GS

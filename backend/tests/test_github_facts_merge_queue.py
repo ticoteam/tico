@@ -1343,7 +1343,7 @@ def test_a_webhook_delivered_twice_is_taken_once(hook_api):
     def send(delivery):
         body = json.dumps({"zen": "x", "repository": {"full_name": REPO}}).encode()
         sig = "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
-        headers = {"X-Hub-Signature-256": sig, "X-GitHub-Event": "status", "X-GitHub-Delivery": delivery}
+        headers = {"X-Hub-Signature-256": sig, "X-GitHub-Event": "push", "X-GitHub-Delivery": delivery}
         return hook_api.post("/api/v2/github/webhook", content=body, headers=headers).json()
 
     assert "repeat" not in send("d-1")

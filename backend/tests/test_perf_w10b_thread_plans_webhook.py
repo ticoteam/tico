@@ -329,16 +329,18 @@ def test_a_webhook_with_nothing_to_save_takes_no_write_lock(hook_api, monkeypatc
             assert (
                 (r.status_code, r.content) == (204, b"") if event == "issues" else r.json() == {"ok": True, "tasks": 0}
             )
+    # A signal about no linked or tracked pull request has nothing to save either, and is not kept as taken.
+    for event in G.PR_SIGNALS:
+        payload = run("completed") if event == "workflow_run" else {}
+        for _ in range(2):
+            assert send(event, payload, "first-" + event).json() == {"ok": True, "tasks": 0}, event
     assert taken == []
 
-    assert send("workflow_run", run("completed"), "done-1").json() == {"ok": True, "tasks": 0}
-    assert send("workflow_run", run("completed"), "done-1").json() == {"ok": True, "repeat": True}
-    # Every event a handler takes still reaches it, once a delivery.
-    for event in ("pull_request", "push", "release", *G.PR_SIGNALS):
-        payload = run("completed") if event == "workflow_run" else {}
-        assert "repeat" not in send(event, payload, "first-" + event).json(), event
-        assert send(event, payload, "first-" + event).json() == {"ok": True, "repeat": True}, event
-    assert len(taken) == 2 + 2 * (3 + len(G.PR_SIGNALS))
+    # Every other event a handler takes still reaches it, once a delivery.
+    for event in ("pull_request", "push", "release"):
+        assert "repeat" not in send(event, {}, "first-" + event).json(), event
+        assert send(event, {}, "first-" + event).json() == {"ok": True, "repeat": True}, event
+    assert len(taken) == 2 * 3
     with store.read_transaction() as c:
         saved = {row[0] for row in c.execute("SELECT id FROM github_deliveries")}
-    assert saved == {"done-1", *("first-" + e for e in ("pull_request", "push", "release", *G.PR_SIGNALS))}
+    assert saved == {"first-pull_request", "first-push", "first-release"}
