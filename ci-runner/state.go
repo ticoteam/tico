@@ -28,6 +28,7 @@ type Runner struct {
 	Name     string    `json:"name"` // never used twice; also the work ID it holds compute under
 	QueuedAt time.Time `json:"queuedAt"`
 	Started  bool      `json:"started"`
+	Ready    bool      `json:"ready"`  // compute knows it started
 	Ending   bool      `json:"ending"` // to be stopped, and forgotten once compute says so
 }
 
