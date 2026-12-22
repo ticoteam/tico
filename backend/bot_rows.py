@@ -145,12 +145,28 @@ def _live_runs(c, slugs):
     return out
 
 
+def _never_its_turn(c, tasks_by_bot):
+    """(task ids, bots) whose tasks cannot be headlined as their owner bot's turn, so what they wait on need not be
+    worked out for a count of those turns (waiting_on.of): a snooze comes before every other wait, or the blocker
+    that hides it does, and a turn of a bot that cannot run is a Paused wait."""
+    from . import task_wakes
+
+    bots = [bot for bot, tasks in tasks_by_bot.items() if any(row.get("pipeline_id") for row in tasks)]
+    if not bots:
+        return set(), set()
+    snoozed = {row[0] for row in c.execute("SELECT task_id FROM snoozes WHERE ended_at IS NULL")}
+    task_wakes.prime_bots(c, ["bot:" + bot for bot in bots])
+    return snoozed, {bot for bot in bots if task_wakes.cannot_run(c, "bot:" + bot)}
+
+
 def task_flow(c, tasks_by_bot, who=None):
     """{bot: {"going", "waiting"}} over each bot's open tasks the reader may see: `going` has a live run, `waiting` is
     the bot's turn with nothing running (it is woken by the never-stuck check). A task that waits on a person,
     another task or room counts in neither. What a task waits on is read only for the tasks it decides: the readable
-    ones with no live run, on the engine (one off it waits on nothing, waiting_on_many), not every open task."""
+    ones with no live run, on the engine (one off it waits on nothing, waiting_on_many), which a snooze or a bot that
+    cannot run does not settle already (`_never_its_turn`), not every open task."""
     live = _live_runs(c, list(tasks_by_bot))
+    snoozed, stopped = _never_its_turn(c, tasks_by_bot)
     going, pending = {}, {}
     for bot, tasks in tasks_by_bot.items():
         running, rooms = live.get(bot, (set(), set()))
@@ -160,7 +176,7 @@ def task_flow(c, tasks_by_bot, who=None):
                 continue
             if row["id"] in running or (row.get("conversation_id") and row["conversation_id"] in rooms):
                 going[bot] += 1
-            elif row.get("pipeline_id"):
+            elif row.get("pipeline_id") and bot not in stopped and row["id"] not in snoozed:
                 pending[bot].append(row["id"])
     every = [tid for ids in pending.values() for tid in ids]
     waits = H.task_waits(c, every) if every else {}
@@ -186,8 +202,9 @@ class BotRows:
         wanted = None if fields is None else set(fields)
         self.wants = lambda *names: wanted is None or any(name in wanted for name in names)
         self.configs = {r["bot"]: r for r in read_cache.configs(c, slugs)}
+        self._declared = {}  # each config parsed once for the whole answer (`declared`)
         # The originals of shared bots, which a branch follows.
-        sources = {source_of(_json(row["config"])) for row in self.configs.values()} - {""} - set(self.configs)
+        sources = {source_of(self.declared(slug)) for slug in self.configs} - {""} - set(self.configs)
         self.configs.update({r["bot"]: r for r in read_cache.configs(c, sources)})
         self.humans = {row["id"]: row for row in H.humans(c)}
         # A bot's activity (its computer, status, queue and tasks) is read only for the bots the caller may read, and
@@ -264,9 +281,11 @@ class BotRows:
         return self.configs.get(slug)
 
     def declared(self, slug):
-        """shared_bots.declared, from the rows read."""
-        row = self.configs.get(slug)
-        return _json(row["config"]) if row else {}
+        """shared_bots.declared, from the rows read: parsed once and shared, so a caller must not change it."""
+        if slug not in self._declared:
+            row = self.configs.get(slug)
+            self._declared[slug] = (_json(row["config"]) or {}) if row else {}
+        return self._declared[slug]
 
     def providers(self, c, settings):
         """The company's choice of providers (providers.load), read once for every bot in the answer."""
@@ -284,8 +303,5 @@ class BotRows:
 
     def external_harness(self, slug):
         """agents.external_harness, from the rows read."""
-        row = self.configs.get(slug)
-        if not row:
-            return None
-        config = H._json(row["config"], {}) or {}
+        config = self.declared(slug)
         return resolve_harness(config) if is_external(config) else None
