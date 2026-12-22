@@ -30,7 +30,7 @@ export function ThreadsPage({ thread, message }: ThreadsPageProps) {
 
 /** A team's thread draws its updates and meetings as cards; a thread from outside has a box only to its agent. */
 function ThreadConversation({ id, message }: { id: string; message?: string }) {
-  const { data } = useQuery(threadQuery(id));
+  const { data, isPending } = useQuery(threadQuery(id));
   const title = useTitle(data);
   // A thread with an agent shows what it asked you to approve, as cards among its messages; a card's page opens
   // beside this thread.
@@ -50,7 +50,8 @@ function ThreadConversation({ id, message }: { id: string; message?: string }) {
       title={title || undefined}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}
-      canPost={!outside && data?.me?.can_post !== false}
+      // no box until the thread says who may write in it
+      canPost={!isPending && !outside && data?.me?.can_post !== false}
       // a thread from outside has its agent's box in its foot, not a read-only line
       readOnly={outside ? null : readOnlyOf(data, title)}
       // a 1:1 chat with an agent: every message reaches it, so the box has no @ list

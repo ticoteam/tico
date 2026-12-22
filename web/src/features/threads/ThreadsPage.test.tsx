@@ -17,7 +17,7 @@ import { MenuThreads } from './MenuThreads';
 import { MessagePick } from './MessagePick';
 import type { Thread, ThreadList } from './model';
 import { archivedQuery, browseQuery, chatQuery, learnedQuery, membersQuery, renameThread, threadKeys, threadQuery } from './queries';
-import { loadThreads } from './routing';
+import { loadThread } from './routing';
 import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
 import { ThreadsPage } from './ThreadsPage';
@@ -475,7 +475,7 @@ describe('The menu\'s Threads list @s156', () => {
 });
 
 describe('Opening a thread', () => {
-  it('starts loading messages while the header is in flight and does not wait for the menu list', async () => {
+  it('shows the chat\'s own bars and starts loading messages while the header is in flight', async () => {
     let openHeader!: (r: Reply) => void;
     let openMessages!: (r: Reply) => void;
     let openList!: (r: Reply) => void;
@@ -485,10 +485,12 @@ describe('Opening a thread', () => {
     const view = '/api/v2/threads/t1';
     const timeline = `${view}/timeline?flat=1&limit=50`;
     serve((url) => (url === view ? header : url === timeline ? messages : list));
-    const loaded = loadThreads(queryClient, { thread: 't1' });
+    loadThread(queryClient, 't1');
+    show(<ThreadsPage pane="thread" thread="t1" />, '/threads/t1');
+    expect(await screen.findByRole('status', { name: 'Loading messages' })).toBeTruthy();
     await waitFor(() => expect(asked()).toEqual(expect.arrayContaining([view, timeline])));
     openHeader(ok(row('t1', 'Launch plan', 0)));
-    await loaded;
+    expect(await screen.findByRole('heading', { name: 'Launch plan' })).toBeTruthy();
     expect(queryClient.getQueryState(threadKeys.list)?.fetchStatus).toBe('fetching');
 
     const read = queryClient.ensureInfiniteQueryData(timelineQuery('t1'));
@@ -501,8 +503,8 @@ describe('Opening a thread', () => {
   it('preloads the header on intent and waits until navigation to read messages', async () => {
     queryClient.setQueryData(threadKeys.list, seeded());
     serve(() => ok(row('t1', 'Launch plan', 0)));
-    await loadThreads(queryClient, { thread: 't1', preload: true });
-    expect(asked()).toEqual(['/api/v2/threads/t1']);
+    loadThread(queryClient, 't1', true);
+    await waitFor(() => expect(asked()).toEqual(['/api/v2/threads/t1']));
     expect(queryClient.getQueryState(timelineQuery('t1').queryKey)).toBeUndefined();
   });
 

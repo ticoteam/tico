@@ -32,14 +32,12 @@ export { isDm, othersOf, senderName, type Letter } from './model';
 
 export { asksOf, type Asks } from './model';
 
-/** A thread's page: the list (the menu's Threads tab) and the open thread. */
-export function loadThreads(qc: QueryClient, o: { thread?: string; preload?: boolean } = {}) {
+/** Starts an open thread's reads. The route waits for none of them: the page draws its own head and bars meanwhile. */
+export function loadThread(qc: QueryClient, thread: string, preload = false) {
   // Only open conversations follow messages. Read the timeline on navigation so a hover cannot cache an old page.
-  if (o.thread && !o.preload) void qc.ensureInfiniteQueryData(timelineQuery(o.thread)).catch(() => undefined);
-  // An open thread draws without the menu's list, so it does not wait for it.
-  const list = qc.ensureInfiniteQueryData(threadListQuery);
-  if (o.thread) void list.catch(() => undefined);
-  return Promise.all([o.thread ? undefined : list, o.thread && qc.prefetchQuery(threadQuery(o.thread))]);
+  if (!preload) void qc.ensureInfiniteQueryData(timelineQuery(thread)).catch(() => undefined);
+  void qc.ensureInfiniteQueryData(threadListQuery).catch(() => undefined);
+  void qc.prefetchQuery(threadQuery(thread));
 }
 
 export function loadLearned(qc: QueryClient) {

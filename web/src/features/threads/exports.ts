@@ -4,7 +4,7 @@ export { ThreadsPage, type ThreadsPageProps } from './ThreadsPage';
 export { MailPage, MessagingPage, type MailPageProps, type MessagingPageProps } from './MailPage';
 export type { ChatSheetProps } from './ChatSheet';
 export { LearnedPage } from './LearnedPage';
-export { loadThreads, loadLearned } from './routing';
+export { loadThread, loadLearned } from './routing';
 export { dayLabel, updateRest, updateTitle, type Update } from './model';
 export type { MenuThreadsProps } from './MenuThreads';
 export type { MessagePickProps } from './MessagePick';
