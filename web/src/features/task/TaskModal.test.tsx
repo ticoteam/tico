@@ -174,7 +174,8 @@ describe('on a phone', () => {
     fireEvent.keyDown(title, { key: 'Escape' });
     keys(0);
     await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('0px'));
-    within(modal()!).getAllByRole('textbox')[0]!.focus();
+    // the comment box loads on its own, after the head
+    (await within(modal()!).findAllByRole('textbox'))[0]!.focus();
     keys(336);
     await waitFor(() => expect(modal()!.classList.contains('is-typing')).toBe(true));
   });
