@@ -448,12 +448,14 @@ def rooms(c, i):
 
 
 def add_files(api, first, groups):
-    """A file of ops in every place of each group, every other one a page."""
+    """A file of ops in every place of each group, every other one a page: {file id: (group, number in `rooms`)}."""
+    added = {}
     with api.app.state.store.transaction() as c:
         digest = c.execute("SELECT digest FROM bot_file_versions").fetchone()[0]
         for i in range(first, first + groups):
             for k, (scope, task) in enumerate(rooms(c, i)):
                 fid, blob, now = f"file-{i:012}{k:012}", H.new_id(), H.now()
+                added[fid] = (i, k)
                 c.execute(
                     "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,"
                     "task_id,first_activity_at,last_activity_at) "
@@ -475,6 +477,7 @@ def add_files(api, first, groups):
                 c.execute("INSERT INTO file_text(rowid,title,text) VALUES(?,'Quarterly','quarterly')", (doc,))
                 if k % 2:
                     c.execute("INSERT INTO pages(file_id,created_at,updated_at) VALUES(?,?,?)", (fid, now, now))
+    return added
 
 
 @pytest.fixture
@@ -506,7 +509,7 @@ def shown(api, who, limit=100):
 
 
 def test_files_show_each_reader_what_a_check_of_one_file_at_a_time_shows(files, monkeypatch):
-    add_files(files, 0, 2)
+    added = add_files(files, 0, 2)
     together = {name: shown(files, who) for name, who in files.readers.items()}
     with monkeypatch.context() as alone:
         alone.setattr(read_cache, "cache", lambda c: None)  # every check reads its own rows
@@ -517,8 +520,8 @@ def test_files_show_each_reader_what_a_check_of_one_file_at_a_time_shows(files, 
         listed, library, found = together[name]
         ids = {f["id"] for f in listed["files"]}
         assert ids == {f["id"] for f in library["files"]}
-        assert {i for i in ids if i.startswith("file-0")} == {r["id"] for r in found["results"]}
-        return {int(i[-12:]) for i in ids if i.startswith("file-" + "0" * 12)}
+        assert ids & added.keys() == {r["id"] for r in found["results"]}  # the fixture's own file is not quarterly
+        return {k for fid, (group, k) in added.items() if group == 0 and fid in ids}
 
     shared, private_task = {0, 2, 4}, {1, 3, 10}
     assert places("eve") == shared
