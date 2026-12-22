@@ -207,7 +207,7 @@ def _stale(c, content):
         values = {key: change["after"] for key, change in content["policy"].items()}
         found = _assess(c, content["bot"], content["mailbox"]["address"], values, _layer(c, content["bot"]))
         if found["scope"] != content["scope"]:
-            return "the mailboxes the bot uses"
+            return "the mailboxes the agent uses"
         if found["effective"] != content["effective"] or found["loosens"] != _policy_loosens(content):
             return "the company or inbox policy under it"
     return ""
@@ -367,7 +367,7 @@ def _normal_policy(c, bot, address, body):
     values = body.model_dump(exclude_none=True)
     values.pop("inherit", None)
     if body.inherit:
-        raise Problem("policy", "A setup sets values; it does not clear the bot's layer", 422)
+        raise Problem("policy", "A setup sets values; it does not clear the agent's layer", 422)
     for key in values:
         if key not in KEYS:
             raise Problem("policy", "Set " + key + " at its company or inbox scope", 422)
@@ -395,7 +395,7 @@ def prepare(c, auth, who, bot, body):
     preparer, requester = _who_prepares(who)
     bot = _bot_id(c, bot)
     if preparer == "bot:" + bot or requester == "bot:" + bot:
-        raise Problem("self_grant", "A bot never prepares a setup for itself", 403)
+        raise Problem("self_grant", "An agent never prepares a setup for itself", 403)
     requester_who = _person(auth, c, requester)
     if requester_who is None:
         raise Problem("forbidden", "Only a person on the team asks for a mail setup", 403)
@@ -607,7 +607,7 @@ def confirm(c, auth, who, sid, body):
             who,
             Problem(
                 "own_click",
-                "Only a person signed in to Tico confirms a mail setup, by their own click: not a bot, Agent Ops, "
+                "Only a person signed in to Tico confirms a mail setup, by their own click: not an agent, Agent Ops, "
                 "the Assistant, a token or Tico support",
                 403,
             ),
@@ -783,7 +783,7 @@ def _undo(c, row, actor):
 
 
 EXPIRED = "expired"
-BOT_ARCHIVED = "the bot was archived"
+BOT_ARCHIVED = "the agent was archived"
 MAILBOX_STOPPED = "the mailbox was stopped"
 PERSON_LEFT = "the mailbox's person left"
 LOST_RIGHT = "confirmer_lost_right"
@@ -800,7 +800,7 @@ def revoke(c, auth, who, sid, *, why=""):
     if not why and not _may_revoke(auth, c, who, content, row):
         raise Problem(
             "forbidden",
-            "Only a person who confirmed it, the mailbox's person, a person who manages the bot or an admin revokes it",
+            "Only a person who confirmed it, the mailbox's person, a manager of the agent or an admin revokes it",
             403,
         )
     if row["state"] != "active":

@@ -52,7 +52,7 @@ def test_archiving_the_bot_revokes_its_setup_and_voids_its_proposal(api, agent_o
     with api.app.state.store.read() as c:
         revision = c.execute("SELECT revision FROM bot_config WHERE bot='ops'").fetchone()[0]
     post(api, "bots/ops/archive", {"expected_revision": revision})
-    ended_by_itself(api, setup, "the bot was archived")
+    ended_by_itself(api, setup, "the agent was archived")
     assert row(api, waiting)["state"] == "voided"
 
 
@@ -81,7 +81,7 @@ def test_another_mailbox_and_another_bot_keep_their_setups(api, agent_ops):
     setup = active(api, agent_ops)
     with api.app.state.store.transaction() as c:
         MA.stop(c, "human:ana", box["id"])
-        assert MS.end_for(c, "the bot was archived", bot="someone-else") == 0
+        assert MS.end_for(c, "the agent was archived", bot="someone-else") == 0
     assert row(api, setup)["state"] == "active"
 
 
@@ -146,7 +146,7 @@ def test_archiving_a_shared_bot_ends_its_branchs_setups_and_restoring_it_brings_
     with api.app.state.store.transaction() as c:
         BS.write(c, "ops", {**shared_bots.declared(c, "ops"), "shared_from": "lead"})  # ops is a branch of lead
         shared_bots.cascade_archive(c, "human:ana", "lead")
-    ended_by_itself(api, setup, "the bot was archived")
+    ended_by_itself(api, setup, "the agent was archived")
     assert row(api, waiting)["state"] == "voided"
     with api.app.state.store.transaction() as c:
         shared_bots.cascade_restore(c, "human:ana", "lead")
