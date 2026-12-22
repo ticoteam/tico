@@ -17,9 +17,11 @@ from types import MappingProxyType
 
 OPS = ("INSERT", "UPDATE", "DELETE")
 
-# tasks_private_status holds these columns (and two more) under this WHERE, word for word: the read never touches a body.
+# tasks_private_status finds the private rows under this WHERE, word for word; assignee_id and live_meeting_id come from
+# the rows themselves, so the org-chain check (visibility.readable) needs no second read of every private task.
 PARTIES = (
-    "SELECT id,requester_id,owner_id,readers,private FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0"
+    "SELECT id,requester_id,owner_id,readers,private,assignee_id,live_meeting_id "
+    "FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0"
 )
 ACCESS = "SELECT key,value FROM registry_metadata WHERE key IN ('owner','access','rules')"
 _IN_ACCESS = "IN ('owner','access','rules')"
@@ -57,9 +59,10 @@ def ensure(c):
         ("row_clock_parties_delete", "AFTER DELETE ON tasks WHEN OLD.private IS NOT 0", bump % "parties"),
         (
             "row_clock_parties_update",
-            "AFTER UPDATE OF requester_id,owner_id,readers,private ON tasks WHEN "
+            "AFTER UPDATE OF requester_id,owner_id,readers,private,assignee_id,live_meeting_id ON tasks WHEN "
             "(OLD.requester_id IS NOT NEW.requester_id OR OLD.owner_id IS NOT NEW.owner_id OR OLD.readers IS NOT NEW.readers "
-            "OR OLD.private IS NOT NEW.private) AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
+            "OR OLD.private IS NOT NEW.private OR OLD.assignee_id IS NOT NEW.assignee_id "
+            "OR OLD.live_meeting_id IS NOT NEW.live_meeting_id) AND (OLD.private IS NOT 0 OR NEW.private IS NOT 0)",
             bump % "parties",
         ),
         (
@@ -331,7 +334,7 @@ def _rows(c, statement):
 
 
 def parties(c):
-    """Every private task's (id, requester, owner, readers, private), as dicts the caller must not mutate."""
+    """Every private task's PARTIES columns, as dicts the caller must not mutate."""
     return _shared(c, "parties", PARTIES, _rows, writer_reads=True)
 
 
