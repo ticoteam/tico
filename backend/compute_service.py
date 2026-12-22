@@ -121,18 +121,6 @@ class Waiting(Contract):
 Decision = Held | Starting | Waiting
 
 
-class Finish(Contract):
-    """Trusted listener attestation that a CI runner has finished or will never run."""
-
-    kind: Literal["ci"]
-    work_id: ID
-    generation: Amount
-
-
-class Finished(Contract):
-    status: Literal["released"] = "released"
-
-
 class Cancel(Contract):
     kind: Literal["ci", "bot"]
     work_id: ID
@@ -142,9 +130,10 @@ class Cancel(Contract):
 class ReleaseRequired(Conflict):
     """Recover a lost receipt for teardown without granting or renewing a lease."""
 
-    def __init__(self, reservation_id: str):
+    def __init__(self, reservation_id: str, machine_epoch: str):
         super().__init__("release_required")
         self.reservation_id = reservation_id
+        self.machine_epoch = machine_epoch
 
 
 class Cancellation(Contract):
@@ -242,48 +231,21 @@ class Service:
             self.stop(row["rental"])
         return Receipt(status="released")
 
-    def finish(self, op: Finish, *, acknowledge: Callable[[Finished], None] | None = None) -> Finished:
-        """Acknowledge the durable result before provider I/O. Reconciliation retries incomplete stops."""
-        request_id = self._record_finish(op)
-        receipt = Finished()
-        if acknowledge:
-            acknowledge(receipt)
-        if request_id:
-            self.stop(request_id)
-        return receipt
-
-    def _record_finish(self, op: Finish) -> str | None:
-        key = (op.kind, op.work_id, op.generation)
-        with self.ledger.write(int(self.clock())) as c:
-            c.execute(
-                """INSERT INTO cancelled(kind,work_id,generation,reason) VALUES(?,?,?,'released')
-                   ON CONFLICT(kind,work_id,generation) DO UPDATE SET reason='released'
-                   WHERE reason!='released'""",
-                key,
-            )
-            work = c.execute(
-                """UPDATE work SET state='released' WHERE kind=? AND work_id=? AND generation=? RETURNING id""", key
-            ).fetchone()
-            if not work:
-                return None
-            # Keep replay protection throughout the lease. After finish even a new renew is refused.
-            c.execute("DELETE FROM operations WHERE work=? AND action='renew'", (work["id"],))
-            launch = c.execute(
-                """UPDATE launches SET refusal='finished' WHERE work=? AND state NOT IN ('refused','stopped')
-                   AND refusal IS NOT 'finished' RETURNING request,state""",
-                (work["id"],),
-            ).fetchone()
-        return launch["request"] if launch and launch["state"] == "started" else None
-
     def cancel(self, op: Cancel) -> Cancellation:
         """Withdraw unconfirmed demand even when the caller lost its reserve reply."""
         key = (op.kind, op.work_id, op.generation)
         with self.ledger.write(int(self.clock())) as c:
-            work = c.execute("SELECT id,state FROM work WHERE kind=? AND work_id=? AND generation=?", key).fetchone()
+            work = c.execute(
+                "SELECT id,state,epoch FROM work WHERE kind=? AND work_id=? AND generation=?", key
+            ).fetchone()
             if work and work["state"] in ("confirmed", "fenced"):
-                raise ReleaseRequired(work["id"])
+                raise ReleaseRequired(work["id"], work["epoch"])
+            # A retry with different queue metadata must never bring this generation back.
+            c.execute(
+                "INSERT OR IGNORE INTO cancelled(kind,work_id,generation,reason) VALUES(?,?,?,?)",
+                (*key, "released" if work else "cancelled"),
+            )
             if not work:
-                c.execute("INSERT OR IGNORE INTO cancelled(kind,work_id,generation) VALUES(?,?,?)", key)
                 return Cancellation(status="released")
             c.execute("UPDATE work SET state='released' WHERE id=?", (work["id"],))
             launch = c.execute(
@@ -296,7 +258,7 @@ class Service:
             if launch["state"] == "started":
                 self.stop(request_id)
             else:
-                self.reconcile(request_id)
+                self._poll(request_id)
             if self._launch(request_id)["state"] not in ("refused", "stopped"):
                 return Cancellation(status="stopping")
         return Cancellation(status="released")
@@ -666,6 +628,9 @@ class Service:
                 )
                 if stopping:
                     c.execute("UPDATE work SET state='expired' WHERE rental=? AND state='held'", (key,))
+            if item.state == "stopping":
+                # The provider already acknowledged teardown. Poll for the final charge.
+                return
             launch = self._launch(key)
         if launch["refusal"] or work["state"] in ("expired", "released"):
             self.stop(key)
@@ -750,12 +715,6 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                     result = service.confirm(Confirm.model_validate_json(body))
                 elif self.path == "/v1/renew":
                     result = service.renew(Operation.model_validate_json(body))
-                elif self.path == "/v1/finish":
-                    service.finish(
-                        Finish.model_validate_json(body),
-                        acknowledge=lambda receipt: self.reply(200, receipt.model_dump_json().encode()),
-                    )
-                    return
                 elif self.path == "/v1/cancel":
                     result = service.cancel(Cancel.model_validate_json(body))
                 elif self.path == "/v1/release":
@@ -765,9 +724,14 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                     return
                 self.reply(200, result.model_dump_json().encode())
             except ReleaseRequired as exc:
-                # The caller must still attest teardown and supply the original epoch.
+                # Recover both parts of the lost receipt. Only release attests teardown.
                 error = Waiting(status="blocked", reason=str(exc)).model_dump()
-                self.reply(409, json.dumps({**error, "reservation_id": exc.reservation_id}).encode())
+                self.reply(
+                    409,
+                    json.dumps(
+                        {**error, "reservation_id": exc.reservation_id, "machine_epoch": exc.machine_epoch}
+                    ).encode(),
+                )
             except Conflict as exc:
                 self.reply(409, Waiting(status="blocked", reason=str(exc)).model_dump_json().encode())
             except ValueError:

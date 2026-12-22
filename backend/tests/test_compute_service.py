@@ -9,7 +9,7 @@ from backend.compute_provider import Instance, Quote, Refused, Resources, Starte
 from backend.compute_service import (
     POLL_SECONDS,
     Cancel,
-    Finish,
+    ReleaseRequired,
     Confirm,
     Entry,
     Held,
@@ -376,41 +376,41 @@ def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monke
                 return json.loads(body)
 
             never = {"kind": "ci", "work_id": "tico-123-1", "generation": 0}
-            send("finish", {**never, "kind": "bot"}, 400)
             for _ in range(2):
-                assert send("finish", never) == {"status": "released"}
+                assert send("cancel", never) == {"status": "released"}
             blocked = send("reserve", {**job().model_dump(), **never})
-            assert blocked == {"status": "blocked", "reason": "released", "retry_at": None}
+            assert blocked == {"status": "blocked", "reason": "cancelled", "retry_at": None}
             assert send("reserve", {**job().model_dump(), **never, "queued_at": clock[0] + 1}) == blocked
             send("reserve", {**job().model_dump(), "boot": [opaque]}, 400)
             assert not clouds["spot"].starts
-            pending = send("reserve", {**job().model_dump(), "boot": opaque})
-            ready = dict(request_id=pending["request_id"], machine_epoch="epoch")
+            key = dict(kind="ci", work_id="tico-321-1", generation=0)
+            request = {**job().model_dump(), **key, "boot": opaque}
+            pending = send("reserve", request)
+            ready = dict(request_id=pending["request_id"], machine_epoch=key["work_id"])
             assigned = send("ready", ready)
             assert assigned["status"] == "confirmed" and assigned["expires_at"] == clock[0] + 90
             assert send("ready", ready) == assigned
-            key = dict(kind="ci", work_id=job().work_id, generation=1)
+            send("ready", {**ready, "machine_epoch": "stale"}, 409)
             if lost_after_expiry:
                 clock[0] += 91
                 send("ready", ready, 409)
             recovery = send("cancel", key, 409)
             assert recovery["reason"] == "release_required"
             assert recovery["reservation_id"] == assigned["reservation_id"]
-            assert "machine_epoch" not in recovery
+            assert recovery["machine_epoch"] == ready["machine_epoch"]
+            assert send("cancel", key, 409) == recovery
+            lease = {field: recovery[field] for field in ("reservation_id", "machine_epoch")}
             if lost_after_expiry:
-                lease = dict(reservation_id=recovery["reservation_id"], machine_epoch="epoch")
                 send("renew", dict(lease, operation_id="too-late"), 409)
-                send("release", dict(lease, machine_epoch="wrong", operation_id="no"), 409)
-                assert not clouds["spot"].stops
-                assert send("release", dict(lease, operation_id="done"))["status"] == "released"
-                assert send("cancel", key)["status"] == "released"
-                assert clouds["spot"].stops == [("vm", pending["request_id"])]
-                return
-            send("ready", {**ready, "machine_epoch": "stale"}, 409)
-            lease = dict(reservation_id=assigned["reservation_id"], machine_epoch="epoch")
-            clock[0] += 30
-            assert send("renew", dict(lease, operation_id="tick"))["expires_at"] == clock[0] + 90
+            else:
+                clock[0] += 30
+                assert send("renew", dict(lease, operation_id="tick"))["expires_at"] == clock[0] + 90
+            send("release", dict(lease, machine_epoch="wrong", operation_id="no"), 409)
+            assert not clouds["spot"].stops
             assert send("release", dict(lease, operation_id="done"))["status"] == "released"
+            assert send("cancel", key) == {"status": "released"}
+            assert send("reserve", request) == {"status": "blocked", "reason": "released", "retry_at": None}
+            assert clouds["spot"].stops == [("vm", pending["request_id"])]
             send("ready", ready, 409)
     assert opaque.encode() not in (tmp_path / "compute.sqlite").read_bytes()
 
@@ -752,10 +752,10 @@ def test_host_rejects_shared_directory_before_opening_ledger(tmp_path):
 
 
 @pytest.mark.parametrize("state", ["waiting", "held", "confirmed", "fenced", "expired", "released"])
-def test_finish_is_terminal_for_one_ci_generation_in_every_state(fleet, state):
+def test_cancel_only_releases_unconfirmed_work_and_protects_one_generation(fleet, state):
     open_service, clock, _ = fleet
     service = open_service([LOCAL])
-    op_key = Finish(kind="ci", work_id="tico-77-1", generation=0)
+    op_key = Cancel(kind="ci", work_id="tico-77-1", generation=0)
     request = job().model_copy(update=op_key.model_dump())
     if state != "waiting":
         service.report(machine())
@@ -768,24 +768,31 @@ def test_finish_is_terminal_for_one_ci_generation_in_every_state(fleet, state):
     if state == "released":
         service.release(op(grant, "done"))
     assert service.ledger.db.execute("SELECT state FROM work").fetchone()[0] == state
-    assert service.finish(op_key).model_dump() == {"status": "released"}
+    if state in ("confirmed", "fenced"):
+        with pytest.raises(ReleaseRequired) as protected:
+            service.cancel(op_key)
+        assert protected.value.reservation_id == grant.reservation_id
+        assert protected.value.machine_epoch == grant.machine_epoch
+        assert service.ledger.db.execute("SELECT state FROM work").fetchone()[0] == state
+        service.release(op(grant, "verified"))
+    assert service.cancel(op_key).model_dump() == {"status": "released"}
     service.close()
     service = open_service([LOCAL])
-    assert service.finish(op_key).status == "released"
+    assert service.cancel(op_key).status == "released"
     assert service.reserve(request) == Waiting(status="blocked", reason="released")
     service.report(machine())
     newer = request.model_copy(update={"generation": 1})
     held = service.reserve(newer)
-    service.finish(op_key)
+    service.cancel(op_key)
     assert isinstance(held, Held) and service.reserve(newer) == held
     assert service.reserve(request) == Waiting(status="blocked", reason="released")
 
 
 @pytest.mark.parametrize("picked_up", [False, True])
-def test_finish_commits_before_stop_and_preserves_the_debit_until_settlement(fleet, monkeypatch, picked_up):
+def test_cancel_or_release_commits_before_stop_and_preserves_the_debit_until_settlement(fleet, monkeypatch, picked_up):
     open_service, clock, clouds = fleet
     service = open_service([SPOT])
-    done = Finish(kind="ci", work_id="tico-54-3", generation=0)
+    done = Cancel(kind="ci", work_id="tico-54-3", generation=0)
     request = job().model_copy(update=done.model_dump())
     cloud = clouds["spot"]
     pending = service.reserve(request)
@@ -799,19 +806,21 @@ def test_finish_commits_before_stop_and_preserves_the_debit_until_settlement(fle
             service.renew(op(grant, str(i)))
         assert service.ledger.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 3
 
-    acknowledgements = []
-
     def stop(machine_id, request_id):
-        assert [item.status for item in acknowledgements] == ["released"]
         assert not service.ledger.db.in_transaction
         assert service.reserve(request) == Waiting(status="blocked", reason="released")
         cloud.stops.append((machine_id, request_id))
         raise OSError("reply lost")
 
     monkeypatch.setattr(cloud, "stop", stop)
-    assert service.finish(done, acknowledge=acknowledgements.append) == service.finish(done)
+    if picked_up:
+        with pytest.raises(ReleaseRequired):
+            service.cancel(done)
+        service.release(op(grant, "done"))
+    else:
+        assert service.cancel(done).status == "stopping"
     assert cloud.stops == [("m1", key)]
-    assert service.ledger.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 0
+    assert service.ledger.db.execute("SELECT count(*) FROM operations WHERE action='renew'").fetchone()[0] == 0
     assert service._launch(key)["charge"] == 100
     assert service.reserve(request.model_copy(update={"generation": 1})).retry_at is not None
     with pytest.raises(Conflict):
@@ -820,18 +829,18 @@ def test_finish_commits_before_stop_and_preserves_the_debit_until_settlement(fle
     service = open_service([SPOT])
     cloud.inventory = [Instance(request_id=key, machine_id="m1", market="spot", state="stopped", charge_microusd=7)]
     service.reconcile()
-    service.finish(done)
+    assert service.cancel(done).status == "released"
     assert service._launch(key)["charge"] == 7
     assert isinstance(service.reserve(job("other")), Starting)
 
 
-def test_finish_before_unknown_is_found_only_reaps_the_machine(fleet):
+def test_cancel_before_unknown_is_found_only_reaps_the_machine(fleet):
     open_service, _, clouds = fleet
     service = open_service()
     cloud = clouds["spot"]
     cloud.result = Unknown()
     pending = service.reserve(job())
-    service.finish(Finish(kind="ci", work_id=job().work_id, generation=1))
+    assert service.cancel(Cancel(kind="ci", work_id=job().work_id, generation=1)).status == "stopping"
     cloud.inventory = [Instance(request_id=pending.request_id, machine_id="late", market="spot", state="running")]
     service.reconcile()
     assert cloud.stops == [("late", pending.request_id)]
@@ -862,3 +871,39 @@ def test_fifty_starting_runners_share_one_provider_scan_per_poll_window(fleet, m
     for request, p in pending:
         assert service.reserve(request) == p
     assert len(scans) == 2
+
+
+def test_cancel_retries_share_inventory_and_never_resurrect_demand(fleet, monkeypatch):
+    open_service, clock, clouds = fleet
+    service = open_service([FALLBACK])
+    provider = clouds["backup"]
+    provider.final = None
+    scans = []
+
+    def scan():
+        scans.append(clock[0])
+        return provider.inventory
+
+    monkeypatch.setattr(provider, "machines", scan)
+    jobs = [job(str(i)) for i in range(3)]
+    pending = [service.reserve(request) for request in jobs]
+    cancellations = [Cancel(kind="ci", work_id=request.work_id, generation=1) for request in jobs]
+    for cancel in cancellations:
+        assert service.cancel(cancel).status == "stopping"
+    provider.inventory = [
+        Instance(request_id=p.request_id, machine_id="m1", state="stopping", market="on-demand") for p in pending
+    ]
+    for request, cancel in zip(jobs, cancellations, strict=True):
+        assert service.cancel(cancel).status == "stopping"
+        delayed = request.model_copy(update={"queued_at": clock[0] + 1, "boot": "unused"})
+        assert service.reserve(delayed) == Waiting(status="blocked", reason="released")
+    assert len(scans) == 1
+    provider.inventory = [
+        item.model_copy(update={"state": "stopped", "charge_microusd": 12}) for item in provider.inventory
+    ]
+    clock[0] += POLL_SECONDS
+    for cancel in cancellations:
+        assert service.cancel(cancel).status == "released"
+    assert len(scans) == 2
+    assert len(provider.starts) == len(provider.stops) == len(jobs)
+    assert all(service._launch(p.request_id)["charge"] == 12 for p in pending)
