@@ -130,7 +130,11 @@ describe('Tico support', () => {
       ] }],
     };
     show();
-    const said = async (body: string) => (await screen.findByText(body)).closest('.msg, [data-msg], article, li') ?? document.body;
+    const said = async (body: string) => {
+      const row = (await screen.findByText(body)).closest('.msg');
+      expect(row).toBeTruthy();
+      return row!;
+    };
     expect((await said('An answer from the AI')).textContent).toContain('Tico AI');
     expect((await said('Chris here, looking now')).textContent).toContain('Tico team');
     const older = await said('An older reply');

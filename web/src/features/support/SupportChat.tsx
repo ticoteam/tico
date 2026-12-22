@@ -22,12 +22,13 @@ import './support.css';
 const NAME = 'Tico support';
 /* The conversation's Message tells the person's own rows by this id: support's list says "from person", not who. */
 const YOU = 'support:you';
-/* Who wrote a reply, as Tico support marks it (`by`): its AI, drawn as an agent, or a person on the team. A reply it
-   didn't mark keeps the team's name and a plain face: never shown as a person's. The ids are this chat's own. */
+/* Who wrote a reply, as Tico support marks it (`by`): its AI, drawn as an agent, or a person on the team, drawn as a
+   person. A reply it didn't mark keeps the team's name and is drawn as an agent too: never shown as a person's. The ids
+   are this chat's own (`bot:` is what draws an agent, Message whoOf). */
 const STAFF = {
   ai: { sender_id: 'bot:tico-support-ai', sender_name: 'Tico AI' },
   human: { sender_id: 'support:human', sender_name: 'Tico team' },
-  unknown: { sender_id: 'support', sender_name: NAME },
+  unknown: { sender_id: 'bot:tico-support', sender_name: NAME },
 } as const;
 const STARTERS = ['An agent is stuck', 'Something on this page looks wrong'];
 /* The last starter: a team on its own server asks about setup; one Tico hosts has a bill. */
