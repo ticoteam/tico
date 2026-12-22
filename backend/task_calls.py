@@ -1287,14 +1287,23 @@ def task_view(
     from . import stage_inputs
 
     # What earlier stages handed on (the Spec page, the PR, each Review page), as far as `viewer` may read the task
-    # that filed this one and the tasks this one filed.
+    # that filed this one (at most one: links_to is unique) and the tasks this one filed, on this visit or an earlier
+    # one (`hidden` knows only this visit's).
+    may_read_filed: Callable[[str], bool] = lambda filed_id: filed_id in children
     handed = (
-        stage_inputs.of(conn, row, shown, lambda filer: _readable(conn, viewer, filer["id"], visible_sql))
+        stage_inputs.of(
+            conn,
+            row,
+            may_read_filed,
+            lambda filer: filer["id"] == filed_by,
+            has_filer=bool(filed_by),
+            has_filed=bool(links),
+        )
         if live and inputs
         else []
     )
     # The repositories the work is in (a filed Engineering task's from the start), for `tico task show`.
-    repos = stage_inputs.repositories(conn, task_id, shown) if inputs else []
+    repos = stage_inputs.repositories(conn, task_id, may_read_filed) if inputs else []
     snooze: Row | None = row.get("snooze")
     # A page several people approve is each approver's turn: `viewer` sees it as theirs (waiting_on.head_for).
     # `turn_for`: the person the read is for (waiting_on.turn_viewer), apart from `viewer`, who decides access.
