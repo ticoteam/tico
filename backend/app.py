@@ -202,9 +202,17 @@ def _configure_app(
     # Task page reads can occupy every default worker. Keep lease renewals independent
     # of those reads, expensive job selection and batches of runner output.
     app.state.renew_threads = anyio.CapacityLimiter(2)
-    app.state.output_threads = anyio.CapacityLimiter(2)
-    # A poll still looking for work cannot take the last slot to start an existing lease.
+    # What a run puts out: its event batches, stream capture and diagnostics.
+    app.state.output_threads = anyio.CapacityLimiter(4)
+    # Every other call a computer makes on a timer or during a turn (inputs, heartbeat, its lists): web reads that hold
+    # the shared pool never make a computer look late or a steered message wait.
+    app.state.runner_threads = anyio.CapacityLimiter(8)
+    # The screen relay is asked over HTTP, one caller at a time: a slow one holds up only the lists of screens.
+    app.state.screen_threads = anyio.CapacityLimiter(2)
+    # A completion's org rule check waits on a model for seconds, so it never holds a slot that saves completions.
+    app.state.rule_check_threads = anyio.CapacityLimiter(8)
     app.state.finish_threads = anyio.CapacityLimiter(2)
+    # A poll still looking for work cannot take the last slot to start an existing lease.
     app.state.claim_threads = anyio.CapacityLimiter(4)
     app.state.start_threads = anyio.CapacityLimiter(2)
     # Grant delivery can write. Keep it independent of both task reads and start acknowledgements.

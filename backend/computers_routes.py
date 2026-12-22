@@ -3,6 +3,7 @@
 import json
 from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from fastapi import Request
 from . import (
     api_routing,
@@ -20,6 +21,7 @@ from . import (
 from .auth import Identity, validate_identity
 from .execution import runner_repository
 from .deps import Injected
+from .fast_json import answering_json
 from .store import H, P, Problem
 
 if TYPE_CHECKING:
@@ -55,7 +57,13 @@ def runner_errors(request: Request, body: M.RunnerErrors):
 
 
 @router.post("/api/v2/runners/heartbeat")
-def heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
+async def heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
+    return await anyio.to_thread.run_sync(
+        answering_json(_heartbeat), request, deps, body, limiter=request.app.state.runner_threads
+    )
+
+
+def _heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
     store = deps.store
     mutate = deps.mutate
     execution: Execution = request.app.state.execution

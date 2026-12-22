@@ -17,6 +17,7 @@ import json
 import re
 from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from fastapi import Request
 from pydantic import Field
 
@@ -27,6 +28,7 @@ from .models import Contract
 from .store import Problem
 from .api_contract import api_v2
 from .deps import Injected
+from .fast_json import answering_json
 
 if TYPE_CHECKING:
     from .execution import Execution
@@ -249,8 +251,14 @@ router = api_routing.router()
 
 
 @router.get("/api/v2/attempts/{aid}/skills")
-def attempt_skills(request: Request, aid: str, deps: Injected):
+async def attempt_skills(request: Request, aid: str, deps: Injected):
     """The company skills installed for this attempt's bot, for its runner to stage."""
+    return await anyio.to_thread.run_sync(
+        answering_json(_attempt_skills), request, aid, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _attempt_skills(request: Request, aid: str, deps: Injected):
     store = deps.store
     execution: Execution = request.app.state.execution
     with store.read() as c:

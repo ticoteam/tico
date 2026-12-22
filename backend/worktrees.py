@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
+import anyio.to_thread
 from fastapi import Request
 from pydantic import Field
 from clients import git_repository
@@ -17,6 +18,7 @@ from clients import git_repository
 from . import api_routing, hubdb as H, repositories as R, runner_wire, worktree_waits as waits
 from .auth import validate_identity
 from .deps import Injected
+from .fast_json import answering_json
 from .models import Contract
 from .slugs import slugify
 from .store import Problem, readiness_document
@@ -1872,11 +1874,17 @@ def token(request: Request, link_id: str, deps: Injected):
 
 
 @router.post('/api/v2/runners/me/session-tasks')
-def session_tasks(request: Request, body: SessionTasks, deps: Injected):
+async def session_tasks(request: Request, body: SessionTasks, deps: Injected):
     """The status of each task a bot's session checkout on this computer is kept for (runner-rs/src/sessions.rs),
     so the computer can take away the checkouts of finished tasks between turns, and idle ones on a low disk. Only
     a task this computer ran a turn of that bot in that task's lane is answered; any other is left out, and the
     computer keeps it."""
+    return await anyio.to_thread.run_sync(
+        answering_json(_session_tasks), request, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _session_tasks(request: Request, body: SessionTasks, deps: Injected):
     store = deps.store
     who = request.state.identity
     with store.read() as c:
@@ -1907,7 +1915,13 @@ def session_tasks(request: Request, body: SessionTasks, deps: Injected):
 
 
 @router.get('/api/v2/runners/me/worktrees')
-def listing(request: Request, deps: Injected):
+async def listing(request: Request, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_listing), request, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _listing(request: Request, deps: Injected):
     store = deps.store
     who = request.state.identity
     with store.read() as c:
