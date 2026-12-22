@@ -42,7 +42,7 @@ def seeded(api):
         )
     ]
     gone = import_meeting(api, "ben-test", title="deleted", external_id="deleted")["id"]
-    assert api.post(f"/api/meetings/{gone}/delete", json={}, headers=headers("ben-test")).status_code == 200
+    assert api.post(f"/api/v2/meetings/{gone}/delete", json={}, headers=headers("ben-test")).status_code == 200
     machine = runner(api)
     assign(api, machine, "ops")
     ready(api, machine, ["ops"])

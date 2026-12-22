@@ -403,9 +403,9 @@ def test_unconnected_gateway_leaves_posts_queued_and_reports_disconnected(api, s
         "profile": None,
         "accounts_count": 0,
     }
-    assert api.get("/api/social/status", headers=headers(bot_token)).json() == disconnected
+    assert api.get("/api/v2/social/status", headers=headers(bot_token)).json() == disconnected
     assert mcp_call(api, "tico_social_status") == (False, disconnected)
-    assert api.get("/api/social/accounts", headers=headers(bot_token)).status_code == 503
+    assert api.get("/api/v2/social/accounts", headers=headers(bot_token)).status_code == 503
     for tool in (
         "accounts",
         "analytics",
@@ -437,11 +437,13 @@ def test_unconnected_gateway_leaves_posts_queued_and_reports_disconnected(api, s
 def test_only_an_owner_or_admin_in_person_manages_social_accounts_and_posts(api, store, network, bot_token):
     seen, answers, timeouts = network
     for token in ("priya-test", bot_token, "ben-via-agent-ops"):
-        assert api.post("/api/social/connect", json={"platform": "twitter"}, headers=headers(token)).status_code == 403
-        assert api.delete("/api/social/accounts/acct-1", headers=headers(token)).status_code == 403
-        assert api.delete("/api/social/posts/post-1", headers=headers(token)).status_code == 403
+        assert (
+            api.post("/api/v2/social/connect", json={"platform": "twitter"}, headers=headers(token)).status_code == 403
+        )
+        assert api.delete("/api/v2/social/accounts/acct-1", headers=headers(token)).status_code == 403
+        assert api.delete("/api/v2/social/posts/post-1", headers=headers(token)).status_code == 403
     forged = {"platform": "twitter", "redirect_url": "https://other.acme.example/settings"}
-    assert api.post("/api/social/connect", json=forged, headers=headers()).status_code == 422
+    assert api.post("/api/v2/social/connect", json=forged, headers=headers()).status_code == 422
     assert not seen
 
     access = {"profile_id": "profile-1", "platform": "twitter", "auth_url": "https://auth.acme.example", "state": "s"}
@@ -455,10 +457,10 @@ def test_only_an_owner_or_admin_in_person_manages_social_accounts_and_posts(api,
         "welcome": True,
         "brand_name": "Tico",
     }
-    assert api.delete("/api/social/accounts/acct-1", headers=headers()).json() == disconnected
-    assert api.delete("/api/social/posts/post-1", headers=headers()).json() == deleted
+    assert api.delete("/api/v2/social/accounts/acct-1", headers=headers()).json() == disconnected
+    assert api.delete("/api/v2/social/posts/post-1", headers=headers()).json() == deleted
     change = {"platform": "twitter", "redirect_url": store.settings.public_url + "/account"}
-    assert api.post("/api/social/connect", json=change, headers=headers()).json() == access
+    assert api.post("/api/v2/social/connect", json=change, headers=headers()).json() == access
     assert json.loads(seen[-1].data)["redirect_url"] == change["redirect_url"]
     assert [r.get_method() for r in seen] == ["POST", "DELETE", "DELETE", "POST"]
     assert timeouts == [30] * 4
@@ -479,12 +481,12 @@ def test_authenticated_routes_pass_through_records_and_bounded_filters(api, netw
         ("posts/post-1", PUBLISHED),
         ("analytics?platform=twitter&from_date=2026-01-02&to_date=2026-01-03&limit=100", analytics),
     )
-    assert api.get("/api/social/accounts").status_code == 401
-    assert api.get("/api/social/posts?limit=51", headers=headers(bot_token)).status_code == 422
-    assert api.get("/api/social/analytics?limit=101", headers=headers(bot_token)).status_code == 422
+    assert api.get("/api/v2/social/accounts").status_code == 401
+    assert api.get("/api/v2/social/posts?limit=51", headers=headers(bot_token)).status_code == 422
+    assert api.get("/api/v2/social/analytics?limit=101", headers=headers(bot_token)).status_code == 422
     for path, expected in paths:
         token = "priya-test" if path == "accounts" else bot_token
-        assert api.get("/api/social/" + path, headers=headers(token)).json() == expected
+        assert api.get("/api/v2/social/" + path, headers=headers(token)).json() == expected
     assert api.post("/api/v2/social/posts", json={"content": "Ready"}, headers=headers(bot_token)).status_code == 405
     payload = {"filename": "card.png", "content_type": "image/png", "size": 200}
     assert post(api, "social/media/presign", payload, bot_token) == upload
@@ -629,7 +631,7 @@ def test_only_a_bot_that_posts_on_its_own_manages_posts_and_the_schedule(api, st
     policy(api, "on_their_own")
     for token in ("priya-test", "ben-via-agent-ops"):
         assert manage(api, token) == (403, 403, 403)
-    assert api.delete("/api/social/accounts/acct-1", headers=headers(bot_token)).status_code == 403
+    assert api.delete("/api/v2/social/accounts/acct-1", headers=headers(bot_token)).status_code == 403
     with store.transaction() as c:
         c.execute("UPDATE bot_config SET onboarding_state='needs_setup' WHERE bot='ops'")
     assert manage(api, bot_token) == (409, 409, 409)

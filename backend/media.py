@@ -1319,7 +1319,6 @@ async def attach(request: Request, rid: str, deps: Injected):
 
 
 @router.post("/api/v2/meetings/{rid}/edit")
-@router.post("/api/meetings/{rid}/edit")
 def edit(request: Request, rid: str, body: Edit, deps: Injected):
     auth, mutate = deps.auth, deps.mutate
 
@@ -1361,7 +1360,6 @@ async def send(request: Request, rid: str, deps: Injected):
 
 
 @router.post("/api/v2/meetings/{rid}/delete")
-@router.post("/api/meetings/{rid}/delete")
 def delete(request: Request, rid: str, body: M.Empty, deps: Injected):
     mutate = deps.mutate
 
