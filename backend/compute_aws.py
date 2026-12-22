@@ -378,7 +378,7 @@ def _asked(profile: str, resources: Resources) -> tuple[Market, Need] | None:
     arch = arch or "x64"
     if market not in (SPOT, ON_DEMAND) or arch not in FAMILIES:
         return None
-    return cast(Market, market), Need(
+    return market, Need(
         arch=arch,
         cpus=math.ceil(resources.cpu_millis / 1000),
         memory_gb=math.ceil(resources.memory_bytes / 2**30),
