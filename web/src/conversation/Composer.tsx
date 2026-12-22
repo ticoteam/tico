@@ -147,6 +147,10 @@ export interface ComposerProps {
   label?: string;
   /** false: no files (a mail reply attaches none). */
   attach?: boolean;
+  /** Only these files (the picker's `accept`): a long paste stays words, never a text file. */
+  accept?: string;
+  /** What joins the tray of what is added (default `withFiles`, the server's caps); it says what it leaves out. */
+  takeFiles?: (current: readonly File[], adding: readonly File[]) => File[];
   /** Files alone do not send: the box needs words too. */
   needsText?: boolean;
   /** false: the chat has not loaded enough to keep a pending message. */
@@ -171,7 +175,7 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 
 /** Where you type. Enter sends, Shift+Enter breaks the line; the draft survives a reload. An @ opens the names of the
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
-export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
+export function Composer({ id, me, to, onSend, fill, label: own, attach = true, accept, takeFiles = withFiles, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const cards = useCards();
   const [text, setText] = useState(() => {
     const saved = readDraft(me, id);
@@ -269,7 +273,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   const add = (adding: readonly File[]) => {
     // nothing joins a send already on its way: it would be cleared when that send lands
     if (!attach || sending || !adding.length) return false;
-    const next = withFiles(files, adding);
+    const next = takeFiles(files, adding);
     if (next.length === files.length) return false;
     setFiles(next);
     return true;
@@ -505,7 +509,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
                   const plain = e.clipboardData.getData?.('text/plain');
                   // Some sources, such as spreadsheets, carry a picture of the same text.
                   if (plain) {
-                    if (inline || sending) return;
+                    if (inline || sending || accept) return;
                     const content = new Blob([plain]);
                     if (content.size < PASTE_ATTACH_BYTES) return;
                     const names = new Set(files.map((file) => file.name));
@@ -554,6 +558,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
               ref={picker}
               type="file"
               multiple
+              accept={accept}
               tabIndex={-1}
               aria-hidden="true"
               onChange={(e) => {

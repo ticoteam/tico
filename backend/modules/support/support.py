@@ -20,6 +20,8 @@ with no OK (`report`, through the same send).
 `TICO_SUPPORT=off` removes the feature (an air-gapped install); PRIVACY.md and docs/support.md describe it.
 """
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -27,6 +29,7 @@ import os
 import re
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, cast
 
@@ -34,6 +37,7 @@ import httpx
 
 from clients import gateway
 from fastapi import Request
+from fastapi.responses import Response
 from pydantic import Field
 
 from backend import api_routing, diagnostics, rule_links, task_asks, team_rules
@@ -64,6 +68,7 @@ ASKED = 20  # tickets asked about in one refresh, at most
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 LISTED = 50
 HQ_WAIT = 8
+IMAGES_WAIT = 30  # a message with images: up to ~27 MB to send and HQ to check, so a slow HQ is no lost answer
 # The sources this server names when it files (HQ's `source` field; HQ owns the full list and stores `unknown` for any
 # value it does not know): a person, a bot's report a person approved, Agent Ops, the Health Monitor.
 SOURCES = ("person", "bot_report", "botops", "health_monitor")
@@ -86,6 +91,44 @@ TRANSPORT = None  # tests replace it with an httpx.MockTransport: nothing reache
 CONTROL = CONTROL_CHARS
 EMAIL = re.compile(r"[^@\s<>\",;()\[\]\\]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,24}")
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?")
+# Images a person attaches to a message (HQ's limits too; docs/support.md): the four types, each one's bytes starting as
+# its type says, at most 5 MiB decoded and 4 to a message (HQ holds a ticket to 20). They go as standard base64 in JSON.
+IMAGE_MAGIC = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "image/webp": (b"RIFF",),  # and WEBP at byte 8 (_image_bytes_ok)
+}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGES = 4
+MAX_IMAGE_NAME = 200
+IMAGE_ID = re.compile(r"im_[A-Za-z0-9_-]{8,64}")
+IMAGES_REFUSED = "Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each."
+IMAGES_BYTES = 28 * 1024 * 1024  # 4 x 5 MiB in base64 and the message
+WRITE_ONCE = "support_write"  # the idempotency table's operation for a follow-up kept under its Idempotency-Key
+
+
+def in_session(who):
+    """A person at their own signed-in browser: not a personal API token, the server's local owner token (a bearer like
+    one, assistant.signed_in_person), their Assistant or Agent Ops. Only they attach images (`write`)."""
+    return who.is_person_self() and not (who.via_token or who.local_bearer)
+
+
+def _images_limit(request, settings):
+    who = getattr(request.state, "identity", None)
+    return IMAGES_BYTES if who is not None and in_session(who) else 2_000_000
+
+
+# A follow-up with images is over the guard's 2 MB: only from a person's own browser session; anyone else keeps 2 MB.
+SEND_LIMIT = api_routing.BodyLimit(_images_limit, roles=("human", "owner"))
+
+
+class SupportImage(Contract):
+    """One image as the page sends it; `clean_images` holds it to the limits (a refusal names them)."""
+
+    name: str = Field(default="image", max_length=1000)
+    type: str = Field(max_length=100)
+    data: str = Field(min_length=1, max_length=8_000_000)  # base64; 5 MiB is 6,990,508 characters
 
 
 class SupportTicket(Contract):
@@ -126,8 +169,10 @@ class SupportRefresh(Contract):
 
 
 class SupportMessage(Contract):
-    message: str = Field(min_length=1, max_length=MAX_MESSAGE)
+    # Empty only with images: the images a new ticket's words went ahead of (docs/support.md).
+    message: str = Field(default="", max_length=MAX_MESSAGE)
     diagnostics: str = Field(default="", max_length=64)
+    images: list[SupportImage] = Field(default_factory=list, max_length=20)
 
 
 class BrowserFailure(Contract):
@@ -232,6 +277,41 @@ def clean_message(value):
     return value.strip()
 
 
+def _image_name(value):
+    """A file's name without its folders or control characters, at most MAX_IMAGE_NAME characters; `image` when none."""
+    name = CONTROL.sub("", str(value or "").replace("\\", "/").rsplit("/", 1)[-1]).strip()
+    return name[:MAX_IMAGE_NAME].strip() or "image"
+
+
+def _image_bytes_ok(kind, raw):
+    if not 0 < len(raw) <= MAX_IMAGE_BYTES or kind not in IMAGE_MAGIC:
+        return False
+    if not raw.startswith(IMAGE_MAGIC[kind]):
+        return False
+    return kind != "image/webp" or raw[8:12] == b"WEBP"
+
+
+def clean_images(images):
+    """The images a person attached, as HQ takes them ([{name, type, data}]), or a Problem before anything goes: at
+    most MAX_IMAGES, each one of the four types, its bytes starting as that type does, at most 5 MiB decoded."""
+    if len(images) > MAX_IMAGES:
+        raise Problem("validation", IMAGES_REFUSED, 422)
+    out = []
+    for image in images:
+        try:
+            raw = base64.b64decode(image.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise Problem("validation", IMAGES_REFUSED, 422) from None
+        if not _image_bytes_ok(image.type, raw):
+            raise Problem("validation", IMAGES_REFUSED, 422)
+        out.append({"name": _image_name(image.name), "type": image.type, "data": image.data})
+    return out
+
+
+def _images_rejected():
+    return Problem("images_rejected", "Tico support could not take those images.", 422)
+
+
 def clean_email(value):
     value = str(value or "").strip()
     if not value:
@@ -307,10 +387,17 @@ def _answer(response, success):
         except ValueError:
             pass
     if response.status_code == 429:
+        # HQ's `busy` (a moment) and `images_busy` (an hour of images used up) alike: a retry may go through later.
         raise Problem("support_busy", "Too many requests just now. Try again later.", 429, retryable=True)
     if response.status_code == 404:
         raise Problem("not_found", "Ticket not found", 404)
     if response.status_code == 409:
+        try:
+            full = response.json().get("error") == "too_many_images"
+        except (ValueError, AttributeError):
+            full = False
+        if full:
+            raise Problem("too_many_images", "This conversation has all the images it can take.", 409)
         raise Problem("support_closed", "This request is closed.", 409)
     if response.status_code == 422:
         raise Problem("validation", "Tico support did not accept that. Check the message and email.", 422)
@@ -325,9 +412,24 @@ def _by(item):
     return kind if kind in ("ai", "human") else None
 
 
+def _images(value):
+    """HQ's list of a message's images ([{id, name, type, size}]) cut down to the ones that read right: an id HQ makes
+    (`im_` and url-safe characters), one of the four types, a size within the limit. Anything else is left out."""
+    out = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not IMAGE_ID.fullmatch(item["id"]):
+            continue
+        size = item.get("size")
+        if item.get("type") not in IMAGE_MAGIC or type(size) is not int or not 0 < size <= MAX_IMAGE_BYTES:
+            continue
+        out.append({"id": item["id"], "name": _image_name(item.get("name")), "type": item["type"], "size": size})
+    return out[:MAX_IMAGES]
+
+
 def _messages(value):
     """HQ's message list cut down to the fields the page shows, whatever HQ sent. HQ calls a message's time `created`;
-    the hub keeps it as `created_at`. A staff reply carries `by` when HQ says who wrote it (`_by`)."""
+    the hub keeps it as `created_at`. A staff reply carries `by` when HQ says who wrote it (`_by`); a message with
+    images carries their `images` (`_images`)."""
     out = []
     for item in (value if isinstance(value, list) else [])[:200]:
         if isinstance(item, dict) and isinstance(item.get("id"), int):
@@ -341,6 +443,8 @@ def _messages(value):
             }
             if staff and (by := _by(item)):
                 message["by"] = by
+            if images := _images(item.get("images")):
+                message["images"] = images
             out.append(message)
     return out
 
@@ -372,8 +476,10 @@ def _source(row, sent):
 
 
 def view(row):
-    """A ticket as the page sees it. The HQ secret and id are not in it."""
+    """A ticket as the page sees it. The HQ secret and id are not in it. `images`: the opening message's, as HQ last
+    said (kept in `sent`, `_pull`)."""
     messages, sent = _stored_messages(row), json.loads(row["sent"] or "{}")
+    opening = {"images": sent["images"]} if isinstance(sent.get("images"), list) and sent["images"] else {}
     return {
         "id": row["id"],
         "created_at": row["created_at"],
@@ -384,6 +490,7 @@ def view(row):
         "source": _source(row, sent),
         "messages": messages,
         "unread": sum(1 for m in messages if m["from"] == "staff" and m["id"] > row["seen_id"]),
+        **opening,
     }
 
 
@@ -481,6 +588,7 @@ class Support:
         self.store, self.settings, self.census, self.vault = store, settings, census, vault
         self.previews = diagnostics.Previews()
         self.sending = threading.Lock()  # one OK is used once, even when two calls race
+        self.keyed, self.keyed_guard = {}, threading.Lock()  # one send at a time per Idempotency-Key (_one_at_a_time)
         self.app = None  # set by `install`
 
     # ------------------------------------------------------------------ for Core
@@ -601,7 +709,31 @@ class Support:
             raise Problem("diagnostics_stale", "This preview expired. Refresh diagnostics and review again.", 409)
         return bundle
 
-    def file(self, who, body, key="", on_filed=None, source="", idem="", asker=None, before_send=None, checked=UNSET):
+    def file(self, who, body, key="", **options):
+        """`_file`, one at a time for one key: a retry sent while the first is still on its way waits for it and answers
+        with its ticket, never a second one."""
+        if not key:
+            return self._file(who, body, key, **options)
+        with self._one_at_a_time("file", who.actor, key):
+            return self._file(who, body, key, **options)
+
+    @contextmanager
+    def _one_at_a_time(self, *name):
+        with self.keyed_guard:
+            lock, users = self.keyed.get(name, (threading.Lock(), 0))
+            self.keyed[name] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self.keyed_guard:
+                lock, users = self.keyed[name]
+                if users == 1:
+                    del self.keyed[name]
+                else:
+                    self.keyed[name] = (lock, users - 1)
+
+    def _file(self, who, body, key="", on_filed=None, source="", idem="", asker=None, before_send=None, checked=UNSET):
         """Send the ticket to HQ, then keep HQ's id and secret. Nothing is kept when HQ refuses or cannot be reached.
         `on_filed(c, ticket_id)` runs in the transaction that keeps it (an approval spent with it). `source` is who
         filed it, as HQ's queue sorts tickets (one of SOURCES; the body's own when not given). `idem` is an OK already
@@ -1038,17 +1170,63 @@ class Support:
             checked=checked,
         )
 
-    def write(self, who, ticket_id, text, attachment="", asker=None):
+    def write(self, who, ticket_id, text, attachment="", asker=None, images=(), key=""):
         """Add a message to one of the person's own tickets (the chat's; a bot's ticket is not theirs to write on).
         `asker`: the agent writing it for the person (their Assistant or Agent Ops), checked on the support link before it
-        goes and logged once it went."""
-        text = clean_message(text)
-        row = self._own(who, ticket_id)
+        goes and logged once it went. `images`: the ones the person attached at their own browser (`clean_images`,
+        `in_session`); with them the words may be empty. `key`: the send's Idempotency-Key: the same key again is
+        answered as the first was (kept two days, store.sweep_idempotency), and a repeat sent while the first is on its way
+        waits for it, so a lost answer never makes a second message."""
+        images = list(images)
+        text = "" if images and not str(text or "").strip() else clean_message(text)
+        row = self._own(who, ticket_id)  # theirs, before any image is read
+        if images and not in_session(who):
+            raise Problem("forbidden", "Only you can attach images, from your own browser.", 403)
+        if not key:
+            return self._write(who, row, text, attachment, asker, images)
+        hashed = hashlib.sha256(
+            encode([ticket_id, text, attachment, [[i.name, i.type, i.data] for i in images]]).encode()
+        ).hexdigest()
+        with self._one_at_a_time(WRITE_ONCE, who.actor, key):
+            with self.store.read() as c:
+                prior = c.execute(
+                    "SELECT request_hash FROM idempotency WHERE actor=? AND operation=? AND key=?",
+                    (who.actor, WRITE_ONCE, key),
+                ).fetchone()
+            if prior:
+                if prior["request_hash"] != hashed:
+                    raise Problem("idempotency_conflict", "This Idempotency-Key belongs to a different message.", 409)
+                return self.one(who, ticket_id)  # sent already: the answer is the ticket as it is now
+            answer = self._write(who, row, text, attachment, asker, images)
+            with self.store.transaction() as c:
+                c.execute(
+                    "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+                    (who.actor, WRITE_ONCE, key, hashed, encode({"ticket": ticket_id}), H.now()),
+                )
+            return answer
+
+    def _write(self, who, row, text, attachment, asker, images):
+        cleaned = clean_images(images)
+        ticket_id = row["id"]
         found = self._link_check(asker, "A message on a Tico support request")
         payload = {"message": text}
         if attachment:
             payload["diagnostics"] = self.attachment(who, attachment)
-        answer = _ask_hq("POST", f"/v1/support/{row['hq_id']}/messages", body=payload, secret=self.secret(row))
+        if cleaned:
+            payload["images"] = cleaned
+        answer = _ask_hq(
+            "POST",
+            f"/v1/support/{row['hq_id']}/messages",
+            body=payload,
+            secret=self.secret(row),
+            wait=IMAGES_WAIT if cleaned else HQ_WAIT,
+        )
+        if cleaned and (
+            answer.status_code == 413 or answer.status_code == 422 and _refused_field(answer) in ("images", "fields")
+        ):
+            # HQ refused the images (too large, not as their type says, a ticket it holds as spam) or is from before
+            # them: said, never sent again without them.
+            raise _images_rejected()
         if answer.status_code == 422 and attachment:
             raise Problem(
                 "diagnostics_rejected",
@@ -1061,6 +1239,31 @@ class Support:
                 rule_links.record(c, found)
         self._pull(row)
         return self.one(who, ticket_id)
+
+    def image(self, who, ticket_id, image_id):
+        """One image on one of the person's own tickets, from HQ with the ticket's secret: (bytes, type, name). An id
+        HQ could not have made, or one HQ does not have on this ticket, is not found; bytes not of an allowed type, or
+        not as their type says, are not passed on."""
+        row = self._own(who, ticket_id)
+        if not IMAGE_ID.fullmatch(image_id):
+            raise Problem("not_found", "Image not found", 404)
+        answer = _ask_hq("GET", f"/v1/support/{row['hq_id']}/images/{image_id}", secret=self.secret(row))
+        if answer.status_code == 404:
+            raise Problem("not_found", "Image not found", 404)
+        if answer.status_code != 200:
+            _answer(answer, ())
+        kind = answer.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if not _image_bytes_ok(kind, answer.content):
+            raise Problem(
+                "support_unreachable", "Could not reach Tico support. Try again in a moment.", 502, retryable=True
+            )
+        kept = next(
+            (i["name"] for m in _stored_messages(row) for i in m.get("images") or () if i["id"] == image_id),
+            next(
+                (i["name"] for i in json.loads(row["sent"] or "{}").get("images") or () if i["id"] == image_id), "image"
+            ),
+        )
+        return answer.content, kind, kept
 
     def note(self, row, text):
         """Tell HQ that a ticket this install filed has changed, such as a request withdrawn (backend/cloud_agents.py) or
@@ -1119,7 +1322,7 @@ class Support:
         except Problem:
             return False
         if answer.status_code == 404:
-            status, messages = "gone", None  # deleted at HQ: stop asking
+            status, messages, opening = "gone", None, []  # deleted at HQ: stop asking
         elif answer.status_code == 200:
             try:
                 data = answer.json()
@@ -1127,6 +1330,7 @@ class Support:
                 return False
             status = data.get("status") if data.get("status") in ("open", "answered", "closed") else row["status"]
             messages = _messages(data.get("messages"))
+            opening = _images(data.get("images"))  # the opening message's: the ticket's own
         else:
             return False
         with self.store.transaction() as c:
@@ -1134,6 +1338,12 @@ class Support:
                 "UPDATE support_tickets SET status=?, messages=COALESCE(?,messages), checked_at=? WHERE id=?",
                 (status, encode(messages) if messages is not None else None, H.now(), row["id"]),
             )
+            if messages is not None and opening:
+                sent = json.loads(c.execute("SELECT sent FROM support_tickets WHERE id=?", (row["id"],)).fetchone()[0])
+                if sent.get("images") != opening:
+                    c.execute(
+                        "UPDATE support_tickets SET sent=? WHERE id=?", (encode({**sent, "images": opening}), row["id"])
+                    )
         return True
 
     def refresh(self, who, ticket=""):
@@ -1370,13 +1580,41 @@ def support_refresh(request: Request, deps: Injected, body: SupportRefresh | Non
 
 
 @router.post("/api/v2/support/tickets/{ticket_id}/messages")
+@api_routing.guarded(body_limit=SEND_LIMIT)
 def support_write(request: Request, deps: Injected, ticket_id: str, body: SupportMessage):
     store = deps.store
     settings = deps.settings
     support = request.app.state.support
     who = _person(request)
     require_on(settings)
-    return support.write(who, ticket_id, body.message, body.diagnostics, asker=rule_links.agent_of(store, who))
+    return support.write(
+        who,
+        ticket_id,
+        body.message,
+        body.diagnostics,
+        asker=rule_links.agent_of(store, who),
+        images=body.images,
+        key=(request.headers.get("idempotency-key") or "")[:200],
+    )
+
+
+@router.get("/api/v2/support/tickets/{ticket_id}/images/{image_id}", response_class=Response)
+def support_image(request: Request, deps: Injected, ticket_id: str, image_id: str):
+    """One image on the person's own ticket, from HQ: only the four types, never sniffed, kept by the browser an hour."""
+    support = request.app.state.support
+    who = _person(request)
+    require_on(deps.settings)
+    data, kind, name = support.image(who, ticket_id, image_id)
+    quoted = re.sub(r"[^A-Za-z0-9 ._-]", "_", name)  # a header is ASCII: the name as a download names it
+    return Response(
+        data,
+        media_type=kind,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+            "Content-Disposition": f'inline; filename="{quoted}"',
+        },
+    )
 
 
 @router.post("/api/v2/support/tickets/{ticket_id}/read")
