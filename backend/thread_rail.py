@@ -881,14 +881,12 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     uncounted = (set(mentions) | held) - set(history)
     audience = _audience()
     maybe_new_ids = sorted(set(flagged) | set(T.maybe_unread_roots(c, v)))
-    if settled is not None:
-        maybe_new_ids = sorted(set(maybe_new_ids) - settled(maybe_new_ids))
     if not maybe_new_ids:
         return
     args = {
         "me": v.actor,
         "flagged": json.dumps(flagged),
-        # The roots the first term below can admit, read by id: a few hundred, where the company has tens of thousands.
+        # The roots `new` below can admit, read by id: some thousands, where the company has tens of thousands.
         "maybe_new": json.dumps(maybe_new_ids),
         "mentions": json.dumps(sorted(mentions)),
         "history": json.dumps(history),
@@ -910,7 +908,11 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     )
     # The reader's own roots with something new, before the readable check: building it reads what they may see, which a
     # reader with nothing new never needs. Each term is asked once a root here, and never again as the walk orders them.
-    args["maybe_new"] = _passing(c, [new, mine, unmuted], args)
+    # `mine` goes first: most candidates are other people's tasks, and `new` looks for a message in every thread of one.
+    args["maybe_new"] = _passing(c, [mine, unmuted, new], args)
+    if settled is not None:  # asked of the reader's own roots alone: it reads each one's task and Done mark
+        own = json.loads(args["maybe_new"])
+        args["maybe_new"] = json.dumps(sorted(set(own) - settled(own)))
     if args["maybe_new"] == "[]":
         return
     args["maybe_new"] = _passing(c, [T.readable_sql(c, v, "r", per_row=True)], args)
