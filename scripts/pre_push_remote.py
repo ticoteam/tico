@@ -26,7 +26,8 @@ def command(base, head):
         "-euo",
         "pipefail",
         "-c",
-        f"""echo {payload} | base64 -d | git index-pack --stdin --fix-thin
+        f"""git update-ref refs/remotes/origin/main {remote.git("rev-parse", "origin/main")}
+echo {payload} | base64 -d | git index-pack --stdin --fix-thin
 git checkout --detach {head}
 test "$(git rev-parse HEAD)" = {head}
 bash scripts/check.sh""",
@@ -45,9 +46,7 @@ def main(repo, destination, *heads):
     for ref in dict.fromkeys(heads):
         head = remote.git("rev-parse", "--verify", f"{ref}^{{commit}}")
         base = remote.git("merge-base", "origin/main", head)
-        code, _ = remote.run(
-            command(base, head), ref=base, setup="rust", minutes=15, label=f"pre-push checks for {head}"
-        )
+        code, _ = remote.run(command(base, head), ref=base, setup="rust", minutes=15, pre_push_head=head)
         if code != 0:
             raise SystemExit(code if code is not None else remote.EX_NO_RESULT)
 
