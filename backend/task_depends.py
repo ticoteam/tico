@@ -142,8 +142,15 @@ def blockers(conn: "sqlite3.Connection", task_id: str) -> list[tuple[str, str]]:
 
 def blockers_of(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
     """`blockers` of many tasks in one statement, with or without the snapshot's cache (a list read outside a
-    transaction keeps nothing between reads)."""
-    return _open_of(conn, sorted({str(t) for t in task_ids if t}))
+    transaction keeps nothing between reads). A task `prime` or `blockers` read in this snapshot is not read again;
+    each list is the caller's own."""
+    ids = sorted({str(t) for t in task_ids if t})
+    values = read_cache.cache(conn)
+    if values is None:
+        return _open_of(conn, ids)
+    for task_id, found in _open_of(conn, [t for t in ids if (KIND, t) not in values]).items():
+        values[(KIND, task_id)] = found
+    return {t: list(values[(KIND, t)]) for t in ids}
 
 
 def prime(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
@@ -159,7 +166,8 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
         values[(KIND, task_id)] = found
     # Each blocker's number, title and stage, for the "Blocked by #304 ..., in Build" lines that follow: one statement
     # for the list, not one per blocker.
-    named = sorted({blocker for t in ids for blocker, _ in values.get((KIND, t)) or ()})
+    named = {blocker for t in ids for blocker, _ in values.get((KIND, t)) or ()}
+    named = sorted(b for b in named if ("one", _NAMED, (b,)) not in values)
     if named:
         rows = conn.execute(_NAMED.replace("t.id=?", "t.id IN (SELECT value FROM json_each(?))"), (json.dumps(named),))
         found = {str(row[0]): row for row in rows}

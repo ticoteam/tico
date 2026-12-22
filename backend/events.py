@@ -2501,9 +2501,34 @@ def _status_statements():
     )
 
 
+@functools.cache
+def _task_statements():
+    """The one-row statements a task's waits are worked out from (task_engine.task, waiting_on.prime): rows as stored,
+    read with no condition on who may open the task. Each reader's own check of them is never kept."""
+    from . import task_asks, task_depends, task_engine, waiting_on
+
+    return frozenset(
+        {
+            H.TASK_SQL,
+            H.TASK_ROW_SQL,
+            *(one for one, _many, _column in waiting_on._TASK_READS),
+            waiting_on.SLIM_TASK_SQL,
+            waiting_on._OWNER_SQL,
+            task_engine.STAGE_SQL,
+            task_engine.PIPELINE_SQL,
+            task_engine.FILED_SQL,
+            task_asks.BOUND_SQL,
+            task_asks.GRANT_SQL,
+            task_depends._NAMED,
+        }
+    )
+
+
 # The other values a snapshot keeps that are the same for every reader: the roster, the bots and the chart as stored,
-# the shared tables' counts and what is built from them (row_clock, roster_clock), and whether a usage limit holds a
-# bot's next turn.
+# the shared tables' counts and what is built from them (row_clock, roster_clock), whether a usage limit holds a
+# bot's next turn, and a task's stored parties, dependencies, conflicting PRs, requirements and answers with what the
+# engine makes of them. The markers of what a snapshot has primed (waiting_on._PRIMED, task_wakes._PRIMED) stay out:
+# they also stand for values wiped here, which the next stream would then read one row at a time.
 _NEUTRAL_VALUES = frozenset(
     {
         "threads_legacy_homes",
@@ -2520,6 +2545,21 @@ _NEUTRAL_VALUES = frozenset(
         "visibility_meeting_task_index",
         "visibility_linked_private_meetings",
         "task_cover",
+        "task_privacy_rows",
+        "depends_on",  # task_depends.KIND
+        "pr_conflicts",
+        "stages",
+        "requirements_on_stage",
+        "requirements_on_visit",
+        "answers_on_visit",
+        "standings",
+        "filed_open",
+        "active_people",
+        "company_person",
+        "admin_person",
+        "bots_can_run",
+        "page_key_now",
+        "judge_fingerprint",
     }
 )
 
@@ -2530,7 +2570,7 @@ def _neutral(key):
     return (
         key[0] in _NEUTRAL_VALUES
         or key[0] == "one"
-        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements())
+        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements() or key[1] in _task_statements())
         or key[0] == read_cache.METADATA
         and str(key[1][0]).startswith(LAST_STOP)
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
