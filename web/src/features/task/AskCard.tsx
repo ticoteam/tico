@@ -32,7 +32,8 @@ export interface AskCardProps {
   href?: string;
   label?: string;
   target?: string;
-  /** Every word shown, never cut short: a request, whose name and level say what Grant gives. */
+  /** Every word shown, never cut short: a request, whose name and level say what Grant gives. In a sheet of its own
+      (AskSlot) the sheet's title and face say all of that, so its head line is left out. */
   whole?: boolean;
   /** Under what it decides, which names it already (a computer's preview): no head line, its buttons' row alone, whose
       `actions` carry what it still says. */
@@ -63,7 +64,7 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
-      {!row && (
+      {!row && !(flat && whole) && (
         <div className="askcard-top">
           {asked ? <i className="hollow" /> : <FlowMark />}
           <b className="an-name">{name}</b>

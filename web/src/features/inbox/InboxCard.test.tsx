@@ -118,11 +118,11 @@ function shown(root: string, seqs: number[]) {
   });
 }
 
-function draw(ui: ReactNode, task: Record<string, unknown> | null = { id: 'k1', version: 3 }) {
+function draw(ui: ReactNode, task: Record<string, unknown> | null = { id: 'k1', version: 3 }, requests: unknown[] = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(keys.directory(), { actors: [], byId: {} });
   if (task) client.setQueryData(keys.tasks.detail('k1'), task);
-  client.setQueryData(['flow'], { items: [], requests: [], order: [], waits: {} });
+  client.setQueryData(['flow'], { items: [], requests, order: [], waits: {} });
   const root = createRootRoute({
     component: () => (
       <>
@@ -211,6 +211,16 @@ describe('an Inbox card', () => {
     expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Keep blocked' }));
     await waitFor(() => expect(sent.map((s) => [s.method, s.url])).toEqual([['POST', expect.stringMatching(/\/api\/v2\/rule-holds\/w1\/keep$/)]]));
+  });
+
+  it('says an access request once: who asks for what is the title, and the block under it only why', async () => {
+    const title = 'Ops asks for GitHub · Read and write';
+    const access = { id: 'a1', subject: 'bot:ops', subject_name: 'Ops', resource_name: 'GitHub', level: 'read_write', why: 'To open pull requests' };
+    const item: InboxItem = { ...HOLD, item_ref: 'access:a1', kind: 'access', needs_id: 'a1', title, line: title };
+    draw(<InboxCard item={item} triage={triage()} slot={null} />, null, [{ id: 'a1', kind: 'access', line: title, from_id: 'bot:ops', access }]);
+    const card = await screen.findByLabelText('Access request');
+    expect(card.textContent).toBe('To open pull requests');
+    expect(screen.getAllByText(/asks for GitHub/)).toHaveLength(1);
   });
 
   it('in the Snoozed view a card is brought back: Unsnooze clears its snooze and the next shows', async () => {

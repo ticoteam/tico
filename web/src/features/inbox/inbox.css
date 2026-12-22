@@ -544,6 +544,9 @@
   padding: var(--s-0) 0 var(--s-0) var(--s-3h);
   box-shadow: inset 2px 0 0 var(--st-ask);
 }
+.ibx-askb:has(> .askcard:empty) {
+  display: none;
+}
 .ibx-askb:has(> .askcard.is-asked) {
   box-shadow: inset 2px 0 0 var(--line-strong);
 }
