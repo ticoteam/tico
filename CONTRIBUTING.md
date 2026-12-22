@@ -1,30 +1,16 @@
 # Contributing to Tico
 
-Thanks for helping. Tico is released under the [Apache License, Version 2.0](LICENSE);
-your contribution is under that same license. There is no separate contributor license
-agreement (CLA): outside contributors sign off each commit instead (see below). Please
-follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Tico is open source under the [Apache License, Version 2.0](LICENSE). **We take bug reports and feature requests from
+everyone, and no outside pull requests**: only the core team can open one. Please follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Outside contributors
+- Something is broken, or missing: [open an issue](https://github.com/ticoteam/tico/issues/new/choose) that states the
+  current behavior, the wanted outcome and how to see it. If you know the cause or a fix, say so there.
+- A question or an idea: [Discussions](https://github.com/ticoteam/tico/discussions).
+- A security problem: privately, as described in [SECURITY.md](SECURITY.md).
 
-1. Fork [ticoteam/tico](https://github.com/ticoteam/tico) and branch from `main`. For anything bigger than a small fix,
-   open an issue first so we can agree on the outcome before you build it.
-2. Run `scripts/dev_setup.sh` once, then the tests your change touches ([Running the tests](#running-the-tests)).
-3. Sign off every commit with `git commit -s` ([Developer Certificate of Origin](#developer-certificate-of-origin)).
-4. Open a pull request against `main` and fill in the template. A fork's pull request runs the cheap checks
-   (lint, generated types, the API spec) only, so say in it which tests you ran.
-5. A maintainer reviews it and, once it is approved, puts it in the merge queue, which runs the tests on the merged
-   result before it lands. You never need write access, a merge command or a release step.
-
-The sections below give the details. [How the core team works](#how-the-core-team-works) is the team's own branch,
-review and merge process; you can skip it.
-
-## Before you start
-
-- Open an issue on [ticoteam/tico](https://github.com/ticoteam/tico/issues) that states the
-  current behavior, the wanted outcome and how you will check it. Small fixes can go straight
-  to a pull request.
-- Report security problems privately, as described in `SECURITY.md`.
+You are free to fork Tico and change your copy under its license. The rest of this page is for the core team, and for
+anyone who runs Tico from source.
 
 ## Run from source
 
@@ -157,24 +143,6 @@ advisory, never on an older version, and prints RustSec maintenance notices with
 The drift gate (`scripts/gates/advisory_inputs.py`) fails a pull request whose vendored files or uv pins no longer match
 those two inventories. Run `python3 scripts/osv_gate.py scan` to check locally.
 
-## Developer Certificate of Origin
-
-Every commit in an outside contributor's pull request must be signed off, which says you wrote it or have the right to
-submit it under the project's license, as set out in the
-[Developer Certificate of Origin](https://developercertificate.org/). Add the sign-off with `-s`:
-
-```bash
-git commit -s -m "Fix the thing"
-```
-
-That appends `Signed-off-by: Your Name <you@example.com>`, using your git `user.name` and
-`user.email`, which must be your real name and an address you use. To add it to commits you
-have already made: `git rebase --signoff main` (then `git push --force-with-lease`). A pull request
-with unsigned commits will be asked to sign them before it is merged.
-
-This applies to outside contributors. Tico team members and the company's own bots commit work the
-company already owns, so their commits need no sign-off, and their pull requests are never held for one.
-
 ## Pull requests
 
 - Make the smallest change that fixes the problem, against `main`.
@@ -199,9 +167,8 @@ company already owns, so their commits need no sign-off, and their pull requests
 
 - Trunk-based: everything lands on `main` through short-lived branches named `<who>/<topic>`, one ticket per PR.
 - Open the PR as a draft (`gh pr create --draft`). Draft PRs run no CI, so push as often as you like.
-- When it is done, mark it ready with `gh pr ready`. Marking it ready starts its checks (lint and the selected tests;
-  a fork's pull request runs lint and the other cheap checks only, so a green `checks` there does not mean the tests
-  ran); each later push runs them again, so batch your fixes. `python3 scripts/pr_checks.py local --ready` applies the
+- When it is done, mark it ready with `gh pr ready`. Marking it ready starts its checks (lint and the selected tests);
+  each later push runs them again, so batch your fixes. `python3 scripts/pr_checks.py local --ready` applies the
   same selection rules on your computer first and prints a receipt line naming the head commit; when the time cap
   applies, the files it keeps can differ from CI's. It is optional, for when a heavy slot is free, and never waited for.
 - Once the PR is reviewed and its `checks` pass, enqueue it with `gh pr merge <N> --merge`. The merge queue tests the PR merged onto current main before the change lands.
