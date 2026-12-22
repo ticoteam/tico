@@ -31,6 +31,7 @@ Every event is one append-only `audit_log` row on `mail_setup:<id>` (backend/aud
 import copy
 import hashlib
 import json
+import logging
 
 from fastapi import Request
 from pydantic import Field
@@ -62,6 +63,7 @@ LOWER_LOOSER = ("pacing_seconds", "undo_seconds")
 # Who may approve, and who handles a recipient themselves, have no order: any change counts as loosening.
 UNORDERED = ("who_can_ok", "approvers", "owner_handles")
 REFUSED = "refused"
+LOG = logging.getLogger(__name__)
 
 
 class Refusal(Problem):
@@ -737,6 +739,7 @@ def revoke(c, auth, who, sid, *, why=""):
     )
     event = "expired" if expired else "revoked"
     _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if why else (who.via or None))
+    _flag_kept_choices(c, sid, content, result["kept_looser"])
     return view(c, auth, row) if auth else None
 
 
@@ -776,6 +779,62 @@ def _flagged(c, sid, part, actor):
     )
 
 
+def _choice_words(c, key, value):
+    if key == "who_can_ok":
+        return {
+            "bot_managers": "the bot's managers",
+            "inbox_admins": "inbox admins",
+            "named_people": "named people",
+        }[value]
+    if key == "approvers":
+        value = [H.actor_name(c, H.human_actor(pid)) for pid in value]
+    return ", ".join(value) or "none"
+
+
+def _flag_kept_choices(c, sid, content, kept):
+    """Tell each admin about the approval choices this setup changed and still held when it ended."""
+    keys = [key for key in UNORDERED if key in kept]
+    if not keys:
+        return
+    bot, address = content["bot"], content["mailbox"]["address"]
+    layer = _layer(c, bot)
+    labels = {"who_can_ok": "Who can OK", "approvers": "Approvers", "owner_handles": "Handled by their owner"}
+    lines = []
+    for key in keys:
+        change = content["effective"][key]
+        # A newer setup can leave its choice behind. Only report the ending setup's own change.
+        if layer.get(key) != content["policy"][key]["after"] or change["before"] == change["after"]:
+            continue
+        before, now = (_choice_words(c, key, change[k]) for k in ("before", "after"))
+        lines.append(f"{labels[key]} stayed at {now}. Before this setup it was {before}.")
+    if not lines:
+        return
+    name = H.actor_name(c, "bot:" + bot)
+    slug = (H.resolve_bot(c, bot) or {}).get("slug") or bot
+    text = "\n\n".join(
+        [
+            f"{name}'s mail setup on {address} ended.",
+            *lines,
+            f"An admin who manages {name} can change these settings using the Tico email policy command "
+            f"with --bot {slug} and --settings.",
+        ]
+    )
+    refs = {"notice": "mail_setup", "setup": sid, "shows": ["mail_setup:" + sid]}
+    facts = MA._Facts(c)
+    for pid in facts.people:
+        if not facts.is_admin(pid):
+            continue
+        # A failed notice must leave the ending and the other admins' notices intact.
+        c.execute("SAVEPOINT mail_setup_notice")
+        try:
+            H.say(c, H.TICO_ACTOR, H.human_actor(pid), text, kind="notice", refs=refs)
+        except Exception:
+            c.execute("ROLLBACK TO mail_setup_notice")
+            LOG.exception("Could not write mail setup ending notice for %s to %s", sid, pid)
+        finally:
+            c.execute("RELEASE mail_setup_notice")
+
+
 def _flag_lost_rights(c, auth):
     """Each confirmer of an active setup who no longer holds the right their part needs is said once to the admins.
     Nothing is revoked: an admin, the mailbox's person or a bot manager decides."""
@@ -806,7 +865,7 @@ def sweep(store, at=None):
     del at
     from backend.auth import Auth
 
-    with store.transaction() as c:
+    with store.transaction(notify=True) as c:
         now = H.now()
         for row in c.execute(
             f"SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=? {NEWEST_FIRST}",
