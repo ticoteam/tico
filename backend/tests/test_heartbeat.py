@@ -283,6 +283,32 @@ def test_old_beats_are_pruned_hourly_inside_the_beat(api, fake, monkeypatch):
     ]
 
 
+def test_pruning_keeps_an_old_beat_repeated_lately_and_reads_no_other_beats_row(api):
+    """The prune runs inside the beat's write, which every save waits for: it read every beat kept, 1.2 s from disk."""
+    plans = []
+
+    class Planned:
+        def __init__(self, c):
+            self.c = c
+
+        def execute(self, sql, args=()):
+            plans.extend(row[3] for row in self.c.execute("EXPLAIN QUERY PLAN " + sql, args))
+            return self.c.execute(sql, args)
+
+    with api.app.state.store.transaction() as c:
+        for days in (9, 8, 1):
+            HB._beat_row(c, AT - timedelta(days=days), [HB.Ran("deferred", 1, "1 deferred run started", False)], 1)
+        repeated = HB.S.stamp(AT - timedelta(days=8))
+        c.execute(
+            "UPDATE heartbeat_beats SET last_repeated_at=? WHERE started_at=?",
+            (HB.S.stamp(AT - timedelta(days=6)), repeated),
+        )
+        HB.prune(Planned(c), AT)
+        left = [r[0] for r in c.execute("SELECT started_at FROM heartbeat_beats ORDER BY started_at")]
+    assert left == [repeated, HB.S.stamp(AT - timedelta(days=1))]
+    assert not [step for step in plans if step == "SCAN heartbeat_beats"], plans
+
+
 def test_the_interval_is_clamped_and_read_each_pass(api):
     store = api.app.state.store
     assert (HB.clamp(1), HB.clamp(5), HB.clamp(15), HB.clamp(60), HB.clamp(600), HB.clamp("x"), HB.clamp(None)) == (
