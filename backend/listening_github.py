@@ -43,7 +43,7 @@ REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/(?!\.\.?$)[A-Za-z0-9._-]{1
 PER_PAGE = 100
 MAX_PAGES = 5  # pages a read lists; a longer listing carries on at the next read (`_listing`)
 RELEASES_LISTED = 1_000  # GitHub lists only a repository's first 1,000 releases ("Only the first 1000 results")
-TAG_LOOKUPS = 20  # tags past that list a read looks up as releases (`_releases`)
+TAG_LOOKUPS = 20  # tags past that list a read looks up as releases, new tags first (`_releases`)
 MAX_SEGMENTS = 8  # unread stretches a cursor keeps (`_listing`)
 PR_BODY = 1_500
 RELEASE_NOTES = 4_000
@@ -317,12 +317,15 @@ def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -
     last read is found by this one, wherever it lies, and one read again is saved once by its id (listening_releases).
 
     GitHub lists only a repository's first RELEASES_LISTED releases. Past them, a release is found by its tag: one call
-    lists every tag, and a tag that is neither a listed release's nor one already looked up (`carry["beyond"]`, a short
-    hash per tag) is looked up as a release, at most TAG_LOOKUPS a read; the rest wait for the next. The first read
-    only notes the tags past the list. A read GitHub refuses part way keeps what it found and says why."""
+    lists every tag, and at most TAG_LOOKUPS a read of those that are not a listed release's are looked up as releases.
+    New tags go first. The rest of the lookups go to tags known to have had no release, the longest unchecked first: a
+    release can be published on an old tag, and nothing else shows it. `carry` keeps a short hash per tag: `released`,
+    whose release was found, never looked up again, and `beyond`, the others, in the order they are next looked up. The
+    first read only notes the tags past the list. A read GitHub refuses part way keeps what it found and says why."""
     found: dict[str, Item] = {}
     listed: set[str] = set()
-    known: set[str] | None = None if carry.get("beyond") is None else {str(k) for k in _list(carry.get("beyond"))}
+    waiting: list[str] | None = None if carry.get("beyond") is None else [str(k) for k in _list(carry.get("beyond"))]
+    released = {str(k) for k in _list(carry.get("released"))}
 
     def take(rows: list[Any]) -> None:
         for release in rows:
@@ -337,7 +340,9 @@ def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -
         return _list(_get(f"/repos/{repo}/releases?per_page={PER_PAGE}&page={n}", token, repo))
 
     def kept() -> dict[str, Any]:
-        return {} if known is None else {"beyond": sorted(known)}
+        if waiting is None:
+            return {}
+        return {"beyond": waiting, **({"released": sorted(released)} if released else {})}
 
     rows = page_of(1)  # a repository Tico can't see is Blocked at once
     take(rows)
@@ -352,23 +357,24 @@ def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -
         refs = _list(_get(f"/repos/{repo}/git/matching-refs/tags", token, repo))
         beyond = {_tag_key(tag): tag for ref in refs if (tag := str(_map(ref).get("ref") or "")[10:]) not in listed}
         if not since:  # the first read: the tags past the list are what was there before
-            known = set(beyond)
+            waiting = sorted(beyond)
             return Listing([], None, kept())
-        known = (known or set()) & set(beyond)  # a tag that came back into the list is dropped
-        lookups = 0
-        for key, tag in sorted(beyond.items(), key=lambda kv: kv[1]):
-            if key in known:
-                continue
-            if lookups >= TAG_LOOKUPS:  # the rest wait for the next read
-                break
-            lookups += 1
-            path = f"/repos/{repo}/releases/tags/{quote(tag, safe='')}"
+        waiting = [key for key in waiting or [] if key in beyond]  # a tag that came back into the list is dropped
+        released &= set(beyond)
+        looked_up = released.union(waiting)
+        new = sorted((key for key in beyond if key not in looked_up), key=lambda key: beyond[key])
+        for key in [*new, *waiting][:TAG_LOOKUPS]:  # the rest wait for the next read
+            path = f"/repos/{repo}/releases/tags/{quote(beyond[key], safe='')}"
             status, headers, body = (FETCH or _fetch)(path, token)
             if status == 200:
                 take([body])
             elif status != 404:  # a tag with no release is 404; anything else is GitHub refusing
                 _answer(status, headers, body, repo)
-            known.add(key)
+            waiting = [k for k in waiting if k != key]
+            if status == 200:
+                released.add(key)
+            else:
+                waiting.append(key)
     except Refused as refused:  # what was found is kept: `since` stays, so the next read looks again
         return Listing(list(found.values()), None, kept(), (refused.status, refused.error))
     return Listing(list(found.values()), None, kept())

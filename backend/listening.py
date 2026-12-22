@@ -450,10 +450,11 @@ def _source(c, source_id):
     return dict(row)
 
 
-def save(c, source, status, items, now=None, error=""):
+def save(c, source, status, items, now=None, error="", from_github=False):
     """One read of one source: its state and times, and each post not seen before as a `new` item. A post already
     here (the same `native_id` in this listening) is left alone, so saying it twice adds nothing. A GitHub read lists
-    every release since the source started, so a release is known by `listening_releases`, which outlives its item.
+    every release since the source started, so with `from_github` a release is known by `listening_releases`, which
+    outlives its item. An id another source posted is not a release seen: the release is saved once that item is gone.
     Refused while the listening is off."""
     if status not in READ_STATUSES:
         raise Problem("validation", f"status is one of {', '.join(READ_STATUSES)}", 422)
@@ -467,16 +468,16 @@ def save(c, source, status, items, now=None, error=""):
     )
     saved = 0
     for item in items:
-        if source["kind"] == "github" and LG.is_release(str(item["native_id"])):
-            unseen = c.execute(
-                "INSERT OR IGNORE INTO listening_releases(automation_id,native_id,seen_at) VALUES(?,?,?)",
-                (source["automation_id"], str(item["native_id"]), now),
-            ).rowcount
-            if not unseen:
-                continue
+        release = from_github and LG.is_release(str(item["native_id"]))
+        known = (source["automation_id"], str(item["native_id"]))
+        if (
+            release
+            and c.execute("SELECT 1 FROM listening_releases WHERE automation_id=? AND native_id=?", known).fetchone()
+        ):
+            continue
         text = str(item.get("text") or "")[:TEXT_MAX]
         title = normalize(item.get("title"))[:300]
-        saved += c.execute(
+        added = c.execute(
             "INSERT OR IGNORE INTO listening_items(id,automation_id,source_id,native_id,url,author,title,text,"
             "posted_at,text_key,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'new',?,?)",
             (
@@ -494,6 +495,9 @@ def save(c, source, status, items, now=None, error=""):
                 now,
             ),
         ).rowcount
+        saved += added
+        if release and added:
+            c.execute("INSERT INTO listening_releases(automation_id,native_id,seen_at) VALUES(?,?,?)", (*known, now))
     fresh = c.execute("SELECT * FROM listening_sources WHERE id=?", (source["id"],)).fetchone()
     return {"source": source_view(fresh, now), "seen": len(items), "saved": saved}
 
@@ -686,7 +690,8 @@ def read_github(store, aid, flow, now, left=None, github=None):
             try:
                 source = _source(c, row["id"])
                 for start in range(0, max(len(items), 1), MAX_ITEMS):
-                    save(c, source, result["status"], items[start : start + MAX_ITEMS], now, result["error"])
+                    batch = items[start : start + MAX_ITEMS]
+                    save(c, source, result["status"], batch, now, result["error"], from_github=True)
             except Problem:  # removed or turned off while GitHub was read
                 continue
             if result["snapshot"] is not None:

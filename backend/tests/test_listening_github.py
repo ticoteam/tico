@@ -15,7 +15,7 @@ from backend.store import Problem
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import patch
 from backend.tests.helpers.automation_runs import sql
-from backend.tests.helpers.listening import NOTE, FakeJudge, listening, source_id
+from backend.tests.helpers.listening import NOTE, FakeJudge, item, listening, save, source_id
 
 START = datetime(2026, 11, 2, 7, 0, tzinfo=timezone.utc)
 WIDGETS = {"id": "g1", "kind": "github", "target": "acme/widgets"}
@@ -238,6 +238,13 @@ def releases(api, limit, rules=()):
     return aid
 
 
+def upgraded(api):
+    """The update that adds `listening_releases`, on a database as the release before it left it."""
+    with api.app.state.store.transaction() as c:
+        c.execute("DROP TABLE listening_releases")
+        importlib.import_module("backend.migrations.20261222141332_listening_releases_seen").up(c)
+
+
 def by_release(api, aid):
     return {int(i["native_id"].rsplit(":", 1)[1]): i["status"] for i in items(api, aid)}
 
@@ -290,9 +297,7 @@ def test_releases_saved_before_the_upgrade_are_remembered_and_a_deleted_listenin
     aid = releases(api, {"count": 1, "per": "month"})
     github.release(1, "v1.1.0", at(10))
     run(api, day(0))
-    with api.app.state.store.transaction() as c:  # the database as the last release left it
-        c.execute("DROP TABLE listening_releases")
-        importlib.import_module("backend.migrations.20261222141332_listening_releases_seen").up(c)
+    upgraded(api)
     pruned(api, day(L.KEEP_DAYS + 1))
     run(api, day(L.KEEP_DAYS + 1))
     assert items(api, aid) == []
@@ -302,6 +307,32 @@ def test_releases_saved_before_the_upgrade_are_remembered_and_a_deleted_listenin
     assert api.delete(f"/api/v2/automations/{aid}", headers=headers()).status_code == 200
     pruned(api, day(L.KEEP_DAYS + 2))
     assert sql(api, seen, (aid,)) == []
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_pushed_item_holding_a_releases_id_does_not_hide_the_release_for_good(api, github, in_place, upgrade):
+    """The push source sits beside the GitHub source, or became it (a source keeps its row when its kind changes)."""
+    follow = {**WIDGETS, "follow": "releases"}
+    pushed = {"id": "g1" if in_place else "p1", "kind": "push", "site": "monitoring"}
+    aid = made(api, sources=(pushed,) if in_place else (pushed, follow))
+    with time_machine.travel(START, tick=False):
+        save(api, source_id(api, aid, pushed["id"]), [{**item(1, "pushed"), "native_id": "gh:acme/widgets#release:1"}])
+    if in_place:
+        with time_machine.travel(at(1), tick=False):
+            flow = get(api, f"automations/{aid}")
+            patch(api, aid, {"trigger": {**flow["trigger"], "sources": [follow]}})
+    run(api, at(2))
+    github.release(1, "v1.1.0", at(10))
+    run(api, at(65))
+    api.app.state.store.automations.drain()
+    run(api, at(70))
+    assert [(i["text"], i["status"]) for i in items(api, aid)] == [("pushed", "sent")]
+    if upgrade:
+        upgraded(api)
+    pruned(api, day(L.KEEP_SENT_DAYS + 2))
+    run(api, day(L.KEEP_SENT_DAYS + 2))
+    assert [i["title"] for i in items(api, aid)] == ["v1.1.0"]
 
 
 def test_a_repo_tico_cannot_see_is_blocked_and_the_other_sources_still_read(api, github):
@@ -412,7 +443,33 @@ def test_releases_past_the_ones_github_lists_are_found_by_their_tags(api, github
     before = len(github.calls)
     run(api, at(125))  # read again: no copies, and no tag looked up twice
     assert len(items(api, aid)) == 9
-    assert not any("/releases/tags/" in call for call in github.calls[before:])
+    looked_up = [call for call in github.calls[before:] if "/releases/tags/" in call]
+    assert [call.rsplit("/", 1)[1] for call in looked_up] == ["nightly-marker"]  # it may get a release yet
+
+
+def test_a_release_published_on_an_old_tag_past_the_ones_github_lists_is_found(api, github, monkeypatch):
+    monkeypatch.setattr(LG, "PER_PAGE", 2)
+    monkeypatch.setattr(LG, "RELEASES_LISTED", 6)
+    monkeypatch.setattr(LG, "TAG_LOOKUPS", 2)
+    for n in range(1, 9):  # two past what GitHub lists
+        github.release(n, f"v1.{n}.0", at(n - 600))
+    github.tags += ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"]  # there before the source started, with no release
+    aid = made(api, sources=({**WIDGETS, "follow": "releases"},))
+    run(api, START)
+    for n in range(1, 4):  # three reads look up all six tags once, two a read
+        run(api, at(65 * n))
+    assert items(api, aid) == []
+    github.tags.append("v0.0.1")  # a new tag goes first; its release comes only after it was looked up
+    run(api, at(65 * 4))
+    github.release(30, "v0.4.0", at(65 * 4 + 1), commit_at=at(-900))
+    github.release(31, "v0.0.1", at(65 * 4 + 1), commit_at=at(-901))
+    before = len(github.calls)
+    for n in range(5, 8):  # five tags without a release, two a read
+        run(api, at(65 * n))
+    assert sorted(by_release(api, aid)) == [30, 31]
+    looked_up = [c.rsplit("/", 1)[1] for c in github.calls[before:] if "/releases/tags/" in c]
+    assert not {"v1.1.0", "v1.2.0"} & set(looked_up)  # a tag whose release was found is not looked up again
+    assert source(api, aid)["status"] == "ok"
 
 
 def test_a_backport_older_than_every_release_github_lists_arrives_at_the_next_read(api, github, monkeypatch):
