@@ -139,6 +139,8 @@ class Ledger:
             expires = now + lease_seconds
             if action == "confirm" and row["state"] == "held":
                 if not eligible or not eligible(row):
+                    # Never recycle a reservation ID that may still have a delayed confirm in flight.
+                    c.execute("UPDATE work SET state='expired' WHERE id=?", (row["id"],))
                     raise Conflict("machine_unavailable")
                 c.execute(
                     "UPDATE work SET state='confirmed',expires=?,execution=? WHERE id=?",

@@ -206,9 +206,13 @@ class Service:
                 if entry.pool_id != request.pool_id:
                     continue
                 if entry.runner_id:
-                    warm_possible = True
+                    if request.allowed_runner_ids is not None and entry.runner_id not in request.allowed_runner_ids:
+                        continue
                     machine = self._machines.get(entry.runner_id)
-                    if machine and not machine.request_id and (not entry.idle_only or machine.idle):
+                    if machine and (machine.request_id or not request.required.issubset(machine.capabilities)):
+                        continue
+                    warm_possible = True
+                    if machine and (not entry.idle_only or machine.idle):
                         if held := self._hold(c, work, request, machine, now):
                             return held
                 elif request.allowed_runner_ids is None and request.required.issubset(entry.capabilities):

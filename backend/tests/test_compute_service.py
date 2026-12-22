@@ -267,6 +267,8 @@ def test_confirm_checks_current_vm_isolation_before_authorizing_ci(fleet):
     service.report(machine(capabilities=()))
     with pytest.raises(Conflict, match="machine_unavailable"):
         service.confirm(op(held, "start", "ci"))
+    assert service.reserve(job()).reason == "expired"
+    assert service.reserve(job(kind="bot")).runner_id == "laptop"
 
 
 def test_fenced_rental_can_stop_but_another_generation_still_needs_release(fleet):
@@ -295,5 +297,7 @@ def test_rental_limits_do_not_defer_an_owned_machine_until_midnight(fleet):
     service = open_service([LOCAL, SPOT])
     assert isinstance(service.reserve(job()), Starting)
     assert service.reserve(job("second")).retry_at == clock[0] + 15
+    service.report(machine(capabilities=()))
+    assert service.reserve(job("second")) == Waiting(status="blocked", reason="daily_limit", retry_at=86400)
     service.report(machine())
     assert service.reserve(job("second")).runner_id == "laptop"
