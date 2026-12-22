@@ -1639,7 +1639,6 @@ def changelog(
         }
 
 
-@router.post("/api/changelog/read")
 @router.post(
     "/api/v2/changelog/read",
     **api_v2(
