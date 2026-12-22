@@ -214,6 +214,18 @@ describe('Company updates', () => {
     expect(screen.queryByText(/Updated to|The update failed|Earlier attempt/)).toBeNull();
   });
 
+  it.each(['healthy', 'failed'])('reads the config once on opening after an update that ended %s', async (state) => {
+    vi.useFakeTimers();
+    const request = vi.fn(async (path: string) =>
+      json(path === CONFIG ? config(offer) : { state, configured: true, to: `v${offer.current}`, running: offer.current }),
+    );
+    vi.stubGlobal('fetch', request);
+    show();
+    await tick(1_000);
+    expect(request.mock.calls.filter(([path]) => path === UPDATE)).toHaveLength(1);
+    expect(request.mock.calls.filter(([path]) => path === CONFIG)).toHaveLength(1);
+  });
+
   it('recovers a lost start without repeating the POST', async () => {
     vi.useFakeTimers();
     let posts = 0;
