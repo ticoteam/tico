@@ -3,20 +3,23 @@
 [Start here](install.md) · [Use Tico](using-tico.md) · [Navigation](navigation.md) · [Glossary](glossary.md)
 
 Tico coordinates a Team of humans and bots. A small server stores the app and team data; computers run bots with the team's
-model subscriptions. The server runs no bots or model CLIs; it may call your configured Decision provider. Setup suggestions
-from Tico HQ are on by default and share your answer and team description; [Privacy](../PRIVACY.md) lists the payload and controls.
+model subscriptions. The server runs no bots or model CLIs; it may call your configured Decision provider.
+[Privacy](../PRIVACY.md) lists what an install sends to Tico and how to turn each part off.
 
 ## New owner: get one bot working
 
-Try locally with Docker on a Mac with Docker Desktop running, or on Linux:
+Run it on your own computer: a Mac with Docker Desktop running, or Linux. No Tico account or credit card:
 
 ```bash
-curl -fsSL https://github.com/ticoteam/tico/releases/latest/download/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
+curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
 ```
 
-[Start here](install.md#quick-start-on-your-own-computer) continues through provider sign-in to
+[Quick start in 2 minutes](install.md#quick-start-in-2-minutes) is the short version.
+[The full steps](install.md#quick-start-on-your-own-computer) continue through provider sign-in to
 [Your first result](install.md#your-first-result): Content Writer drafts a post from a fictional brief, you review it and close the task.
-Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server, follow [Hosted install](install.md#install-the-server-for-your-team).
+To pin a release, download `https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh` instead. For a shared server, follow
+[Install the server for your team](install.md#install-the-server-for-your-team), or the
+[Tailscale recipe](install.md#private-team-access-with-tailscale) for a small private team.
 
 - [Try Tico in a minute](demo.md) with a made-up company, then [First-run setup](onboarding.md) on your own.
 - [Build your team](onboarding-guide.md), [Team chart](org-chart.md) and [People](people.md).

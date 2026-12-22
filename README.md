@@ -1,6 +1,6 @@
 # Tico
 
-**The open-source operating system for a team of humans and AI agents.**
+**The open-source operating system for a team of humans and AI agents.** Free forever under Apache-2.0, on your own computers, with your own AI subscriptions or keys.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/ticoteam/tico)](https://github.com/ticoteam/tico/releases/latest)
@@ -21,25 +21,29 @@
 
 ## Quick start
 
-### Tico Cloud
-
-Start at [tico.dev](https://tico.dev) with **$5 free starting credit** and **no monthly subscription**—pure pay-as-you-go credits ($20 top-ups or optional auto-recharge). Connect your own Claude or ChatGPT subscription during setup so model calls run on your plan, or use the Tico AI Gateway.
-
-### Desktop app
-
-Download the signed app for macOS (Apple Silicon), Windows, or Linux at [tico.dev/download](https://tico.dev/download). One app connects to Tico Cloud or any self-hosted server, with native notifications and automatic updates ([docs/desktop.md](docs/desktop.md)).
-
 ### Self-host on this computer
 
-On a Mac (with Docker running) or Linux, with no domain and no sign-in setup:
+One command on a Mac (with Docker running) or Linux. No Tico account, no credit card, no domain:
 
 ```bash
 curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
 ```
 
-*(Redirects to the latest GitHub release and verifies checksums; pin a version with `https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh`.)*
+It starts **both the server and a computer that runs your agents**. Open the sign-in link it prints (`http://127.0.0.1:8765`) and the setup chat connects your Claude, ChatGPT or Gemini subscription, or an API key.
 
-This starts the server and a computer that runs your bots (`--no-runner` leaves that out). Open the sign-in link the installer prints (`http://127.0.0.1:8765`) and follow the setup chat to connect Claude, ChatGPT, Gemini or an API key; no Tico account is needed. `--offline` turns off Tico Support and the anonymous install count. See [docs/install.md](docs/install.md) for adding a domain, sign-in and more computers later.
+- **Free help:** the **?** chat in the app reaches Tico Support for setup and configuration help.
+- **Send Tico nothing:** add `--offline` to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
+- **Server only:** add `--no-runner`, then add computers later.
+
+The script comes from the latest GitHub release and verifies checksums ([pin a version](docs/install.md#quick-start-on-your-own-computer)). Next: [your first agent](docs/install.md#your-first-result), or [add your team](docs/install.md#quick-start-in-2-minutes).
+
+### Tico Cloud
+
+Optional: we host the same open-source release for you. Start at [tico.dev](https://tico.dev) with **$5 free credit** and **no subscription**, then pay as you go ($20 top-ups or optional auto-recharge). Bring your own Claude or ChatGPT subscription, or use the Tico AI Gateway.
+
+### Desktop app
+
+Optional: a signed app for macOS (Apple Silicon), Windows and Linux at [tico.dev/download](https://tico.dev/download). It connects to your own server or Tico Cloud ([docs/desktop.md](docs/desktop.md)).
 
 ### Just looking?
 
@@ -51,9 +55,37 @@ docker run --rm -p 127.0.0.1:8765:8765 ghcr.io/ticoteam/tico:latest demo
 
 See [docs/demo.md](docs/demo.md).
 
+## 100% free open-source core, optional paid services
+
+Everything in this repository is Apache-2.0, with no paid edition. The right-hand column is optional.
+
+| Free, on your own computers | Optional, from Tico |
+|---|---|
+| The whole app: tasks, threads, docs, automations, approvals, web and desktop | **Tico Cloud:** managed hosting of the same release |
+| Your own runners on Mac, Linux or any cloud VM | **[Hybrid](docs/cloud-machines.md#your-own-server-with-cloud-burst):** your server and computers, with overflow on Tico Cloud machines |
+| Your own Claude, ChatGPT or Gemini subscription, or OpenAI, Anthropic or OpenRouter key; local models through [OpenClaw](docs/openclaw-agents.md) or [Hermes](docs/hermes-agents.md) | **[Tico AI Gateway](docs/ai-gateway.md):** one key for Tico's model picks. It also runs the safety screening that [approving a new skill](docs/skills.md#screening) in the skills directory needs |
+| Server-side decisions (Decide) on your company's own API key, [another provider or your own model server](docs/configuration.md#environment-variables), or off | Decide through the Gateway |
+| [Your own Gmail](docs/mail.md) and [direct webhooks](docs/webhooks.md) | **Tico Inbox:** email addresses and phone numbers for agents. **[Webhook relay](docs/webhooks.md#through-tico-gateway):** for servers behind NAT or asleep |
+| Setup and configuration help in the **?** chat | **Unlimited Human Support:** $20/person/month. **AI Advisory / Fractional AI CIO:** $5,000/month |
+
+Current prices: [tico.dev/pricing](https://tico.dev/pricing).
+
+## Security & trust model
+
+- **The server never runs an agent.** Agents run on computers you join, through the Rust runner (`runner-rs/`).
+- **The default runner is a Docker container.** Agent code runs there as an unprivileged user that cannot read the runner's own credential. The native Mac runner uses your macOS account instead.
+- **One computer is one trust group.** Agents on the same computer can reach each other's files and sign-ins. Put agents that read untrusted content on a separate computer.
+- **Secrets are encrypted in the server's vault.** For proxied tools the agent gets a short-lived token and never the key. Other credentials reach only the runs you grant them to, and are masked in output.
+- **Subscription sign-ins made on a computer stay on it.**
+- **Sending is off by default.** An agent's messages to outsiders stay drafts, or wait for a person's OK, until you turn sending on for it.
+- **Spend limits** can be set per agent, group and team. None is set by default.
+- **`--offline` sends Tico nothing** unless you later connect a Tico service: no support, telemetry or update checks. Watch [releases](https://github.com/ticoteam/tico/releases) for security fixes yourself.
+
+The full threat model, including what is *not* isolated, is in [SECURITY.md](SECURITY.md#threat-model-in-plain-words).
+
 ## How it works
 
-- **Server (`backend/`):** A single Docker install stores tasks, threads, docs, automations, files, and permissions ([architecture](docs/architecture.md), [how it works](docs/how-it-works.md)). Optional server-side decisions route to your configured decision model (Tico AI Gateway, TypeSafe, or your own OpenAI, Anthropic, Gemini, xAI, or OpenRouter key).
+- **Server (`backend/`):** A single Docker install stores tasks, threads, docs, automations, files, and permissions ([architecture](docs/architecture.md), [how it works](docs/how-it-works.md)). Optional server-side decisions route to your configured decision model (Tico AI Gateway, TypeSafe, your own OpenAI, Anthropic, Gemini, xAI, or OpenRouter key, or your own OpenAI-compatible model server such as Ollama or vLLM).
 - **Runners (`runner-rs/`):** A native Rust runner on macOS or Linux joins with a one-time code, leases one run at a time over HTTPS, and executes inside each agent's own git repository.
 - **Harnesses & auth:** Claude Code, Codex, Antigravity, or a multi-provider harness—each agent picks one ([harnesses](docs/harnesses.md)). Humans sign in with built-in Google/Microsoft OIDC, Cloudflare Access, or AWS ALB ([sign-in options](docs/environments.md#sign-in-options)). GitHub access uses a per-team GitHub App scoped per repository ([github-app](docs/github-app.md)).
 
@@ -64,9 +96,16 @@ See [docs/demo.md](docs/demo.md).
 - **Docs & Librarian** — versioned internal docs with optimistic locks, search, and cited answers ([docs/docs.md](docs/docs.md), [docs/librarian.md](docs/librarian.md))
 - **Approvals & permissions** — scoped access per agent and explicit approval gates ([docs/permissions.md](docs/permissions.md))
 - **Credential vault** — encrypted secrets with optional AWS KMS ([docs/credential-vault.md](docs/credential-vault.md))
-- **External agents via MCP** — connect Claude, Cursor, Codex, or any MCP client ([docs/connect-an-agent.md](docs/connect-an-agent.md))
-- **CLI & API v2** — scriptable `tico` CLI and REST API ([docs/cli.md](docs/cli.md), [docs/api.md](docs/api.md))
 - **Meetings & mail** — call transcripts, shared mailboxes, and calendars ([docs/meetings.md](docs/meetings.md), [docs/mail.md](docs/mail.md))
+
+## Developer experience & extensibility
+
+- **REST API:** a typed OpenAPI 3.1 spec at `/api/v2/openapi.json` on your server, signed in ([docs/api.md](docs/api.md)).
+- **`tico` CLI:** the commands agents use, from your own terminal ([docs/cli.md](docs/cli.md)).
+- **Built-in MCP server:** connect Claude, Cursor, Codex or any MCP client at `/api/v2/mcp` ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
+- **Agents are git repositories:** instructions, memory and skills are files you can edit, branch and review ([docs/creating-bots.md](docs/creating-bots.md), [docs/skills.md](docs/skills.md)).
+- **Your own frontend or integrations:** [custom frontend](docs/custom-frontend.md), [webhooks](docs/webhooks.md), [service keys](docs/service-keys.md).
+- **Configuration is one file:** [`.env.example`](.env.example) is commented, and [docs/configuration.md](docs/configuration.md) explains each server variable.
 
 ## Who's running Tico today
 
@@ -86,7 +125,7 @@ On a Linux server (~2 GB RAM, with a domain pointed at it), run the installer wi
 curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh
 ```
 
-It installs Docker if needed, downloads and verifies the release bundle, and runs the interactive setup wizard (HTTPS via Caddy or Cloudflare Tunnel, plus Google/Microsoft OIDC). See [docs/install.md](docs/install.md), [docs/sizing.md](docs/sizing.md), and [docs/configuration.md](docs/configuration.md).
+It installs Docker if needed, downloads and verifies the release bundle, and runs the interactive setup wizard (HTTPS via Caddy or Cloudflare Tunnel, plus Google/Microsoft OIDC). For 2 to 5 people on one private server, see the [Tailscale recipe](docs/install.md#private-team-access-with-tailscale). See also [docs/install.md](docs/install.md), [docs/sizing.md](docs/sizing.md), and [docs/configuration.md](docs/configuration.md).
 
 ## Documentation
 
@@ -104,9 +143,9 @@ Full index: [docs/README.md](docs/README.md) · [Glossary](docs/glossary.md).
 ## Contributing & development
 
 ```bash
-scripts/dev_setup.sh
-.venv/bin/python -m pytest -q
-cd web && npx vitest run
+scripts/dev_setup.sh                # .venv, node_modules and the pre-push hook
+.venv/bin/python -m pytest -q       # Python tests
+(cd web && npx vitest run)          # web app tests
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for testing, coding conventions, and the DCO sign-off (`git commit -s`), and [docs/desktop.md](docs/desktop.md#developing-the-desktop-app) for desktop app dev commands. Never commit credentials or real team data—use the fictional team Acme (`acme.example`).
