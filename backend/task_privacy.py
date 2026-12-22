@@ -1731,9 +1731,10 @@ def status(c, who, row, *, tasks=None):
 
 def status_history(c, who, bot, since=None, *, tasks=None):
     """The bot's past statuses, newest first, each hidden as `status` hides one. Its private tasks are checked once for
-    them all: a row naming no task is hidden when the viewer may not read one of them, the same answer for every row."""
+    them all: a row naming no task is hidden when the viewer may not read one of them, so one such task answers for
+    every row."""
     tasks = tasks if tasks is not None else status_inputs(c, [bot])[bot]["tasks"]
-    unread = [t for t in tasks if H.task_private(c, t) and not task_readable(c, who, t)]
+    unread = next(([t] for t in tasks if H.task_private(c, t) and not task_readable(c, who, t)), [])
     return [status(c, who, row, tasks=unread) for row in H.status_history(c, bot, since=since)]
 
 
