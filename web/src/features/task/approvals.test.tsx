@@ -22,6 +22,7 @@ import { answered, answering, onAnswered } from './answered';
 import { PageAnswers, useAnswering } from './AskCard';
 import { TaskChat, TaskPage } from './TaskPage';
 import { Answer } from './Answer';
+import { ChatDecision } from './Comments';
 import { plainTaskUrl } from '@/test/taskReads';
 
 /* The decision (plan/approvals.html): the thing asked about opens in the preview sheet from Review › in Comments, one
@@ -1327,6 +1328,14 @@ describe('the matter shows the email that waits on the person', () => {
     // the email's preview, its decision at the foot (the test above)
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p9/40/email'));
     expect(sent).toEqual([]);
+  });
+
+  it('in an agent’s chat an email’s ask, named by the address, is one Review › row: no second Approve card beside the email @approvals', async () => {
+    serve(matter(), []);
+    show(<ChatDecision t={{ ...sub, children: [], email_send: { id: 's1', state: 'waiting_approval' } } as unknown as TaskData} onAsking={() => {}} />, '/tasks/general/12/chat?ask=r1');
+    expect(await screen.findByRole('button', { name: 'Review ›' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
   });
 
   it('a PDF in its preview still offers Sign while an email waits on the person @approvals', async () => {

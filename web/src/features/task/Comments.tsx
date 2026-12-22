@@ -78,12 +78,12 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
   const { ask, session } = useTaskWords();
   const { tabs, settled } = useTabs(t, (ask && requirementOf(t, ask)) || undefined);
   const navigate = useNavigate();
+  const reviewing = useReviewing();
   if (!settled) return null;
   // The ask the address names, else the first that is not an email's: one about a page or a file is answered only in
   // its preview, never here unseen.
   const named = ask ? requirementOf(t, ask) : null;
   const first = named ?? decisionOf(t, null);
-  const previewed = !!first && (!!targetOf(first) || thingsOf(first).size > 0);
   // One Review › an ask: what it is about, not the review page it also shows; each email's OK its own.
   const target = first ? targetOf(first)?.id : undefined;
   const review = tabs.filter((x) => x.mark === 'ask' && !x.chat && x.slug !== DETAILS && (x.email || !target || (x.doc?.file_id ?? x.file?.id ?? x.other) === target));
@@ -93,11 +93,11 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
       {review.length > 0 && (
         <div className="tv-waits">
           {review.map((x) => (
-            <ReviewCard key={x.slug} name={reviewName(x)} slug={x.slug} reviewing={false} onOpen={() => open(x.slug)} />
+            <ReviewCard key={x.slug} name={reviewName(x)} slug={x.slug} reviewing={x.slug === reviewing.slug} onOpen={() => open(x.slug)} />
           ))}
         </div>
       )}
-      {!previewed && <Decision t={t} onAsking={onAsking} email={null} requirement={named ? ask : undefined} />}
+      {!(first && previewed(first)) && <Decision t={t} onAsking={onAsking} email={null} requirement={named ? ask : undefined} />}
     </>
   );
 }

@@ -303,6 +303,8 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 
 /* an email's OK hung on the matter, at the top of its other pages: a pointer to its Email tab, no Approve */
 .tv-waits{flex:none;display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-3) var(--pad-task)}
+/* over a message box it stands on the box's own edges */
+.chat-foot>.tv-waits{align-self:stretch;padding:0}
 
 /* the case in brief, then the decision, read before the email itself */
 .tv-lead{display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4) var(--pad-task) 0}
