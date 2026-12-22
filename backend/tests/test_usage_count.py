@@ -105,6 +105,20 @@ def test_when_off_the_check_goes_to_github_with_no_id(environment, monkeypatch, 
     assert checker.view("0.2.13")["latest"] == "0.3.0"  # the update check itself still works
 
 
+@pytest.mark.parametrize("value", ["off", "0", "False", " no "])
+def test_the_update_check_off_says_the_count_is_off_and_by_what(environment, monkeypatch, value):
+    """The count rides on the release check: with that off nothing is sent, so the switch must not read as on."""
+    api = environment()
+    counting(api)
+    assert api.get("/api/v2/system/usage-count", headers=signed_in()).json()["enabled"] is True
+    monkeypatch.setenv("TICO_UPDATE_CHECK", value)
+    seen = api.get("/api/v2/system/usage-count", headers=signed_in()).json()
+    assert (seen["enabled"], seen["off_by"]) == (False, "TICO_UPDATE_CHECK")
+    # Turning it on here changes nothing the environment holds off.
+    seen = api.put("/api/v2/system/usage-count", json={"enabled": True}, headers=signed_in()).json()
+    assert (seen["enabled"], seen["off_by"]) == (False, "TICO_UPDATE_CHECK")
+
+
 def test_when_on_hq_gets_the_five_fields_and_a_dead_hq_falls_back_silently(environment, monkeypatch):
     api = environment()
     counting(api)

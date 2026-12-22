@@ -187,11 +187,18 @@ def opt_out(c: Any) -> None:
     )
 
 
-def ended(c: Any) -> None:
+def ended(c: Any, store: Any, actor: str) -> None:
     """The link ended (backend/company_server.py `_forget`): nothing more is made or started, bots out on an overflow
     computer are called home, and the next link asks for its own opt-in. Rows of machines HQ made stay until HQ says."""
+    from . import compute_pool
+
     CM = _CM()
-    if cloud_access.state(c) is not None or not (_record(c) or CM.sizes(c)):
+    if hosted(c, store.settings):
+        return
+    # Before HQ's first offer too: a Pool's switch turns these on as soon as the server is linked.
+    compute_pool.stop_borrowing(c, store, actor)
+    c.execute("UPDATE compute_pools SET burst_enabled=0")
+    if not (_record(c) or CM.sizes(c)):
         return
     clear(c, *REASONS)
     c.execute("DELETE FROM registry_metadata WHERE key=?", (KEY,))

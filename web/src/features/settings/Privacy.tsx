@@ -14,6 +14,7 @@ const HELD_OFF: Record<string, string> = {
   TICO_REHEARSAL: 'Off on a rehearsal copy',
   TICO_TELEMETRY: 'Kept off by TICO_TELEMETRY on the server',
   DO_NOT_TRACK: 'Kept off by DO_NOT_TRACK on the server',
+  TICO_UPDATE_CHECK: 'Kept off by TICO_UPDATE_CHECK on the server',
 };
 
 const ASKS = {

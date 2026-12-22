@@ -133,6 +133,8 @@ def delete_pool(request: Request, pool: str, deps: Injected):
         if found["is_default"] or found["bot_count"] or found["byo_count"] or found["tico_count"]:
             raise Problem("conflict", "Only an empty, non-default Pool can be deleted", 409)
         c.execute("DELETE FROM compute_pools WHERE id=?", (found["id"],))
+        if found["burst_enabled"]:
+            compute_pool.follow_pool(c, deps, request.state.identity, False)
         return {"deleted": True}
 
     return write(request, deps, Empty(), run)

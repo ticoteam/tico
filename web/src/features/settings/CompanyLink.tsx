@@ -55,6 +55,7 @@ function Linked({ name, view }: { name: string; view: CompanyConnection }) {
   const cents = view.credit?.balance_cents;
   const card = view.has_payment_method;
   const billing = httpsPage(view.billing_url);
+  const portal = httpsPage(view.portal_url);
   const disconnect = async () => {
     setBusy(true);
     try {
@@ -84,8 +85,8 @@ function Linked({ name, view }: { name: string; view: CompanyConnection }) {
         {view.cloud_burst_eligible === true && <LabelValue label="Cloud Burst">Ready</LabelValue>}
       </Facts>
       <Foot>
-        {view.portal_url && (
-          <a className="verb" href={view.portal_url} target="_blank" rel="noopener noreferrer">
+        {portal && (
+          <a className="verb" href={portal} target="_blank" rel="noopener noreferrer">
             Open app.tico.dev
           </a>
         )}

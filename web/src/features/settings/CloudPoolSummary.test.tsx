@@ -75,7 +75,7 @@ function serve() {
   });
 }
 
-function show(view: CloudMachines | Record<string, never>, open?: string) {
+function show(view?: CloudMachines | Record<string, never>, open?: string) {
   queryClient.setQueryData(['directory'], { actors: [{ kind: 'agent', slug: 'one', working: true }] });
   queryClient.setQueryData(cloudMachinesQuery.queryKey, view as CloudMachines);
   const root = createRootRoute({
@@ -188,6 +188,18 @@ describe('CloudPoolSummary', () => {
     fireEvent.click(within(spare).getByRole('button', { name: /Settings/ }));
     expect(within(spare).getByRole('button', { name: 'Delete pool' })).toBeTruthy();
     for (const label of ['Tico machines', 'Always on', 'Burst overflow']) expect(screen.queryByText(label)).toBeNull();
+  });
+
+  it('offers no Pool control until it knows which kind of server this is', async () => {
+    const pool = { id: 'default', name: 'Default', is_default: true, bot_count: 1, bots: [], members: [], tico_machines_mode: 'auto', tico_machines_min: 1 };
+    let answer!: (r: Response) => void;
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.includes('/cloud-machines') ? new Promise<Response>((r) => (answer = r)) : Response.json(url.includes('/pools/') ? pool : { pools: [pool], next_offset: null }));
+    show();
+    const card = await screen.findByRole('region', { name: 'Default' });
+    expect(within(card).queryByRole('button', { name: /Settings/ })).toBeNull();
+    answer(Response.json(selfHosted({})));
+    expect(await within(card).findByRole('button', { name: /Settings/ })).toBeTruthy();
   });
 
   it('a linked Pool left on while the company settings are off says so, and one press turns them on', async () => {

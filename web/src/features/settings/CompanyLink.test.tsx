@@ -112,12 +112,12 @@ describe('Settings › General › Tico company', () => {
   });
 
   it.each(['javascript:alert(1)', 'http://app.tico.dev/billing', 'https://ana@app.tico.dev/', 'billing', null])(
-    'never links a billing address of %s',
-    async (billing_url) => {
-      serve(() => ({ body: { ...LINKED, has_payment_method: false, billing_url } }));
+    'never links a billing or portal address of %s',
+    async (url) => {
+      serve(() => ({ body: { ...LINKED, has_payment_method: false, billing_url: url, portal_url: url } }));
       show();
       await screen.findByText('No card');
-      expect(screen.queryByRole('link', { name: 'Add card' })).toBeNull();
+      expect(screen.queryByRole('link')).toBeNull();
     },
   );
 

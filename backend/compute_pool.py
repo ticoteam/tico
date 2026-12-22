@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from .deps import Deps
     from .config import Settings
     from .execution import Execution
+    from .store import Store
 
 Row = dict[str, Any]
 
@@ -1006,12 +1007,11 @@ def _get_setting(request: Request, deps: "Deps", setting: str, name: str) -> dic
         return {"enabled": plan_exits.stored_flags(c, setting).get(setting) == "true"}
 
 
-def _write_setting(c: Connection, deps: "Deps", actor: str, setting: str, enabled: bool) -> None:
+def _write_setting(c: Connection, store: "Store", actor: str, setting: str, enabled: bool) -> None:
     """Save a company setting and carry out what it means for computers. The caller has checked who may."""
     from . import cloud_machines, events
 
     machines: Any = cloud_machines
-    store = deps.store
     if setting == AUTOSCALE and enabled:
         flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
         if flags.get(SETTING) != "true":
@@ -1064,7 +1064,13 @@ def follow_pool(c: Connection, deps: "Deps", who: Identity, on: bool) -> None:
     if behind:
         _check(deps.auth, _denied("Burst overflow"), c, who)
     for setting in behind:
-        _write_setting(c, deps, who.actor, setting, on)
+        _write_setting(c, deps.store, who.actor, setting, on)
+
+
+def stop_borrowing(c: Connection, store: "Store", actor: str) -> None:
+    """Turn the company settings overflow needs off when they are on: autoscaling goes with re-home."""
+    if "true" in plan_exits.stored_flags(c, SETTING, AUTOSCALE).values():
+        _write_setting(c, store, actor, SETTING, False)
 
 
 def _put_setting(
@@ -1073,7 +1079,7 @@ def _put_setting(
     who: Identity = request.state.identity
 
     def work(c: Connection) -> dict[str, bool]:
-        _write_setting(c, deps, who.actor, setting, body.enabled)
+        _write_setting(c, deps.store, who.actor, setting, body.enabled)
         return {"enabled": body.enabled}
 
     check_write: Callable[[Connection], None] = lambda c: _check(deps.auth, _denied(name), c, who)

@@ -328,7 +328,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
   const admin = useAdmin();
   const { data: pools, isError } = useQuery(poolsQuery);
   const { data: computers = [] } = useQuery(computersQuery);
-  const { data } = useQuery({ ...cloudMachinesQuery, retry: false });
+  const { data, isPending } = useQuery({ ...cloudMachinesQuery, retry: false });
   const working = useDirectory((d) => d.actors.filter((a) => a.kind === 'agent' && a.working).map((a) => a.slug));
   if (!pools) return isError ? <p role="alert">Couldn’t load Pools.</p> : null;
   const cluster = data?.offered ? data.cluster : null;
@@ -401,7 +401,8 @@ export function CloudPoolSummary({ open }: { open?: string }) {
               })}
               {pool.is_default && sandboxes && <SandboxRow sandboxes={sandboxes} />}
             </div>
-            <PoolSettings pool={pool} admin={admin} mode={data?.hybrid?.mode} cloud={cloud} cluster={pool.is_default ? cluster : null} />
+            {/* What a Pool may set depends on the kind of server; a read that fails leaves the controls. */}
+            {!isPending && <PoolSettings pool={pool} admin={admin} mode={data?.hybrid?.mode} cloud={cloud} cluster={pool.is_default ? cluster : null} />}
           </section>
         );
       })}

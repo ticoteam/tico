@@ -534,6 +534,46 @@ def test_a_pools_switch_alone_borrows_a_machine_and_the_last_one_off_stops_borro
     assert borrowed and all(row[0] is not None for row in borrowed)
 
 
+def test_deleting_the_last_pool_that_bursts_stops_borrowing(server, monkeypatch):
+    pid = busy_pool(server, monkeypatch)
+    switch(server, pid, burst_enabled=True)
+    looks(server)
+    for name in ("Late", "Later"):
+        post(server.api, "pools", {"name": name})
+    switch(server, "late", burst_enabled=True)
+    assert server.api.delete("/api/v2/pools/later", headers=headers()).status_code == 200
+    with server.store.transaction() as c:  # Early stops bursting without its switch, as an opted-out Pool does
+        pools.update(c, pid, {"burst_enabled": 0})
+    assert company_settings(server) == (True, True)
+    assert server.api.delete("/api/v2/pools/late", headers=headers()).status_code == 200
+    assert company_settings(server) == (False, False)
+    with server.store.read() as c:
+        borrowed = c.execute("SELECT drain_started_at FROM cloud_machines WHERE bot GLOB '_burst:*'").fetchall()
+    assert borrowed and all(row[0] is not None for row in borrowed)
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_the_end_of_the_link_turns_the_company_settings_off(server, offered):
+    if offered:
+        server.tick()
+    switch(server, "early", burst_enabled=True)
+    assert company_settings(server) == (True, True)
+    assert server.api.delete(PATH, headers=headers()).status_code == 200
+    assert company_settings(server) == (False, False) and not server.pool("early")["burst_enabled"]
+    with server.store.read() as c:  # and what running work reads of it
+        assert not c.burst_rehome
+
+
+def test_the_end_of_a_hosted_servers_link_leaves_its_pools_alone(server, monkeypatch):
+    switch(server, "early", burst_enabled=True)
+    monkeypatch.setenv("TICO_CELL", "1")
+    with server.store.read() as c:
+        assert hybrid_cloud.hosted(c, server.store.settings)
+    with server.store.transaction() as c:
+        CS._forget(server.store, c, "human:ana", "company_server.disconnected", CS._row(c)["key"])
+    assert company_settings(server) == (True, True) and server.pool("early")["burst_enabled"]
+
+
 def test_a_pool_left_on_while_the_company_settings_are_off_is_finished_by_its_own_switch(server):
     server.tick()
     for name in ("Late", "Later"):

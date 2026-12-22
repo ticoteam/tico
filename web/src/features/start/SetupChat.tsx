@@ -288,20 +288,22 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
       {pasting ? (
         <KeyForm onCancel={() => setPasting(false)} />
       ) : (
-        <div className="setup-acts">
-          <Button
-            variant="quiet"
-            onClick={() => {
-              setKind(null);
-              setPasting(true);
-            }}
-          >
-            API key
-          </Button>
-          <Button onClick={onSkip}>Skip</Button>
-        </div>
+        <>
+          <div className="setup-acts">
+            <Button
+              variant="quiet"
+              onClick={() => {
+                setKind(null);
+                setPasting(true);
+              }}
+            >
+              API key
+            </Button>
+            <Button onClick={onSkip}>Skip</Button>
+          </div>
+          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime in Settings.</span>
+        </>
       )}
-      <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime in Settings.</span>
     </div>
   );
 }

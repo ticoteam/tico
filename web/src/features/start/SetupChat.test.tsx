@@ -177,7 +177,10 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     answers['POST /api/v2/model-subscriptions'] = { body: { id: 's1', name: 'Anthropic key' } };
     show();
     const card = within((await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement);
+    expect(card.getByText(/Skip opens Tico now/)).toBeTruthy();
     fireEvent.click(await card.findByRole('button', { name: 'API key' }));
+    // no word of Skip while there is none to press
+    expect(card.queryByText(/Skip opens Tico now/)).toBeNull();
     const box = card.getByRole('checkbox', { name: 'Company key (shared with team and Decide)' });
     expect(box.getAttribute('aria-checked')).toBe('true');
     if (!company) fireEvent.click(box);

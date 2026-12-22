@@ -75,7 +75,7 @@ describe('Settings › General › Privacy', () => {
     expect(sent.every((s) => s.method === 'PUT' && s.url === '/api/v2/system/usage-count')).toBe(true);
   });
 
-  it.each(['TICO_TELEMETRY', 'DO_NOT_TRACK'])('held off by %s, the switch says so and sends nothing', async (off_by) => {
+  it.each(['TICO_TELEMETRY', 'DO_NOT_TRACK', 'TICO_UPDATE_CHECK'])('held off by %s, the switch says so and sends nothing', async (off_by) => {
     count = { ...COUNT, enabled: false, off_by };
     show();
     const held = await toggle('Help count active installs');
