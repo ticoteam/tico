@@ -487,6 +487,7 @@ def test_a_skip_taken_before_the_task_had_a_pr_or_off_the_main_line_never_pulls_
         done = E.task(c, row["id"])
         assert SS.resolve_next(c, done)[1] == [] and SS.pull_back(c, row["id"]) is False
         c.execute("DROP TABLE stage_rules")  # a schema from before the rules, as an upgrade's own moves read it
+        c.tables_seen.clear()  # and the connection of that upgrade never saw the table
         assert SS.skip_rules(c) == [] and SS.rule_on(c, "flow", REVIEW) is None
 
 

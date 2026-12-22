@@ -191,7 +191,7 @@ def _problem(code: str, detail: str, status: int = 422) -> Exception:
 
 
 def has_table(conn: Any) -> bool:
-    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_rules'").fetchone())
+    return bool(_h()._has_table(conn, "stage_rules"))
 
 
 # ----------------------------------------------------------------------------- reading

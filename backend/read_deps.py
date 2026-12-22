@@ -265,11 +265,41 @@ def _settle_some(conn, keys, gate=None):
     return settled[0]
 
 
+def _unwalked(conn, table, prefix, after, top, span):
+    """The keys of `table`'s rows that no pass has walked, a page of up to `span` rows at a time. A whole table (`after`
+    0, each server start) is paged by id, so two indexes are read side by side in the same order and no message or run is
+    opened; by rowid, each wide row was read and looked up at a random place in `read_deps`. A row written meanwhile is
+    queued by its insert trigger, wherever its id falls. Past the rows already searched, the few new ones are read by
+    rowid."""
+    missing = f"NOT EXISTS (SELECT 1 FROM read_deps d WHERE d.key='{prefix}'||t.id)"
+    if after:
+        while after < top:
+            found = conn.execute(
+                f"SELECT id FROM {table} t WHERE rowid>? AND rowid<=? AND {missing} ORDER BY rowid",
+                (after, after + span),
+            )
+            yield [prefix + r[0] for r in found]
+            after += span
+        return
+    past, last = ">=", ""  # the first page takes every id, an empty one too
+    while True:
+        end = conn.execute(
+            f"SELECT max(id) FROM (SELECT id FROM {table} WHERE id{past}? ORDER BY id LIMIT ?)", (last, span)
+        ).fetchone()[0]
+        if end is None:
+            return
+        found = conn.execute(
+            f"SELECT id FROM {table} t WHERE id{past}? AND id<=? AND {missing} ORDER BY id", (last, end)
+        )
+        yield [prefix + r[0] for r in found]
+        past, last = ">", end
+
+
 def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
     """Settle the queued rows, then every message and run no pass has walked yet (a row any pass walked has a node of
     its own in `read_deps`). Each `batch` is walked and written in short write transactions (`_settle_some`), each
-    admitted through `gate` (the server's writer queue) when one is given; the search reads `span` rowids at a time
-    outside the write lock. Returns how many rows it walked.
+    admitted through `gate` (the server's writer queue) when one is given; the search reads `span` rows at a time
+    outside the write lock (`_unwalked`). Returns how many rows it walked.
 
     `searched` ({table: rowid}), kept by the caller between passes, is how far a pass has walked every row. A walked
     row keeps its node, and a row inserted later is queued by its trigger, so the next pass searches only past it
@@ -287,23 +317,18 @@ def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
     for table, prefix in TABLES:
         after = (searched or {}).get(table, 0)
         top = conn.execute(f"SELECT coalesce(max(rowid), 0) FROM {table}").fetchone()[0]
-        while after < top and not stopped():
-            keys = [
-                prefix + r[0]
-                for r in conn.execute(
-                    f"SELECT id FROM {table} t WHERE rowid>? AND rowid<=? AND NOT EXISTS "
-                    f"(SELECT 1 FROM read_deps d WHERE d.key='{prefix}'||t.id) ORDER BY rowid",
-                    (after, after + span),
-                )
-            ]
-            after += span
+        if after >= top or stopped():
+            continue
+        for keys in _unwalked(conn, table, prefix, after, top, span):
             while keys:
                 if stopped():
                     return done
                 settled = _settle_some(conn, keys[:batch], gate)
                 keys, done = keys[settled:], done + settled
-            if searched is not None:
-                searched[table] = min(after, top)
+            if stopped():
+                return done
+        if searched is not None:
+            searched[table] = top
     return done
 
 
