@@ -862,6 +862,77 @@ def test_slack_mentions_channel_marked_done_does_not_reopen_on_unrelated_message
     assert ch in lane(api, "ana-test")[0]
 
 
+def test_done_task_threads_are_checked_for_a_newer_at_only_when_needed_and_in_one_scan(api, monkeypatch):
+    """The scan for an @ past a Done mark is skipped while the marks still hold, and runs once a read however many
+    batches need it. Every newer @ the person may read still lists its thread, in the list and the count, and one they
+    may not read never does. A pinned thread stays listed throughout."""
+    from backend.tests.helpers import engine as X
+    from backend.tests.helpers.health_queries import statements
+
+    names = ("still", "newer", "newest", "pinned", "hidden")
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        X.pipeline(c, "video", "Video Production", ({"name": "Edit", "owner": "assignee"},), manager="human:ana")
+        roots = {
+            name: X.new_task(c, "human:ana", f"Cut {name}", "video", assignee="human:ana")["conversation_id"]
+            for name in names
+        }
+        secret = H.task_create(c, "human:cara", "Private plan", "Details.", "human:cara", private=True, lint=False)
+    for name in names:
+        say(api, roots[name], "@ben quick check on this cut", actor="human:ana")
+    listed, _ = lane(api, "ben-test")
+    assert set(listed) == set(roots.values())
+    for name, root in roots.items():
+        mark = {"item_ref": f"thread:{root}", "state": "done", "expected_version": listed[root]["item_version"]}
+        put(api, "inbox/marks", mark | ({"pinned": True} if name == "pinned" else {}), token="ben-test")
+
+    monkeypatch.setattr(R, "CATCH_UP_BATCH", 1)  # each root is a batch of its own
+    scans = []
+
+    def read():
+        """{listed name: its version}, the list and the count agreeing; how often each scanned goes on `scans`."""
+        body, by_list = statements(api, monkeypatch, "/api/v2/inbox?lane=threads", "ben-test")
+        count, by_count = statements(api, monkeypatch, "/api/v2/inbox/count", "ben-test")
+        assert count["lanes"]["threads"] == len(body["items"])
+        # Told by its text, which no other read shares: the reasons that name the person, then the Done watermark.
+        scans.append([sum("'assign') AND m.seq>" in sql for sql in ran) for ran in (by_list, by_count)])
+        versions = {i["thread_id"]: int(i["item_version"]) for i in body["items"]}
+        return {name: versions[root] for name, root in roots.items() if root in versions}
+
+    def see(message_id, restricted, refs):
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE messages SET restricted=?, refs=? WHERE id=?", (restricted, refs, message_id))
+        with api.app.state.store.read_transaction() as c:
+            return threads.message_readable(c, threads.actor_viewer(c, "human:ben"), H.message(c, message_id))
+
+    for root in roots.values():
+        say(api, root, "Unrelated follow-up", actor="human:ana")
+    assert set(read()) == {"pinned"}
+
+    # The newer @s, each with chatter after it: a card's version is its @, not the chatter.
+    ats = {
+        name: say(api, roots[name], "@ben one more look", actor="human:ana")["id"]
+        for name in ("newer", "newest", "pinned", "hidden")
+    }
+    for name in ats:
+        say(api, roots[name], "More chatter", actor="human:ana")
+    with api.app.state.store.read() as c:
+        rows = {
+            name: c.execute("SELECT seq, refs FROM messages WHERE id=?", (message_id,)).fetchone()
+            for name, message_id in ats.items()
+        }
+        at_seqs = {name: int(row["seq"]) for name, row in rows.items()}
+    assert not see(ats["hidden"], 1, json.dumps({"task": secret["id"]}))
+    assert read() == {name: at_seqs[name] for name in ("newer", "newest", "pinned")}
+
+    # Only the read check kept that @ out: once Ben may read it, its thread is back too.
+    assert see(ats["hidden"], 0, rows["hidden"]["refs"])
+    assert read() == at_seqs
+
+    # Last, so a read that scans too often still shows that it lists the same threads.
+    assert scans == [[0, 0], [1, 1], [1, 1]]
+
+
 def test_slack_mentions_channel_card_is_the_mention_and_later_chatter_never_moves_it(api):
     """A mentions-mode Slack channel's card is the @ of the person: its line, sender, time and version are that
     message's, and it opens on it (`focus_message_id`). The channel's later chatter, a reply quoting the @ included,

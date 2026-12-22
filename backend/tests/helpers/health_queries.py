@@ -6,6 +6,12 @@ from backend.tests.helpers.statement_scope import measuring, recorder
 
 
 def counted(api, monkeypatch, path, token="ana-test"):
+    """GET `path` as `token`: the body, and how many statements ran on the page's read snapshot (`statements`)."""
+    body, seen = statements(api, monkeypatch, path, token)
+    return body, len(seen)
+
+
+def statements(api, monkeypatch, path, token="ana-test"):
     """GET `path` as `token`: the body, and the statements on the page's read snapshot. Each request starts from cold
     roster caches, as a poll from a new process would."""
     store, seen = api.app.state.store, []
@@ -28,4 +34,4 @@ def counted(api, monkeypatch, path, token="ana-test"):
         with measuring(seen):
             response = api.get(path, headers=headers(token))
     assert response.status_code == 200, response.text
-    return response.json(), len(seen)
+    return response.json(), seen
