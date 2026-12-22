@@ -516,6 +516,35 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/docs/doc-2') && s.method === 'PATCH')).toBe(true));
   });
 
+  it('names what a file is linked to once, and not the maker its face shows', async () => {
+    const link = (target: string, role: string, name: string) => ({ target, role, name, by: 'bot:b1', at: '2026-11-01T00:00:00Z' });
+    serve((url) => {
+      if (url.includes('/api/v2/tags')) return { tags: [] };
+      if (url.includes('/api/v2/doc-sources')) return { sources: [], next_cursor: null };
+      if (url.includes('/api/v2/docs')) return { docs: [], next_cursor: null };
+      if (url.includes('/api/v2/files'))
+        return {
+          files: [
+            file({
+              id: 'f1',
+              title: 'Launch plan',
+              bot: 'b1',
+              bot_name: 'Ada',
+              last_activity_at: new Date().toISOString(),
+              links: [link('bot:b1', 'writer', 'Ada'), link('bot:b1', 'plan', 'Ada'), link('entity:e1', 'client', 'Acme'), link('entity:e1', 'related', 'Acme')],
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        };
+      return {};
+    });
+    at('/library/files', <FilesPage search={{}} />);
+    const list = await screen.findByRole('list', { name: 'Files' });
+    await waitFor(() => expect(within(list).getAllByText('Acme')).toHaveLength(1));
+    expect(within(list).queryByText('Ada')).toBeNull();
+  });
+
   it('finds an archived doc by its title in the archived list, never the searches, and Restore brings it back', async () => {
     const now = new Date().toISOString();
     const doc = (id: string, title: string) => ({ id, path: `${id}.md`, title, updated_at: now, updated_by_id: 'human:me', updated_by_name: 'Me', locked: false, starred: false, version: 2 });

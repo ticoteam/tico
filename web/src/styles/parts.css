@@ -233,7 +233,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
 /* ---------- thread rows and the thread bar ---------- */
 .page-thread{flex-direction:row}
-.tl{width:var(--list-w);flex:none;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.tl{width:min(var(--list-w),42%);flex:none;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line)}
 .tl .page-head{padding-right:8px}
 .search-wide{width:auto;margin:0 12px 8px;flex:none}
 .modal .search-wide{margin-inline:0}

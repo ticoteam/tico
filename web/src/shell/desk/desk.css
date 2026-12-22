@@ -69,7 +69,8 @@
 .desk-side>.pane,.desk-record>.pk-panel-host,.desk-record>.pk-panel-host>.pane{flex:1;min-width:0}
 /* A section's strip of pages over each of them (SectionStrip.tsx). On a computer the tabs that fit show and the rest
    go under More at the row's end: a tab past the cut stays drawn, out of sight, so the row can measure it. */
-.page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1)}
+.page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1);
+  container:page / inline-size} /* a page's buttons drawn here fold at the page's width, as they do in its own head */
 :where(html:not([data-layout="cards"])) .desk-kids{display:flex;align-items:center;gap:var(--s-2);min-height:var(--bar)}
 :where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 0;min-width:0;position:relative;overflow:hidden}
 .desk-kids-end{flex:none;display:flex;align-items:center;gap:var(--s-2);min-width:0}
