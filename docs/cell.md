@@ -228,6 +228,10 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
   pending, a release that does not answer `/healthz` is rolled back: the server is stopped (Docker must say so before
   the database files are touched), the database copy and the old release are put back, and the old release must
   answer `/healthz`. `update` back to the old release while an update is still pending is that same rollback.
+  With Slack enabled, Compose itself waits for a healthy server before starting Slack. The cell gives
+  the server 255 seconds of startup grace before counting four failed probes 15 seconds apart, so
+  a migration has the usual five minutes to finish. A successful probe counts immediately. The
+  updater then checks the company route separately.
 - **Remove.** `remove` deletes the containers, volumes, route and folder. With `--keep-data`, it deletes only the
   containers and the route. The folder (data, `.env`) and the slot stay, and a later `add` brings the company back.
   The slot is freed only after the router has reloaded without the company's route, under the cell lock, so its port

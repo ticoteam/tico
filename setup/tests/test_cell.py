@@ -3092,6 +3092,16 @@ def test_set_slack_on_starts_an_isolated_gateway_beside_the_running_server(ready
     assert answer == {"ok": True, "company": "boatyard", "slack": True, "changed": True, "ready_ms": answer["ready_ms"]}
     assert record(ready)["slack"] is True and env_of(ready)["COMPOSE_PROFILES"] == "slack"
     services = services_of(ready)
+    # A slow database upgrade must have the same startup budget even when Compose
+    # waits for server health before launching the gateway.
+    probe = next(
+        line
+        for line in (ROOT / "Dockerfile").read_text().splitlines()
+        if line.startswith("HEALTHCHECK ") and "/healthz" in line
+    )
+    flags = dict(re.findall(r"--([a-z-]+)=(\d+)", probe))
+    grace = int(services["server"]["healthcheck"]["start_period"].removesuffix("s"))
+    assert grace + (int(flags["retries"]) - 1) * int(flags["interval"]) == cell.HEALTH_TIMEOUT
     assert services["server"] == server  # the server's config is the same, so `up -d` does not recreate it
     assert services["slack"] == {
         "mem_limit": cell.SLACK_MEMORY,
