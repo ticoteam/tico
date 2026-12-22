@@ -46,17 +46,17 @@ fi
 (cd "$src/ci-runner" &&
   GOTOOLCHAIN=local CGO_ENABLED=0 "$top/tools/go-$go/bin/go" build -trimpath -o "$new/ci-runner" .)
 
-python=$(sed -n 's/^ARG PYTHON_IMAGE=python:\([0-9.]*\)-.*/\1/p' "$src/Dockerfile")
+# The Dockerfile's Python without its last number: uv can be some days behind.
+python=$(sed -n 's/^ARG PYTHON_IMAGE=python:\([0-9]*\.[0-9]*\)\..*/\1/p' "$src/Dockerfile")
 "$top/tools/uv-$uv" venv -q --managed-python --python "$python" "$new/venv"
 export VIRTUAL_ENV=$new/venv
 # Only what the compute service uses, at the versions in backend/requirements.txt.
 packages='annotated-types|boto3|botocore|jmespath|pydantic|pydantic-core|python-dateutil|s3transfer|six'
-packages+='|typing-extensions|typing-inspection|urllib3'
+packages+='|typing-extensions|typing-inspection|tzdata|urllib3'
 grep -E "^($packages)==" "$src/backend/requirements.txt" >"$src/needed.txt"
 "$top/tools/uv-$uv" pip install -q --no-deps -r "$src/needed.txt"
 "$top/tools/uv-$uv" pip check -q
-mkdir "$new/backend"
-cp "$src"/backend/__init__.py "$src"/backend/compute_*.py "$new/backend/"
+cp -r "$src/backend" "$new/backend"
 
 cd "$new"
 venv/bin/python -c 'import boto3, backend.compute_main'
@@ -68,6 +68,7 @@ ln -sfn "$new" "$top/next"
 mv -T "$top/next" "$top/now"
 cp "$src"/ci-runner/deploy/*.service /etc/systemd/system/
 systemctl daemon-reload
+chmod 0755 /etc/tico-ci  # each folder in it is private to its company
 for folder in /etc/tico-ci/*/; do
   name=$(basename "$folder")
   id "tico-ci-$name" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin "tico-ci-$name"
@@ -76,4 +77,9 @@ for folder in /etc/tico-ci/*/; do
   systemctl enable -q "tico-ci-compute@$name" "tico-ci-listener@$name"
   systemctl restart "tico-ci-compute@$name" "tico-ci-listener@$name"
 done
-echo "installed $commit"
+sleep 20
+if systemctl list-units --plain --no-legend 'tico-ci-*' | grep -v ' running '; then
+  echo "installed $commit, but these are not running: see journalctl -u NAME" >&2
+  exit 1
+fi
+echo "installed $commit, and every service is running"
