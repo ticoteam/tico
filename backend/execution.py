@@ -2500,9 +2500,10 @@ class Execution:
             row = self.restore(c, row, reading) or row
         if final and row["state"] == "expired":
             return row
-        place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
-        if active and row["state"] == "leased" and place and place[0] and place[0] <= H.now():
-            raise Problem("stale_lease", "Start reservation expired; this work returns to the queue", 409)
+        if active and row["state"] == "leased":
+            place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
+            if place and place[0] and place[0] <= H.now():
+                raise Problem("stale_lease", "Start reservation expired; this work returns to the queue", 409)
         if active and (
             row["state"] not in ("leased", "running") or row["lease_until"] <= (arrived or H.now()) or not current
         ):

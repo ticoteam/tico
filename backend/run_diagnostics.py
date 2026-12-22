@@ -136,17 +136,18 @@ def ensure(c, aid):
 
 
 def touch(c, aid, kind=None, payload=None):
-    ensure(c, aid)
     if kind:
         payload = payload or {}
         # No arguments, message text or tool output in list metadata.
         label = scrub(payload.get('tool') or kind)[:120]
-        c.execute(
-            'UPDATE attempt_diagnostics SET last_event_at=?,last_event=?,stalled_at=NULL WHERE attempt_id=?',
-            (H.now(), label, aid),
-        )
+        sql = 'UPDATE attempt_diagnostics SET last_event_at=?,last_event=?,stalled_at=NULL WHERE attempt_id=?'
+        params = (H.now(), label, aid)
     else:
-        c.execute('UPDATE attempt_diagnostics SET heartbeat_at=?,stalled_at=NULL WHERE attempt_id=?', (H.now(), aid))
+        sql = 'UPDATE attempt_diagnostics SET heartbeat_at=?,stalled_at=NULL WHERE attempt_id=?'
+        params = (H.now(), aid)
+    if c.execute(sql, params).rowcount == 0:  # only an attempt's first touch has no row yet
+        ensure(c, aid)
+        c.execute(sql, params)
 
 
 def keep(c, row: AttemptRow, body):
