@@ -156,6 +156,13 @@ def test_a_bots_row_says_the_model_it_is_set_to_run_on_as_the_roster_does(api, m
     with monkeypatch.context() as m:
         m.setattr(auth, "bot_accesses", no_read)
         assert models() == {"cpo": roster["cpo"]["resolved_model_label"] or None, "ops": None}
+
+    def nothing_resolves(company, config):
+        raise providers.ProviderError("no_provider", "no provider is set up")
+
+    with monkeypatch.context() as m:
+        m.setattr(providers, "resolve", nothing_resolves)
+        assert models() == {"cpo": None, "ops": None}
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
     assert models()["ops"] is None

@@ -499,8 +499,6 @@ def _pool_views(c, default, led=None):
 
 def _runs_on(company, config):
     """The model a bot is set to run on now, by name, as its row in the roster says it; None when nothing resolves."""
-    if config is None:
-        return None
     try:
         model = providers.resolve(company, config)[1]
     except providers.ProviderError:
@@ -844,7 +842,7 @@ def usage(
                     "bot": r["k"],
                     "name": names.get(r["k"], r["k"]),
                     "department": depts.get(r["k"]) or None,
-                    "model": _runs_on(main, configs.get(r["k"])) if r["k"] in full else None,
+                    "model": _runs_on(main, configs.get(r["k"], {})) if r["k"] in full else None,
                     **figures(r),
                     "limit": _limit_view(c, auth, who, r["k"], default, allowed),
                 }
