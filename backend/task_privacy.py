@@ -134,11 +134,19 @@ def _candidates(value, out):
 def _task_rows(c, ids):
     """{id: the parties row of that task, or None when no task has that id}, each id read at most once per snapshot.
     A task page checks every comment, event and run against the same few tasks; reading them per row was thousands
-    of queries on a long task. The rows live in read_cache, so any write in the snapshot discards them."""
+    of queries on a long task. The rows live in read_cache, so any write in the snapshot discards them. A whole task
+    row this snapshot read already (H.prime_tasks, H.task_untagged) has these columns, so it answers with no query."""
     snapshot(c)
     values = read_cache.cache(c)
     known = values.setdefault(("task_privacy_rows",), {}) if values is not None else {}
     missing = sorted({tid for tid in ids if tid not in known})
+    if values is not None:
+        for tid in missing:
+            for key in (("one", H.TASK_SQL, (tid,)), ("one", H.TASK_ROW_SQL, (tid,))):
+                if key in values:
+                    known[tid] = values[key]  # None: no task has that id
+                    break
+        missing = [tid for tid in missing if tid not in known]
     for start in range(0, len(missing), 500):
         chunk = missing[start : start + 500]
         found = {
@@ -471,11 +479,12 @@ def prime_queued(c, messages):
     """Before a loop checks queued messages one at a time (a claim's candidates, a running turn's next inputs):
     `messages`, stored rows read in this snapshot, with what they reply to and answer, their rooms and meeting
     provenance, the tasks they are about and name, and the runs behind them, read together. Each message is still
-    checked on its own by the same rules; a write in the loop discards all of it (read_cache)."""
+    checked on its own by the same rules; a write in the loop discards all of it (read_cache). The tasks they are about
+    are read first, whole and without their tags (no check reads them), so the checks' party rows come from those."""
     snapshot(c)
     messages = [dict(m) for m in messages]
     H.prime_message_rows(c, messages)
-    prime_messages(c, messages)
+    H.prime_conversations(c, {m.get("conversation_id") for m in messages})
     about = set()
     for m in messages:
         refs = H._json(m.get("refs"), {}) or {}
@@ -485,7 +494,8 @@ def prime_queued(c, messages):
                 H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None,
             )
         )
-    H.prime_tasks(c, about)
+    H.prime_tasks(c, about, with_tags=False)
+    prime_messages(c, messages)
 
 
 def prime_rooms(c, cids):
