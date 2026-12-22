@@ -86,6 +86,31 @@ query = urllib.parse.parse_qs(link.query)
 assert int(query["e"][0]) == signed_at + 240
 ```
 
+The Contacts name lookup checks an expense grant with a live API client. The fixture records
+the grant at `AT` and sets its expiry to `until`.
+
+Bad: advance process-wide time between Contacts requests.
+
+```python
+time_machine.move_to(AT, tick=False)
+assert names() == {vendor: "Acme Vendor"}
+time_machine.move_to(until, tick=False)
+assert names() == {}
+```
+
+Good: advance the Finance reader's clock and make both requests on the live client. The second request checks the
+exact expiry boundary. See [the Contacts test](../../../backend/tests/test_task_reads.py).
+
+```python
+from backend.modules.finance.finance import context as finance_context
+
+at = AT
+monkeypatch.setattr(finance_context, "now", lambda: at)
+assert names() == {vendor: "Acme Vendor"}
+at = until
+assert names() == {}
+```
+
 Good: wait for N arrivals, not for half a second. `backend/tests/test_needs_lane.py`. Count where every request
 passes (the lane), not inside the held build: only two builds run at once, so a count there never reaches 45.
 
