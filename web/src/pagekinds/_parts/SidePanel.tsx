@@ -1,4 +1,4 @@
-import { useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useReducer, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Count } from '@/kit/Count';
 import { Icon } from '@/kit/Icon';
@@ -88,9 +88,15 @@ export function PanelHost() {
   );
 }
 
-/** For the kinds: draws the panel in the shell's place, or inside the page when there is none. */
+/** For the kinds: draws the panel in the shell's place, or inside the page when there is none. The shell gets its turn
+    first (one commit to hear of the panel, one to mount the host; both before paint): a panel drawn in the page and
+    then moved to the host would mount twice and ask for everything twice. */
 export function PanelSlot({ children }: { children: ReactNode }) {
   const host = useSyncExternalStore(subscribe, () => slot.host, () => null);
+  const [turn, next] = useReducer((n: number) => n + 1, 0);
+  useLayoutEffect(() => {
+    if (turn < 2) next();
+  }, [turn]);
   useLayoutEffect(() => {
     slot.open += 1;
     emit();
@@ -99,5 +105,6 @@ export function PanelSlot({ children }: { children: ReactNode }) {
       emit();
     };
   }, []);
-  return host ? createPortal(children, host) : <div className="pk-panel">{children}</div>;
+  if (host) return createPortal(children, host);
+  return turn < 2 ? null : <div className="pk-panel">{children}</div>;
 }
