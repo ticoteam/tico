@@ -765,14 +765,16 @@ def descendants(conn: Any, task_id: Any):
     )
 
 
+_SUMMARY_KEYS = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
+
+
 def children_summaries(conn: Any, task_ids: Any, visible_sql: Any = "1") -> dict[Any, Any]:
     """{task id: how many tasks are below it, open, done and with pull requests} over the ones in `visible_sql` (the
     reader's auth.task_sql). A task the reader cannot open is not counted, nor is anything reached only through it."""
     if not task_ids:
         return {}
     H = _H()
-    keys = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
-    result = {tid: dict.fromkeys(keys, 0) for tid in task_ids}
+    result = {tid: dict.fromkeys(_SUMMARY_KEYS, 0) for tid in task_ids}
     # The parent links below these tasks, from task_relations alone: most tasks have none, and the reader's rule is
     # then never prepared. UNION ends a loop.
     children: dict[Any, list[Any]] = {}
@@ -823,7 +825,10 @@ def children_summaries(conn: Any, task_ids: Any, visible_sql: Any = "1") -> dict
     return result
 
 
-def children_summary(conn: Any, task_id: Any, visible_sql: Any = "1"):
+def children_summary(conn: Any, task_id: Any, visible_sql: Any = "1", *, has_children: Any = None):
+    """One task's children_summaries. `has_children=False`: the caller found none in this snapshot, so none are read."""
+    if has_children is False:
+        return dict.fromkeys(_SUMMARY_KEYS, 0)
     H = _H()
     return H.children_summaries(conn, [task_id], visible_sql)[task_id]
 
