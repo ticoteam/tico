@@ -8,6 +8,7 @@ names (its own moved ones too) through `_T()` when it runs, so a test that patch
 caller. The contract is docs/dev/threads-contract.md.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -65,25 +66,36 @@ def mark_read(c: Any, v: Any, thread_id: Any, seq: Any):
 
 def _read_to(c: Any, row: Any, actor: Any, seq: Any):
     """Move `actor`'s read mark in a thread up to `seq` (never back), and read the deliveries up to it. Returns the mark."""
-    T = _T()
-    now = T._now()
-    c.execute(
-        "INSERT INTO thread_followers(id,thread_id,actor,following,notify,reason,last_read_seq,created_at,"
-        "updated_at) VALUES(?,?,?,0,'live','read',?,?,?) ON CONFLICT(thread_id,actor) DO UPDATE SET "
-        "last_read_seq=MAX(last_read_seq,excluded.last_read_seq), updated_at=excluded.updated_at "
-        "WHERE excluded.last_read_seq>last_read_seq",
-        (T._new_id(), row["id"], actor, seq, now, now),
-    )
-    c.execute(
-        "UPDATE message_deliveries SET state='read', read_at=?, updated_at=? WHERE recipient=? AND thread_id=? "
-        "AND state IN ('pending','delivered') AND message_id IN (SELECT id FROM messages WHERE conversation_id=? "
-        "AND seq<=?) AND recipient NOT LIKE 'bot:%'",
-        (now, now, actor, row["id"], row["id"], seq),
-    )
+    _read_each(c, actor, [(row["id"], seq)])
     got = c.execute(
         "SELECT last_read_seq FROM thread_followers WHERE thread_id=? AND actor=?", (row["id"], actor)
     ).fetchone()
     return got[0] if got else seq
+
+
+def _read_each(c: Any, actor: Any, marks: "list[tuple[Any, int]]"):
+    """`_read_to` for each (thread id, seq) in `marks`, in one statement for the read marks and one for the deliveries.
+    A bot's deliveries are its runs' to finish, never read here."""
+    T = _T()
+    now = T._now()
+    c.execute(
+        "INSERT INTO thread_followers(id,thread_id,actor,following,notify,reason,last_read_seq,created_at,"
+        "updated_at) SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),?,0,'live','read',"
+        "json_extract(value,'$[2]'),?,? FROM json_each(?) WHERE true ON CONFLICT(thread_id,actor) DO UPDATE SET "
+        "last_read_seq=MAX(last_read_seq,excluded.last_read_seq), updated_at=excluded.updated_at "
+        "WHERE excluded.last_read_seq>last_read_seq",
+        (actor, now, now, json.dumps([(T._new_id(), *mark) for mark in marks])),
+    )
+    if H.is_bot(actor):
+        return
+    # CROSS JOIN keeps the threads outermost: each is one seek for this reader's deliveries there.
+    c.execute(
+        "UPDATE message_deliveries SET state='read', read_at=?, updated_at=? WHERE id IN (SELECT d.id "
+        "FROM json_each(?) t CROSS JOIN message_deliveries d ON d.thread_id=json_extract(t.value,'$[0]') "
+        "AND d.recipient=? AND d.state IN ('pending','delivered') CROSS JOIN messages m ON m.id=d.message_id "
+        "AND m.conversation_id=d.thread_id AND m.seq<=json_extract(t.value,'$[1]'))",
+        (now, now, json.dumps(marks), actor),
+    )
 
 
 def task_opened(c: Any, conversation: Any, actor: Any, requester: Any, notice: Any):
@@ -110,19 +122,39 @@ def mark_all_read(c: Any, v: Any, thread_id: Any, ago_ms: Any = None):
     by = None
     if ago_ms:
         by = (datetime.now(timezone.utc) - timedelta(milliseconds=ago_ms)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    n = 0
-    for sub in c.execute(
-        "SELECT id, last_seq FROM conversations WHERE path LIKE ? ESCAPE '\\'",
-        (path.replace("%", "\\%").replace("_", "\\_") + "%",),
-    ).fetchall():
-        seq = sub["last_seq"]
-        if by:
-            seq = c.execute(
-                "SELECT COALESCE(MAX(seq),0) FROM messages WHERE conversation_id=? AND created_at<=?", (sub["id"], by)
-            ).fetchone()[0]
-        T.mark_read(c, v, sub["id"], seq)
-        n += 1
-    return {"threads": n}
+    ids = [
+        sub["id"]
+        for sub in c.execute(
+            "SELECT id FROM conversations WHERE path LIKE ? ESCAPE '\\'",
+            (path.replace("%", "\\%").replace("_", "\\_") + "%",),
+        )
+    ]
+    # Each sub-thread keeps its own check (its task, meeting or grant can be narrower than the root's), on rows read
+    # together. All are checked before the first write, which drops those rows from the snapshot.
+    from . import task_privacy
+
+    cast(Any, task_privacy).prime_rooms(c, ids)
+    marks, writes = cast("list[tuple[Any, int]]", []), cast("set[Any]", set())
+    for thread in ids:
+        sub = T.require(c, v, thread)
+        task = sub.get("task_id")
+        if task not in writes:  # who may write is asked once a task: nothing else about the thread changes it
+            H._writer(c, v.actor, task_id=task)
+            writes.add(task)
+        marks.append((sub["id"], int(sub.get("last_seq") or 0)))
+    if by:
+        upto = cast("dict[Any, Any]", {})
+        for part in H.chunks(ids):
+            upto.update(
+                c.execute(
+                    "SELECT conversation_id, MAX(seq) FROM messages WHERE conversation_id IN (%s) AND created_at<=? "
+                    "GROUP BY conversation_id" % ",".join("?" * len(part)),
+                    (*part, by),
+                ).fetchall()
+            )
+        marks = [(i, min(max(int(upto.get(i) or 0), 0), last)) for i, last in marks]
+    _read_each(c, v.actor, marks)
+    return {"threads": len(ids)}
 
 
 def unread_message_sql(m: Any = "m", *, me: Any = "?", delivery: Any = None):
