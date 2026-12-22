@@ -332,7 +332,7 @@ router = api_routing.router()
 def attempt_goal(request: Request, aid: str, deps: Injected):
     execution = _services(request).execution or request.app.state.execution
     with deps.store.read() as c:
-        attempt = execution.attempt(c, request.state.identity, aid)
+        attempt = execution.attempt(c, request.state.identity, aid, reading=True)
         msg = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0])
         return {"goal": current(c, msg["conversation_id"])}
 

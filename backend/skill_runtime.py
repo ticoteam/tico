@@ -68,10 +68,10 @@ def resolved_installs(c, target_type, target_id):
     return [{"name": r[0], "version": r[1], "sha256": r[2], "description": r[3] or ""} for r in rows]
 
 
-def attempt_bot(c, execution, who, aid):
+def attempt_bot(c, execution, who, aid, reading=False):
     """The attempt's row, for its runner or for the bot's own run of it; anyone else is refused (403)."""
     if who.role == "runner":
-        return execution.attempt(c, who, aid, active=False)
+        return execution.attempt(c, who, aid, active=False, reading=reading)
     if who.role == "bot" and who.attempt_id and who.attempt_id == aid:
         row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
         if row and "bot:" + row["bot_id"] == who.actor:
@@ -262,7 +262,7 @@ def _attempt_skills(request: Request, aid: str, deps: Injected):
     store = deps.store
     execution: Execution = request.app.state.execution
     with store.read() as c:
-        row = attempt_bot(c, execution, request.state.identity, aid)
+        row = attempt_bot(c, execution, request.state.identity, aid, reading=True)
         return {"skills": resolved_installs(c, "Bot", row["bot_id"])}
 
 

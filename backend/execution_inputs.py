@@ -215,7 +215,7 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
     E = _E()
     from . import threads
 
-    attempt = self.attempt(c, who, aid, active=not if_idle, voice_control=True)
+    attempt = self.attempt(c, who, aid, active=not if_idle, voice_control=True, reading=if_idle)
     if attempt["stop_requested_at"] and E.CH.calls().closed_attempt(c, aid):
         return {"messages": cast("list[Any]", []), "call_voice": {"closed": True}}
     if if_idle and (

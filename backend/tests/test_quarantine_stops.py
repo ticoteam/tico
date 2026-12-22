@@ -2,7 +2,12 @@
 until the bot is active, with a note to check what it already did, unless a consumed approval, a fallback's unknown
 work or a named outside action holds it for review, never run again by itself when the quarantine lifts."""
 
-from backend import run_diagnostics
+from contextlib import closing, contextmanager
+import sqlite3
+
+import pytest
+
+from backend import run_diagnostics, task_quarantine
 from backend.store import H
 from backend.tests.helpers.api import claim, expire, get, post, ready, setup_attempt  # noqa: F401 (api: the fixture)
 from backend.tests.helpers.execution_review import aged, job_state, sweep
@@ -311,6 +316,56 @@ def test_an_answer_finished_by_a_read_only_turn_is_kept_on_the_run_and_its_job_r
     assert not [
         m for m in get(api, f"conversations/{message['conversation_id']}/messages") if m['sender_id'] == 'bot:ops'
     ]
+
+
+@contextmanager
+def writer_busy(api):
+    """Another writer holds the database's write lock, which a read never waits for."""
+    with closing(sqlite3.connect(api.app.state.store.settings.db_path, isolation_level=None)) as c:
+        c.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+        finally:
+            c.execute('ROLLBACK')
+
+
+@pytest.mark.parametrize('held', ['bot', 'chat'])
+def test_a_read_never_records_the_stop_and_the_next_renewal_does(api, held):
+    machine, message, attempt = working(api)
+    run = f"attempts/{attempt['id']}"
+    if held == 'bot':
+        quarantine(api)
+    else:
+        with api.app.state.store.transaction() as c:
+            scope = "conversation:" + message['conversation_id']
+            task_quarantine.hold(c, 'ops', scope, '10 refusals today', {'rule': 'test'})
+
+    def stops():
+        with api.app.state.store.read() as c:
+            return c.execute(
+                "SELECT count(*) FROM events WHERE action='attempt.stop' AND target=?", (attempt['id'],)
+            ).fetchone()[0]
+
+    with writer_busy(api):
+        assert get(api, f"{run}/goal", machine['token']) == {'goal': None}
+        assert get(api, f"{run}/skills", machine['token']) == {'skills': []}
+        assert post(api, f"{run}/inputs", {}, machine['token'])['messages'] == []
+    assert stops() == 0
+    # Its lease is still fresh, which a read answers for a turn nothing stops.
+    renewed = post(api, f"{run}/renew", {}, machine['token'])
+    assert renewed['stop'] is True and renewed['stop_reason'].startswith('Quarantined: 10 refusals today')
+    assert stops() == 1
+
+
+def test_a_lapsed_turns_goal_is_read_without_bringing_the_lease_back(api):
+    machine, message, attempt = working(api)
+    expire(api, attempt['id'])
+    claim(api, machine)
+    with writer_busy(api):
+        assert get(api, f"attempts/{attempt['id']}/goal", machine['token']) == {'goal': None}
+    assert job_state(api, attempt['job_id']) == 'uncertain'
+    post(api, f"attempts/{attempt['id']}/renew", {}, machine['token'])
+    assert job_state(api, attempt['job_id']) == 'running'
 
 
 def test_a_turn_still_waiting_to_start_is_stopped_the_same_way(api):
