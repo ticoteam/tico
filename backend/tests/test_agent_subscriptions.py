@@ -729,3 +729,28 @@ def test_full_plan_and_pool_waits_name_live_turns_in_chat_without_leaking_to_non
 
     # Privacy guard: limit_words ignores plain {'text'} (such as an exit computer wait) so private labels never leak.
     assert queue_refusals.limit_words({"text": "Waiting for Owner exit"}) == ""
+
+
+def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
+    from backend import execution, start_places
+
+    setup(api)
+    company(api)
+    available = add(api)["id"]
+    box = machine(api)
+    assign(api, box, "cpo")
+    for bot in ("ops", "cpo"):
+        on(api, bot, "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "pool", "person": "ben"})
+    choose(api, "cpo", {"kind": "plan", "subscription_id": available})
+    report(api, box, ["ops", "cpo"])
+    for i in range(3):
+        post(api, "chat/ops", {"text": f"Waiting on its own provider {i}"})
+    post(api, "chat/cpo", {"text": "Independent review"})
+    monkeypatch.setattr(execution, "PRIME_QUEUED", 2)
+    store = api.app.state.store
+    with store.read() as c:
+        counts = start_places.summary(c, box["runner_id"], store.settings)
+    assert counts["queued"] == 3, counts
+    assert [(w["code"], w["count"]) for w in counts["waits"]] == [("payer_wait", 1)]
+    assert claim(api, box)["bot"] == "cpo"

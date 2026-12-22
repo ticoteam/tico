@@ -674,8 +674,6 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     asleep = resting(c)
     holds = {}  # a computer's hold, asked once and only for a computer with queued work
     samples = {}
-    oldest_reason = {}
-    overflow = {}
     labels = {}  # a computer's label, read once
 
     def asleep_words(bot):
@@ -752,14 +750,16 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                         "JOIN bots b ON b.id=a.bot AND b.state='active' "
                         "WHERE a.runner_id=? AND j.state='queued' AND j.held=0 "
                         "AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) "
-                        "ORDER BY j.created_at,j.id LIMIT ?",
+                        # Give each bot a chance to explain its queue before a single backlog uses the whole sample.
+                        "ORDER BY row_number() OVER (PARTITION BY j.bot_id ORDER BY j.created_at,j.id),"
+                        "j.created_at,j.id LIMIT ?",
                         (rid, PRIME_QUEUED),
                     ):
                         samples[rid].setdefault(job['bot_id'], []).append(job['id'])
                 sample = samples[rid].get(row['bot_id'], [])
-                extra = row['n'] - len(sample)
-                if extra:
-                    overflow[rid] = overflow.get(rid, 0) + extra
+                # A job can use its own plan or be snoozed independently of its neighbours.
+                # Unsampled work stays queued. Only a confirmed refusal counts as a wait.
+                out[rid]['queued'] += row['n'] - len(sample)
             if classify:
                 try:
                     if sample is None or sample:
@@ -781,9 +781,6 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                                 home = home_of(refused, job_id, homes) if refused else ''
                                 add(rid, reason, 1, job['created_at'], refused or '', home)
                                 counted += 1
-                                found = (job['created_at'], job['id'], reason, refused or '')
-                                if not sleeping and (rid not in oldest_reason or found < oldest_reason[rid]):
-                                    oldest_reason[rid] = found
                 except Exception as exc:
                     if storage_error(exc):
                         raise
@@ -856,14 +853,6 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             why = holds[rid][0] if holds[rid] else ''
         if why:
             add(rid, why, count, oldest, code, home)
-        else:
-            out[rid]['queued'] += count
-    for rid, count in overflow.items():
-        if rid in oldest_reason:
-            since, _, why, code = oldest_reason[rid]
-            add(rid, why, count, since, code)
-        elif holds.get(rid):
-            add(rid, holds[rid][0], count, groups[rid][holds[rid][0]]['oldest'])
         else:
             out[rid]['queued'] += count
     for rid in out:
