@@ -259,17 +259,20 @@ def record(c, runner_id, profiles, readiness=None):
         save_metadata(c, 'computer-profiles:' + runner_id, reported)
     if profiles is None:
         return
-    valid = {}
-    default_profile = readiness_document(readiness).get("computer_profile") or ""
+    valid, valid_runtimes = {}, {}
+    readiness_doc = readiness_document(readiness)
+    default_profile = readiness_doc.get("computer_profile") or ""
+    # Read once: the rows change only at the end, so every profile below and the last comparison see the same ones.
+    stored = {
+        r['profile']: r['runtimes']
+        for r in c.execute('SELECT profile,runtimes FROM computer_profiles WHERE runner_id=?', (runner_id,))
+    }
     for row in profiles[:100]:
         try:
             profile = M.ComputerProfile.model_validate(row)
         except ValueError:
             continue
-        previous = c.execute(
-            'SELECT runtimes FROM computer_profiles WHERE runner_id=? AND profile=?', (runner_id, profile.name)
-        ).fetchone()
-        previous = json.loads(previous[0] or '{}') if previous else {}
+        previous = json.loads(stored.get(profile.name) or '{}')
         runtimes = {}
         for runtime, state in profile.runtimes.items():
             value = state.model_dump()
@@ -287,34 +290,22 @@ def record(c, runner_id, profiles, readiness=None):
             if not value.get('account'):
                 value.pop('account', None)
             runtimes[runtime] = value
-        valid[profile.name] = encode(runtimes)
+        valid[profile.name], valid_runtimes[profile.name] = encode(runtimes), runtimes
         if default_profile == profile.name and valid[profile.name] != encode(previous):
             model_subscriptions.remember_turn_usage(c, runner_id, runtimes)
     hosted = [row['bot'] for row in c.execute('SELECT bot FROM assignments WHERE runner_id=?', (runner_id,))]
-    blocks = refusals(c, runner_id, hosted)
-    for bot in hosted:
-        blocked = blocks.get(bot, {})
+    for bot, blocked in refusals(c, runner_id, hosted).items():
         status = (
-            (
-                readiness_document(readiness)
-                .get('runtimes', {})
-                .get(blocked.get('runtime'), {})
-                .get('profiles', {})
-                .get(blocked.get('profile'), {})
-            )
-            if blocked
-            else {}
+            readiness_doc.get('runtimes', {})
+            .get(blocked.get('runtime'), {})
+            .get('profiles', {})
+            .get(blocked.get('profile'), {})
         )
-        signed_in = json.loads(valid.get(blocked.get('profile'), '{}')).get(blocked.get('runtime'), {}).get('signed_in')
-        if blocked and (
-            signed_in is True
-            or (signed_in is None and blocked['profile'] in valid and status.get('authenticated') == 'ready')
+        signed_in = valid_runtimes.get(blocked.get('profile'), {}).get(blocked.get('runtime'), {}).get('signed_in')
+        if signed_in is True or (
+            signed_in is None and blocked['profile'] in valid and status.get('authenticated') == 'ready'
         ):
             c.execute("DELETE FROM registry_metadata WHERE key=?", (f"subscription-unavailable:{bot}",))
-    stored = {
-        r['profile']: r['runtimes']
-        for r in c.execute('SELECT profile,runtimes FROM computer_profiles WHERE runner_id=?', (runner_id,))
-    }
     if stored == valid:
         return
     c.execute('DELETE FROM computer_profiles WHERE runner_id=?', (runner_id,))
