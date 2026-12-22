@@ -382,11 +382,12 @@ def continuation_thread(c: Any, job_id: Any, loads: Any = None):
     return row["thread_id"] if row else None
 
 
+# Its WHERE repeats the partial index attempts_bot_limited_finished word for word, or SQLite cannot use it.
 LAST_LIMIT_SQL = (
     "SELECT id,finished_at,json_extract(result,'$.limit_resets_at') AS resets_at "
     "FROM attempts WHERE bot_id=? AND state IN ('failed','interrupted') "
-    "AND finished_at IS NOT NULL AND json_extract(result,'$.limited')=1 "
-    "AND json_extract(result,'$.check') IS NULL "
+    "AND finished_at IS NOT NULL AND CASE WHEN json_valid(result) THEN json_extract(result,'$.limited') END=1 "
+    "AND CASE WHEN json_valid(result) THEN json_extract(result,'$.check') END IS NULL "
     "ORDER BY finished_at DESC LIMIT 1"
 )
 

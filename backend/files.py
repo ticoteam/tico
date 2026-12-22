@@ -1920,6 +1920,8 @@ class Files:
             "task_id,conversation_id,first_activity_at,last_activity_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,'ready',?,?,?,?)",
             (fid, bot, scope, identity, title[:300], kind, mime, locator, url, provider, task, conversation, now, now),
         )
+        # Found by its name at once; the background pass reads the words of a version whose caller does not index it.
+        file_library.index(c, fid, 0, title[:300], "", later=True)
         return c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone(), True
 
     def add_version(
@@ -2982,6 +2984,7 @@ class Files:
                     row = self.task_file_row(
                         c, tasks[0]["id"], self.task_bot(c, who, tasks[0]), blob["name"], blob["content_type"], blob
                     )
+                    file_library.index(c, row["id"], 1, row["title"], "", later=True)  # found again once restored
                     return self.archive_task_file(c, who, row, True)
                 c.execute("DELETE FROM task_assets WHERE blob_id=?", (fid,))
                 for task in linked:
