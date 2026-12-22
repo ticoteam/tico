@@ -96,7 +96,6 @@ button.pill{border:0;background:none}
 /* every other flag (Offline, Stopped, Failed, Signed out, No reply): the plain outline pill, its words one step up in ink-2 */
 .pill-flag{color:var(--ink-2)}
 .count{font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
-.count-pill{min-width:18px;height:18px;line-height:18px;padding:0 5px;border-radius:9px;background:var(--well-2);color:var(--ink);font-weight:var(--w-strong);text-align:center;display:inline-block}
 .tip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:var(--r-chip);background:var(--fill);color:var(--on-fill);font-size:var(--t-xs);white-space:nowrap;
   box-shadow:var(--lift-tip)}
 .tip b{font-weight:var(--w-strong)}
@@ -145,8 +144,8 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 @property --fade-foot{syntax:"<length>";inherits:false;initial-value:0px}
 @keyframes fade-foot{from{--fade-foot:28px}to{--fade-foot:0px}}
 @supports (animation-timeline:scroll()){
-  /* a virtual list scrolls itself inside its page's body (.tl-vl, .up-vl, .lib-vl, .set-vl); the phone's menu is .m-scroll */
-  .tasks-body,.task-body,.tl-list,.nav-scroll,.ca-list,.pk-body,.board,.set-body,.tl-vl,.up-vl,.lib-vl,.set-vl,.m-scroll{
+  /* a virtual list scrolls itself inside its page's body (.tl-vl, .lib-vl, .set-vl); the phone's menu is .m-scroll */
+  .tl-list,.nav-scroll,.ca-list,.pk-body,.board,.set-body,.tl-vl,.lib-vl,.set-vl,.m-scroll{
     /* stylelint-disable-next-line color-no-hex -- mask */
     -webkit-mask-image:linear-gradient(#000 calc(100% - var(--fade-foot)),transparent);
     /* stylelint-disable-next-line color-no-hex -- mask */
@@ -163,7 +162,6 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .row-age{text-align:right;color:var(--muted);font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap}
 
 /* ---------- task rows, empty, skeleton ---------- */
-.tasks-body{padding:0 12px 20px calc(var(--page-x) - var(--s-8))}   /* fixed: task titles stand on --page-x, their mark (8 + 24) hangs in the margin */
 .stage+.stage{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .stage-head{height:36px;display:flex;align-items:center;gap:8px;padding:0 4px 0 32px;position:sticky;top:0;z-index:2;background:var(--surface)}
 .stage-head.is-stuck{box-shadow:0 1px 0 var(--line)}
@@ -177,7 +175,6 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .fold-label{color:var(--ink-2);font-weight:var(--w-strong)}
 .stage-fold a:hover{color:var(--ink)}
 
-.tasks-body.is-empty{display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:48px 0 72px}
 .empty h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-strong);line-height:var(--lh-tight)}
 .empty-art{display:flex;flex-direction:column-reverse;gap:5px;width:56px;margin-bottom:6px}
@@ -279,7 +276,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .rail-sec h3+.rail-row{margin-top:-4px}
 
 /* ---------- task view: list, standing line, tabs, frame, answer ---------- */
-.page-wide{grid-column:2/-1}
 
 /* the task sheet: where it stands, its title, its pages. Nothing else sits above a page. */
 .dock{display:none}
@@ -297,12 +293,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .frame.is-inset:not(.is-themed){padding:var(--pad-paper);border-top:0;background:var(--desk);box-shadow:var(--lift-desk)}
 .frame.is-inset:not(.is-themed) iframe{border-radius:var(--r-paper);box-shadow:var(--lift-paper)}
 
-/* no pages yet: the task is its title, where it stands and its chat */
-.tv.is-bare{grid-column:2/-1}
+/* a chat page: one centred column */
 .tv-col{flex:1;min-height:0;width:100%;max-width:var(--bare-w);margin:0 auto;display:flex;flex-direction:column}
-/* a short chat starts under the title and reads down from it */
-.tv.is-bare .chat-body{padding-top:14px}
-.tv.is-bare .chat-body>:first-child{margin-top:0}
 
 /* the answer: one slim raised card at the foot of the chat, above the message box */
 .answer{--surface:var(--raised);align-self:stretch;padding:8px 8px 8px 14px;border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-2)}
@@ -347,7 +339,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .btn{padding:0 14px}
   .scope-pick{padding:0 4px 0 8px;margin-left:0}
 
-  .tasks-body{padding:0 8px 96px}
   .stage-head{height:40px;padding-left:8px}
   .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px minmax(var(--av-sm),max-content) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
   /* one line: a title wraps only in the task view */
@@ -384,17 +375,15 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .frame,.frame.is-inset:not(.is-themed){padding:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
   .frame.is-inset:not(.is-themed) iframe{border-radius:0;box-shadow:none}
   /* the bottom of the page, right above the bar: the answer */
-  .dock,.tv.is-bare .chat-foot{--surface:var(--raised);flex:none;display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:8px 10px calc(8px + max(env(safe-area-inset-bottom),20px));
+  .dock{--surface:var(--raised);flex:none;display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:8px 10px calc(8px + max(env(safe-area-inset-bottom),20px));
     background:var(--raised);border-top:1px solid var(--line)}
   .dock .answer{padding:0 0 0 8px;border-radius:0;background:none;box-shadow:none}
   .dock .answer.is-ask{padding:6px 0 0}
-  .dock .composer,.tv.is-bare .chat-foot .composer{background:var(--dock-field)}
-  .tv.is-bare .chat-body{border-top:1px solid var(--line);margin-top:12px}
+  .dock .composer{background:var(--dock-field)}
 
   .slot{height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:18px;color:var(--muted);font-size:var(--t-xs);line-height:1}
   .slot .ico{width:22px;height:22px}
   .slot.is-active{color:var(--ink);font-weight:var(--w-strong)}
-  .slot-dot{justify-content:center}
 }
 
 /* ====================================================================================================
@@ -624,7 +613,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .check,.radio,.opt{min-height:44px}
   .field{width:100%}
   .slot-n{box-shadow:0 0 0 2px var(--raised)}
-  .slot-dot.is-active{background:var(--well-2)}
   /* a menu is a sheet that comes up from the bottom edge, where the bar was */
   .scrim{place-items:end stretch}
   /* the bottom gap clears the home indicator (tokens-app.css --sheet-gap; 10px where there is none, as drawn) */
