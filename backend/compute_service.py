@@ -5,11 +5,14 @@ the CI work_id. Retry reserve with exactly the same fields, including queued_at.
 Only a successful confirm for the same execution_id authorizes that execution.
 """
 
+from collections.abc import Callable, Mapping, Sequence
+import time
 from typing import Literal, Self
 
 from pydantic import model_validator
 
-from .compute_provider import ID, Amount, Contract, Positive, Resources
+from .compute_ledger import Conflict, Ledger
+from .compute_provider import ID, Amount, Contract, Positive, Provider, Refused, Resources, Started, Unknown
 
 RENT_WAIT = 15
 HOLD_SECONDS = 180
@@ -97,3 +100,252 @@ class Confirm(Operation):
 class Receipt(Contract):
     status: Literal["confirmed", "released"]
     expires_at: Positive | None = None
+
+
+class Service:
+    """One synchronous owner per company. Inventory is supplied by the trusted host, never by a client."""
+
+    def __init__(
+        self, path, entries: Sequence[Entry], providers: Mapping[str, Provider], *, clock: Callable = time.time
+    ):
+        self.clock = clock
+        self.entries = sorted(entries, key=lambda e: e.position)
+        self.providers = providers
+        self._machines: dict[str, Machine] = {}
+        if len({(e.pool_id, e.entry_id) for e in entries}) != len(entries):
+            raise ValueError("Duplicate entry in Pool")
+        self.ledger = Ledger(path, int(clock()), LEASE_SECONDS)
+
+    def close(self):
+        self.ledger.db.close()
+
+    def report(self, machine: Machine):
+        """Accept trusted inventory in heartbeat order. A new boot invalidates old grants."""
+        with self.ledger.write(int(self.clock())) as c:
+            c.execute(
+                """UPDATE work SET state=CASE state WHEN 'confirmed' THEN 'fenced' ELSE 'expired' END
+                         WHERE runner=? AND epoch!=? AND state IN ('confirmed','held')""",
+                (machine.runner_id, machine.machine_epoch),
+            )
+        self._machines[machine.runner_id] = machine
+
+    def confirm(self, op: Confirm) -> Receipt:
+        expires = self.ledger.operate("confirm", op, int(self.clock()), LEASE_SECONDS)
+        return Receipt(status="confirmed", expires_at=expires)
+
+    def renew(self, op: Operation) -> Receipt:
+        expires = self.ledger.operate("renew", op, int(self.clock()), LEASE_SECONDS)
+        return Receipt(status="confirmed", expires_at=expires)
+
+    def release(self, op: Operation) -> Receipt:
+        """The trusted caller attests the execution has stopped, including after a fence."""
+        self.ledger.operate("release", op, int(self.clock()), LEASE_SECONDS)
+        return Receipt(status="released")
+
+    def lost(self, runner_id: str, epoch: str):
+        """Fencing blocks replacement even after the missing host comes back."""
+        with self.ledger.write(int(self.clock())) as c:
+            c.execute(
+                """UPDATE work SET state=CASE state WHEN 'confirmed' THEN 'fenced' ELSE 'expired' END
+                         WHERE runner=? AND epoch=? AND state IN ('confirmed','held')""",
+                (runner_id, epoch),
+            )
+        current = self._machines.get(runner_id)
+        if current and current.machine_epoch == epoch:
+            del self._machines[runner_id]
+
+    @staticmethod
+    def _held(row):
+        return Held(
+            reservation_id=row["id"], runner_id=row["runner"], machine_epoch=row["epoch"], expires_at=row["expires"]
+        )
+
+    def _hold(self, c, work, request, machine, now):
+        if request.allowed_runner_ids is not None and machine.runner_id not in request.allowed_runner_ids:
+            return None
+        if not request.required.issubset(machine.capabilities) or not self.ledger.fits(c, machine, request):
+            return None
+        row = c.execute(
+            """UPDATE work SET state='held',runner=?,epoch=?,expires=? WHERE id=? RETURNING *""",
+            (machine.runner_id, machine.machine_epoch, now + HOLD_SECONDS, work["id"]),
+        ).fetchone()
+        return self._held(row)
+
+    def _plan(self, request, quotes, now, checked):
+        """Return a wire decision or one provider action to run after committing."""
+        with self.ledger.write(now) as c:
+            work = self.ledger.work(c, request)
+            if work["state"] == "held":
+                return self._held(work)
+            if work["state"] != "waiting":
+                return Waiting(status="blocked", reason=work["state"])
+            launches = c.execute("SELECT * FROM launches WHERE work=?", (work["id"],)).fetchall()
+            for launch in launches:
+                if launch["state"] == "refused":
+                    continue
+                if launch["state"] in ("stopped", "stopping"):
+                    return Waiting(status="blocked", reason=launch["state"])
+                if launch["state"] == "started" and launch["request"] in checked:
+                    for machine in self._machines.values():
+                        if machine.request_id == launch["request"]:
+                            if held := self._hold(c, work, request, machine, now):
+                                return held
+                return Starting(entry_id=launch["entry"], request_id=launch["request"])
+
+            rentals = []
+            for entry in self.entries:
+                if entry.pool_id != request.pool_id:
+                    continue
+                if entry.runner_id:
+                    machine = self._machines.get(entry.runner_id)
+                    if machine and not machine.request_id and (not entry.idle_only or machine.idle):
+                        if held := self._hold(c, work, request, machine, now):
+                            return held
+                elif request.allowed_runner_ids is None and request.required.issubset(entry.capabilities):
+                    rentals.append(entry)
+
+            if not rentals:
+                return Waiting(reason="no_capacity", retry_at=now + RENT_WAIT)
+            if now < request.queued_at + RENT_WAIT:
+                return Waiting(reason="rent_delay", retry_at=request.queued_at + RENT_WAIT)
+            refused = {row["entry"]: row["refusal"] for row in launches}
+            reason = "no_provider"
+            for entry in rentals:
+                if entry.entry_id in refused:
+                    reason = refused[entry.entry_id]
+                    continue
+                if entry.provider_id not in self.providers:
+                    continue
+                if entry.entry_id not in quotes:
+                    return entry, None
+                quote = quotes[entry.entry_id]
+                if quote is None or quote.expires_at <= now:
+                    reason = "price_unavailable"
+                    continue
+                key, reason = self.ledger.reserve_launch(c, entry, work["id"], quote, now)
+                if key:
+                    return entry, key
+            if reason == "daily_limit":
+                return Waiting(status="blocked", reason=reason, retry_at=(now // 86400 + 1) * 86400)
+            return Waiting(
+                status="blocked", reason=reason, retry_at=None if len(refused) == len(rentals) else now + RENT_WAIT
+            )
+
+    def reserve(self, request: Reserve) -> Decision:
+        """Poll with the original request. A lost start reply never authorizes a fallback."""
+        resources = Resources(
+            cpu_millis=request.cpu_millis, memory_bytes=request.memory_bytes, disk_bytes=request.disk_bytes
+        )
+        quotes = {}
+        checked = set()
+        while True:
+            now = int(self.clock())
+            if request.queued_at > now:
+                return Waiting(status="blocked", reason="future_queue_time", retry_at=request.queued_at)
+            try:
+                plan = self._plan(request, quotes, now, checked)
+            except Conflict as exc:
+                return Waiting(status="blocked", reason=str(exc))
+            if isinstance(plan, Starting) and plan.request_id not in checked:
+                checked.add(plan.request_id)
+                self.reconcile(plan.request_id)
+                continue
+            if not isinstance(plan, tuple):
+                return plan
+            entry, key = plan
+            provider = self.providers[entry.provider_id]
+            if key is None:
+                try:
+                    quotes[entry.entry_id] = provider.price(entry.profile, resources)
+                except OSError:
+                    quotes[entry.entry_id] = None
+                continue
+            try:
+                result = provider.start(key, entry.profile, resources)
+            except OSError:
+                result = Unknown()
+            if isinstance(result, Started):
+                self._started(key, result.machine_id)
+                checked.add(key)
+            elif isinstance(result, Refused):
+                self._refused(key, result.reason)
+
+    def _started(self, key, machine):
+        with self.ledger.write(int(self.clock())) as c:
+            c.execute(
+                "UPDATE launches SET state='started',machine=? WHERE request=? AND state='unknown'", (machine, key)
+            )
+
+    def _refused(self, key, reason):
+        with self.ledger.write(int(self.clock())) as c:
+            c.execute(
+                "UPDATE launches SET state='refused',charge=0,refusal=? WHERE request=? AND state='unknown'",
+                (reason, key),
+            )
+
+    def _launch(self, key):
+        row = self.ledger.db.execute("SELECT * FROM launches WHERE request=?", (key,)).fetchone()
+        if not row:
+            raise Conflict("unknown_request")
+        return row
+
+    def reconcile(self, request_id: str):
+        launch = self._launch(request_id)
+        if launch["state"] in ("refused", "stopped"):
+            return
+        provider = self.providers.get(launch["provider"])
+        if provider is None:
+            return
+        try:
+            matches = [item for item in provider.list() if item.request_id == request_id]
+        except OSError:
+            return
+        if len(matches) != 1:
+            return
+        item = matches[0]
+        if item.state == "refused":
+            self._refused(request_id, "provider_refused")
+        elif item.state == "stopped":
+            self._settle(request_id, item.charge_microusd)
+        elif item.state == "stopping" or item.interruption_at is not None:
+            with self.ledger.write(int(self.clock())) as c:
+                c.execute(
+                    """UPDATE launches SET state='stopping',machine=? WHERE request=? AND state IN ('started','unknown')""",
+                    (item.machine_id, request_id),
+                )
+                c.execute("UPDATE work SET state='expired' WHERE id=? AND state='held'", (launch["work"],))
+        elif item.state in ("starting", "running"):
+            self._started(request_id, item.machine_id)
+
+    def _settle(self, key, charge):
+        with self.ledger.write(int(self.clock())) as c:
+            row = self._launch(key)
+            if row["state"] in ("refused", "stopped"):
+                return
+            c.execute("UPDATE launches SET state='stopped',charge=? WHERE request=?", (charge, key))
+            c.execute(
+                """UPDATE work SET state=CASE WHEN state='confirmed' THEN 'fenced' ELSE 'expired' END
+                         WHERE id=? AND state IN ('held','waiting','confirmed')""",
+                (row["work"],),
+            )
+
+    def stop(self, request_id: str) -> bool:
+        """Service-side cleanup. Keep the entire debit until the provider confirms stop."""
+        with self.ledger.write(int(self.clock())) as c:
+            launch = self._launch(request_id)
+            if launch["state"] in ("stopped", "refused"):
+                return True
+            if launch["state"] == "unknown":
+                return False
+            state = c.execute("SELECT state FROM work WHERE id=?", (launch["work"],)).fetchone()[0]
+            if state not in ("released", "expired", "waiting"):
+                raise Conflict("work_outstanding")
+            c.execute("UPDATE launches SET state='stopping' WHERE request=?", (request_id,))
+        try:
+            charge = self.providers[launch["provider"]].stop(launch["machine"], request_id)
+        except OSError:
+            return False
+        if charge is None:
+            return False
+        self._settle(request_id, charge)
+        return True

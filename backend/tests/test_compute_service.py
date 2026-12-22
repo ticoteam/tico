@@ -1,0 +1,259 @@
+"""Two consumers, one company ledger, no hub or cloud credentials."""
+
+from contextlib import ExitStack
+
+import pytest
+
+from backend.compute_ledger import Conflict
+from backend.compute_provider import Instance, Quote, Refused, Resources, Started, Unknown
+from backend.compute_service import Confirm, Entry, Held, Machine, Operation, Reserve, Service, Starting, Waiting
+
+VM = ("isolation=vm",)
+SIZE = Resources(cpu_millis=2000, memory_bytes=4000, disk_bytes=8000)
+LOCAL = Entry(pool_id="pool", entry_id="local", position=1, runner_id="laptop")
+SPOT = Entry(
+    pool_id="pool",
+    entry_id="spot",
+    position=2,
+    provider_id="spot",
+    profile="small",
+    capabilities=VM,
+    daily_limit_microusd=125,
+)
+FALLBACK = Entry(pool_id="pool", entry_id="backup", position=3, provider_id="backup", profile="small", capabilities=VM)
+
+
+def job(name="1", kind="ci", **changes):
+    return Reserve(
+        pool_id="pool",
+        kind=kind,
+        work_id=f"acme/repo:{name}",
+        generation=1,
+        queued_at=100,
+        **{**SIZE.model_dump(), **changes},
+    )
+
+
+def machine(runner="laptop", **changes):
+    return Machine.model_validate(
+        dict(dict(runner_id=runner, machine_epoch="boot", resources=SIZE, capabilities=VM), **changes)
+    )
+
+
+def op(held, key, execution=None):
+    fields = dict(reservation_id=held.reservation_id, machine_epoch=held.machine_epoch, operation_id=key)
+    return Confirm(**fields, execution_id=execution) if execution else Operation(**fields)
+
+
+class Cloud:
+    def __init__(self):
+        self.starts = []
+        self.inventory = []
+        self.result = Started(machine_id="m1")
+        self.final = 25
+
+    def price(self, profile, resources):
+        return Quote(hourly_microusd=50, max_charge_microusd=100, expires_at=200000)
+
+    def start(self, request_id, profile, resources):
+        self.starts.append(request_id)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    def list(self):
+        return self.inventory
+
+    def stop(self, machine_id, request_id):
+        assert request_id in self.starts
+        return self.final
+
+
+@pytest.fixture
+def fleet(tmp_path):
+    clock = [115]
+    clouds = {"spot": Cloud(), "backup": Cloud()}
+    with ExitStack() as stack:
+
+        def open_service(entries=(FALLBACK, SPOT, LOCAL)):
+            service = Service(tmp_path / "compute.sqlite", entries, clouds, clock=lambda: clock[0])
+            stack.callback(service.close)
+            return service
+
+        yield open_service, clock, clouds
+
+
+def test_ci_requires_vm_and_uses_the_original_queue_time(fleet):
+    open_service, clock, clouds = fleet
+    service = open_service()
+    service.report(machine(capabilities=()))
+    clock[0] = 101
+    request = Reserve.model_validate_json(job().model_dump_json())
+    assert service.reserve(request) == Waiting(reason="rent_delay", retry_at=115)
+    assert service.reserve(request.model_copy(update={"queued_at": 101})).reason == "request_changed"
+    assert service.reserve(job(kind="bot")).runner_id == "laptop"
+    clock[0] = 115
+    clouds["spot"].result = Refused(reason="capacity")
+    started = service.reserve(request)
+    assert started == Starting(entry_id="backup", request_id=clouds["backup"].starts[0])
+    assert len(clouds["spot"].starts) == 1
+    assert service._launch(clouds["spot"].starts[0])["charge"] == 0
+    service.report(machine("vm", request_id=started.request_id))
+    assert service.reserve(request).runner_id == "vm"
+
+
+@pytest.mark.parametrize("resource", ["cpu_millis", "memory_bytes", "disk_bytes"])
+def test_consumers_share_one_resource_ledger_and_unused_holds_expire(fleet, resource):
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL])
+    large = {k: v if k == resource else 2 * v for k, v in SIZE.model_dump().items()}
+    service.report(machine(resources=Resources(**large)))
+    held = service.reserve(job(kind="bot"))
+    assert isinstance(held, Held) and service.reserve(job(kind="bot")) == held
+    assert service.reserve(job()).reason == "no_capacity"
+    clock[0] = held.expires_at
+    assert isinstance(service.reserve(job()), Held)
+    with pytest.raises(Conflict):
+        service.confirm(op(held, "start", "late"))
+
+
+def test_restart_grants_full_window_and_fenced_execution_blocks_every_generation(fleet):
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL])
+    service.report(machine())
+    held = service.reserve(job())
+    confirm = op(held, "start", "execution")
+    receipt = service.confirm(confirm)
+    assert service.confirm(confirm) == receipt
+    with pytest.raises(Conflict, match="operation_changed"):
+        service.confirm(op(held, "start", "other"))
+    with pytest.raises(Conflict, match="invalid_transition"):
+        service.confirm(op(held, "again", "other"))
+    service.close()
+    clock[0] += 600
+    service = open_service([LOCAL])
+    clock[0] += 89
+    renew = op(held, "heartbeat")
+    renewed = service.renew(renew)
+    assert renewed.expires_at == clock[0] + 90
+    clock[0] += 1
+    assert service.renew(renew) == renewed
+    clock[0] = renewed.expires_at
+    assert service.reserve(job()).reason == "fenced"
+    service.close()
+    service = open_service([LOCAL])
+    service.report(machine(machine_epoch="new"))
+    next_job = job().model_copy(update={"generation": 2})
+    assert service.reserve(next_job).reason == "work_outstanding"
+    assert service.reserve(job("other")).reason == "no_capacity"
+    with pytest.raises(Conflict, match="wrong_machine_epoch"):
+        service.release(op(held, "done").model_copy(update={"machine_epoch": "new"}))
+    with pytest.raises(Conflict, match="no_longer_confirmed"):
+        service.confirm(confirm)
+    assert service.release(op(held, "done")) == service.release(op(held, "done"))
+    replacement = service.reserve(next_job)
+    assert replacement.machine_epoch == "new"
+    assert service.reserve(job()).reason == "stale_generation"
+    service.lost("laptop", "boot")
+    service.confirm(op(replacement, "confirm", "next"))
+    service.lost("laptop", "new")
+    assert service.reserve(next_job).reason == "fenced"
+
+
+@pytest.mark.parametrize("outcome", [TimeoutError(), Unknown()])
+def test_lost_reply_survives_restart_without_paying_for_fallback(fleet, outcome):
+    open_service, clock, clouds = fleet
+    service = open_service()
+    spot = clouds["spot"]
+    spot.result = outcome
+    started = service.reserve(job())
+    key = started.request_id
+    assert service._launch(key)["charge"] == 100
+    assert not service.stop(key)
+    service.close()
+    clock[0] += 86400
+    service = open_service()
+    spot.inventory = [Instance(request_id="unrelated", machine_id="other", state="running", market="spot")]
+    assert service.reserve(job()) == started
+    assert service.reserve(job().model_copy(update={"generation": 2})).reason == "work_outstanding"
+    spot.inventory.append(
+        Instance(request_id=key, machine_id="m1", state="running", market="spot", started_at=115, interruption_at=None)
+    )
+    assert service.reserve(job()) == started
+    service.report(machine("vm", request_id=key))
+    held = service.reserve(job())
+    assert held.runner_id == "vm"
+    assert spot.starts == [key] and not clouds["backup"].starts
+    with pytest.raises(Conflict):
+        service.stop(key)
+    service.release(op(held, "done"))
+    assert service.stop(key) and service.stop(key)
+
+
+def test_budget_is_committed_before_start_and_settles_only_on_stop(fleet, monkeypatch):
+    open_service, clock, clouds = fleet
+    service = open_service([SPOT])
+    spot = clouds["spot"]
+    start = spot.start
+
+    def launch(key, profile, resources):
+        assert not service.ledger.db.in_transaction
+        assert service._launch(key)["charge"] == 100
+        assert service.reserve(job("second")) == Waiting(status="blocked", reason="daily_limit", retry_at=86400)
+        return start(key, profile, resources)
+
+    monkeypatch.setattr(spot, "start", launch)
+    started = service.reserve(job())
+    monkeypatch.setattr(spot, "start", start)
+    spot.final = None
+    assert not service.stop(started.request_id)
+    assert service.reserve(job("second")).reason == "daily_limit"
+    spot.final = 25
+    assert service.stop(started.request_id)
+    assert service._launch(started.request_id)["charge"] == 25
+    assert isinstance(service.reserve(job("second")), Starting)
+    assert len(spot.starts) == 2
+
+
+def test_only_a_definitive_refusal_allows_fallback(fleet):
+    open_service, _, clouds = fleet
+    service = open_service()
+    spot = clouds["spot"]
+    spot.result = Unknown()
+    key = service.reserve(job()).request_id
+    spot.inventory = [Instance(request_id=key, state="refused", market="spot")]
+    assert service.reserve(job()).entry_id == "backup"
+    assert service._launch(key)["charge"] == 0
+
+
+def test_epoch_change_and_rejected_late_renewal_remain_fenced(fleet):
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL])
+    service.report(machine())
+    old = service.reserve(job())
+    service.report(machine(machine_epoch="next"))
+    with pytest.raises(Conflict):
+        service.confirm(op(old, "start", "old"))
+    held = service.reserve(job("new"))
+    service.confirm(op(held, "start", "live"))
+    clock[0] += 91
+    with pytest.raises(Conflict):
+        service.renew(op(held, "late"))
+    service.close()
+    assert open_service([LOCAL]).reserve(job("new")).reason == "fenced"
+
+
+def test_interrupted_machine_skipped_and_stop_settled_by_inventory(fleet):
+    open_service, _, clouds = fleet
+    service = open_service([SPOT])
+    pending = service.reserve(job())
+    service.report(machine("vm", request_id=pending.request_id))
+    instance = Instance(
+        request_id=pending.request_id, machine_id="m1", market="spot", state="running", interruption_at=130
+    )
+    clouds["spot"].inventory = [instance]
+    assert service.reserve(job()).reason == "stopping"
+    clouds["spot"].inventory = [instance.model_copy(update={"state": "stopped", "charge_microusd": 12})]
+    service.reconcile(pending.request_id)
+    assert service._launch(pending.request_id)["charge"] == 12
+    assert service.reserve(job()).reason == "expired"
