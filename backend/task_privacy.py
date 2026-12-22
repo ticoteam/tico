@@ -341,7 +341,9 @@ def carried_tasks(c, aid):
 
 def _carried_tasks(c, aid):
     ids = set()
-    for row in attempt_messages(c, aid):
+    rows = attempt_messages(c, aid)
+    _prime_inputs(c, rows)  # prime_attempts leaves them unread for a run whose own provenance is shared already
+    for row in rows:
         refs = H._json(row.get("refs"), {}) or {}
         if isinstance(refs, dict) and "reconcile" in refs:
             refs = {key: value for key, value in refs.items() if key != "reconcile"}
@@ -355,10 +357,33 @@ def _carried_tasks(c, aid):
     return ids
 
 
+def _prime_shared_attempts(c, values, meetings, aids):
+    """Prime those of `aids` whose tasks, meetings and pages are all shared at this count (provenance_clock.peek, so
+    never past a writer's own changes), with the task rows and pages their checks read. Returns the other runs."""
+    from . import provenance_clock
+    from .files import prime_page_references
+
+    cold, tasks, pages = [], set(), []
+    for aid in aids:
+        kinds = ("attempt_tasks", "meeting_attempt", "attempt_pages")
+        found = [provenance_clock.peek(c, (kind, aid)) for kind in kinds]
+        if any(hit is None for hit in found):
+            cold.append(aid)
+            continue
+        values[("attempt_tasks", aid)], meetings.primed[aid], texts = found
+        tasks.update(found[0])
+        pages += [json.loads(text) for text in texts if text != REFUSED]
+    _task_rows(c, tasks)
+    if pages:
+        prime_page_references(c, pages)
+    return cold
+
+
 def prime_attempts(c, aids):
     """Read the provenance of many runs in a fixed number of queries, for a page that then checks each run
     (a task's comments and runs). The results are the ones attempt_tasks and the meeting index would build one
-    run at a time, kept for this snapshot; a run that cannot be authorized is left for its own check to refuse."""
+    run at a time, kept for this snapshot; a run that cannot be authorized is left for its own check to refuse.
+    A run whose provenance other requests share already is taken from there."""
     snapshot(c)
     values = read_cache.cache(c)
     if values is None:
@@ -368,6 +393,7 @@ def prime_attempts(c, aids):
     meetings = meeting_sources(c)
     # Each run's key is looked up: a page primes many batches, and its cache holds tens of thousands of other keys.
     wanted = sorted({aid for aid in aids if isinstance(aid, str) and aid and ("attempt_tasks", aid) not in values})
+    wanted = _prime_shared_attempts(c, values, meetings, wanted)
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
         marks = ",".join("?" * len(chunk))
@@ -1860,19 +1886,26 @@ def letter_blob_readable(c, principals, row, seen, memo):
     return not row["original_blob_id"] or blob_readable(c, principals, row["original_blob_id"], seen, memo)
 
 
+_PRIMED_BLOBS = ("task_privacy.prime_blobs",)  # the blobs whose links and provenance this snapshot has primed
+
+
 def prime_blobs(c, bids):
     """Read what blob_readable checks for each of `bids` together, a few queries per 500, into this snapshot's
     read_cache. A bot's Files page checks every file version it has; one blob at a time was six queries each, over
-    seven thousand for one page. The decision is blob_readable's own, made from the same rows."""
+    seven thousand for one page. The decision is blob_readable's own, made from the same rows. A blob this snapshot primed
+    already, as given or as another's parent, is skipped; one blob_readable alone has read is not, as it may have
+    stopped at a refusal with only some of the rows read."""
     snapshot(c)
-    if read_cache.cache(c) is None:
+    values = read_cache.cache(c)
+    if values is None:
         return
+    done = values.setdefault(_PRIMED_BLOBS, set())
     pending, seen = {bid for bid in bids if bid}, set()
     tasks, attempts, messages = set(), set(), {}
     # A decision visits at most 100 distinct blobs. Read each ancestry level together,
     # including parents outside the listed files, without caching a path-dependent answer.
     for _ in range(100):
-        pending -= seen
+        pending -= seen | done
         if not pending:
             break
         seen.update(pending)
@@ -1884,6 +1917,7 @@ def prime_blobs(c, bids):
     prime_messages(c, messages.values())
     prime_attempts(c, attempts)
     _task_rows(c, tasks)
+    done.update(seen)  # only once every read above is kept
 
 
 def _prime_blob_links(c, bids):
