@@ -369,7 +369,10 @@ EOF
   for image in "$SERVER_IMAGE" "$UPDATER_IMAGE" "$RUNNER_IMAGE"; do   # a published tag does not change: a cached copy is enough
     { docker image inspect "$image:$PREV" >/dev/null 2>&1 || docker pull -q "$image:$PREV" >/dev/null; } & pids+=($!)
   done
-  { docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGISTRY_IMAGE" >/dev/null; } & pids+=($!)
+  # Amazon's registry turns away GitHub's shared addresses at busy times, so Docker Hub is the second place to ask.
+  { docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGISTRY_IMAGE" >/dev/null ||
+    { docker pull -q "${REGISTRY_IMAGE#*/docker/library/}" >/dev/null &&
+      docker tag "${REGISTRY_IMAGE#*/docker/library/}" "$REGISTRY_IMAGE"; }; } & pids+=($!)
   for pid in "${pids[@]}"; do wait "$pid" || ok=0; done
   [ "$ok" = 1 ] || { say "the $PREV images are not available"; return 1; }
   docker rm -f "$REGISTRY_NAME" "$RELEASE_SERVER" >/dev/null 2>&1
