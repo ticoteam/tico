@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { Call } from '@/api/schema';
 import { queryClient } from '@/data';
 import type { CompanyRef, TicoDesktop } from '@/desktop';
-import { CallSide } from './CallSide';
+import { CallSide, Transcript } from './CallSide';
 import { callQuery, transcriptQuery } from './queries';
 import type * as Session from './session';
 import type { CallState } from './session';
@@ -69,6 +69,17 @@ function show(at: string, ticoBeside = false) {
   );
   return router;
 }
+
+it('a transcript that did not load says so, not that nothing was said', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: { code: 'forbidden', detail: 'No.' } }, { status: 403 }));
+  render(
+    <QueryClientProvider client={queryClient}>
+      <Transcript meeting="m1" room={ROOM} live={false} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("The transcript didn't load · no access")).toBeTruthy();
+  expect(screen.queryByText('Nothing said yet')).toBeNull();
+});
 
 describe('links in the small call window’s chat', () => {
   it('open the app’s pages in the main window and outside pages in the browser; the window stays on its call', async () => {

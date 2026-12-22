@@ -9,6 +9,7 @@ import { Empty } from '@/kit/Empty';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
+import { faultHides, ReadFault } from '@/pagekinds';
 import { Line, SwitchLine, Verb, act } from './parts';
 import {
   supportAccessQuery,
@@ -174,7 +175,9 @@ function SupportLog({ session, onClose }: { session: SupportSession; onClose: ()
         </Button>
       }
     >
-      {log.isPending ? null : lines.length === 0 ? (
+      {log.isPending ? null : faultHides(log) ? (
+        <ReadFault what="This log" reads={[log]} />
+      ) : lines.length === 0 ? (
         <Empty title="Nothing yet" />
       ) : (
         lines.map((l, i) => (

@@ -183,7 +183,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
               scope={scope}
               shell="dialog"
               rows={items}
-              rowsLoading={invQuery.isPending}
+              rowsRead={invQuery}
               onDescribe={describe}
               onReadDocument={readDocument}
               onClose={close}

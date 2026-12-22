@@ -11,7 +11,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { copyText } from '@/lib/clipboard';
-import { SkRows, StateBody } from '@/pagekinds';
+import { faultHides, ReadFault, SkRows, StateBody } from '@/pagekinds';
 import { NO_ACCESS, useAdminAccess } from './parts';
 import {
   monitorActivityQuery,
@@ -389,6 +389,8 @@ export function Monitor({ search }: { search: MonitorSearch }) {
                 <div className="mon-detail">
                   <SkRows rows={5} />
                 </div>
+              ) : items.length === 0 && activityPages[0]?.isError ? (
+                <ReadFault what="Activity" reads={[activityPages[0]]} />
               ) : items.length === 0 ? (
                 <Empty title="No matching activity" />
               ) : (
@@ -450,6 +452,8 @@ export function Monitor({ search }: { search: MonitorSearch }) {
             <div className="mon-detail">
               <SkRows rows={5} />
             </div>
+          ) : faultHides(peopleQ) ? (
+            <ReadFault what="People" reads={[peopleQ]} />
           ) : (peopleQ.data?.people.length ?? 0) === 0 ? (
             <Empty title="No person activity in this range" />
           ) : (
@@ -501,6 +505,8 @@ export function Monitor({ search }: { search: MonitorSearch }) {
             <div className="mon-detail">
               <SkRows rows={5} />
             </div>
+          ) : faultHides(refusalsQ) ? (
+            <ReadFault what="Refusals" reads={[refusalsQ]} />
           ) : (refusalsQ.data?.refusals.length ?? 0) === 0 ? (
             <Empty title="No refusals in this range" />
           ) : (
