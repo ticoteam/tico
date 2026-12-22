@@ -25,6 +25,7 @@ refuses to drop a column a trigger names, so a migration dropping one of these c
 first; a rename is carried.
 """
 
+from functools import lru_cache
 import json
 import sqlite3
 import time
@@ -124,6 +125,8 @@ class Walk:
         index.string_sources = index._string_sources
         index.message_sources = index._message_sources
         index.attempt_sources = self._attempt
+        # `_attempt` reads a run's events again right after the index does: one read answers both.
+        index.run_events = lru_cache(maxsize=1)(index.run_events)
         # aid -> (sources, nodes). Every message of a turn names its run, and a run's state change re-queues them all:
         # each walked the run again, two events reads a message (1.4M a day on Tico Team). A Walk lives for one write
         # transaction (`_settle_some`), where no source row changes, so a run is walked once and its nodes replayed.
@@ -137,6 +140,8 @@ class Walk:
         return found
 
     def _attempt(self, aid):
+        from .task_privacy import INPUT_MOVED
+
         known = self.runs.get(aid)
         if known is None:
             outer = set(self.nodes)
@@ -147,9 +152,9 @@ class Walk:
                 # The meeting check also walks each input moved off this run (live_privacy `_attempt_from`), its room
                 # and its ancestors, where the task walk only reads the moved event: walk them here so a change there
                 # unsettles the run.
-                for (detail,) in self.c.execute(
-                    "SELECT detail FROM events WHERE action='attempt.input.moved' AND target=?", (aid,)
-                ):
+                for action, detail in self.index.run_events(aid):
+                    if action != INPUT_MOVED:
+                        continue
                     detail = H._json(detail, {}) or {}
                     if isinstance(detail, dict) and isinstance(detail.get("message_id"), str):
                         self.index.sources(self._message(detail["message_id"]), include_run=False)
@@ -194,41 +199,51 @@ class Walk:
         return self._result(meeting)
 
 
+def _chunks(values):
+    """(placeholders, values) for each statement's share of a long list."""
+    for start in range(0, len(values), 500):
+        chunk = values[start : start + 500]
+        yield ",".join("?" * len(chunk)), chunk
+
+
 def settle(conn, keys, walk=None):
     """Walk these rows now and record what they touched; the caller holds the write transaction. `walk`: one Walk
-    for the whole transaction, so its runs are walked once."""
+    for the whole transaction, so its runs are walked once.
+
+    Only the nodes that changed are written: a run's state change queues every row naming it, and nearly all of them
+    touch the same nodes as before. The walk reads none of the three tables written here, so it goes first."""
     keys = list(dict.fromkeys(keys))
     if not keys:
         return
     walk = walk or Walk(conn)
-    for start in range(0, len(keys), 500):
-        chunk = keys[start : start + 500]
-        marks = ",".join("?" * len(chunk))
-        conn.execute(f"DELETE FROM read_deps WHERE key IN ({marks})", chunk)
-        conn.execute(f"DELETE FROM read_index WHERE key IN ({marks})", chunk)
-        conn.execute(f"DELETE FROM read_dirty WHERE key IN ({marks})", chunk)
-    deps, settled = [], []
-    messages = [k[2:] for k in keys if k.startswith("m:")]
-    for start in range(0, len(messages), 500):
-        chunk = messages[start : start + 500]
+    want, have, settled = {key: set() for key in keys}, {key: set() for key in keys}, set()
+    for marks, chunk in _chunks([k[2:] for k in keys if k.startswith("m:")]):
         for row in conn.execute(
-            "SELECT id,conversation_id,refs,in_reply_to FROM messages WHERE id IN (%s)" % ",".join("?" * len(chunk)),
-            chunk,
+            f"SELECT id,conversation_id,refs,in_reply_to FROM messages WHERE id IN ({marks})", chunk
         ):
-            ok, nodes = walk.message(row)
-            deps.extend((node, "m:" + row["id"]) for node in nodes)
+            ok, want["m:" + row["id"]] = walk.message(row)
             if ok:
-                settled.append(("m:" + row["id"],))
-    attempts = [k[2:] for k in keys if k.startswith("a:")]
-    for start in range(0, len(attempts), 500):
-        chunk = attempts[start : start + 500]
-        for (aid,) in conn.execute("SELECT id FROM attempts WHERE id IN (%s)" % ",".join("?" * len(chunk)), chunk):
-            ok, nodes = walk.attempt(aid)
-            deps.extend((node, "a:" + aid) for node in nodes)
+                settled.add("m:" + row["id"])
+    for marks, chunk in _chunks([k[2:] for k in keys if k.startswith("a:")]):
+        for (aid,) in conn.execute(f"SELECT id FROM attempts WHERE id IN ({marks})", chunk):
+            ok, want["a:" + aid] = walk.attempt(aid)
             if ok:
-                settled.append(("a:" + aid,))
-    conn.executemany("INSERT OR IGNORE INTO read_deps VALUES(?,?)", deps)
-    conn.executemany("INSERT OR IGNORE INTO read_index VALUES(?)", settled)
+                settled.add("a:" + aid)
+    for marks, chunk in _chunks(keys):
+        for key, dep in conn.execute(f"SELECT key,dep FROM read_deps WHERE key IN ({marks})", chunk):
+            have[key].add(dep)
+    gone = [(dep, key) for key in keys for dep in have[key] - want[key]]
+    new = [(dep, key) for key in keys for dep in want[key] - have[key]]
+    if gone:
+        conn.executemany("DELETE FROM read_deps WHERE dep=? AND key=?", gone)
+    if new:
+        conn.executemany("INSERT OR IGNORE INTO read_deps VALUES(?,?)", new)
+    for marks, chunk in _chunks([key for key in keys if key not in settled]):
+        conn.execute(f"DELETE FROM read_index WHERE key IN ({marks})", chunk)
+    if settled:
+        conn.executemany("INSERT OR IGNORE INTO read_index VALUES(?)", [(key,) for key in settled])
+    for marks, chunk in _chunks(keys):
+        conn.execute(f"DELETE FROM read_dirty WHERE key IN ({marks})", chunk)
 
 
 def _write(conn, work, gate=None):

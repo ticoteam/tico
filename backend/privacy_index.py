@@ -285,18 +285,23 @@ class ReadIndex:
             self._meeting_ids = {row[0] for row in self.c.execute("SELECT id FROM live_meetings")}
         return mid in self._meeting_ids
 
+    def run_events(self, aid):
+        """The (action, detail) of each event that adds to what a run carries."""
+        return self.c.execute(
+            "SELECT action,detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ") AND target=?",
+            (aid,),
+        ).fetchall()
+
     def _attempt_sources(self, aid):
         # A LIMIT or a time window must not load every historical run. Keep the
         # fleet/event interval map separate from these primary-key SQL reads.
         row = self.c.execute(
-            "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)
+            "SELECT j.message_id,a.task_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)
         ).fetchone()
         if not row:
             return set()
-        ids = {r[0] for r in self.c.execute(privacy.RUN_TASK_SQL, (aid,)) if r[0] in self.private}
-        for (detail,) in self.c.execute(
-            "SELECT detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ") AND target=?", (aid,)
-        ):
+        ids = {row["task_id"]} if row["task_id"] is not None and row["task_id"] in self.private else set()
+        for _action, detail in self.run_events(aid):
             ids.update(self.references(H._json(detail, {}) or {}))
         mids = [
             row["message_id"],
@@ -349,10 +354,7 @@ class ReadIndex:
             return None
         if any(tid in self.denied for (tid,) in self.c.execute(privacy.RUN_TASK_SQL, (aid,))):
             return False
-        for action, detail in self.c.execute(
-            "SELECT action,detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ") AND target=?",
-            (aid,),
-        ):
+        for action, detail in self.run_events(aid):
             data = H._json(detail, {}) or {}
             if not isinstance(data, dict):
                 return None
