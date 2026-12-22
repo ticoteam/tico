@@ -7,7 +7,9 @@ import pytest
 from backend.compute_ledger import Conflict
 from backend.compute_provider import Instance, Quote, Refused, Resources, Started, Unknown
 from backend.compute_service import (
+    POLL_SECONDS,
     Cancel,
+    Finish,
     Confirm,
     Entry,
     Held,
@@ -194,6 +196,7 @@ def test_lost_reply_survives_restart_without_paying_for_fallback(fleet, outcome)
     spot.inventory.append(
         Instance(request_id=key, machine_id="m1", state="running", market="spot", started_at=115, interruption_at=None)
     )
+    clock[0] += POLL_SECONDS
     assert service.reserve(job()) == started
     service.report(machine("vm", request_id=key))
     held = service.reserve(job())
@@ -372,6 +375,13 @@ def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monke
                 assert opaque.encode() not in body
                 return json.loads(body)
 
+            never = {"kind": "ci", "work_id": "tico-123-1", "generation": 0}
+            send("finish", {**never, "kind": "bot"}, 400)
+            for _ in range(2):
+                assert send("finish", never) == {"status": "released"}
+            blocked = send("reserve", {**job().model_dump(), **never})
+            assert blocked == {"status": "blocked", "reason": "released", "retry_at": None}
+            assert send("reserve", {**job().model_dump(), **never, "queued_at": clock[0] + 1}) == blocked
             send("reserve", {**job().model_dump(), "boot": [opaque]}, 400)
             assert not clouds["spot"].starts
             pending = send("reserve", {**job().model_dump(), "boot": opaque})
@@ -415,12 +425,17 @@ def test_complete_inventory_after_settlement_allows_fallback_then_reaps_late_arr
     assert service.reserve(job()) == first
     clock[0] += 1
 
+    # An empty snapshot taken at 59 seconds cannot settle a request at 60.
+    assert service.reserve(job()) == first
+    clock[0] += POLL_SECONDS - 1
+
     def partial():
         raise TimeoutError()
 
     with monkeypatch.context() as m:
         m.setattr(spot, "machines", partial)
         assert service.reserve(job()) == first
+    clock[0] += POLL_SECONDS
     second = service.reserve(job())
     assert second.entry_id == "backup"
     assert service._launch(first.request_id)["refusal"] == "not_seen"
@@ -438,9 +453,9 @@ def test_boot_deadline_stops_before_fallback_and_cools_repeated_failures(fleet):
     service = open_service([SPOT.model_copy(update={"daily_limit_microusd": None}), FALLBACK])
     spot = clouds["spot"]
     first = service.reserve(job())
-    clock[0] += 299
+    clock[0] += 300 - POLL_SECONDS
     assert service.reserve(job()) == first
-    clock[0] += 1
+    clock[0] += POLL_SECONDS
     assert service.reserve(job()).entry_id == "backup"
     assert spot.stops == [("m1", first.request_id)]
     second = service.reserve(job("b"))
@@ -539,6 +554,7 @@ def test_boot_timeout_waits_for_stop_before_spending_on_fallback(fleet):
     with pytest.raises(Conflict):
         service.ready(key, "too-late")
     spot.inventory = [item.model_copy(update={"state": "stopped"})]
+    clock[0] += POLL_SECONDS
     assert service.reserve(job()).entry_id == "backup"
     assert service._launch(key)["charge"] == 100
     # Even a machine reappearing under a finished request cannot take the work.
@@ -733,3 +749,116 @@ def test_host_rejects_shared_directory_before_opening_ledger(tmp_path):
     with pytest.raises(ValueError, match="owner-only"):
         serve(home, [], {}, stopping=lambda: True)
     assert not (home / "compute.sqlite").exists()
+
+
+@pytest.mark.parametrize("state", ["waiting", "held", "confirmed", "fenced", "expired", "released"])
+def test_finish_is_terminal_for_one_ci_generation_in_every_state(fleet, state):
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL])
+    op_key = Finish(kind="ci", work_id="tico-77-1", generation=0)
+    request = job().model_copy(update=op_key.model_dump())
+    if state != "waiting":
+        service.report(machine())
+    grant = service.reserve(request)
+    if state in ("confirmed", "fenced"):
+        service.confirm(op(grant, "start", "runner"))
+    if state in ("expired", "fenced"):
+        clock[0] += 181
+        service.reserve(request)
+    if state == "released":
+        service.release(op(grant, "done"))
+    assert service.ledger.db.execute("SELECT state FROM work").fetchone()[0] == state
+    assert service.finish(op_key).model_dump() == {"status": "released"}
+    service.close()
+    service = open_service([LOCAL])
+    assert service.finish(op_key).status == "released"
+    assert service.reserve(request) == Waiting(status="blocked", reason="released")
+    service.report(machine())
+    newer = request.model_copy(update={"generation": 1})
+    held = service.reserve(newer)
+    service.finish(op_key)
+    assert isinstance(held, Held) and service.reserve(newer) == held
+    assert service.reserve(request) == Waiting(status="blocked", reason="released")
+
+
+@pytest.mark.parametrize("picked_up", [False, True])
+def test_finish_commits_before_stop_and_preserves_the_debit_until_settlement(fleet, monkeypatch, picked_up):
+    open_service, clock, clouds = fleet
+    service = open_service([SPOT])
+    done = Finish(kind="ci", work_id="tico-54-3", generation=0)
+    request = job().model_copy(update=done.model_dump())
+    cloud = clouds["spot"]
+    pending = service.reserve(request)
+    key = pending.request_id
+    if picked_up:
+        grant = service.ready(key, done.work_id)
+        assert service.ready(key, done.work_id) == grant
+        assert service.reserve(request).retry_at is not None
+        for i in range(3):
+            clock[0] += 30
+            service.renew(op(grant, str(i)))
+        assert service.ledger.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 3
+
+    acknowledgements = []
+
+    def stop(machine_id, request_id):
+        assert [item.status for item in acknowledgements] == ["released"]
+        assert not service.ledger.db.in_transaction
+        assert service.reserve(request) == Waiting(status="blocked", reason="released")
+        cloud.stops.append((machine_id, request_id))
+        raise OSError("reply lost")
+
+    monkeypatch.setattr(cloud, "stop", stop)
+    assert service.finish(done, acknowledge=acknowledgements.append) == service.finish(done)
+    assert cloud.stops == [("m1", key)]
+    assert service.ledger.db.execute("SELECT count(*) FROM operations").fetchone()[0] == 0
+    assert service._launch(key)["charge"] == 100
+    assert service.reserve(request.model_copy(update={"generation": 1})).retry_at is not None
+    with pytest.raises(Conflict):
+        service.ready(key, done.work_id)
+    service.close()
+    service = open_service([SPOT])
+    cloud.inventory = [Instance(request_id=key, machine_id="m1", market="spot", state="stopped", charge_microusd=7)]
+    service.reconcile()
+    service.finish(done)
+    assert service._launch(key)["charge"] == 7
+    assert isinstance(service.reserve(job("other")), Starting)
+
+
+def test_finish_before_unknown_is_found_only_reaps_the_machine(fleet):
+    open_service, _, clouds = fleet
+    service = open_service()
+    cloud = clouds["spot"]
+    cloud.result = Unknown()
+    pending = service.reserve(job())
+    service.finish(Finish(kind="ci", work_id=job().work_id, generation=1))
+    cloud.inventory = [Instance(request_id=pending.request_id, machine_id="late", market="spot", state="running")]
+    service.reconcile()
+    assert cloud.stops == [("late", pending.request_id)]
+    assert not clouds["backup"].starts
+    assert service.reserve(job()) == Waiting(status="blocked", reason="released")
+
+
+def test_fifty_starting_runners_share_one_provider_scan_per_poll_window(fleet, monkeypatch):
+    open_service, clock, clouds = fleet
+    service = open_service([FALLBACK])
+    provider = clouds["backup"]
+    scans = []
+
+    def scan():
+        scans.append(clock[0])
+        return provider.inventory
+
+    monkeypatch.setattr(provider, "machines", scan)
+    pending = [(job(str(n)), service.reserve(job(str(n)))) for n in range(50)]
+    provider.inventory = [
+        Instance(request_id=p.request_id, machine_id="m1", market="on-demand", state="running") for _, p in pending
+    ]
+    for request, p in pending:
+        assert service.reserve(request) == p
+        assert service._launch(p.request_id)["seen"] == 1
+    assert len(scans) == 1
+    clock[0] += POLL_SECONDS
+    for request, p in pending:
+        assert service.reserve(request) == p
+    assert len(scans) == 2

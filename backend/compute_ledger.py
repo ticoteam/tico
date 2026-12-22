@@ -58,12 +58,17 @@ class Ledger:
                 raise
 
     @staticmethod
+    def check_terminal(c, request):
+        terminal = c.execute(
+            "SELECT reason FROM cancelled WHERE kind=? AND work_id=? AND generation=?",
+            (request.kind, request.work_id, request.generation),
+        ).fetchone()
+        if terminal:
+            raise Conflict(terminal["reason"])
+
+    @staticmethod
     def work(c, request):
         key = (request.kind, request.work_id)
-        if c.execute(
-            "SELECT 1 FROM cancelled WHERE kind=? AND work_id=? AND generation=?", (*key, request.generation)
-        ).fetchone():
-            raise Conflict("cancelled")
         row = c.execute(
             "SELECT * FROM work WHERE kind=? AND work_id=? ORDER BY generation DESC LIMIT 1", key
         ).fetchone()

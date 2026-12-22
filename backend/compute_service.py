@@ -1,7 +1,8 @@
 """Company-scoped compute v1. The wire format is the JSON form of these models.
 
-The trusted listener excludes fork PRs and uses owner/repo:runner-request-id as
-the CI work_id. Retry reserve with exactly the same fields, including queued_at.
+The trusted listener excludes fork PRs and uses a unique runner name for
+CI work_id and machine_epoch, with generation zero. GitHub may assign the
+runner a different job. Keep the original queued_at when retrying reserve.
 An owned runner requires confirm for its execution_id. The listener reports
 an accepted CI rental with ready(request_id, machine_epoch) instead. Pass boot
 on each reserve that can launch. The ledger never stores it.
@@ -22,6 +23,7 @@ from .compute_provider import ID, Amount, Contract, Positive, Provider, Refused,
 
 RENT_WAIT = 15
 UNKNOWN_WAIT = 15
+POLL_SECONDS = 3
 MAX_BOOT_BYTES = 16_384
 HOLD_SECONDS = 180
 RENEW_SECONDS = 30
@@ -119,6 +121,18 @@ class Waiting(Contract):
 Decision = Held | Starting | Waiting
 
 
+class Finish(Contract):
+    """Trusted listener attestation that a CI runner has finished or will never run."""
+
+    kind: Literal["ci"]
+    work_id: ID
+    generation: Amount
+
+
+class Finished(Contract):
+    status: Literal["released"] = "released"
+
+
 class Cancel(Contract):
     kind: Literal["ci", "bot"]
     work_id: ID
@@ -162,6 +176,7 @@ class Service:
         self.entries = sorted(entries, key=lambda e: e.position)
         self.providers = providers
         self._machines: dict[str, Machine] = {}
+        self._last_scan: dict[str, float] = {}
         if len({(e.pool_id, e.entry_id) for e in entries}) != len(entries):
             raise ValueError("Duplicate entry in Pool")
         self.ledger = Ledger(path, int(clock()), LEASE_SECONDS)
@@ -226,6 +241,39 @@ class Service:
         if row["rental"]:
             self.stop(row["rental"])
         return Receipt(status="released")
+
+    def finish(self, op: Finish, *, acknowledge: Callable[[Finished], None] | None = None) -> Finished:
+        """Acknowledge the durable result before provider I/O. Reconciliation retries incomplete stops."""
+        request_id = self._record_finish(op)
+        receipt = Finished()
+        if acknowledge:
+            acknowledge(receipt)
+        if request_id:
+            self.stop(request_id)
+        return receipt
+
+    def _record_finish(self, op: Finish) -> str | None:
+        key = (op.kind, op.work_id, op.generation)
+        with self.ledger.write(int(self.clock())) as c:
+            c.execute(
+                """INSERT INTO cancelled(kind,work_id,generation,reason) VALUES(?,?,?,'released')
+                   ON CONFLICT(kind,work_id,generation) DO UPDATE SET reason='released'
+                   WHERE reason!='released'""",
+                key,
+            )
+            work = c.execute(
+                """UPDATE work SET state='released' WHERE kind=? AND work_id=? AND generation=? RETURNING id""", key
+            ).fetchone()
+            if not work:
+                return None
+            # Keep replay protection throughout the lease. After finish even a new renew is refused.
+            c.execute("DELETE FROM operations WHERE work=? AND action='renew'", (work["id"],))
+            launch = c.execute(
+                """UPDATE launches SET refusal='finished' WHERE work=? AND state NOT IN ('refused','stopped')
+                   AND refusal IS NOT 'finished' RETURNING request,state""",
+                (work["id"],),
+            ).fetchone()
+        return launch["request"] if launch and launch["state"] == "started" else None
 
     def cancel(self, op: Cancel) -> Cancellation:
         """Withdraw unconfirmed demand even when the caller lost its reserve reply."""
@@ -314,9 +362,14 @@ class Service:
     def _plan(self, request, quotes, now, checked):
         """Return a wire decision or one provider action to run after committing."""
         with self.ledger.write(now) as c:
+            self.ledger.check_terminal(c, request)
+            if request.queued_at > now:
+                return Waiting(status="blocked", reason="future_queue_time", retry_at=request.queued_at)
             work = self.ledger.work(c, request)
             if work["state"] == "held":
                 return self._held(work)
+            if work["state"] == "confirmed":
+                return Waiting(reason="confirmed", retry_at=now + RENEW_SECONDS)
             if work["state"] != "waiting":
                 return Waiting(status="blocked", reason=work["state"])
             c.execute("UPDATE work SET polled_at=? WHERE id=?", (now, work["id"]))
@@ -422,15 +475,17 @@ class Service:
         checked = set()
         while True:
             now = int(self.clock())
-            if request.queued_at > now:
-                return Waiting(status="blocked", reason="future_queue_time", retry_at=request.queued_at)
             try:
                 plan = self._plan(request, quotes, now, checked)
             except Conflict as exc:
-                return Waiting(status="blocked", reason=str(exc))
+                return Waiting(
+                    status="blocked",
+                    reason=str(exc),
+                    retry_at=now + RENT_WAIT if str(exc) == "work_outstanding" else None,
+                )
             if isinstance(plan, Starting) and plan.request_id not in checked:
                 checked.add(plan.request_id)
-                self.reconcile(plan.request_id)
+                self._poll(plan.request_id)
                 continue
             if not isinstance(plan, tuple):
                 return plan
@@ -479,9 +534,23 @@ class Service:
         # A superseded start can be cleaned up immediately. It cannot receive work.
         return launch["state"] == "unknown" and not launch["refusal"] and now < launch["requested_at"] + UNKNOWN_WAIT
 
-    def reconcile(self, request_id: str | None = None):
-        """One complete inventory per provider. Call without an ID on a timer, including when the queue is idle."""
-        selected = None
+    def _poll(self, request_id: str):
+        # Apply one scan across all pending launches. Reuse the resulting ledger state,
+        # never a cached absence evaluated at a later time.
+        launch = self._launch(request_id)
+        now = self.clock()
+        if self._await_inventory(launch, now):
+            return
+        name = launch["provider"]
+        last = self._last_scan.get(name)
+        if last is not None and 0 <= now - last < POLL_SECONDS:
+            if launch["state"] != "unknown" or last >= launch["requested_at"] + UNKNOWN_WAIT:
+                return
+        self.reconcile(provider_id=name)
+
+    def reconcile(self, request_id: str | None = None, *, provider_id: str | None = None):
+        """A fresh inventory per provider. Call without arguments on a timer, including when idle."""
+        selected = provider_id
         if request_id:
             launch = self._launch(request_id)
             if self._await_inventory(launch, int(self.clock())):
@@ -496,6 +565,9 @@ class Service:
             except OSError:
                 # A failed/partial inventory is never evidence of absence.
                 inventory = None
+            if request_id is None:
+                # Pace failed reads too. They give no evidence of absence.
+                self._last_scan[name] = self.clock()
             by_key = {}
             for item in inventory or ():
                 by_key.setdefault(item.request_id, []).append(item)
@@ -678,6 +750,12 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                     result = service.confirm(Confirm.model_validate_json(body))
                 elif self.path == "/v1/renew":
                     result = service.renew(Operation.model_validate_json(body))
+                elif self.path == "/v1/finish":
+                    service.finish(
+                        Finish.model_validate_json(body),
+                        acknowledge=lambda receipt: self.reply(200, receipt.model_dump_json().encode()),
+                    )
+                    return
                 elif self.path == "/v1/cancel":
                     result = service.cancel(Cancel.model_validate_json(body))
                 elif self.path == "/v1/release":
