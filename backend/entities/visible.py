@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from backend import area_hooks, channel_hooks
+from backend import area_hooks, channel_hooks, read_cache
 from backend.hubdb_core import TICO_ACTOR
 
 SYSTEM = "system"
@@ -62,8 +62,11 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
 def _finance(c: sqlite3.Connection, actor: str) -> area_hooks.FinanceReader | None:
     """What this reader sees of Finance's book when Finance is set up, else None. None too where the company runs
     Finance off (backend/area_hooks.py `FinanceOff`): `_finance_book` then grants nothing, so a contact a reader saw
-    only through Finance's book is hidden while Finance's records stay kept."""
-    return area_hooks.finance().reader(c, actor)
+    only through Finance's book is hidden while Finance's records stay kept. Read once a snapshot for each reader: a card
+    asks for it twice (who sees the entity, then the attributes)."""
+    return read_cache.value(
+        c, ("entity_finance_reader", actor), lambda: area_hooks.finance().reader(c, actor), shared=True
+    )
 
 
 def _finance_book(
@@ -76,7 +79,10 @@ def _finance_book(
     if ids is None:
         ids = [
             row[0]
-            for row in c.execute("SELECT DISTINCT source_id FROM entity_sources WHERE source_type = 'finance_book'")
+            for row in c.execute(
+                "SELECT DISTINCT source_id FROM entity_sources WHERE source_type = 'finance_book' "
+                "AND visibility = 'restricted'"
+            )
         ]
     if not ids:
         return ()
@@ -107,16 +113,43 @@ def _restricted_sources(c: sqlite3.Connection, entity_ids: Sequence[str]) -> dic
     return out
 
 
-def reader(c: sqlite3.Connection, who: str, *, entity_ids: Sequence[str] | None = None) -> Reader:
-    """Build current grants, optionally for a read limited to these entity IDs."""
+def _finance_restricts(c: sqlite3.Connection) -> bool:
+    """Whether any entity is known from Finance's book through a restricted source. A grant only ever opens a restricted
+    source (clause), so with none what a reader sees of Finance changes no entity they see."""
+    return (
+        c.execute(
+            "SELECT 1 FROM entity_sources WHERE source_type = 'finance_book' AND visibility = 'restricted' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
+def reader(
+    c: sqlite3.Connection, who: str, *, entity_ids: Sequence[str] | None = None, need_sensitive: bool = True
+) -> Reader:
+    """Build current grants, optionally for a read limited to these entity IDs. A read that shows no attribute passes
+    `need_sensitive=False`: its reader answers which entities show, and claims no sensitive attribute, so Finance is read
+    only when a restricted source of its book exists."""
     actor = str(who or "").strip()
+    if entity_ids is not None:
+        return _reader(c, actor, _restricted_sources(c, entity_ids), need_sensitive)
+    # One request asks for the same reader several times (a lookup, then its card); within a snapshot it is built once.
+    return read_cache.value(
+        c, ("entity_reader", actor, need_sensitive), lambda: _reader(c, actor, None, need_sensitive), shared=True
+    )
+
+
+def _reader(c: sqlite3.Connection, actor: str, sources: dict[str, list[str]] | None, need_sensitive: bool) -> Reader:
     key = actor_key(c, actor)
     # Tico is the system writing for no one (ingest, Heartbeat steps): it reads as the system does.
     if actor in (SYSTEM, TICO_ACTOR):
         return Reader(actor, key, system=True, sensitive=True, grants={t: None for t in CHECKERS})
-    sources = _restricted_sources(c, entity_ids) if entity_ids is not None else None
-    fin = _finance(c, actor) if sources is None or sources.get("finance_book") else None
-    sensitive = bool(fin and fin.everything)
+    if sources is not None:
+        asks_finance = bool(sources.get("finance_book"))
+    else:
+        asks_finance = need_sensitive or _finance_restricts(c)
+    fin = _finance(c, actor) if asks_finance else None
+    sensitive = need_sensitive and bool(fin and fin.everything)
     subject = Reader(actor, key, False, sensitive, {})
     grants = {
         source_type: check(c, subject, fin, None if sources is None else sources.get(source_type, ()))
@@ -155,7 +188,7 @@ def clause(
 
 def visible(c: sqlite3.Connection, who: str | Reader, entity_id: str) -> bool:
     """Whether one entity shows to `who` (an actor string, SYSTEM, or a reader from reader())."""
-    r = who if isinstance(who, Reader) else reader(c, who)
+    r = who if isinstance(who, Reader) else reader(c, who, need_sensitive=False)
     cl, params = clause(r)
     return c.execute(f"SELECT 1 FROM entities e WHERE e.id = ? AND {cl}", [entity_id, *params]).fetchone() is not None
 

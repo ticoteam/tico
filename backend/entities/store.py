@@ -620,7 +620,7 @@ def upsert(
     values = dict(values or {})
     if "name" in values:
         name = name or values.pop("name")
-    reader = V.reader(c, actor)
+    reader = V.reader(c, actor, need_sensitive=False)
     matched = _match(c, type_key, match)
     found = [entity_id for entity_id in matched if V.visible(c, reader, entity_id)]
     if len(found) < len(matched):
@@ -770,7 +770,7 @@ def unlink(c: sqlite3.Connection, actor: str, link_id: str) -> str:
     """Ends a link: it stops being current today. The row stays, so its history reads."""
     _writer(c, actor)
     row = _one(c, "SELECT * FROM entity_links WHERE id = ?", (link_id,))
-    reader = V.reader(c, actor)
+    reader = V.reader(c, actor, need_sensitive=False)
     if row is None or not (V.visible(c, reader, row["from_entity_id"]) and V.visible(c, reader, row["to_entity_id"])):
         _refuse(c, actor, "not_found", f"no link {link_id}")
     today = _today()
@@ -1333,7 +1333,7 @@ def entity_facts(c: sqlite3.Connection, ids: Iterable[str]) -> dict[str, Row]:
 
 def visible_ids(c: sqlite3.Connection, who: str | V.Reader, ids: Iterable[str]) -> set[str]:
     """The ids of the entities a reader may see (the read rule, visible.clause)."""
-    r = V.reader(c, who) if isinstance(who, str) else who
+    r = V.reader(c, who, need_sensitive=False) if isinstance(who, str) else who
     return {str(row["id"]) for row in _visible_rows(c, r, list(ids))}
 
 
@@ -1447,7 +1447,7 @@ def unmerge(c: sqlite3.Connection, actor: str, drop_id: str) -> str:
     are recounted. A row that left the kept entity since the merge stays where it is now. While the kept entity is itself
     merged into another, this is refused: that later merge carried these rows on and is undone first."""
     _writer(c, actor)
-    reader = V.reader(c, actor)
+    reader = V.reader(c, actor, need_sensitive=False)
     log = _one(
         c,
         "SELECT * FROM entity_merges WHERE entity_id = ? AND undone_at IS NULL ORDER BY created_at DESC LIMIT 1",
@@ -1902,7 +1902,7 @@ def add_link_type(
 def get(c: sqlite3.Connection, who: str, ref: object) -> list[Row]:
     """The visible entities a reference names: an id, an email, a domain, a name or an external id. More than one is
     ambiguous, and the caller says so. A merged entity answers with the one it was merged into."""
-    r = V.reader(c, who)
+    r = V.reader(c, who, need_sensitive=False)
     text = str(ref or "").strip()
     if not text:
         return []
@@ -1945,13 +1945,13 @@ def find(
     is known from."""
     if sort not in ("name", "next"):
         raise ValueError("sort is name or next")
-    r = V.reader(c, who)
+    r = V.reader(c, who, need_sensitive=False)
     limit = _limit(limit)
     cl, cparams = V.clause(r)
     where = ["e.type = ?", "e.status <> 'merged'", cl]
     args = [type_key, *cparams]
     if also is not None:
-        acl, aparams = V.clause(V.reader(c, also))
+        acl, aparams = V.clause(V.reader(c, also, need_sensitive=False))
         where.append(acl)
         args += aparams
     if name:
@@ -2092,7 +2092,7 @@ def _list_detail(c: sqlite3.Connection, r: V.Reader, rows: Sequence[Row], shown:
 def type_counts(c: sqlite3.Connection, who: str) -> list[Row]:
     """How many entities of each contact type the reader sees, each stopping at COUNT_CAP and saying so: the Contacts
     tabs and Settings › Contacts' types read it."""
-    r = V.reader(c, who)
+    r = V.reader(c, who, need_sensitive=False)
     cl, cparams = V.clause(r)
     out: list[Row] = []
     for kind in types(c):
@@ -2201,7 +2201,7 @@ def rules(c: sqlite3.Connection, who: str, entity_id: str) -> list[Row] | None:
 def self_summary(c: sqlite3.Connection, who: str) -> dict[str, Any] | None:
     """Who we are, for every bot's base context: our company, the places we operate in, and the obligations that bind us
     (none until rules arrive). It reads the self flag boot set and writes nothing, so it runs on a read connection."""
-    reader = V.reader(c, who)
+    reader = V.reader(c, who, need_sensitive=False)
     me = _one(c, "SELECT id FROM entities WHERE self = 1")
     if me is None or not _visible_rows(c, reader, [me["id"]]):
         return None
@@ -2239,7 +2239,7 @@ def self_summary(c: sqlite3.Connection, who: str) -> dict[str, Any] | None:
 def visible_entity(c: sqlite3.Connection, who: str, entity_id: str) -> bool:
     """Whether `who` sees the entity `entity_id` names, as `card` does: a merged one is the one it was merged into, an
     erased one is gone, a hidden one is not seen."""
-    return bool(_visible_rows(c, V.reader(c, who), follow_merges(c, [entity_id])))
+    return bool(_visible_rows(c, V.reader(c, who, need_sensitive=False), follow_merges(c, [entity_id])))
 
 
 def card(c: sqlite3.Connection, who: str, entity_id: str) -> dict[str, Any] | None:
@@ -2419,7 +2419,11 @@ def verified_external_ref(
     )
     if row is None:
         return None
-    reader = V.Reader(actor, "", system=False, sensitive=False, grants={}) if company_only else V.reader(c, actor)
+    reader = (
+        V.Reader(actor, "", system=False, sensitive=False, grants={})
+        if company_only
+        else V.reader(c, actor, need_sensitive=False)
+    )
     found = _visible_rows(c, reader, follow_merges(c, [row["entity_id"]]))
     return str(found[0]["id"]) if found else None
 
@@ -2444,7 +2448,7 @@ def suggested_sender(c: sqlite3.Connection, actor: str, sender: str) -> str | No
 
 def _sender_match(c: sqlite3.Connection, actor: str, checks: list[tuple[str, str]]) -> str | None:
     matches = identifier_entities(c, checks)
-    reader = V.reader(c, actor)
+    reader = V.reader(c, actor, need_sensitive=False)
     for check in checks:
         ids = list(dict.fromkeys(matches.get(check, [])))
         if ids:
@@ -2660,7 +2664,7 @@ def replace_link_batch(
 def mentions(c: sqlite3.Connection, who: str, mentionable_type: str, mentionable_id: str) -> list[Row]:
     """The mentions of one text whose entity shows to the reader (the read rule). A suggested mention is returned too; the
     caller says it renders as plain text."""
-    r = V.reader(c, who)
+    r = V.reader(c, who, need_sensitive=False)
     cl, params = V.clause(r)
     return _rows(
         c,

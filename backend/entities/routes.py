@@ -144,8 +144,9 @@ def _mutate(deps: Deps) -> "Callable[[Request, Contract, Callable[[sqlite3.Conne
 
 
 def _read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
-    # The store's read connection, typed for the Directory's functions (as heartbeat.py types its transaction).
-    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
+    # One snapshot for the request, typed for the Directory's functions (as heartbeat.py types its transaction): the
+    # caller's grants, the page and its counts agree, and what the reads share is read once (read_cache.py).
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction())
 
 
 def _caller(request: Request, auth: "Auth") -> str:
@@ -418,7 +419,7 @@ def contacts_names(request: Request, body: ContactsNames, deps: Injected) -> Con
     auth = deps.auth
     _caller(request, auth)
     ids = list(dict.fromkeys(body.ids))
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+    with _read(store) as c:
         actor = _reader(c, request, auth)
         return {"names": ES.seen_entities(c, V.reader(c, actor, entity_ids=ids), ids)}
 
@@ -505,7 +506,7 @@ def contacts_activity(request: Request, deps: Injected, ref: str, after: str | N
     store = deps.store
     auth = deps.auth
     _caller(request, auth)
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+    with _read(store) as c:
         who = request.state.identity
         principals = cast("tuple[str, ...]", threads.entity_readers(c, who, auth))  # pyright: ignore[reportUnknownMemberType]
         if not principals:
