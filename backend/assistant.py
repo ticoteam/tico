@@ -1998,9 +1998,9 @@ def morning_items(items):
 
 def last_morning_items(c, actor):
     """The items hash of the last morning message `actor` was sent in the last MORNING_LOOKBACK_DAYS, from its audit row
-    (`assistant.morning`), or None. Read newest first on events_action_ts, within the window: at most a month of that
-    action's rows, and usually the newest few. A row without a hash (no items, or from before they were kept) matches
-    nothing."""
+    (`assistant.morning`), or None. Read newest first on events_actor_action_created, within the window: at most a
+    month of this person's rows of that action, and usually the newest few. A row without a hash (no items, or from
+    before they were kept) matches nothing."""
     since = H.shift(H.now(), days=-MORNING_LOOKBACK_DAYS)
     row = c.execute(
         "SELECT json_extract(detail,'$.items') FROM events WHERE action='assistant.morning' AND created_at>=? "
