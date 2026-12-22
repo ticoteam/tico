@@ -506,6 +506,43 @@ def view(c, who, rid, *, auth, include_transcripts=False):
     return result
 
 
+def list_views(c, who, auth, *, review="live", owner_eq=None, owner_ne=None, shared_only=False, q=""):
+    """The meetings in this review state that `who` may read, newest first, each as `view` gives it. `owner_eq` and
+    `owner_ne` keep those filed for that email or for anyone else; `shared_only` drops one read only as the owner."""
+    owned = [
+        (test, email)
+        for test, email in (
+            ("AND m.owner=? COLLATE NOCASE ", owner_eq),
+            ("AND m.owner<>? COLLATE NOCASE ", owner_ne),
+        )
+        if email is not None
+    ]
+    records, versions = {}, {}
+    for row in c.execute(
+        "SELECT m.id,m.title,m.owner,m.recorded_by,m.metadata,m.notes,m.transcript_readable,m.review_state,"
+        "COALESCE(mc.version,1) AS version FROM meetings m LEFT JOIN media_control mc ON mc.meeting_id=m.id "
+        "WHERE m.review_state=? AND COALESCE(mc.deleted_at,'')='' "
+        + "".join(test for test, _ in owned)
+        + "ORDER BY m.created_at DESC,m.id",
+        (review, *(email for _, email in owned)),
+    ):
+        record = {**dict(row), "metadata": json.loads(row["metadata"]), "delivery": None}
+        record["metadata"]["review_state"] = record["review_state"]
+        try:
+            _check(who, record)
+        except Problem:
+            continue
+        if shared_only and not shared_meeting(record, who):
+            continue
+        records[row["id"]], versions[row["id"]] = record, record.pop("version")
+    for row in _for_meetings(c, "SELECT * FROM meeting_deliveries WHERE meeting_id IN (%s)", list(records)):
+        records[row["meeting_id"]]["delivery"] = {**dict(row), "attachments": json.loads(row["attachments"])}
+    found = list(records.values())
+    _taint(c, who, found)
+    items = _views(c, who, found, versions, auth)
+    return [item for item in items if not q or q.casefold() in encode(item).casefold()]
+
+
 def _views(c, who, records, versions, auth):
     """These readable records as the list and the detail show them, what each one needs read together."""
     results = []
@@ -1284,26 +1321,7 @@ def listing(request: Request, deps: Injected, q: str = "", review: str = "live")
     if review not in ("live", "pending", "dismissed"):
         raise Problem("review", "review is pending, live or dismissed", 422)
     with store.read_transaction() as c:
-        records, versions = {}, {}
-        for row in c.execute(
-            "SELECT m.id,m.title,m.owner,m.recorded_by,m.metadata,m.notes,m.transcript_readable,m.review_state,"
-            "COALESCE(mc.version,1) AS version FROM meetings m LEFT JOIN media_control mc ON mc.meeting_id=m.id "
-            "WHERE m.review_state=? AND COALESCE(mc.deleted_at,'')='' ORDER BY m.created_at DESC,m.id",
-            (review,),
-        ):
-            record = {**dict(row), "metadata": json.loads(row["metadata"]), "delivery": None}
-            record["metadata"]["review_state"] = record["review_state"]
-            try:
-                _check(who, record)
-            except Problem:
-                continue
-            records[row["id"]], versions[row["id"]] = record, record.pop("version")
-        for row in _for_meetings(c, "SELECT * FROM meeting_deliveries WHERE meeting_id IN (%s)", list(records)):
-            records[row["meeting_id"]]["delivery"] = {**dict(row), "attachments": json.loads(row["attachments"])}
-        found = list(records.values())
-        _taint(c, who, found)
-        items = _views(c, who, found, versions, auth)
-        return [item for item in items if not q or q.lower() in encode(item).lower()]
+        return list_views(c, who, auth, review=review, q=q)
 
 
 @router.get("/api/meetings/{rid}")

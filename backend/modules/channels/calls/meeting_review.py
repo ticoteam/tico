@@ -259,32 +259,14 @@ def listing(
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
-        rows = []
+    with store.read_transaction() as c:
         if review == 'shared':
-            found = c.execute(
-                "SELECT id FROM meetings WHERE review_state='live' AND owner<>? COLLATE NOCASE "
-                'ORDER BY created_at DESC',
-                (who.email or '',),
-            )
-        else:
-            found = c.execute(
-                'SELECT id FROM meetings WHERE review_state=? '
-                'AND (?=\'live\' OR owner=? COLLATE NOCASE) ORDER BY created_at DESC',
-                (review, review, who.email),
-            )
-        for row in found:
-            try:
-                item = media.view(c, who, row[0], auth=auth)
-            except Problem as exc:
-                if exc.status not in (403, 404):
-                    raise
-                continue
             # Shared with this reader by its filer, not readable through the owner's own right to every source.
-            if review == 'shared' and not media.shared_meeting({'review_state': 'live', 'metadata': item}, who):
-                continue
-            if not q or q.casefold() in encode(item).casefold():
-                rows.append(item)
+            rows = media.list_views(c, who, auth, owner_ne=who.email or '', shared_only=True, q=q)
+        elif review == 'live':
+            rows = media.list_views(c, who, auth, q=q)
+        else:  # The reader's own queue: nothing is filed for a person with no email.
+            rows = media.list_views(c, who, auth, review=review, owner_eq=who.email, q=q) if who.email else []
         return {'meetings': rows, 'count': len(rows), 'pending_count': meetings.pending_count(c, who)}
 
 
@@ -342,5 +324,5 @@ def review_one(request: Request, id: str, body: Review, deps: Injected):
 def detail(request: Request, id: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return media.view(c, request.state.identity, id, include_transcripts=True, auth=auth)
