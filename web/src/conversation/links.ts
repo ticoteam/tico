@@ -122,12 +122,17 @@ export function pointerOf(href: string, origin: string): Pointer | null {
     code. */
 const REF = /(^|[\s(,;:])(?:page:)?(file-[0-9a-f]{12,40})(?:@(\d{1,6}))?(?=$|[\s),.;:!?])/g;
 
-export function withFileRefs(text: string): string {
-  if (!text.includes('file-')) return text;
+/** The text with `change` made to its words alone: its code, and the links it writes out, stay as they are. */
+export function outsideCode(text: string, change: (part: string) => string): string {
   return text
     .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/)
-    .map((part, i) => (i % 2 ? part : part.replace(REF, (_m, pre: string, id: string, v?: string) => `${pre}[${id}](/api/v2/files/${id}${v ? `/versions/${v}` : ''})`)))
+    .map((part, i) => (i % 2 ? part : change(part)))
     .join('');
+}
+
+export function withFileRefs(text: string): string {
+  if (!text.includes('file-')) return text;
+  return outsideCode(text, (part) => part.replace(REF, (_m, pre: string, id: string, v?: string) => `${pre}[${id}](/api/v2/files/${id}${v ? `/versions/${v}` : ''})`));
 }
 
 /** The words a chip shows for words that are only an address or a ref: nothing to keep. */

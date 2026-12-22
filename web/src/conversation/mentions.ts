@@ -1,4 +1,5 @@
-import type { Actor } from '@/data';
+import type { Actor, Identities } from '@/data';
+import { outsideCode } from './links';
 
 /** The most names the @ list shows at once. */
 export const MENTION_MAX = 8;
@@ -15,6 +16,18 @@ export function mentionText(a: Actor): string {
   if (a.kind === 'agent') return `@${a.slug || a.name}`;
   const id = a.id.slice(a.id.indexOf(':') + 1);
   return /^[\w.-]+$/.test(id) ? `@${id}` : `@${a.name}`;
+}
+
+/** A message's text as it is drawn: an agent @mentioned by slug reads by name ("@release-owner" as "@Release Owner").
+    The message keeps the slug, which is what the server reads. */
+export function namedMentions(text: string, byId: Identities['byId'] | undefined): string {
+  if (!byId || !text.includes('@')) return text;
+  return outsideCode(text, (part) =>
+    part.replace(/(^|[^\w@/.])@(\w[\w-]*)/g, (all, pre: string, slug: string) => {
+      const a = Object.hasOwn(byId, slug) ? byId[slug] : undefined;
+      return a?.kind === 'agent' && a.slug === slug ? `${pre}@${a.name.replace(/[\\`*_[\]<>~$]/g, '\\$&')}` : all;
+    }),
+  );
 }
 
 const words = (s: string) => s.toLowerCase().split(/[\s._-]+/).filter(Boolean);
