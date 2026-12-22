@@ -170,6 +170,7 @@ class Service:
         self.entries = sorted(entries, key=lambda e: e.position)
         self.providers = providers
         self._machines: dict[str, Machine] = {}
+        self.starting: set[str] = set()  # host is still awaiting the original provider call
         self._last_scan: dict[str, float] = {}
         if len({(e.pool_id, e.entry_id) for e in entries}) != len(entries):
             raise ValueError("Duplicate entry in Pool")
@@ -483,6 +484,24 @@ class Service:
             elif isinstance(result, Refused):
                 self._refused(key, result.reason)
 
+    def finish_start(self, key, result):
+        """Only the ledger owner applies a delayed reply. Cancellation or pickup may have won."""
+        self.starting.remove(key)
+        if isinstance(result, Started):
+            self._started(key, result.machine_id)
+            row = self._launch(key)
+            work = self.ledger.db.execute("SELECT state FROM work WHERE id=?", (row["work"],)).fetchone()
+            if row["refusal"] or work["state"] in ("released", "expired"):
+                self.stop(key)
+        elif isinstance(result, Refused):
+            self._refused(key, result.reason)
+
+    def finish_stop(self, key, machine, charge):
+        # A duplicate's disposal must never settle the live machine for the same request.
+        row = self._launch(key)
+        if charge is not None and row["state"] == "stopping" and row["machine"] == machine:
+            self._settle(key, charge)
+
     def _started(self, key, machine):
         with self.ledger.write(int(self.clock())) as c:
             c.execute(
@@ -510,6 +529,8 @@ class Service:
     def _poll(self, request_id: str):
         # Apply one scan across all pending launches. Reuse the resulting ledger state,
         # never a cached absence evaluated at a later time.
+        if request_id in self.starting:
+            return
         launch = self._launch(request_id)
         now = self.clock()
         if self._await_inventory(launch, now):
@@ -554,7 +575,7 @@ class Service:
                     )
                 }
             # A late arrival may belong to a finished request, even after a fallback on another market.
-            for key in keys | by_key.keys():
+            for key in (keys | by_key.keys()) - self.starting:
                 row = self.ledger.db.execute(
                     "SELECT * FROM launches WHERE request=? AND provider=?", (key, name)
                 ).fetchone()
@@ -771,6 +792,6 @@ def local_socket(service: Service, path: Path, *, dispatch=None) -> UnixStreamSe
                 self.wfile.write(data)
 
     class Server(UnixStreamServer):
-        request_queue_size = 64
+        request_queue_size = 256  # concurrent runner sets plus renewals and teardown
 
     return Server(str(path), Handler)

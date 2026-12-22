@@ -13,6 +13,7 @@ import hashlib
 import math
 import re
 import time
+from threading import local
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,7 +35,7 @@ ADDRESS_HOUR, DISK_GB_HOUR = 5_000, 110
 MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
 # An operation asks AWS nothing new after ASK_FOR_S, and one call takes 23 seconds at most (`connect`), so none lasts
-# longer than 43. The compute service answers nobody meanwhile, and its leases have 60 seconds to spare.
+# longer than 43. Concurrent requests must never extend each other's deadline.
 ASK_FOR_S = 20
 IMAGE_FOR_S = 3600
 USER_DATA_MOST = 16_384  # EC2's limit, before base64
@@ -126,7 +127,7 @@ class Aws:
     now: Callable[[], float] = time.time
     clock: Callable[[], float] = time.monotonic
     settle_seconds: int = 60
-    _until: float = math.inf
+    _deadline: local = field(default_factory=local, init=False, repr=False, compare=False)
     _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
 
@@ -136,7 +137,12 @@ class Aws:
         import boto3
         from botocore.config import Config
 
-        config = Config(connect_timeout=3, read_timeout=8, retries={"mode": "standard", "total_max_attempts": 2})
+        config = Config(
+            max_pool_connections=24,
+            connect_timeout=3,
+            read_timeout=8,
+            retries={"mode": "standard", "total_max_attempts": 2},
+        )
         return cls(
             boto3.client("ec2", region_name=setup.region, config=config),
             boto3.client("pricing", region_name="us-east-1", config=config),
@@ -145,7 +151,7 @@ class Aws:
 
     def price(self, profile: str, resources: Resources) -> Quote | None:
         """None when AWS gives no price: with a daily limit set, do not rent what cannot be counted."""
-        self._until = self.clock() + ASK_FOR_S
+        self._deadline.until = self.clock() + ASK_FOR_S
         asked = _asked(profile, resources)
         if not asked:
             return None
@@ -164,7 +170,7 @@ class Aws:
     def start(self, request_id: str, profile: str, resources: Resources, boot: str) -> Started | Refused | Unknown:
         from botocore.exceptions import BotoCoreError, ClientError
 
-        self._until = self.clock() + ASK_FOR_S
+        self._deadline.until = self.clock() + ASK_FOR_S
         asked, data = _asked(profile, resources), user_data(boot, self.setup.most_minutes)
         if len(data.encode()) > USER_DATA_MOST:
             return Refused(reason="boot_too_large")
@@ -188,7 +194,7 @@ class Aws:
             return Refused(reason="bad_setup")
         prices = self._priced(market, types_for(need))
         for type_, subnet in islice(_spread(types, self.setup.subnets), MOST_TRIES):
-            if self.clock() >= self._until:
+            if self.clock() >= getattr(self._deadline, "until", math.inf):
                 break
             rate = _rate(prices[type_], need) if type_ in prices else None
             try:
@@ -209,7 +215,7 @@ class Aws:
     def machines(self) -> list[Instance]:
         from botocore.exceptions import BotoCoreError, ClientError
 
-        self._until = self.clock() + ASK_FOR_S
+        self._deadline.until = self.clock() + ASK_FOR_S
         try:
             found = self._instances()
         except (BotoCoreError, ClientError) as error:
@@ -241,7 +247,7 @@ class Aws:
     def _in_time(self) -> None:
         from botocore.exceptions import ReadTimeoutError
 
-        if self.clock() >= self._until:
+        if self.clock() >= getattr(self._deadline, "until", math.inf):
             raise ReadTimeoutError(endpoint_url="AWS")
 
     def _pages(self, call: str, **asked: Any) -> Iterator[dict[str, Any]]:
