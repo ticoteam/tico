@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
-import { meQuery, useActorIdentity } from '@/data';
+import { meQuery, useActorIdentity, useIdentities } from '@/data';
 import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -29,6 +29,7 @@ import { PictureViewer, type Picture } from '@/kit/PictureViewer';
 import { Viewer } from '@/kit/Viewer';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { Quote } from './Quote';
+import { namedMentions } from './mentions';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
 import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace, withdrawMentions } from './queries';
@@ -665,6 +666,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
   const body = m.body ?? '';
   const text = m.deleted ? 'Deleted' : unwarned(body);
+  const named = namedMentions(text, useIdentities()?.byId);
   const shown = m.deleted ? null : card?.(m);
   // What Copy takes: the words as written, not a card drawn in their place.
   // folded by a "Yes, block", nothing copies or reads the words until Show message
@@ -681,13 +683,13 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   // In a task's chat ↩ is beside the time, never only on hover: the corner keeps Read alone.
   const inline = variant === 'task';
   const acts = inline ? null : reply;
-  const md = <Markdown text={richText(text)} compact link={m.pending ? undefined : linkRender} />;
+  const md = <Markdown text={richText(named)} compact link={m.pending ? undefined : linkRender} />;
   // What opens over the page stays outside the long-pressed row: a press inside it is not a press on the message.
   const over = (
     <>
       {pics.viewer}
       {place && <SlackThread place={place} m={m} onClose={() => setReading(false)} />}
-      {full && <Reading text={text} title={whoOf(m, variant, me, known, sender?.hue).name} onClose={() => setFull(false)} />}
+      {full && <Reading text={named} title={whoOf(m, variant, me, known, sender?.hue).name} onClose={() => setFull(false)} />}
     </>
   );
   if (m.pending || (me && m.sender_id === me)) {

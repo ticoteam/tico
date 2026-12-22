@@ -570,19 +570,20 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const commentAim = !aiming ? null : (held.picked ?? (held.plain ? null : held.typed !== undefined ? held.typed : (aim ?? null)));
   const changes = aiming ? held.changes : null;
   const changesBox = changes?.changes ? `${boxId}:changes:${changes.changes.requirement}:${changes.changes.pin}` : null;
-  const chipFor = (a: Aim | null, name: string, onDrop: () => void) =>
-    a && {
-      text: a.words === undefined ? (a.at ?? `@${name}`) : name ? `↩ ${name}: ${a.words}` : `↩ ${a.words}`,
-      at: a.words === undefined,
-      onDrop,
-    };
+  const chipFor = (a: Aim | null, known: string | undefined, onDrop: () => void) => {
+    if (!a) return null;
+    const name = nameOf(a, known);
+    // an @ token reads by name; what is sent keeps the handle the server reads (`at`)
+    const text = a.words === undefined ? (known || !a.at ? `@${name}` : a.at) : name ? `↩ ${name}: ${a.words}` : `↩ ${a.words}`;
+    return { text, at: a.words === undefined, onDrop };
+  };
   const nameOf = (a: Aim | null, known: string | undefined) =>
     !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? unnamedWords(a.who, 'Someone'));
   const commentAt = useActorIdentity(commentAim?.who || undefined);
   const changesAt = useActorIdentity(changes?.who || undefined);
   // ×: the draft is a plain comment until it is sent, whatever it was aimed at (never back to the default)
-  const commentChip = chipFor(commentAim, nameOf(commentAim, commentAt?.name), () => keepAims((h) => ({ ...h, picked: null, plain: true })));
-  const changesChip = chipFor(changes, nameOf(changes, changesAt?.name), () => keepAims((h) => ({ ...h, changes: null })));
+  const commentChip = chipFor(commentAim, commentAt?.name, () => keepAims((h) => ({ ...h, picked: null, plain: true })));
+  const changesChip = chipFor(changes, changesAt?.name, () => keepAims((h) => ({ ...h, changes: null })));
   const onText = (text: string) => {
     const typing = !!text.trim();
     if (typing === (held.typed !== undefined)) return;

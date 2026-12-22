@@ -493,10 +493,10 @@ describe("a task's Comments box: whom it writes to", () => {
   it('puts an @ token’s name first, once, and leaves it out once ×’d', async () => {
     render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }), { wrapper });
     await screen.findByText('Build is green');
-    expect(chip()).toBe('@build');
+    expect(chip()).toBe('@Build agent');
     await write('Is it green?');
     await write('@build and the docs?');
-    fireEvent.click(screen.getByRole('button', { name: 'Remove @build' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove @Build agent' }));
     await write('Noted');
     await waitFor(() => expect(posts()).toEqual([{ text: '@build Is it green?' }, { text: '@build and the docs?' }, { text: 'Noted' }]));
   });
@@ -511,7 +511,7 @@ describe("a task's Comments box: whom it writes to", () => {
     await write('Friday, after the release');
     await waitFor(() => expect(posts()).toEqual([{ text: 'Friday, after the release', in_reply_to: 'm1' }]));
     // sent: the box holds the newest one now
-    expect(chip()).toBe('@qa');
+    expect(chip()).toBe('@QA agent');
   });
 
   /** A row whose Request changes aims the box at approval `rid`'s note, its card's own send `send`. */
@@ -543,7 +543,7 @@ describe("a task's Comments box: whom it writes to", () => {
     expect(screen.getByRole('textbox', { name: 'What should change?' })).toHaveProperty('value', 'Shorter');
     take = true;
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'What should change?' }), { key: 'Enter' });
-    await waitFor(() => expect(chip()).toBe('@build'));
+    await waitFor(() => expect(chip()).toBe('@Build agent'));
     expect(notes).toEqual(['Shorter', 'Shorter']);
     expect(posts()).toEqual([]);
   });
@@ -582,7 +582,7 @@ describe("a task's Comments box: whom it writes to", () => {
     await write('Friday');
     await waitFor(() => expect(posts()).toEqual([{ text: 'Friday', in_reply_to: 'm1' }]));
     // × then a reload: still plain
-    fireEvent.click(screen.getByRole('button', { name: 'Remove @qa' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove @QA agent' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Add a comment' }), { target: { value: 'Unrelated' } });
     view.unmount();
     view = render(box(q2), { wrapper });
