@@ -6,7 +6,7 @@ import { meQuery } from '@/data';
 import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
-import { cloudMachinesQuery, providerReady, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
+import { cloudMachinesQuery, providerReady, providersQuery, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
 import { computersQuery } from '@/features/team/routing';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -26,7 +26,7 @@ import './start.css';
    before anything runs), connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
    hands the rest to Tico, which sets the company up in its own chat (its set-up-the-company skill). Each step follows
    what is true: a connected plan or Google account is done whether it was done here or not. Skipping the plan goes
-   live at once, for a company that will run on OpenRouter or a local model. A skipped step is kept on
+   live at once, for a company that will run on a local model or connect one later. A skipped step is kept on
    this device, so a reload (a sign-in's return) skips it again; the tools answer, done or skipped, is kept on the setup
    record instead. A company given a brief (its goal, owners and plans, from the site) opens on connecting its AI and
    skips the tools: the brief named them. */
@@ -43,8 +43,7 @@ const TOOLSQ = 'What tools do you use?';
 const GUIDES = 'https://github.com/ticoteam/tico/blob/main/docs';
 const LATERQ = [
   'I start setting up your company once I have a model. Connect one of these anytime:',
-  '- **A plan or key:** a Claude, ChatGPT or Gemini plan, or an Anthropic or OpenAI API key, in [Settings › Providers](/settings/providers).',
-  '- **OpenRouter:** in [Library › Apps](/library/tools), add an API named OpenRouter and leave Base URL empty. Add your key on its page, then add Tico to the people and agents who use it. Change its model anytime in [Settings › Agents](/settings/agents).',
+  '- **A plan or key:** a Claude, ChatGPT or Gemini plan, or an Anthropic, OpenAI or OpenRouter API key, in [Settings › Providers](/settings/providers).',
   `- **A local model:** run it in an OpenClaw or Hermes agent on your computer, then pair that agent with Tico ([OpenClaw](${GUIDES}/openclaw-agents.md), [Hermes](${GUIDES}/hermes-agents.md)). Your Tico address is in [Settings › Computers](/settings/computers), under Add computer.`,
 ].join('\n');
 const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
@@ -59,10 +58,12 @@ const PLANS = [
 /** How often a card waiting for a computer looks for one. */
 const COMPUTER_POLL_MS = 3000;
 
-/** The keys this server can hold (backend/model_subscriptions.py KINDS): Gemini has a plan and no key. */
+/** The keys this server can hold (backend/model_subscriptions.py KINDS, and Tico's own OpenRouter key): Gemini has a plan
+    and no key. */
 const KEYS: readonly { value: KeyKind; label: string }[] = [
   { value: 'anthropic_key', label: 'Anthropic' },
   { value: 'openai_key', label: 'OpenAI' },
+  { value: 'openrouter_key', label: 'OpenRouter' },
 ];
 
 interface Line {
@@ -118,6 +119,7 @@ function useTouchLine(): string {
 
 function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const subs = useQuery(subscriptionsQuery);
+  const openRouter = !!useQuery(providersQuery).data?.openrouter_connected;
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
   const [skipped, skip] = useSkips('tico.setup.skipped.here');
@@ -131,14 +133,15 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   // Each step's line, with its card under it until it is done; the next step starts once it is done or skipped.
   const briefed = !!record.brief?.given;
   // Set up without a plan: the questions after it are for agents that can run, so Tico goes live at once.
-  const later = !plan && skipped.has('plan');
+  const connected = !!plan || openRouter;
+  const later = !connected && skipped.has('plan');
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
-    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : later ? <Done title="Model plan" skipped /> : <PlanCard onSkip={() => skip('plan')} />,
+    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : openRouter ? <Done title="OpenRouter" sub="API key" /> : later ? <Done title="Model plan" skipped /> : <PlanCard onSkip={() => skip('plan')} />,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
-  let next = !!plan;
+  let next = connected;
   if (next) {
     const skippedIt = skipped.has('email');
     lines.push({
@@ -307,7 +310,7 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
             </Button>
             <Button onClick={onSkip}>Skip</Button>
           </div>
-          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime later.</span>
+          <span className="setup-hint">Using a local model? Skip opens Tico now; connect one anytime later.</span>
         </>
       )}
     </div>
@@ -321,11 +324,13 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
   const [company, setCompany] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const paste = useAction('setup.pasteKey');
+  // An OpenRouter key is Tico's own, so there is nobody to choose for it.
+  const mayShare = kind !== 'openrouter_key';
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!secret.trim()) return;
     setError(null);
-    const r = await paste.run({ kind, secret, ...(company && { company: true }) });
+    const r = await paste.run({ kind, secret, ...(mayShare && company && { company: true }) });
     // The key lives in this field only, and leaves it once it is taken.
     if (r.ok) setSecret('');
     else setError(reasonIn(r) ?? FAILED);
@@ -334,7 +339,7 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
     <form className="setup-key" onSubmit={(e) => void submit(e)}>
       <Select label="Provider" labelHidden options={KEYS} value={kind} onValueChange={setKind} />
       <Field label="Key" labelHidden placeholder="API key" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
-      <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={paste.pending} />
+      {mayShare && <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={paste.pending} />}
       {error && (
         <span className="f-err" role="alert">
           {error}

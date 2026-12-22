@@ -36,6 +36,7 @@ WRITES = (
     "/api/v2/cloud-machines/shared",
     "/api/v2/cloud-machines/cluster",
     "/api/v2/model-subscriptions",
+    "/api/v2/providers/openrouter",
     "/api/v2/bots/{bot}/subscriptions",
     "/api/v2/enrollments",
     "/api/v2/runners/enroll",

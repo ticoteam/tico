@@ -165,7 +165,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(2));
     const later = cardUnder(/once I have a model/);
     const links = within(later).getAllByRole('link').map((a) => a.getAttribute('href'));
-    expect(links.filter((href) => href?.startsWith('/'))).toEqual(['/settings/providers', '/library/tools', '/settings/agents', '/settings/computers']);
+    expect(links.filter((href) => href?.startsWith('/'))).toEqual(['/settings/providers', '/settings/computers']);
     expect(log().queryByText(/Connect Gmail/)).toBeNull();
     expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(0);
   });
@@ -189,6 +189,28 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     fireEvent.click(card.getAllByRole('button', { name: 'Connect' }).at(-1)!);
     await waitFor(() => expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(1));
     expect(sent('POST', '/api/v2/model-subscriptions')[0]!.body).toEqual({ kind: 'anthropic_key', secret: 'sk-ant-made-up', ...owner });
+  });
+
+  it('takes an OpenRouter key as Tico’s own, and goes on once the server says it is connected', async () => {
+    let connected = false;
+    serve(FRESH, NONE);
+    answers['GET /api/v2/providers'] = () => ({ body: { enabled: [], default: {}, revision: 1, openrouter_connected: connected } });
+    answers['POST /api/v2/providers/openrouter'] = () => {
+      connected = true;
+      return { body: { openrouter_connected: true } };
+    };
+    show();
+    const card = within(await waitFor(() => cardUnder(/^Connect your own Claude/)));
+    fireEvent.click(card.getByRole('button', { name: 'API key' }));
+    fireEvent.click(card.getByRole('combobox', { name: 'Provider' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'OpenRouter' }));
+    await waitFor(() => expect(card.queryByRole('checkbox', { name: /Company key/ })).toBeNull());
+    fireEvent.change(card.getByLabelText('Key'), { target: { value: 'sk-or-made-up' } });
+    fireEvent.click(card.getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    expect(await log().findByText(/Connect Gmail/)).toBeTruthy();
+    expect(card.getByText('OpenRouter')).toBeTruthy();
+    expect(sent('POST', '/api/v2/providers/openrouter').map((c) => c.body)).toEqual([{ secret: 'sk-or-made-up' }]);
+    expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(0);
   });
 
   it('offers Gemini, signed in through Antigravity', async () => {

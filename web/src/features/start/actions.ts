@@ -71,7 +71,7 @@ export const pasteKey = defineAction({
   kind: 'change',
   tico: false,
   input: z.strictObject({
-    kind: z.enum(['anthropic_key', 'openai_key'] as const),
+    kind: z.enum(['anthropic_key', 'openai_key', 'openrouter_key'] as const),
     secret: z.string().check(z.minLength(1), z.maxLength(20000)),
     company: z.optional(z.boolean().check(z.describe('the whole company owns the key, not a person'))),
   }),

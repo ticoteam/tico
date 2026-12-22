@@ -606,6 +606,20 @@ export const editSubscription = (id: string, change: { name?: string; owner_id?:
 export const addSubscription = (kind: string, secret: string, name?: string, owner?: string) =>
   operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner !== undefined && { owner_id: owner }) } });
 
+/** Tico's own OpenRouter key, new or in the old one's place (backend/openrouter_key.py). Turns OpenRouter's models on. */
+export async function saveOpenRouter(secret: string): Promise<void> {
+  await api.post('/api/v2/providers/openrouter', { secret });
+  await openRouterChanged();
+}
+
+export async function removeOpenRouter(): Promise<void> {
+  await api.delete('/api/v2/providers/openrouter');
+  await openRouterChanged();
+}
+
+const openRouterChanged = () =>
+  Promise.all([providersQuery.queryKey, modelsQuery.queryKey, ['tools']].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+
 export const replaceSubscriptionSecret = (id: string, secret: string, confirm?: boolean) =>
   operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: { secret, confirm } });
 
@@ -876,6 +890,8 @@ export interface ProvidersView {
   meeting_model?: string;
   /** Which provider answers Decide now, in the server's words; an older server sends none. */
   decide?: { mode: 'gateway' | 'typesafe' | 'byo_env' | 'byo_key' | 'off'; label: string };
+  /** Whether Tico holds an OpenRouter key; an older server sends none. */
+  openrouter_connected?: boolean;
 }
 
 export const providersQuery = queryOptions({

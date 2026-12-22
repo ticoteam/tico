@@ -39,7 +39,8 @@ const NONE: Face[] = [];
 /** Owners and admins change company-wide settings; a member's read of the roster is refused (403). */
 export function useAdmin(): boolean {
   const me = useQuery(meQuery);
-  const access = useQuery({ ...accessQuery, retry: false });
+  // the owner is one whatever the access list says, so it is not read for them
+  const access = useQuery({ ...accessQuery, retry: false, enabled: me.data?.role !== 'owner' });
   return me.data?.role === 'owner' || access.data?.you === 'owner' || access.data?.you === 'admin';
 }
 
