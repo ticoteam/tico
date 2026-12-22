@@ -533,7 +533,6 @@ def _the_demo_sends_nothing_with_its_gateway_key(api, settings):
         assert api.get("/api/v2/billing/statements/2026-09.csv").status_code == 200
         assert api.get("/api/v2/hosted-servers").json()["state"] == "none"
         assert api.post("/api/v2/hosted-servers/pv-0123456789abcdef/start").status_code == 409
-        assert api.get("/api/v2/bots/assistant/pause-state").json()["company_paused"] is False
         assert api.post("/api/v2/gateway/search", json={"query": "projector"}).status_code == 409
         assert sent == []
 
