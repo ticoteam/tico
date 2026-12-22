@@ -464,14 +464,23 @@ def mark_prompts(c, messages):
         return
     bots = sorted({m["sender_id"][4:] for m in loose})
     lo, hi = min(m["created_at"] for m in loose), max(m["created_at"] for m in loose)
-    runs = c.execute(
-        f"SELECT a.bot_id,a.state,coalesce(a.started_at,a.created_at) AS began,a.finished_at,t.sender_id,"
+    marks = ",".join("?" * len(bots))
+    # A run is either finished or live, so each half reads by its own index (attempts_bot_finished, and the few live
+    # runs of attempts_live_lease): an OR of the two reads every run these bots ever had.
+    columns = (
+        "SELECT a.bot_id,a.state,coalesce(a.started_at,a.created_at) AS began,a.finished_at,t.sender_id,"
         " EXISTS(SELECT 1 FROM attempt_inputs i JOIN messages im ON im.id=i.message_id"
         f"  WHERE i.attempt_id=a.id AND {H.in_person_name_sql('im')}) AS person"
-        " FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages t ON t.id=j.message_id"
-        f" WHERE a.bot_id IN ({','.join('?' * len(bots))}) AND coalesce(a.started_at,a.created_at)<=?"
-        " AND ((a.finished_at IS NULL AND a.state IN ('leased','running')) OR a.finished_at>=?)",
-        (*bots, hi, lo),
+        " FROM attempts a"
+    )
+    joined = (
+        " JOIN jobs j ON j.id=a.job_id JOIN messages t ON t.id=j.message_id"
+        f" WHERE a.bot_id IN ({marks}) AND coalesce(a.started_at,a.created_at)<=?"
+    )
+    runs = c.execute(
+        f"{columns}{joined} AND a.finished_at>=? UNION ALL {columns} INDEXED BY attempts_live_lease{joined}"
+        " AND a.finished_at IS NULL AND a.state IN ('leased','running')",
+        (*bots, hi, lo, *bots, hi),
     ).fetchall()
     # A run that failed before it started has no `finished_at`; only a live one is open-ended.
     runs = sorted(runs, key=lambda r: r["began"], reverse=True)
@@ -531,18 +540,21 @@ def _run_windows(turns):
     return within
 
 
-def annotate(c, auth, who, messages):
+def annotate(c, auth, who, messages, *, filtered=False):
     """Add `run` (which run handled it), `ref_tasks`, `prompted_by` on a bot's loose message to a person,
-    and, on a bot's reply, what the run did to messages this reader may already see."""
-    messages[:] = privacy.readable_messages(c, privacy.actor(who), messages)
+    and, on a bot's reply, what the run did to messages this reader may already see. `filtered`: the caller read
+    `messages` in this snapshot under this reader's own check (privacy.page, H.task_comments with `actor`), so they
+    are not checked again."""
+    if not filtered:
+        messages[:] = privacy.readable_messages(c, privacy.actor(who), messages)
     mark_runs(c, messages)
     mark_delivery(c, messages)
     mark_prompts(c, messages)
     titles = {}
     refs = {v for m in messages for v in task_refs(m)}
-    H.prime_tasks(c, refs)
+    H.prime_tasks(c, refs, with_tags=False)
     for tid in refs:
-        task = H.task(c, tid)
+        task = H.task_untagged(c, tid)
         if task and readable(lambda task=task: auth.task_row(c, who, task)):
             titles[tid] = {"title": task["title"], "owner_id": task["owner_id"], "status": task["status"]}
     for m in messages:
@@ -654,11 +666,13 @@ def annotate(c, auth, who, messages):
     ).fetchall()
     # Each step names its tool calls by id, a new string per step, and its run by id: look up the tasks they could name
     # in one pass, not one query per step (or per run).
-    privacy.prime_references(c, [dict(row) for row in step_rows])
-    for row in step_rows:
-        if not privacy.content_readable(c, privacy.actor(who), dict(row)):
-            continue
-        events[row["attempt_id"]].append((row["kind"], json.loads(row["payload"]), row["created_at"]))
+    steps = [dict(row) for row in step_rows]
+    decoded = [e | {"payload": json.loads(e["payload"])} for e in steps]
+    privacy.prime_references(c, decoded)
+    reader = privacy.actor(who)
+    for e, d in zip(steps, decoded, strict=True):
+        if privacy.content_readable(c, reader, e, d):
+            events[e["attempt_id"]].append((e["kind"], d["payload"], e["created_at"]))
     for aid, t in turns.items():
         steps = build_steps(events[aid])
         replies[aid].setdefault("run", {}).update(

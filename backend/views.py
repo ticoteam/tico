@@ -2048,7 +2048,7 @@ def snapshot(request: Request, cid: str, deps: Injected, limit: int | None = Non
         snap = conversation_snapshot(
             c, cid, request.state.identity, auth.settings, page_options(limit, max_bytes), auth=auth, room=room
         )
-        turns.annotate(c, auth, request.state.identity, snap["messages"])
+        turns.annotate(c, auth, request.state.identity, snap["messages"], filtered=True)
         visuals.for_reader(request.app, auth.settings, c, request.state.identity, snap["messages"])
         return snap
 

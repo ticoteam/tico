@@ -424,10 +424,11 @@ def task_comments(request: Request, tid: str, deps: Injected, session: str | Non
     store = deps.store
     auth = deps.auth
     visual_view = _services(request).visual_view
-    with store.read() as c:
+    # One snapshot: the task, the reader's checks, the comments and their visuals share read_cache's rows.
+    with store.read_transaction() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        auth.task(c, who, task_id, tags=False)
         agent = H.resolve_actor(c, session) if session else None
         if session and (not H.is_bot(agent) or teammate_access.Known(c, who, auth).unseen_of([agent])):
             raise Problem("validation", "No agent by that name", 422)  # the same answer whether or not it exists
