@@ -49,11 +49,13 @@ class ReadQueryClient extends QueryClient {
   }) as QueryClient['setQueryData'];
 }
 
-/** Failures api/client.ts already sent again for RETRY_FOR_MS before giving up (a read is a GET there), or did not as
-    their wait is longer than that (a 429). */
-function resentByClient(e: ApiError): boolean {
-  return e.status === 503 || e.status === 429 || e.status === 0 || ((e.status === 502 || e.status === 504) && e.retryable);
-}
+/** One retry, for a failure that may pass: a server error, a gateway's (502, 504) with it. A restart's 503, a drop and a
+    429 are not tried again at once. For a read that fetches a file's bytes itself: api/client.ts never sent it again. */
+export const retryOnce = (n: number, e: Error): boolean =>
+  n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 429 && e.status !== 0));
+
+/** A gateway error api/client.ts already sent again for RETRY_FOR_MS before giving up (a read is a GET there). */
+const resentByClient = (e: Error): boolean => e instanceof ApiError && (e.status === 502 || e.status === 504) && e.retryable;
 
 // staleTime Infinity on purpose: the live stream keeps the cache current, so nothing refetches on a timer or on focus.
 // gcTime an hour: a page seen before draws from the cache with no spinner, not only for the ten minutes after.
@@ -69,7 +71,7 @@ export const queryClient = new ReadQueryClient({
       staleTime: Infinity,
       gcTime: 60 * 60_000,
       refetchOnWindowFocus: false,
-      retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && !resentByClient(e))),
+      retry: (n, e) => retryOnce(n, e) && !resentByClient(e),
       ...(import.meta.env.MODE === 'test' && { retryDelay: 0 }),
       networkMode: 'offlineFirst',
     },

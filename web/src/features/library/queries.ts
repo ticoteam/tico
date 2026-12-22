@@ -53,7 +53,7 @@ import type {
   WebhookShown,
   WebhookUpdate,
 } from '@/api/schema';
-import { keys, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
+import { keys, QUIET_STALE_MS, queryClient, quietRoot, retryOnce, write } from '@/data';
 import { sessionEpoch } from '@/data/held';
 import type { Mark, Signed } from './signing';
 import type { DocsSearchResults } from '@/api/schema';
@@ -2073,6 +2073,7 @@ export const heldFileQuery = (url: string, mime: string, asText: boolean) =>
     },
     staleTime: Infinity,
     gcTime: HELD_GC_MS,
+    retry: retryOnce,
   });
 
 /** Pages share the Files text index and version reads. */
