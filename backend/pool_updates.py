@@ -79,7 +79,7 @@ def heartbeat(c, rid, release):
         dict(r)
         for r in c.execute(
             """SELECT v.runner_id,v.release,v.kind,v.update_state,v.reported_at,e.entry,s.last_seen_at,
-                v.outdated_for,v.outdated_since,s.restart_requested_at
+                v.outdated_for,v.outdated_since,s.restart_requested_at,s.restart_since
             FROM compute_pool_members m JOIN runners_with_state s ON s.id=m.runner_id
             JOIN runner_versions v ON v.runner_id=m.runner_id LEFT JOIN runner_entries e ON e.runner_id=m.runner_id
             WHERE m.pool_id=? AND s.revoked_at IS NULL AND (v.reported_at>? OR s.last_seen_at>?)""",
@@ -97,7 +97,10 @@ def heartbeat(c, rid, release):
     # A compatible update can wait for the queue to ease until the usual owner
     # notification. A direct restart request does not wait for a quieter queue.
     since = here["outdated_since"] if here["outdated_for"] == server else None
-    if not here["restart_requested_at"] and (not since or H.shift(since, seconds=versions.NUDGE_AFTER_S) > H.now()):
+    # Delivery clears the request, even if another member still owns the update.
+    # The worker reports restart_since while it waits for its live turns to finish.
+    restarting = here["restart_requested_at"] or here["restart_since"]
+    if not restarting and (not since or H.shift(since, seconds=versions.NUDGE_AFTER_S) > H.now()):
         if _busy(c, rid):
             return
     c.execute(
