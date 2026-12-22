@@ -295,7 +295,7 @@ class Service:
     def _earlier(self, c, request, now, entry, machine=None):
         """Only an older, recently polled request that could use this entry gets priority."""
         rows = c.execute(
-            """SELECT payload, (SELECT entry FROM launches l WHERE l.work=w.id
+            """SELECT kind,payload, (SELECT entry FROM launches l WHERE l.work=w.id
                    AND l.state NOT IN ('refused','stopped')) AS pending
                FROM work w WHERE state='waiting'
                AND json_extract(payload,'$.pool_id')=? AND json_extract(payload,'$.queued_at')<?
@@ -305,10 +305,14 @@ class Service:
         )
         for row in rows:
             if row["pending"]:
-                # The older work can still switch to an owned host ahead of its pending rental.
-                if not machine or not any(
-                    e.pool_id == entry.pool_id and e.entry_id == row["pending"] and e.position > entry.position
-                    for e in self.entries
+                # Only bot work can switch to a warm host after launching a rental.
+                if (
+                    row["kind"] == "ci"
+                    or not machine
+                    or not any(
+                        e.pool_id == entry.pool_id and e.entry_id == row["pending"] and e.position > entry.position
+                        for e in self.entries
+                    )
                 ):
                     continue
             older = Reserve.model_validate_json(row["payload"])
@@ -342,7 +346,9 @@ class Service:
             for entry in self.entries:
                 if entry.pool_id != request.pool_id:
                     continue
-                if active and entry.entry_id == active["entry"]:
+                # GitHub can dispatch a job before the listener reports ready. The CI
+                # runner now owns that offer until explicit cancellation or settlement.
+                if active and (request.kind == "ci" or entry.entry_id == active["entry"]):
                     break
                 if entry.runner_id:
                     if request.allowed_runner_ids is not None and entry.runner_id not in request.allowed_runner_ids:

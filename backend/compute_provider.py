@@ -65,6 +65,11 @@ class Instance(Contract):
 
 
 class Provider(Protocol):
+    """Bound each operation including retries well below the 60 seconds of renewal slack.
+    The host serializes provider calls with socket handling. Report transport errors as
+    OSError, and an uncertain start as Unknown so the host can reconcile it.
+    """
+
     # Inventory must be complete. Raise OSError on partial reads or failure.
     settle_seconds: int
 

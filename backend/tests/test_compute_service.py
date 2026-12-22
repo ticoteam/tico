@@ -480,16 +480,27 @@ def test_boot_deadline_stops_before_fallback_and_cools_repeated_failures(fleet):
     assert service.reserve(job("d")).entry_id == "spot"
 
 
-def test_higher_machine_wins_race_with_pending_rental(fleet):
+def test_newly_free_machine_cannot_cancel_a_ci_runner_while_github_accepts_it(fleet):
     open_service, _, clouds = fleet
     service = open_service()
     pending = service.reserve(job())
     service.report(machine())
+    assert service.reserve(job()) == pending
+    assert service.reserve(job("new", queued_at=101)).runner_id == "laptop"
+    assert service.ready(pending.request_id, "runner").status == "confirmed"
+    assert not clouds["spot"].stops
+
+
+def test_higher_machine_wins_race_with_pending_rental(fleet):
+    open_service, _, clouds = fleet
+    service = open_service()
+    pending = service.reserve(job(kind="bot"))
+    service.report(machine())
     assert isinstance(service.reserve(job("new", queued_at=101)), Waiting)
-    held = service.reserve(job())
+    held = service.reserve(job(kind="bot"))
     assert held.runner_id == "laptop"
     assert clouds["spot"].stops == [("m1", pending.request_id)]
-    assert service.reserve(job()) == held
+    assert service.reserve(job(kind="bot")) == held
     with pytest.raises(Conflict):
         service.ready(pending.request_id, "stale")
     service.confirm(op(held, "go", "owned"))
@@ -499,7 +510,7 @@ def test_higher_machine_wins_race_with_pending_rental(fleet):
 def test_known_machine_ending_without_a_bill_preserves_debit_and_frees_machine_limit(fleet, gone):
     open_service, _, clouds = fleet
     service = open_service([SPOT.model_copy(update={"max_machines": 1, "daily_limit_microusd": 200})])
-    key = service.reserve(job()).request_id
+    key = service.reserve(job(kind="bot")).request_id
     spot = clouds["spot"]
     item = Instance(request_id=key, machine_id="m1", state="running", market="spot")
     spot.inventory = [item]
@@ -581,16 +592,16 @@ def test_superseded_unknown_is_stopped_when_provider_finally_finds_it(fleet):
     spot = clouds["spot"]
     spot.result = Unknown()
     service = open_service()
-    key = service.reserve(job()).request_id
+    key = service.reserve(job(kind="bot")).request_id
     service.report(machine())
-    held = service.reserve(job())
+    held = service.reserve(job(kind="bot"))
     assert held.runner_id == "laptop"
     with pytest.raises(Conflict):
         service.ready(key, "stale")
     spot.inventory = [Instance(request_id=key, machine_id="vm", state="running", market="spot")]
     service.reconcile()
     assert spot.stops == [("vm", key)]
-    assert service.reserve(job()) == held
+    assert service.reserve(job(kind="bot")) == held
 
 
 def test_boot_limit_is_in_utf8_bytes_and_errors_hide_input():

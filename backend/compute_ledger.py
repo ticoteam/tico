@@ -164,9 +164,8 @@ class Ledger:
             elif action == "release" and row["state"] in ("held", "confirmed", "fenced", "released"):
                 expires = None
                 c.execute("UPDATE work SET state='released' WHERE id=?", (row["id"],))
-                if row["kind"] == "ci":
-                    # Released leases cannot renew again. Keep the release receipt for retries.
-                    c.execute("DELETE FROM operations WHERE work=? AND action='renew'", (row["id"],))
+                # Released leases cannot renew again. Keep the release receipt for retries.
+                c.execute("DELETE FROM operations WHERE work=? AND action='renew'", (row["id"],))
             else:
                 raise Conflict("invalid_transition")
             c.execute("INSERT INTO operations VALUES(?,?,?,?)", (*key, action, op.model_dump_json()))

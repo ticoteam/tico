@@ -2,7 +2,8 @@
 
 The trusted launcher supplies its own entries and configured adapters, e.g.
 `serve(Path("/private/company"), entries, providers)`. The listener uses
-HTTP POST on compute.sock in that directory. Give each company its own directory.
+HTTP POST on compute.sock in that directory. Run each company under a dedicated
+service account. Never share that account with jobs, agent turns or other tenants.
 """
 
 from collections.abc import Callable, Mapping, Sequence
