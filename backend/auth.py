@@ -428,8 +428,8 @@ def validate_identity(c, who):
                 409,
             )
         return
-    # Read once a snapshot: the route's own `execution.runner` asks for the same row (a write's SAVEPOINT reads it again).
-    runner = read_cache.one(c, H.RUNNER_SQL, (who.runner_id,))
+    # The base table only: every runner and bot request asks this, and the view adds the large readiness document.
+    runner = read_cache.one(c, "SELECT token_hash FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,))
     from .compute_pool import REVOKING
 
     if not runner or runner["token_hash"].startswith(REVOKING):
@@ -988,6 +988,7 @@ class Auth:
             # tokens (`via_token=True`) and local owner bearer tokens (`local_bearer=True`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
+        live_runner = False
         with self.store.read() as c:
             self.sync_access(c)
             if token in self.settings.test_identities:
@@ -1023,6 +1024,7 @@ class Auth:
                 )
                 if row:
                     who = Identity("runner:" + row["id"], "runner", runner_id=row["id"])
+                    live_runner = True
                 elif agent:
                     who = Identity("bot:" + agent["bot"], "bot", agent=agent["harness"])
                 else:
@@ -1089,7 +1091,9 @@ class Auth:
                     via_proxy=True,
                     direct_human=True,
                 )
-            validate_identity(c, who)
+            # A runner found by its token's hash is not revoked, and a hex hash never carries the REVOKING prefix.
+            if not live_runner:
+                validate_identity(c, who)
             from . import relationship_runs
 
             if who.actor == relationship_runs.ACTOR:

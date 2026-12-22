@@ -960,13 +960,15 @@ class Execution:
                 "rehearsal", what + " are off in a rehearsal: this server is a copy of real data and runs no bots", 409
             )
 
-    def runner(self, c, who):
+    def require_runner(self, who):
         self.refuse_in_rehearsal()
         if who.role != "runner":
             raise Problem("identity", "A registered runner is required", 403)
+
+    def runner(self, c, who):
+        self.require_runner(who)
         from .read_cache import one
 
-        # Once a snapshot: validate_identity reads the same row (a write's SAVEPOINT in between reads it again).
         return one(c, H.RUNNER_SQL, (who.runner_id,))
 
     # In backend/execution_machines.py since task 4997 (M-2b): the same functions, bound here.
@@ -2445,7 +2447,7 @@ class Execution:
         lease that was live then lapsed only while the renewal waited for the lock. `reading` is a caller on a read
         connection: a quarantine's Stop, or a lapsed lease's return, is on the row it gets and is not recorded. The
         next call that writes records it."""
-        self.runner(c, who)
+        self.require_runner(who)
         self.record_contact(H.now())
 
         def read():
