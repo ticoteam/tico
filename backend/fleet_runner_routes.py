@@ -37,6 +37,7 @@ from . import personal_tokens
 from . import task_privacy as privacy
 from . import rooms
 from .credential_cards import scrub_attempt
+from . import provenance_clock
 from . import start_places
 from . import teammate_access
 from .auth import validate_identity
@@ -1386,9 +1387,14 @@ async def events(request: Request, aid: str, body: M.EventBatch, deps: Injected)
 def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the record
     # Warm neutral provenance in a read snapshot. The transaction checks current
-    # permissions again, and only reuses this graph while its source clock matches.
+    # permissions again, and only reuses this graph while its source clock matches. A run
+    # whose graph is already shared at this clock has nothing to warm.
     with deps.store.read_transaction() as c:
-        if not deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key")):
+        kinds = ("meeting_attempt", "attempt_tasks", "attempt_pages")  # what privacy.attempt_readable shares
+        warm = all(provenance_clock.known(c, (kind, aid)) for kind in kinds)
+        if not warm and not deps.store.saved(
+            c, request.state.identity, request.url.path, request.headers.get("idempotency-key")
+        ):
             request.app.state.execution.attempt(
                 c, request.state.identity, aid, active=False, voice_control=True, reading=True
             )
@@ -1406,7 +1412,8 @@ def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
             )  # a Skill call's name, scrubbed above
         return acked
 
-    return deps.mutate(request, body, ingest)
+    # The answer is a sequence number and a flag: it names nothing to check after the commit.
+    return deps.mutate(request, body, ingest, checked=True)
 
 
 @runner_router.post("/api/v2/attempts/{aid}/capture")

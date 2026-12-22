@@ -525,9 +525,10 @@ def events(self: Any, c: Any, who: Any, aid: Any, body: Any):
         origin = E.H.message(c, row["message_id"], include_deleted=True)
         if origin and origin["sender_id"] == E.H.TICO_ACTOR:
             E.CH.calls().voice_output(c, row, origin, voice_events)
-    c.executemany("INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)", inserts)
-    # A big output's few fields the status line reads, so it never decodes the output (backend/step_briefs.py).
-    E.step_briefs.record(c, aid, briefs)
+    if inserts:
+        c.executemany("INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)", inserts)
+        # A big output's few fields the status line reads, so it never decodes the output (backend/step_briefs.py).
+        E.step_briefs.record(c, aid, briefs)
     # Managed workers report waits through start-place. Their delayed status stream cannot revoke a grant; a legacy
     # worker's event clears the wait it reported before.
     if row["state"] == "leased" and row["lease_until"] > now and not E.start_places.managed(c, aid):
@@ -540,5 +541,6 @@ def events(self: Any, c: Any, who: Any, aid: Any, body: Any):
         from .chat_goals import report  # pyright: ignore[reportUnknownVariableType] - untyped module
 
         cast(Any, report)(c, row, payload)
-    c.execute("UPDATE attempts SET last_seq=? WHERE id=?", (seq, aid))
+    if seq != row["last_seq"]:  # a batch sent again changes nothing, so it writes no page
+        c.execute("UPDATE attempts SET last_seq=? WHERE id=?", (seq, aid))
     return {"ack_seq": seq, "historical": row["lease_until"] <= E.H.now() or row["state"] == "expired"}

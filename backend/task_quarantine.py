@@ -101,7 +101,14 @@ def for_task(c, bot, task_id):
 
 
 def for_attempt(c, row):
-    """The open scoped quarantine of this attempt's work, or None."""
+    """The open scoped quarantine of this attempt's work, or None. `row` needs only the attempt's id."""
+    # Every call a runner makes asks this under the write lock, and few bots are held: one index probe answers those.
+    if not c.execute(
+        "SELECT 1 FROM holds WHERE kind='quarantine' AND released_at IS NULL "
+        "AND bot_id=(SELECT bot_id FROM attempts WHERE id=?) LIMIT 1",
+        (row["id"],),
+    ).fetchone():
+        return None
     from .execution import queued_task_sql
 
     task_sql = f"coalesce(a.task_id,{queued_task_sql()})"

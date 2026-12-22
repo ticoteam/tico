@@ -2452,8 +2452,9 @@ class Execution:
 
         def read():
             return c.execute(
-                "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation "
-                "FROM attempts a JOIN assignments x ON x.bot=a.bot_id WHERE a.id=?",
+                "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation,"
+                "j.message_id AS job_message_id FROM attempts a JOIN assignments x ON x.bot=a.bot_id "
+                "LEFT JOIN jobs j ON j.id=a.job_id WHERE a.id=?",
                 (aid,),
             ).fetchone()
 
@@ -2473,7 +2474,7 @@ class Execution:
             # never started has no result worth that: the sweep requeues or fails it as before.
             self.expire(c, attempt_ids=[aid], completing=True)
             row = read()
-        origin = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0])
+        origin = H.message(c, row["job_message_id"])
         principal = self._attempt_read_principal(c, row["bot_id"], origin, aid)
         if not privacy.attempt_readable(c, principal, aid):
             raise Problem("stale_lease", "Task access expired; stop this attempt", 409)
@@ -2495,8 +2496,8 @@ class Execution:
                 if reading
                 else quarantine_stops.stop(c, row)
             )
-        current = self.current_owner(c, who, row)
-        if active and current and row["state"] == "expired":
+        current = active and self.current_owner(c, who, row)  # read only for a call that needs the lease
+        if current and row["state"] == "expired":
             row = self.restore(c, row, reading) or row
         if final and row["state"] == "expired":
             return row
