@@ -36,6 +36,11 @@ export function behind(): boolean {
   return served !== null && mine !== null && served !== mine;
 }
 
+/** The server is known to serve this page's own build: none of its files is gone. */
+export function sameBuild(): boolean {
+  return served !== null && served === thisBuild();
+}
+
 /** Tests only: no stream has named a build yet. */
 export function resetBuild(): void {
   served = null;

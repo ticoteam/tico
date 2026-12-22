@@ -1,13 +1,16 @@
 /* The app's own files failing to load. Every page is its own chunk (the router splits them), and a release replaces
    them: a tab opened before it asks for files that are gone. Vite says so with `vite:preloadError`; a script or
    stylesheet of ours failing, or a dynamic import the router did not catch, says the same. Reloading fetches the new
-   build. Only this origin's files count: an extension's or the network's script failing says nothing about Tico. */
+   build. A stylesheet that fails is asked for a few more times first: a restart answers 502 for a moment. What still
+   fails is said by the part of the page that needed it (PageFault, OverlayFailed), and the rest stays usable. Only this
+   origin's files count: an extension's or the network's script failing says nothing about Tico. */
 
 import type { AnyRouter, RouterHistory } from '@tanstack/react-router';
 import { useSyncExternalStore } from 'react';
 import { callState, isCallActive } from '@/features/calls/routing';
 import { loadingReporter } from '@/features/support/routing';
-import { behind, onBuildChange, thisBuild } from '@/lib/build';
+import { toast } from '@/kit/Toast';
+import { behind, onBuildChange, sameBuild, thisBuild } from '@/lib/build';
 import { signedIn } from './queries';
 
 const own = (url: string): boolean => {
@@ -18,7 +21,50 @@ const own = (url: string): boolean => {
   }
 };
 
+const isOwnSheet = (t: unknown): t is HTMLLinkElement => t instanceof HTMLLinkElement && t.rel === 'stylesheet' && own(t.href);
+
+/** How long after each failure a stylesheet is asked for again; after the last, its import fails. */
+const SHEET_AGAIN_MS = [500, 1_500, 4_000];
+
+/** Asks again for a stylesheet that did not load, in its own place in the head, while the import waiting on it (Vite's
+    __vitePreload, which listens to the link it added) hears nothing. It then hears how that ended, on its own link. A
+    link that failed for good is taken out: left in, the next import would take the file as loaded and draw unstyled. */
+function sheetRetries(): { hold: (e: Event) => boolean; stop: () => void } {
+  const standIns = new Map<EventTarget, { first: HTMLLinkElement; tries: number }>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const hold = (e: Event): boolean => {
+    const link = e.target;
+    if (e.type !== 'error' || !isOwnSheet(link)) return false;
+    const { first, tries } = standIns.get(link) ?? { first: link, tries: 0 };
+    standIns.delete(link);
+    const wait = SHEET_AGAIN_MS[tries];
+    // after a release the file is gone: asking again cannot help
+    if (wait === undefined || behind()) {
+      link.remove();
+      if (link === first) return false;
+      first.dispatchEvent(new Event('error'));
+      return true;
+    }
+    e.stopImmediatePropagation();
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      const next = link.cloneNode() as HTMLLinkElement;
+      standIns.set(next, { first, tries: tries + 1 });
+      next.addEventListener('load', () => {
+        standIns.delete(next);
+        first.dispatchEvent(new Event('load'));
+      });
+      link.replaceWith(next);
+    }, wait);
+    timers.add(timer);
+    return true;
+  };
+  return { hold, stop: () => timers.forEach(clearTimeout) };
+}
+
 const IMPORT_FAILED = /dynamically imported module|Importing a module script failed|Unable to preload CSS/i;
+
+const SHEET_FAILED = /Unable to preload CSS/i;
 
 export function isAssetFailure(e: Event): boolean {
   if (e.type === 'vite:preloadError') return true;
@@ -28,8 +74,8 @@ export function isAssetFailure(e: Event): boolean {
   }
   const t = e.target;
   if (t instanceof HTMLScriptElement) return !!t.src && own(t.src);
-  if (t instanceof HTMLLinkElement) return /\b(stylesheet|modulepreload)\b/.test(t.rel) && own(t.href);
-  return false;
+  // not a modulepreload: the import that needs the file asks for it itself, and says so if it fails
+  return isOwnSheet(t);
 }
 
 /* The card's one fact, held outside React: the shell that draws it may be the part that failed. */
@@ -50,15 +96,22 @@ const leave = (go: () => void) => void ((leavingUntil = Date.now() + 5_000), go(
     to the app" joins once its page is open); a file picked and not sent would go. Words in the chat box are kept. */
 const stay = (to = '') => isCallActive(callState()) || to.startsWith('/call/') || !!document.querySelector('[data-unsent]');
 
+/** Something is on screen: the shell, or a card in its place. What failed then says so in its own part. */
+const drawn = () => !!document.getElementById('root')?.firstElementChild;
+
 /** Recovery for the whole page, started once by main.tsx outside every React tree, so a part of the shell that fails
     to load cannot take it down. At the first of our files that does not load: a session that ended reloads (the server
-    sends the page to sign-in); otherwise the page reloads once on its own, and only when it cannot (it already did, a call or a picked file
-    would be lost, no answer from the server) the card shows. After a release, page changes load whole. The stop is
-    for tests. */
+    sends the page to sign-in); otherwise the page reloads once on its own. When it cannot (it already did, a call or a
+    picked file would be lost, no answer from the server), or a reload would only ask for the same stylesheet again, the
+    part that needed the file says so; the card shows only while nothing is drawn. After a release, page changes load
+    whole. The stop is for tests. */
 export function startRecovery(router?: AnyRouter): () => void {
   let asking = false;
+  let unheard = false;
   let on = true;
+  const sheets = sheetRetries();
   const fail = (e: Event) => {
+    if (sheets.hold(e)) return;
     // the error reporter's own chunk (features/support/errors.ts): failing, it only turns reporting off
     if (e.type === 'vite:preloadError' && loadingReporter()) return;
     // The router reloads once on its own for a missing page module (lazyRouteComponent), past the checks here: its note
@@ -70,17 +123,26 @@ export function startRecovery(router?: AnyRouter): () => void {
       } catch {
         // no storage: the router cannot keep its note either
       }
-    if (failed || asking || Date.now() < leavingUntil || !isAssetFailure(e)) return;
+    if (failed || Date.now() < leavingUntil || !isAssetFailure(e)) return;
+    // an import nothing on the page waits on (a press): no part of the page will say it failed
+    if (e.type === 'unhandledrejection') unheard = true;
+    if (asking) return;
     asking = true;
+    const sheet = why instanceof Error && SHEET_FAILED.test(why.message);
     // decided now (by the answer, the composer holding a picked file may be gone with its page) and again then (a call
     // or a file may have started meanwhile)
     const keep = stay();
     void signedIn().then((answer) => {
       asking = false;
+      const say = unheard;
+      unheard = false;
       // gone, or a full load the person started meanwhile
       if (!on || Date.now() < leavingUntil) return;
       if (answer === false) leave(() => location.reload());
-      else if (answer === null || keep || stay() || !reloadOnce()) setFailed(true);
+      else if (answer === null || keep || stay() || (sheet && sameBuild()) || !reloadOnce()) {
+        if (!drawn()) setFailed(true);
+        else if (say) toast({ text: 'Could not load this view. Reload or try again.', kind: 'failed', action: { label: 'Reload', run: () => location.reload() } });
+      }
     });
   };
   // A file's load error does not bubble: caught on the way down (capture).
@@ -91,6 +153,7 @@ export function startRecovery(router?: AnyRouter): () => void {
     on = false;
     for (const [kind, capture] of kinds) removeEventListener(kind, fail, capture);
     unfollow?.();
+    sheets.stop();
     leavingUntil = 0;
     setFailed(false);
   };
