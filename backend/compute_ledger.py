@@ -42,6 +42,7 @@ class Ledger:
             raise
         # The service could have been offline longer than the entire heartbeat window.
         self.db.execute("UPDATE work SET expires=? WHERE state='confirmed'", (now + lease_seconds,))
+        self.db.execute("UPDATE launches SET requested_at=? WHERE requested_at IS NULL", (now,))
 
     @contextmanager
     def write(self, now):
@@ -72,7 +73,9 @@ class Ledger:
                 raise Conflict("stale_generation")
             if (
                 row["state"] == "waiting"
-                and not c.execute("SELECT 1 FROM launches WHERE work=? AND state!='refused'", (row["id"],)).fetchone()
+                and not c.execute(
+                    "SELECT 1 FROM launches WHERE work=? AND state NOT IN ('refused','stopped')", (row["id"],)
+                ).fetchone()
             ):
                 c.execute("UPDATE work SET state='expired' WHERE id=?", (row["id"],))
             elif row["state"] not in ("released", "expired"):
@@ -101,6 +104,7 @@ class Ledger:
     @staticmethod
     def reserve_launch(c, entry, work, quote, now):
         """Debit before sending. Outstanding holds count even across UTC midnight."""
+        debit = quote.max_charge_microusd if quote else 0
         day = now // 86400
         pool = (entry.pool_id, entry.entry_id)
         count, pending = c.execute(
@@ -114,16 +118,13 @@ class Ledger:
         ).fetchone()[0]
         if entry.max_machines is not None and count >= entry.max_machines:
             return None, "machine_limit"
-        if (
-            entry.daily_limit_microusd is not None
-            and pending + paid + quote.max_charge_microusd > entry.daily_limit_microusd
-        ):
+        if entry.daily_limit_microusd is not None and pending + paid + debit > entry.daily_limit_microusd:
             return None, "daily_limit"
         request = uuid4().hex
         c.execute(
-            """INSERT INTO launches(request,work,pool,entry,provider,state,day,charge)
-               VALUES(?,?,?,?,?,'unknown',?,?)""",
-            (request, work, *pool, entry.provider_id, day, quote.max_charge_microusd),
+            """INSERT INTO launches(request,work,pool,entry,provider,state,day,charge,requested_at,estimate)
+               VALUES(?,?,?,?,?,'unknown',?,?,?,?)""",
+            (request, work, *pool, entry.provider_id, day, debit, now, debit),
         )
         return request, None
 
