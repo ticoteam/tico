@@ -76,37 +76,35 @@ def opens_all(c, auth, who, text, access=None):
     # just in links. Resolve only references that match a task so ordinary numbers stay harmless.
     tasks.update(BARE_SHORT_TASK.findall(text))
     numbers.update(TASK_NUMBER.findall(text))
-    for ref in UUID.findall(text or ""):
-        ref = ref.lower()
-        if c.execute("SELECT 1 FROM tasks WHERE id=?", (ref,)).fetchone():
-            tasks.add(ref)
-            continue
-        row = c.execute("SELECT conversation_id FROM messages WHERE id=?", (ref,)).fetchone()
-        convs.add(row[0] if row else ref)
+    for part in H.chunks(sorted({ref.lower() for ref in UUID.findall(text)})):
+        marks = ",".join("?" * len(part))
+        found = {row[0] for row in c.execute(f"SELECT id FROM tasks WHERE id IN ({marks})", part)}
+        tasks |= found
+        if rest := [ref for ref in part if ref not in found]:
+            marks = ",".join("?" * len(rest))
+            messages = c.execute(f"SELECT id, conversation_id FROM messages WHERE id IN ({marks})", rest)
+            chats = {row[0]: row[1] for row in messages}
+            convs.update(chats.get(ref, ref) for ref in rest)
     hidden_bots = {slug for slug, level in access.items() if not level["read"]}
     if hidden_bots:
-        marks = ",".join("?" * len(hidden_bots))
-        for row in c.execute(f"SELECT slug, display_name FROM bots WHERE id IN ({marks})", sorted(hidden_bots)):
-            if _mentions(text, row["slug"]) or _mentions(text, row["display_name"]):
+        for row in H.bot_roster(c):
+            if row["id"] in hidden_bots and (_mentions(text, row["slug"]) or _mentions(text, row["display_name"])):
                 return False
     visible = auth.task_sql(c, who)
-    for ref in tasks:
-        if not SHORT_TASK.match(ref) and not UUID.fullmatch(ref):
-            continue
-        rows = c.execute(
-            "SELECT id FROM tasks WHERE id=? OR id LIKE ?", (ref, ref + "%" if SHORT_TASK.match(ref) else ref)
-        ).fetchall()
-        for row in rows:
-            if not c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({visible})", (row["id"],)).fetchone():
-                return False
-    for number in numbers:
-        rows = c.execute("SELECT id FROM tasks WHERE number=?", (int(number),)).fetchall()
-        for row in rows:
-            if not c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({visible})", (row["id"],)).fetchone():
-                return False
-    for ref in convs:
-        if not c.execute("SELECT 1 FROM conversations WHERE id=?", (ref,)).fetchone():
-            continue
+    # LIKE matches an id in either case and reads the whole table, so every reference shares one read. `visible` is
+    # selected, not filtered on: a task it answers NULL for is hidden, as in a WHERE.
+    likes = [
+        ref + "%" if SHORT_TASK.match(ref) else ref for ref in tasks if SHORT_TASK.match(ref) or UUID.fullmatch(ref)
+    ]
+    for part in H.chunks(likes):
+        where = " OR ".join(["id LIKE ?"] * len(part))
+        if not all(row[0] for row in c.execute(f"SELECT ({visible}) FROM tasks WHERE {where}", part)):
+            return False
+    for part in H.chunks({int(number) for number in numbers}):
+        marks = ",".join("?" * len(part))
+        if not all(row[0] for row in c.execute(f"SELECT ({visible}) FROM tasks WHERE number IN ({marks})", part)):
+            return False
+    for ref in H.conversation_rows(c, convs):
         try:
             auth.conversation(c, who, ref)
         except Problem:
