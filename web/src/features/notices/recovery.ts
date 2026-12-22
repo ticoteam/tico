@@ -11,6 +11,7 @@ import { callState, isCallActive } from '@/features/calls/routing';
 import { loadingReporter } from '@/features/support/routing';
 import { toast } from '@/kit/Toast';
 import { behind, onBuildChange, sameBuild, thisBuild } from '@/lib/build';
+import { PRESS_LOST } from '@/lib/pressLost';
 import { signedIn } from './queries';
 
 const own = (url: string): boolean => {
@@ -28,7 +29,8 @@ const SHEET_AGAIN_MS = [500, 1_500, 4_000];
 
 /** Asks again for a stylesheet that did not load, in its own place in the head, while the import waiting on it (Vite's
     __vitePreload, which listens to the link it added) hears nothing. It then hears how that ended, on its own link. A
-    link that failed for good is taken out: left in, the next import would take the file as loaded and draw unstyled. */
+    link that failed for good is taken out: left in, the next import would take the file as loaded and draw unstyled (so
+    would Vite's own note of it: web/scripts/ask-again.ts). */
 function sheetRetries(): { hold: (e: Event) => boolean; stop: () => void } {
   const standIns = new Map<EventTarget, { first: HTMLLinkElement; tries: number }>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -68,7 +70,7 @@ const SHEET_FAILED = /Unable to preload CSS/i;
 
 export function isAssetFailure(e: Event): boolean {
   if (e.type === 'vite:preloadError') return true;
-  if (e.type === 'unhandledrejection') {
+  if (e.type === 'unhandledrejection' || e.type === PRESS_LOST) {
     const why: unknown = (e as PromiseRejectionEvent).reason;
     return IMPORT_FAILED.test(why instanceof Error ? why.message : String(why ?? ''));
   }
@@ -125,7 +127,7 @@ export function startRecovery(router?: AnyRouter): () => void {
       }
     if (failed || Date.now() < leavingUntil || !isAssetFailure(e)) return;
     // an import nothing on the page waits on (a press): no part of the page will say it failed
-    if (e.type === 'unhandledrejection') unheard = true;
+    if (e.type === 'unhandledrejection' || e.type === PRESS_LOST) unheard = true;
     if (asking) return;
     asking = true;
     const sheet = why instanceof Error && SHEET_FAILED.test(why.message);
@@ -146,7 +148,7 @@ export function startRecovery(router?: AnyRouter): () => void {
     });
   };
   // A file's load error does not bubble: caught on the way down (capture).
-  const kinds = [['vite:preloadError', false], ['unhandledrejection', false], ['error', true]] as const;
+  const kinds = [['vite:preloadError', false], ['unhandledrejection', false], [PRESS_LOST, false], ['error', true]] as const;
   for (const [kind, capture] of kinds) addEventListener(kind, fail, capture);
   const unfollow = router ? followBuild(router) : undefined;
   return () => {
