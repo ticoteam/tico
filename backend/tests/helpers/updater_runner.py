@@ -141,6 +141,8 @@ class Moby:
         elif argv[:2] == ["docker", "inspect"] and "{{.State.Health.Status}}" in argv:
             box = self.containers.get(argv[-1])
             out = "healthy\n" if box and box["running"] and box["tag"] in self.healthy_tags else "unhealthy\n"
+        elif argv[:4] == ["docker", "inspect", "--format", "{{.Image}}"]:
+            out = "".join("sha256:%s\n" % self.containers[c]["tag"] for c in argv[4:])
         elif argv[:2] == ["docker", "inspect"]:
             tag = self.containers[argv[-1]]["tag"]
             out = "sha256:%s ghcr.io/ticoteam/tico-runner:%s\n" % (tag, tag)
