@@ -159,10 +159,11 @@ def decode_cursor(cursor, key):
         raise Problem("validation", "That cursor is not valid", 422) from exc
 
 
-def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
+def scan(c, select, where, params, limit, cursor, keep, *, cursor_key, prime=None):
     """(rows, next cursor): the newest `bot_files` rows (aliased `f`) matching `where` that `keep` accepts, at most
     `limit`, looked at in chunks. After SCAN_MAX rows it answers with what it has and a cursor where it stopped, so a
-    list of files the viewer mostly may not see stays bounded and still pages on."""
+    list of files the viewer mostly may not see stays bounded and still pages on. `prime` is given each chunk before
+    `keep` decides its rows, to read what every one of those checks needs together."""
     from .files import prime_visible
 
     out, last, scanned = [], None, 0
@@ -186,6 +187,8 @@ def scan(c, select, where, params, limit, cursor, keep, *, cursor_key):
         )
         batch = c.execute(sql, (*args, fetch)).fetchall()
         prime_visible(c, batch)
+        if prime:
+            prime(batch)
         for r in batch:
             if keep(r):
                 if len(out) == limit:
@@ -638,6 +641,8 @@ class Library:
                     from .pages import page_list_filters
 
                     page_sql, page_args = page_list_filters(c, stale=True)
+                from .files import prime_reader
+
                 rows, nxt = scan(
                     c,
                     "SELECT f.*,p.cadence AS page_cadence,p.archived AS page_archived FROM bot_files f "
@@ -648,6 +653,7 @@ class Library:
                     cursor,
                     lambda r: self.files.visible(c, who, r, cache),
                     cursor_key=cursor_key,
+                    prime=lambda batch: prime_reader(c, self.auth, who, batch),
                 )
             tags_by_file = file_details.tags_of(c, who, [r["id"] for r in rows])
             # About what each row costs on the wire, the tags this reader sees included: the page ends before the row
@@ -713,13 +719,14 @@ class Library:
                 candidates = (
                     self._candidates(c, tokens, where, where_args) if tokens else self.tagged(c, where, where_args)
                 )
-            from .files import prime_visible
+            from .files import prime_reader, prime_visible
 
             cache, out, texts = {}, [], {}
             weights = {t: 1.0 for t in tokens}
             for start in range(0, len(candidates), SCAN_CHUNK):
                 chunk = candidates[start : start + SCAN_CHUNK]
                 prime_visible(c, chunk)
+                prime_reader(c, self.auth, who, chunk)
                 shown = [r for r in chunk if self.files.visible(c, who, r, cache)]
                 if tokens:
                     texts.update(file_texts(c, [r["id"] for r in shown]))

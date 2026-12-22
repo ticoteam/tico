@@ -285,6 +285,51 @@ def refused(exc):
 VERSIONS_SQL = "SELECT blob_id,attempt_id FROM bot_file_versions WHERE file_id=?"
 
 
+# bot_home_merge.scope_home's one-room read. Seeding it by its text can only save a read: a text that no longer matches
+# leaves that read to run on its own.
+_MOVED = (
+    "m.home_id, m.bot_id, h.closed_at, h.archived_at FROM home_merges m "
+    "LEFT JOIN conversations h ON h.id=m.home_id WHERE m.conversation_id"
+)
+MOVED_SQL = f"SELECT {_MOVED}=?"
+
+
+def _scope_rooms(rows):
+    return sorted({row["scope"][13:] for row in rows if row["scope"].startswith("conversation:")} - {""})
+
+
+def _prime_rooms(c, rows):
+    """The rooms these files are scoped to, as _origin_readable reads them: where each moved to (scope_home), and that
+    room with its root, its task and its meeting provenance."""
+    cids = _scope_rooms(rows)
+    if not cids:
+        return
+    moved = dict.fromkeys(cids)
+    try:
+        for part in H.chunks(cids):
+            for cid, *home in c.execute(f"SELECT m.conversation_id, {_MOVED} IN ({','.join('?' * len(part))})", part):
+                moved[cid] = tuple(home)
+        read_cache.prime(c, MOVED_SQL, {(cid,): home for cid, home in moved.items()})
+    except sqlite3.OperationalError as exc:
+        _no_table(exc)  # a database from before migration 0067
+    H.prime_conversations(c, cids)
+    privacy.prime_rooms(c, {home[0] if home else cid for cid, home in moved.items()})
+
+
+def prime_reader(c, auth, who, rows):
+    """After prime_visible, what depends on who asks: whether they are a member of each room these files are read in. A
+    list asks it for all its rows at once, and threads.denial still decides each room."""
+    if read_cache.cache(c) is None or who.role not in ("owner", "human", "bot"):
+        return
+    rooms = {bot_home_merge.scope_home(c, cid) for cid in _scope_rooms(rows)}
+    if not rooms:
+        return
+    from . import thread_views, threads
+
+    roots = {row["root_id"] or row["id"] for row in H.conversation_rows(c, rooms).values()}
+    thread_views.prime_viewer_members(c, threads.Viewer(auth, who), roots)
+
+
 def prime_visible(c, rows):
     """Read what file_visible checks for all of `rows` together: their tasks, versions and blobs. A Files page
     decides every active file to count the ones the caller may see, and one file at a time was thousands of
@@ -308,7 +353,7 @@ def prime_visible(c, rows):
         {row["task_id"] for row in inherited if row["task_id"]}
         | {row["scope"][5:] for row in inherited if row["scope"].startswith("task:")},
     )
-    H.prime_conversations(c, {row["scope"][13:] for row in inherited if row["scope"].startswith("conversation:")})
+    _prime_rooms(c, inherited)
     versions = {row["id"]: [] for row in inherited}
     for part in H.chunks(sorted(versions)):
         for v in c.execute(
@@ -328,6 +373,7 @@ def visible_rows(c, auth, who, sql, params):
     cache = {}
     while rows := cursor.fetchmany(50):
         prime_visible(c, rows)
+        prime_reader(c, auth, who, rows)
         yield from (row for row in rows if file_visible(c, auth, who, row, cache))
 
 
@@ -3212,6 +3258,7 @@ class Files:
                 found = self.matching(c, bot, q, kind_sql, kind_args, rows)
                 rows = [r for r in rows if r["id"] in found]
             prime_visible(c, rows)
+            prime_reader(c, self.auth, who, rows)
             rows = [r for r in rows if self.visible(c, who, r, cache)]
             start = 0
             if cursor:
@@ -3266,6 +3313,7 @@ class Files:
                 (bot, json.dumps(sorted({name for _, name in wanted.values()}))),
             ).fetchall()
             prime_visible(c, rows)
+            prime_reader(c, self.auth, who, rows)
             cache, caches = {}, {"task": {}, "repo": {}}
             rows = [r for r in rows if self.visible(c, who, r, cache)]
             matched = []

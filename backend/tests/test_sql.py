@@ -882,11 +882,13 @@ def test_direct_refs_cannot_override_denied_conversation_task(api, world, unknow
 def test_attempt_provenance_uses_keyed_inputs_and_retained_run_events(api, world, monkeypatch):
     from backend import sql as S, task_privacy
     from backend.auth import Identity
+    from backend.privacy_index import BotRuns
 
-    def no_history(index):
-        raise AssertionError('SQL candidate lookup loaded all attempts')
+    def no_history(*args):
+        raise AssertionError('SQL candidate lookup loaded a history of attempts')
 
-    monkeypatch.setattr(S.ReadIndex, 'attempts', no_history)
+    monkeypatch.setattr(S.ReadIndex, 'active_at', no_history)
+    monkeypatch.setattr(BotRuns, '_read', no_history)  # every read of a bot's past runs
     store, auth = api.app.state.store, api.app.state.auth
     aid = world['attempt']['id']
     who = Identity('bot:ops', 'bot', attempt_id=aid)
