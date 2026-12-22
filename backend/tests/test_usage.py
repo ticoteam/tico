@@ -838,7 +838,11 @@ def test_every_grouping_reads_the_windows_runs_once(api, monkeypatch):
         statements: list[str] = []
         counted(api, monkeypatch, path + group, trace=statements)
         reads = len([sql for sql in statements if "f.metered_at AS finished_at" in sql])
-        assert reads == (2 if group == "bot" else 1), group  # a bot's row also says its limits' spend this month
+        cost_reads = len(
+            [sql for sql in statements if "f.cost_nano/1e9 AS est_cost_usd" in sql and "f.metered_at" not in sql]
+        )
+        assert reads == 1, group
+        assert cost_reads == (1 if group == "bot" else 0), group  # a bot's row also says its limits' spend this month
     whole, one = usage(api, group="day"), usage(api, group="day", model="claude-opus-5")
     assert 0 < one["totals"]["runs"] == sum(r["runs"] for r in one["rows"]) < whole["totals"]["runs"]
     assert one["dimensions"] == whole["dimensions"]
