@@ -1,6 +1,7 @@
 """A listening's GitHub source (backend/listening_github.py, `read_github` in backend/listening.py): one item per PR
 merged into the default branch, or per release, deduped by the repository and number."""
 
+import importlib
 import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -11,7 +12,7 @@ import time_machine
 from backend import listening as L
 from backend import listening_github as LG
 from backend.store import Problem
-from backend.tests.helpers.api import get, post
+from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import patch
 from backend.tests.helpers.automation_runs import sql
 from backend.tests.helpers.listening import NOTE, FakeJudge, listening, source_id
@@ -217,6 +218,90 @@ def test_releases_make_one_item_each_pre_releases_too_drafts_never(api, github):
     assert [r["title"] for r in rows] == ["v1.1.0 — Faster boards", "v1.2.0-nightly.1"]
     assert rows[0]["native_id"] == "gh:acme/widgets#release:2"
     assert rows[0]["text"] == "v1.1.0 — Faster boards\n\nBoards open twice as fast."
+
+
+def day(n, hour=9):
+    return (START + timedelta(days=n)).replace(hour=hour)
+
+
+def pruned(api, when):
+    """Maintenance's daily cleanup, as if run at `when`."""
+    with api.app.state.store.transaction() as c:
+        L.prune(c, L._iso(when))
+
+
+def releases(api, limit, rules=()):
+    """A listening on a repository's releases that has done its first read."""
+    with time_machine.travel(START, tick=False):
+        aid = listening(api, sources=({**WIDGETS, "follow": "releases"},), rules=rules, limits=[limit])["id"]
+    run(api, START, FakeJudge())
+    return aid
+
+
+def by_release(api, aid):
+    return {int(i["native_id"].rsplit(":", 1)[1]): i["status"] for i in items(api, aid)}
+
+
+def sends(api, aid):
+    return sql(api, "SELECT id FROM automation_runs WHERE automation_id=?", (aid,))
+
+
+def test_a_dropped_or_expired_release_does_not_come_back_when_its_item_is_deleted_after_30_days(api, github):
+    drop = {"do": "drop", "text": "A nightly build"}
+    aid = releases(api, {"count": 1, "per": "month"}, rules=(drop,))
+    github.release(1, "v1.1.0", at(10))
+    github.release(2, "v1.2.0", at(20))
+    github.release(3, "v1.3.0-nightly.1", at(30), body="[r0]")
+    judge = FakeJudge()
+    run(api, day(0), judge)
+    assert by_release(api, aid) == {1: "kept", 2: "kept", 3: "dropped"}
+    run(api, day(8), judge)  # the month's send has not come: a week old is too old to send
+    assert by_release(api, aid) == {1: "expired", 2: "expired", 3: "dropped"}
+    pruned(api, day(L.KEEP_DAYS + 1))
+    assert items(api, aid) == []
+
+    # GitHub still lists all three; a backport made from an older commit is published too.
+    github.release(4, "v0.9.1", day(L.KEEP_DAYS + 1), commit_at=at(-900))
+    asked = len(judge.posts)
+    run(api, day(L.KEEP_DAYS + 1, hour=11), judge)
+    assert by_release(api, aid) == {4: "sending"}
+    assert len(sends(api, aid)) == 1
+    assert len(judge.posts) == asked + 1
+
+
+def test_a_sent_release_is_not_sent_again_when_its_item_is_deleted_after_90_days(api, github):
+    aid = releases(api, {"count": 5, "per": "day"})
+    github.release(1, "v1.1.0", at(10))
+    run(api, day(1))
+    api.app.state.store.automations.drain()
+    run(api, day(1, hour=10))
+    assert by_release(api, aid) == {1: "sent"}
+    assert len(sends(api, aid)) == 1
+    pruned(api, day(L.KEEP_SENT_DAYS + 2))
+    assert items(api, aid) == []
+
+    run(api, day(L.KEEP_SENT_DAYS + 2))  # read again, and past the next send time
+    run(api, day(L.KEEP_SENT_DAYS + 3))
+    assert items(api, aid) == []
+    assert len(sends(api, aid)) == 1
+
+
+def test_releases_saved_before_the_upgrade_are_remembered_and_a_deleted_listening_forgets_its_own(api, github):
+    aid = releases(api, {"count": 1, "per": "month"})
+    github.release(1, "v1.1.0", at(10))
+    run(api, day(0))
+    with api.app.state.store.transaction() as c:  # the database as the last release left it
+        c.execute("DROP TABLE listening_releases")
+        importlib.import_module("backend.migrations.20261222141332_listening_releases_seen").up(c)
+    pruned(api, day(L.KEEP_DAYS + 1))
+    run(api, day(L.KEEP_DAYS + 1))
+    assert items(api, aid) == []
+
+    seen = "SELECT native_id FROM listening_releases WHERE automation_id=?"
+    assert [r["native_id"] for r in sql(api, seen, (aid,))] == ["gh:acme/widgets#release:1"]
+    assert api.delete(f"/api/v2/automations/{aid}", headers=headers()).status_code == 200
+    pruned(api, day(L.KEEP_DAYS + 2))
+    assert sql(api, seen, (aid,)) == []
 
 
 def test_a_repo_tico_cannot_see_is_blocked_and_the_other_sources_still_read(api, github):

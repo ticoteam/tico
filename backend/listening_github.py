@@ -14,7 +14,9 @@ the source's cursor, kept in its `snapshot` as JSON (`{"follow": "prs"|"releases
   read carries on where it stopped (`_listing`); the cursor moves on only once the listing is read to its end.
 
 Each item's id is `gh:<owner/repo>#pr:<number>` or `gh:<owner/repo>#release:<id>`, unique in a listening
-(listening_items' UNIQUE (automation_id, native_id)), so a PR read twice is one item. Items never carry a diff.
+(listening_items' UNIQUE (automation_id, native_id)), so a PR read twice is one item. Every read lists the releases
+since the source started, so their ids are also kept in listening_releases, which outlives the items: a release whose
+item was deleted is not new again. Items never carry a diff.
 
 It reads with a token from the team's GitHub App when one can be minted (the repository's own, else the
 installation's, which reads public repositories), otherwise with GitHub's public API.
@@ -87,6 +89,10 @@ def repo_of(text: object) -> str | None:
 
 def native_id(repo: str, kind: str, key: object) -> str:
     return f"gh:{repo.lower()}#{kind}:{key}"
+
+
+def is_release(native: str) -> bool:
+    return native.startswith("gh:") and "#release:" in native
 
 
 def _fetch(path: str, token: str) -> tuple[int, Mapping[str, str], Any]:
@@ -308,7 +314,7 @@ def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -
     GitHub lists releases by the date of the commit each was made from, not by when it was published: a release
     published today from an older commit (a backport, an old draft) lies anywhere in the list, and no row marks where
     older publications start. So `since` never moves and each read lists the whole list: a release published since the
-    last read is found by this one, wherever it lies, and one read again is saved once by its id.
+    last read is found by this one, wherever it lies, and one read again is saved once by its id (listening_releases).
 
     GitHub lists only a repository's first RELEASES_LISTED releases. Past them, a release is found by its tag: one call
     lists every tag, and a tag that is neither a listed release's nor one already looked up (`carry["beyond"]`, a short

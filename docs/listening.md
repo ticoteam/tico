@@ -153,6 +153,10 @@ new ──► duplicate
 Every item reaches an end. A `sent` item names the run that carried it; a `duplicate` names the item it copies. Sent
 items are kept 90 days, everything else 30.
 
+A GitHub release is remembered for as long as the listening exists, after its item is deleted too, so it is never sent
+twice. Tico remembers them from the update that added this: a release whose item had already been deleted by then, and
+that was not read again before the update, can come back once.
+
 A source is `never`, `ok`, `blocked`, `rate_limited` or `error`, set by each read.
 
 A listening is on or off. Off means no sources are offered for reading, nothing is scored and nothing is sent. Waiting
