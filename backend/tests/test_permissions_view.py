@@ -277,6 +277,42 @@ def test_private_bot_resource_explain_and_per_action_provenance(acme):
     assert [e["actor"] for e in r_req_bot_eve.json()["entries"]] == ["human:eve"]
 
 
+def test_the_page_list_reads_access_only_as_far_down_as_it_fills(acme, monkeypatch):
+    """The newest pages the person can open, a full list of them: one they cannot open leaves room for the next, and the
+    pages below the last one listed are never checked."""
+    api, _tokens = acme
+    with api.app.state.store.transaction() as c:
+        hidden = H.task_create(c, "human:cara", "Private HR note", "secret", "human:cara", private=True)
+        for day, title in enumerate(["Oldest", "Older", "Third", "Second", "Hidden"], start=1):
+            at, scope = f"2026-01-0{day}T00:00:00Z", f"task:{hidden}" if title == "Hidden" else "public"
+            c.execute(
+                "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,task_id,"
+                "first_activity_at,last_activity_at,archived) VALUES(?,?,?,?,?,?,?,?,1,'ready',?,?,?,0)",
+                (title, "analyst", scope, title, title, "page", "text/html", title, None, at, at),
+            )
+            c.execute(
+                "INSERT INTO pages(file_id,cadence,archived,created_at,updated_at) VALUES(?,'none',0,?,?)",
+                (title, at, at),
+            )
+    primed: list[str] = []
+    prime = PV.files.prime_visible
+
+    def noted(c, rows):
+        primed.extend(row["title"] for row in rows)
+        return prime(c, rows)
+
+    def listed():
+        primed.clear()
+        answer = api.get("/api/v2/permissions/me", headers=headers("eve-test"))
+        assert answer.status_code == 200, answer.text
+        return [page["title"] for page in answer.json()["pages"]]
+
+    monkeypatch.setattr(PV.files, "prime_visible", noted)
+    assert listed() == ["Second", "Third", "Older", "Oldest"]
+    monkeypatch.setattr(PV, "PAGE_LIST_LIMIT", 2)
+    assert listed() == ["Second", "Third"] and primed == ["Hidden", "Second", "Third", "Older"]
+
+
 def test_resource_scoping_grant_lists_pages_join_and_repos(acme):
     """Blockers 6, 7, 8, 10 + Should-fix 2, 3, 4, 6, 7."""
     api, _tokens = acme
