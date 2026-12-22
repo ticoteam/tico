@@ -155,6 +155,30 @@ describe('on a phone', () => {
     expect(open(router)?.words.tab).toBeUndefined();
   });
 
+  it('the keyboard folds the head for a comment, and never takes the title being renamed away', async () => {
+    const vv = Object.assign(new EventTarget(), { height: window.innerHeight, scale: 1, offsetTop: 0 });
+    vi.stubGlobal('visualViewport', vv);
+    const keys = (height: number) => {
+      vv.height = window.innerHeight - height;
+      vv.dispatchEvent(new Event('resize'));
+    };
+    show('/tasks?task=12');
+    await tabsShown();
+    const layer = modal()!.closest<HTMLElement>('.vw')!;
+    fireEvent.click(modal()!.querySelector('.th-title')!);
+    const title = within(modal()!).getByRole('textbox', { name: 'Title' });
+    title.focus();
+    keys(336);
+    await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('336px'));
+    expect(within(modal()!).getByRole('textbox', { name: 'Title' })).toBe(title);
+    fireEvent.keyDown(title, { key: 'Escape' });
+    keys(0);
+    await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('0px'));
+    within(modal()!).getAllByRole('textbox')[0]!.focus();
+    keys(336);
+    await waitFor(() => expect(modal()!.classList.contains('is-typing')).toBe(true));
+  });
+
   it('an old link to a page’s tab opens it in the preview sheet over Comments; closing it leaves Comments', async () => {
     const router = show('/tasks?task=12&task.tab=packing-list');
     const sheet = await screen.findByRole('dialog', { name: 'Packing list' });

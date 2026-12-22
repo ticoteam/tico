@@ -29,6 +29,8 @@ describe('A sheet with a field, over the keyboard', () => {
     await waitFor(() => expect(lift(dialog)).toBe('336px'));
     keys(336, 100);
     await waitFor(() => expect(lift(dialog)).toBe('236px'));
+    // what was panned past is taken off its height, so its title is not over the top of what is seen
+    expect(dialog.style.getPropertyValue('--vv-top')).toBe('100px');
     // the iPad's shortcut bar is no keyboard
     keys(55);
     await waitFor(() => expect(lift(dialog)).toBe('0px'));

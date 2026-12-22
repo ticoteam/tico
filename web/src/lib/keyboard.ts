@@ -48,13 +48,33 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
 }
 
 const AT_BOTTOM = 48;
+const SCROLLERS = '[data-scroll], .chat-body';
+/** Room kept over and under the field being typed in: a dialog's title and its buttons stay put over what scrolls. */
+const CLEAR = 64;
 
-/** Scrollers in `el` that sit at their end now, so they can be put back there after the layout changes. */
-export function stuckToBottom(el: Element | null): HTMLElement[] {
-  if (!el) return [];
-  return [...el.querySelectorAll<HTMLElement>('[data-scroll], .chat-body')].filter(
-    (s) => s.scrollHeight - s.scrollTop - s.clientHeight < AT_BOTTOM,
-  );
+/** The field being typed in, brought to the middle of its scroller where the keys left it out of sight. */
+export function showField(scroller: HTMLElement): void {
+  const field = document.activeElement;
+  if (!field || field === scroller || !scroller.contains(field) || !field.matches('input, textarea, [contenteditable]')) return;
+  const box = scroller.getBoundingClientRect();
+  const at = field.getBoundingClientRect();
+  // one taller than the room (a page's text) keeps its place: only it knows where its cursor is
+  if (at.height > box.height - 2 * CLEAR || (at.top >= box.top + CLEAR && at.bottom <= box.bottom - CLEAR)) return;
+  scroller.scrollTop += at.top + at.height / 2 - (box.top + box.height / 2);
+}
+
+/** Called before the keys change the height of `el`: the answer, called once it is laid out again, puts each scroller
+    that sat at its end back there, and the one typed in at its field (a short page sits at its end too, and going there
+    would take a field at its top away). */
+export function keepPlace(el: Element | null): () => void {
+  if (!el) return () => {};
+  const field = document.activeElement;
+  const typed = field?.matches('input, textarea, [contenteditable]') && el.contains(field) ? field.closest<HTMLElement>(SCROLLERS) : null;
+  const ends = [...el.querySelectorAll<HTMLElement>(SCROLLERS)].filter((s) => s !== typed && s.scrollHeight - s.scrollTop - s.clientHeight < AT_BOTTOM);
+  return () => {
+    ends.forEach((s) => (s.scrollTop = s.scrollHeight));
+    if (typed) showField(typed);
+  };
 }
 
 let closing = false;

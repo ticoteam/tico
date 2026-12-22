@@ -18,7 +18,7 @@ import { DockSlot } from '@/kit/Dock';
 import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { onBack } from '@/kit/Popover';
-import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
+import { coldOf, keepPlace, openOf, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
 import './phone.css';
@@ -368,13 +368,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       if (layoutKey === lastLayout) return;
       lastLayout = layoutKey;
       const holder = where === 'page' ? el.querySelector(':scope > .pg') : ly;
-      const stuck = stuckToBottom(holder);
+      const settle = keepPlace(holder);
       if (where) el.dataset.typing = where;
       else delete el.dataset.typing;
       el.style.setProperty('--kb', `${nextKb}px`);
       el.style.setProperty('--vv-top', `${nextTop}px`);
       cancelAnimationFrame(frame);
-      if (stuck.length > 0) frame = requestAnimationFrame(() => stuck.forEach((s) => (s.scrollTop = s.scrollHeight)));
+      frame = requestAnimationFrame(settle);
     };
     const stop = watchKeyboard((k) => {
       keys = k;
