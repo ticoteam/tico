@@ -769,7 +769,7 @@ def test_speech_made_after_the_call_began_ending_is_never_played(meet, monkeypat
 # --- stopping the voice
 
 
-def test_detach_and_end_stop_the_voice_at_once_and_end_stops_listening(meet):
+def test_detach_and_end_stop_the_voice_at_once_and_end_stops_listening(meet, monkeypatch):
     cid = _dm(meet)
     call = start_call(meet, cid, bots=["ops"])
     call_id, media = call["id"], meet.app.state.call_media
@@ -783,12 +783,32 @@ def test_detach_and_end_stop_the_voice_at_once_and_end_stops_listening(meet):
     post(meet, f"calls/{call_id}/bots", {"bots": ["ops"]})
     _speak(meet, call_id, 10_000)
     assert _states(meet, call_id) == [("ops", "thinking", None)]
-    ended = post(meet, f"calls/{call_id}/end", {})
-    assert ended["state"] == "ended" and ended["voice"] is None and media.hushed[-1] == call_id
-    assert _turns(meet, call["meeting_id"])[-1]["status"] == "skipped"
+    machine = meet.app.state.calls
     before = len(_chunks(meet, call["meeting_id"]))
-    meet.app.state.calls.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, 20_000)  # heard after End: dropped
-    assert meet.app.state.calls.settle() and len(_chunks(meet, call["meeting_id"])) == before
+    transcribing, release = threading.Event(), threading.Event()
+
+    def transcribe(base, key, audio, **kw):
+        transcribing.set()
+        assert release.wait(10), "the test did not release the pending transcription"
+        return "Speech heard before End"
+
+    monkeypatch.setattr(call_media, "transcribe", transcribe)
+    monkeypatch.setattr(calls, "END_WAIT_SECONDS", 0)
+    try:
+        machine.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, 20_000)
+        assert transcribing.wait(10), "the clip never reached transcription"
+        ending = post(meet, f"calls/{call_id}/end", {})
+        assert ending["state"] == "ending"
+        assert media.hushed == [call_id, call_id]
+        assert _turns(meet, call["meeting_id"])[-1]["status"] == "skipped"
+        assert machine.ingest(call_id, "human:ana", PCM_EIGHT_SECONDS, 30_000) is None
+    finally:
+        release.set()
+        assert machine.settle(), "the call did not finish shutting down"
+
+    ended = get(meet, f"calls/{call_id}")
+    assert ended["state"] == "ended" and ended["voice"] is None
+    assert [chunk["text"] for chunk in _chunks(meet, call["meeting_id"])[before:]] == ["Speech heard before End"]
 
 
 # --- presence
