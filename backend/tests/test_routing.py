@@ -26,8 +26,21 @@ TITLES = itertools.cycle(["Acme", "Globex", "Initech", "Umbrella", "Hooli", "Sta
 
 
 @pytest.fixture
-def app(api, time_machine):
-    time_machine.move_to(START, tick=False)
+def routing_clock(monkeypatch):
+    current = START
+
+    def move_to(at):
+        nonlocal current
+        current = at
+
+    # Route selection and the task timestamps it reads must agree, while the event loop keeps its own clock.
+    monkeypatch.setattr(routing, "now", lambda: current)
+    monkeypatch.setattr(H, "now", lambda: current.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+    return move_to
+
+
+@pytest.fixture
+def app(api, routing_clock):
     return api
 
 
@@ -167,12 +180,12 @@ def test_the_recent_helper_on_the_relationship_wins_while_on(app):
     assert _held(app, _route(app, entity=acme))[0] == "human:ben"
 
 
-def test_help_older_than_two_days_does_not_count(app, time_machine):
+def test_help_older_than_two_days_does_not_count(app, routing_clock):
     acme = _account(app, owner="human:ben")
     earlier = _route(app, entity=acme, private=False)
     with _db(app) as c:
         H._task_event(c, earlier, "human:cara", "comment", None, None, "Looked into it")
-    time_machine.move_to(START + timedelta(days=7), tick=False)  # the next Monday
+    routing_clock(START + timedelta(days=7))  # the next Monday
     assert _held(app, _route(app, entity=acme))[0] == "human:ben"
 
 
@@ -239,23 +252,23 @@ def test_availability_ends_at_read_and_working_hours_decide(app):
     assert ben["availability"] == "off"  # nothing rewrote the row: the end is computed at read
 
 
-def test_a_tag_added_to_a_quiet_task_is_noticed(app, time_machine):
+def test_a_tag_added_to_a_quiet_task_is_noticed(app, routing_clock):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, private=False)
-    time_machine.move_to(START + timedelta(minutes=61), tick=False)
+    routing_clock(START + timedelta(minutes=61))
     T.monitor_sweep(app.app.state.store)  # quiet an hour, not urgent: passed over
     assert _wakes(app, "bot:ops") == []
     assert post(app, f"tasks/{task_id}", {"labels": ["urgent"]})
-    time_machine.move_to(START + timedelta(minutes=65), tick=False)
+    routing_clock(START + timedelta(minutes=65))
     T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and _title(app, task_id) in wakes[0]
 
 
-def test_both_support_timers_on_one_task_give_its_manager_one_wake(app, time_machine):
+def test_both_support_timers_on_one_task_give_its_manager_one_wake(app, routing_clock):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, labels=["urgent"], private=False)
-    time_machine.move_to(START + timedelta(hours=25), tick=False)  # a day quiet and urgent: urgent suppresses routine
+    routing_clock(START + timedelta(hours=25))  # a day quiet and urgent: urgent suppresses routine
     T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and wakes[0].count(_title(app, task_id)) == 1
@@ -275,23 +288,23 @@ def test_a_private_support_pipeline_refuses_routing(app):
     assert "Private tasks aren't routed" in json.dumps(_route(app, expected=422))
 
 
-def test_a_support_manager_who_is_a_person_is_never_messaged_by_a_timer(app, time_machine):
+def test_a_support_manager_who_is_a_person_is_never_messaged_by_a_timer(app, routing_clock):
     """Timers are for agents only: a person who manages Support, and owns the task, gets no message."""
     _set(app, "off", "ana", "ben", "cara")
     _support(app, manager_id="human:ana")
     task_id = _route(app, private=False)
     assert _held(app, task_id)[0] == "human:ana"  # the fallback, and Support's manager too
-    time_machine.move_to(START + timedelta(hours=25), tick=False)
+    routing_clock(START + timedelta(hours=25))
     T.monitor_sweep(app.app.state.store)
     assert _wakes(app, "human:ana") == []
 
 
-def test_one_urgent_quiet_period_wakes_the_manager_once(app, time_machine):
+def test_one_urgent_quiet_period_wakes_the_manager_once(app, routing_clock):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, labels=["urgent"], private=False)
-    time_machine.move_to(START + timedelta(hours=2), tick=False)
+    routing_clock(START + timedelta(hours=2))
     T.monitor_sweep(app.app.state.store)  # Urgent support waits tells the manager
-    time_machine.move_to(START + timedelta(hours=25), tick=False)
+    routing_clock(START + timedelta(hours=25))
     T.monitor_sweep(app.app.state.store)  # Support waits: same quiet period, suppressed by urgent twin
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and _title(app, task_id) in wakes[0]
@@ -330,7 +343,7 @@ def _title(api, task_id):
         return H.task(c, task_id)["title"]
 
 
-def test_urgent_support_waits_wake_the_manager_once_at_once_and_not_after_untagging(app, time_machine):
+def test_urgent_support_waits_wake_the_manager_once_at_once_and_not_after_untagging(app, routing_clock):
     from backend import limits
 
     _support(app, manager_id="bot:ops")
@@ -339,7 +352,7 @@ def test_urgent_support_waits_wake_the_manager_once_at_once_and_not_after_untagg
     untagged = _route(app, labels=["urgent"], private=False)
     calm = _route(app, private=False)
     assert post(app, f"tasks/{untagged}", {"labels": []})
-    time_machine.move_to(START + timedelta(minutes=61), tick=False)
+    routing_clock(START + timedelta(minutes=61))
     # Manager's routine hourly tell budget is already spent -> urgent still sends via manager.tell_urgent!
     with _db(app) as c:
         limits.record(c, "earlier-routine", {"bot:ops": "manager.tell"})
@@ -350,14 +363,14 @@ def test_urgent_support_waits_wake_the_manager_once_at_once_and_not_after_untagg
     assert _title(app, untagged) not in wakes[0] and _title(app, calm) not in wakes[0]
 
 
-def test_routine_support_work_held_by_a_person_goes_to_the_manager_after_a_quiet_day(app, time_machine):
+def test_routine_support_work_held_by_a_person_goes_to_the_manager_after_a_quiet_day(app, routing_clock):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, private=False)
     assert H.is_human(_held(app, task_id)[0])
-    time_machine.move_to(START + timedelta(hours=23), tick=False)
+    routing_clock(START + timedelta(hours=23))
     T.monitor_sweep(app.app.state.store)
     assert _wakes(app, "bot:ops") == []
-    time_machine.move_to(START + timedelta(hours=25), tick=False)
+    routing_clock(START + timedelta(hours=25))
     T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and _title(app, task_id) in wakes[0] and "Support waits" in wakes[0]
