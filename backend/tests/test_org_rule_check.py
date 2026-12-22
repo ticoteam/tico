@@ -963,6 +963,34 @@ def test_a_late_result_a_block_rule_holds_is_filed_as_its_note_and_sql_masks_a_l
     assert "blue" not in res and "expired" in res and "completed" in res
 
 
+def test_sql_masks_exactly_the_live_runs_the_python_rule_hides_without_reading_every_attempt(ruled):
+    from backend.tests.helpers.sql import query
+
+    api, _ = ruled
+    color_rule(api)
+    _, _, attempt = setup_attempt(api)
+    aid, said = attempt["id"], "favorite color is blue"
+    result = {"text": said, "outcome": "completed"}
+    read = f"SELECT final_text, result, summary FROM attempts WHERE id='{aid}'"
+    hidden = 0
+    for bot in ("ops", "cpo"):
+        for state in (*K.UNSETTLED, "completed", "failed", None):
+            with api.app.state.store.transaction() as c:
+                c.execute(
+                    "UPDATE attempts SET bot_id=?, state=?, final_text=?, result=?, summary=? WHERE id=?",
+                    (bot, state, said, json.dumps(result), said, aid),
+                )
+                hides = K.hides_run(c, dict(c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()))
+            hidden += hides
+            text, answer, summary = query(api, read)["rows"][0]
+            assert (text, summary) == ((None, None) if hides else (said, said)), (bot, state)
+            assert json.loads(answer) == ({"outcome": "completed"} if hides else result), (bot, state)
+    assert hidden == len(K.UNSETTLED)
+    # Neither the masks nor the settled check may read a whole table to answer for one run.
+    plan = [str(row[-1]) for row in query(api, "EXPLAIN QUERY PLAN " + read)["rows"]]
+    assert not [step for step in plan if step.startswith(("SCAN main.attempts", "SCAN main.read_index"))], plan
+
+
 def test_send_anyway_of_a_reply_rechecks_where_it_may_go(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
