@@ -812,7 +812,9 @@ function PipelineEditorPanel({
               <Icon name="chevron" className="flip" />
             </button>
           )}
-          <b data-target="pipeline:title">{title}</b>
+          <b data-target="pipeline:title" title={title}>
+            {title}
+          </b>
           <span className="sp-code">Pipeline</span>
         </>
       }
