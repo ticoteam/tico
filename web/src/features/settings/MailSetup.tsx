@@ -184,8 +184,9 @@ const lineStep =
 const preparedWords = (s: Pick<MailSetup, 'prepared_by' | 'requested_by'>, name: (actor: string) => string) =>
   s.prepared_by === s.requested_by ? `Prepared by ${name(s.prepared_by)}.` : `Prepared by ${name(s.prepared_by)} at ${name(s.requested_by)}'s request.`;
 
-/** Why a waiting setup has no Confirm for its reader, before the words that say who still has to; '' when it has one. */
-const notYours = (s: Pick<MailSetup, 'may_confirm' | 'may_decline'>) => (s.may_confirm ? '' : s.may_decline ? 'Your part is confirmed. ' : 'You can’t confirm this one. ');
+/** Why a waiting setup has no Confirm for its reader, before the words that say who confirmed what and who still has to;
+    '' when it has one. A part they hold may have been confirmed by someone else, so it never says they did. */
+const notYours = (s: Pick<MailSetup, 'may_confirm' | 'may_decline'>) => (s.may_confirm ? '' : s.may_decline ? 'Nothing here is left for you to confirm. ' : 'You can’t confirm this one. ');
 
 /** Confirm and Decline for one waiting setup, on its card and on its line: `run` gives the setup as the click left it,
     and `said` holds why a click was refused. */

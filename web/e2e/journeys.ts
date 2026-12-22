@@ -1375,7 +1375,7 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   const setupOf = async (id: string) => (await sql<{ state: string }>(hub, `SELECT state FROM mail_setups WHERE id='${id}'`))[0]?.state;
   const access = async () =>
     (await sql<{ level: string }>(hub, `SELECT a.level FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id WHERE m.address='dana@acme.example' AND a.grantee_type='bot' AND a.grantee_id='builder-claude'`))[0]?.level ?? 'none';
-  const r = await fetch(`${hub.url}/_e2e/mail-setup`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
+  const r = await fetch(`${hub.url}/_e2e/mail-setup?later=70`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
   expect(r.ok, await r.clone().text()).toBe(true);
   const { setup } = (await r.json()) as { setup: string };
   // Preparing changed nothing: Builder Claude has no access to Dana's inbox yet.
@@ -1389,20 +1389,26 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   expect(cards.map((m) => m.sender_id)).toEqual(['keeper']);
   expect(cards[0]!.body).not.toMatch(/dana|builder|acme/i);
 
-  // An old link to that message opens the chat on it, on a phone and on a desktop.
+  // The card is older than the chat's newest page (50), so only the link brings it on screen: nothing here scrolls
+  // before that is checked, on a phone and on a desktop.
+  const after = await sql<{ n: number }>(hub, `SELECT count(*) AS n FROM messages WHERE conversation_id='${cards[0]!.conversation_id}' AND seq>(SELECT seq FROM messages WHERE id='${cards[0]!.id}')`);
+  expect(after[0]!.n).toBe(70);
   const old = `/#/thread/${cards[0]!.conversation_id}?m=${cards[0]!.id}`;
+  const landed = async (on: Page) => {
+    await on.goto(hub.url + old);
+    await expect(on).toHaveURL(new RegExp(`/threads/${cards[0]!.conversation_id}\\?m=${cards[0]!.id}`));
+    await expect(target(on, `mail-setup:${setup}`)).toBeInViewport({ ratio: 0.3 });
+    await expect(on.getByText('Later note 70', { exact: true })).not.toBeInViewport();
+  };
   const phone = await open(browser, hub, '/tasks', PHONE);
-  await phone.goto(hub.url + old);
-  await expect(target(phone, `mail-setup:${setup}`).getByRole('button', { name: 'Confirm setup' })).toBeVisible();
+  await landed(phone);
   await phone.screenshot({ path: test.info().outputPath('mail-setup-old-link-390.png') });
   clean(phone);
   const page = await open(browser, hub, '/tasks');
-  await page.goto(hub.url + old);
-  await expect(page).toHaveURL(new RegExp(`/threads/${cards[0]!.conversation_id}\\?m=${cards[0]!.id}`));
-  await expect(target(page, `mail-setup:${setup}`).getByRole('button', { name: 'Confirm setup' })).toBeVisible();
+  await landed(page);
+  await page.screenshot({ path: test.info().outputPath('mail-setup-old-link-1440.png') });
 
   // The card in Dana's chat with Agent Ops: each setting before → after, what it keeps, the end date.
-  await page.goto(`${hub.url}/team/botops`);
   const card = target(page, `mail-setup:${setup}`);
   await expect(card.getByRole('button', { name: 'Confirm setup' })).toBeVisible();
   await expect(card).toContainText('Mailbox access');

@@ -13,7 +13,16 @@ from backend.modules.channels.mail import mail_setup as MS
 from backend.store import H
 from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.api import get, headers, post
-from backend.tests.helpers.mail_setup import ANA, OUTREACH, SHARED, bot_owner, confirm, mailbox, prepared
+from backend.tests.helpers.mail_setup import (
+    ANA,
+    OUTREACH,
+    SHARED,
+    bot_owner,
+    confirm,
+    mailbox,
+    make_admin,
+    prepared,
+)
 from backend.tests.helpers.member_bots import agent_ops, finish, turn  # noqa: F401  (fixture)
 
 CARAS = "cara@acme.example"
@@ -217,3 +226,50 @@ def test_the_card_goes_only_to_a_chat_whose_members_are_the_person_and_agent_ops
         members = c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (card["conversation_id"],))
         assert room["audience"] == "personal"
         assert {m["actor"] for m in members} == {"human:ana", "bot:botops"}
+
+
+TIGHTER = {"mailbox": SHARED, "access": "read_write", "policy": {"daily_cap": 10}}
+
+
+def counts(api, sid):
+    return {who: len(rows) for who, rows in cards(api, sid).items()}
+
+
+def test_a_repeated_prepare_asks_whoever_may_confirm_now_and_keeps_what_is_confirmed(api, agent_ops):
+    """Cara manages the bot and confirms the sending part; the shared inbox's part is any admin's. Ben stops being one,
+    then is one again, and the same setup is prepared each time: one card for each person who may confirm it now."""
+    mailbox(api, SHARED)
+    bot_owner(api, "cara")
+    first = prepared(api, agent_ops, TIGHTER, person="cara-test")
+    assert counts(api, first["id"]) == {"human:ana": 1, "human:ben": 1, "human:cara": 1}
+    assert confirm(api, first, "cara-test").status_code == 200
+
+    post(api, "access/humans/ben", {"role": "member"})
+    again = prepare(api, agent_ops, TIGHTER, person="cara-test", text="Again, please").json()
+    assert again["id"] == first["id"]
+    assert counts(api, first["id"]) == {"human:ana": 1, "human:cara": 1}
+
+    make_admin(api)
+    again = prepare(api, agent_ops, TIGHTER, person="cara-test", text="Once more, please").json()
+    assert again["id"] == first["id"]
+    assert counts(api, first["id"]) == {"human:ana": 1, "human:ben": 1, "human:cara": 1}
+    assert {p["part"]: p["confirmed_by"] for p in again["parts"]} == {"access": None, "policy": "human:cara"}
+
+
+def test_a_repeated_prepare_whose_new_card_cannot_be_posted_changes_nothing(api, agent_ops):
+    mailbox(api, SHARED)
+    bot_owner(api, "cara")
+    post(api, "access/humans/ben", {"role": "member"})
+    first = prepared(api, agent_ops, TIGHTER, person="cara-test")
+    make_admin(api)
+    lent = turn(api, agent_ops, person="cara-test", text="Again, please")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "CREATE TRIGGER no_cards BEFORE INSERT ON messages WHEN NEW.sender_id='keeper' "
+            "BEGIN SELECT RAISE(ABORT,'no writes'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="no writes"):
+        act(api, lent, "POST", "bots/ops/mail-setups", TIGHTER)
+    assert counts(api, first["id"]) == {"human:ana": 1, "human:cara": 1}
+    with api.app.state.store.read() as c:
+        assert [tuple(r) for r in c.execute("SELECT id, state FROM mail_setups")] == [(first["id"], "proposed")]

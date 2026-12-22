@@ -446,10 +446,12 @@ def prepare(c, auth, who, bot, body):
         "SELECT * FROM mail_setups WHERE bot_id=? AND mailbox_id=? AND state='proposed'", (bot, box["id"])
     ).fetchall()
     for old in waiting:
-        # The same call again (a retry): the setup that waits, its card already posted.
-        if old["content_hash"] == _hash(content) and not _lapsed(c, dict(old)) and _cards(c, old["id"]):
+        # The same call again (a retry): the setup that waits, with what is confirmed of it, asked of whoever holds a
+        # part still open today.
+        if old["content_hash"] == _hash(content) and not _lapsed(c, dict(old)):
+            _reconcile_cards(auth, c, dict(old), content)
             return view(c, auth, dict(old), who=requester_who)
-    asked = _to_ask(auth, c, content)
+    asked = _to_ask(auth, c, content, content["parts"])
     # A new proposal for the same bot and mailbox replaces one still waiting.
     for old in waiting:
         _audit(c, _set(c, old["id"], state="voided", result=S.dump({"why": "replaced"})), "voided", preparer)
@@ -487,12 +489,12 @@ def prepare(c, auth, who, bot, body):
 CARD_WORDS = "A mail setup is waiting for you to confirm. Nothing changes until it is confirmed."
 
 
-def _to_ask(auth, c, content):
-    """Who gets the Confirm card: for each part, the person who asked for the setup when they hold it, else everyone
+def _to_ask(auth, c, content, parts):
+    """Who gets the Confirm card: for each of `parts`, the person who asked for the setup when they hold it, else everyone
     who holds it today (`holds`). A part nobody can confirm refuses the setup."""
     requester = content["requested_by"]
     asked = []
-    for part in content["parts"]:
+    for part in parts:
         found = [requester] if holds(auth, c, content, part, requester) else []
         if not found:
             people = (H.human_actor(pid) for pid in sorted(MA._Facts(c).people))
@@ -518,6 +520,21 @@ def post_cards(c, row, people):
         if agent_ops and agent_ops.get("state") != "archived":
             room = threads.dm(c, actor, [H.bot_actor(AGENT_OPS)], private=True)["id"]
         H.say(c, H.TICO_ACTOR, actor, CARD_WORDS, conversation_id=room, kind="notice", refs=refs)
+
+
+def _reconcile_cards(auth, c, row, content):
+    """The waiting setup's cards, as rights stand today: one for each person a part still open asks, and none for a
+    person who holds no part of it any more."""
+    confirms = json.loads(row["confirms"] or "{}")
+    asked = _to_ask(auth, c, content, [part for part in content["parts"] if part not in confirms])
+    have = set()
+    for card in _cards(c, row["id"]):
+        actor = card["recipient_id"]
+        if any(holds(auth, c, content, part, actor) for part in content["parts"]):
+            have.add(actor)
+        else:
+            threads.take_back(c, card["id"])
+    post_cards(c, row, [actor for actor in asked if actor not in have])
 
 
 def _cards(c, sid):

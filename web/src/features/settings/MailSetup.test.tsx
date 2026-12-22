@@ -188,12 +188,13 @@ describe('the Confirm card', () => {
     expect(within(card).queryByRole('button')).toBeNull();
   });
 
-  it('a person whose part is confirmed has only Decline left, and reads who is next', async () => {
+  it('someone who may confirm only a part another person confirmed has just Decline, and is not told they confirmed it', async () => {
     const parts = [{ ...PROPOSED.parts[0]!, confirmed_by: 'human:ana' }, PROPOSED.parts[1]!];
     serve((url) => (url === '/api/v2/mail-setups/s1' ? ok({ ...PROPOSED, parts, may_confirm: false, may_decline: true }) : undefined));
     show(<MailSetupCard id="s1" />);
     const card = await screen.findByRole('region', { name: 'Tico asks first' });
-    expect(card.textContent).toContain('Your part is confirmed. mailbox access confirmed by Ana. Still to confirm: sending, by an admin who manages outreach.');
+    expect(card.textContent).toContain('Nothing here is left for you to confirm. mailbox access confirmed by Ana. Still to confirm: sending, by an admin who manages outreach.');
+    expect(card.textContent).not.toContain('Your part');
     expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual(['Decline']);
   });
 
