@@ -11,7 +11,7 @@ from botocore.stub import ANY, Stubber
 from backend import compute_aws as aws
 
 NEED = aws.Need(arch="x64", cpus=2, memory_gb=8, disk_gb=30)
-SETUP = aws.Setup("us-east-1", {"x64": "ami-0123456789abcdef0"}, ("subnet-a",), "sg-1")
+SETUP = aws.Setup("us-east-1", ("subnet-a",), "sg-1")
 LAUNCHED = datetime(2026, 12, 22, tzinfo=timezone.utc)
 PRICES = {"m7i.large": "0.04", "m7a.large": "0.03", "m6i.large": "0.05", "m6a.large": "0.02"}
 
@@ -26,6 +26,12 @@ def instance(id_="i-1", request="job-1", state="running", **more):
         "Tags": tags,
         **more,
     }
+
+
+def images(calls):
+    """The newest image is neither first nor last."""
+    made = {"ami-old": "2026-12-01", "ami-new": "2026-12-17", "ami-mid": "2026-12-09"}
+    calls.add_response("describe_images", {"Images": [{"ImageId": i, "CreationDate": at} for i, at in made.items()]})
 
 
 def shown(*instances):
@@ -48,7 +54,7 @@ def spot_prices(calls, prices=PRICES):
     calls.add_response("describe_spot_price_history", {"SpotPriceHistory": rows})
 
 
-def runs(calls, type_, **answer):
+def runs(calls, type_, subnet="subnet-a", **answer):
     """One RunInstances of `type_`: an instance back, or `code` refused."""
     asked = dict.fromkeys(
         (
@@ -57,7 +63,7 @@ def runs(calls, type_, **answer):
         ).split(),
         ANY,
     )
-    asked["InstanceType"] = type_
+    asked |= {"InstanceType": type_, "SubnetId": subnet, "ImageId": "ami-new"}
     if "code" in answer:
         calls.add_client_error("run_instances", answer["code"], expected_params=asked)
     else:
@@ -67,6 +73,7 @@ def runs(calls, type_, **answer):
 def test_a_start_takes_the_cheapest_type_and_goes_to_the_next_when_aws_has_none(cloud):
     provider, calls, _ = cloud
     spot_prices(calls)
+    images(calls)
     calls.add_response("describe_instances", shown())
     runs(calls, "m6a.large", code="InsufficientInstanceCapacity")
     runs(calls, "m7a.large")
@@ -86,6 +93,7 @@ def test_a_start_takes_the_cheapest_type_and_goes_to_the_next_when_aws_has_none(
 def test_a_refusal_for_the_whole_account_tries_no_other_type(cloud, code, reason):
     provider, calls, _ = cloud
     spot_prices(calls)
+    images(calls)
     calls.add_response("describe_instances", shown())
     runs(calls, "m6a.large", code=code)
     assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused(reason)
@@ -94,6 +102,7 @@ def test_a_refusal_for_the_whole_account_tries_no_other_type(cloud, code, reason
 def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(cloud, monkeypatch):
     provider, calls, _ = cloud
     spot_prices(calls)
+    images(calls)
     calls.add_response("describe_instances", shown())
     runs(calls, "m6a.large", code="InternalError")
     assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Unknown()
@@ -106,10 +115,22 @@ def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(clo
     assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Unknown()
 
 
+def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(cloud):
+    provider, calls, _ = cloud
+    provider.setup = aws.Setup("us-east-1", ("a", "b", "c"), "sg-1")
+    spot_prices(calls)
+    images(calls)
+    calls.add_response("describe_instances", shown())
+    order = ["m6a.large", "m7a.large", "m7i.large", "m6i.large"]
+    for type_, subnet in zip(order * 2, ["a", "b", "c", "a", "b", "c", "a", "b"], strict=True):
+        runs(calls, type_, subnet, code="InsufficientInstanceCapacity")
+    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("no_room")
+
+
 def test_broken_access_is_refused_before_anything_is_asked_for(cloud):
     provider, calls, _ = cloud
     spot_prices(calls)
-    calls.add_client_error("describe_instances", "AuthFailure")
+    calls.add_client_error("describe_images", "AuthFailure")
     assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("not_allowed")
 
 
@@ -117,6 +138,7 @@ def test_a_type_the_region_does_not_sell_is_neither_tried_nor_priced(cloud):
     provider, calls, _ = cloud
     spot_prices(calls, {"m6i.large": "0.05"})
     assert provider.price(aws.SPOT, NEED) == 50_000
+    images(calls)
     calls.add_response("describe_instances", shown())
     runs(calls, "m6i.large", code="InsufficientInstanceCapacity")
     assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("no_room")
@@ -125,6 +147,7 @@ def test_a_type_the_region_does_not_sell_is_neither_tried_nor_priced(cloud):
 def test_repeating_a_start_finds_its_machine_and_never_makes_another(cloud):
     provider, calls, _ = cloud
     spot_prices(calls)
+    images(calls)
     calls.add_response("describe_instances", shown(instance("i-other", "job-2"), instance("i-1", "job-1")))
     again = provider.start("job-1", aws.SPOT, NEED, "echo hi")
     assert isinstance(again, aws.Started) and again.machine.id == "i-1"

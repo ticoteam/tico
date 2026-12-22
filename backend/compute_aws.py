@@ -21,6 +21,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 SPOT, ON_DEMAND = "spot", "on-demand"
@@ -28,9 +29,15 @@ MANAGED_BY = "tico-compute"
 REQUEST_TAG = "tico-request"
 SETTLE_S = 15
 MAX_LIFE_MIN = 12 * 60
-MOST_TRIES = 6
+MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
+IMAGE_FOR_S = 3600
 USER_DATA_MOST = 16_384  # EC2's limit, before base64
+
+# Public Ubuntu 24.04 images close to GitHub's own, with its runner in /home/runner. The recipe is open source (MIT):
+# github.com/runs-on/runner-images-for-aws. Only the newest two are kept, so an image is found by name, never by ID.
+IMAGE_OWNER = "135269210855"
+IMAGE_NAMES = {arch: f"runs-on-v2.2-ubuntu24-full-{arch}-*" for arch in ("x64", "arm64")}
 
 # A family's memory for each CPU, in GiB. Sizes double from `large` (2 CPUs).
 FAMILIES = {
@@ -71,13 +78,14 @@ class Need:
 
 @dataclass(frozen=True)
 class Setup:
-    """Where machines run and what they start from. `images` is the image for each arch."""
+    """Where machines run and what they start from. `image_names` is the name pattern for each arch."""
 
     region: str
-    images: dict[str, str]
     subnets: tuple[str, ...]
     security_group: str
     instance_profile: str = ""
+    image_owner: str = IMAGE_OWNER
+    image_names: dict[str, str] = field(default_factory=IMAGE_NAMES.copy)
 
 
 @dataclass(frozen=True)
@@ -134,6 +142,7 @@ class Aws:
     pricing: Any  # the Price List API, which AWS serves from us-east-1
     setup: Setup
     now: Callable[[], float] = time.time
+    _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
 
     def start(self, request_id: str, profile: str, need: Need, boot: str) -> Started | Refused | Unknown:
@@ -141,13 +150,11 @@ class Aws:
 
         if profile not in (SPOT, ON_DEMAND):
             raise ValueError("The market is spot or on-demand.")
-        image, types = self.setup.images.get(need.arch), self._cheapest(profile, need)
+        types, data = self._cheapest(profile, need), user_data(boot)
         if not types:
             return Refused("no_fit")
-        if not image or not self.setup.subnets:
-            return Refused("bad_setup")
-        data = user_data(boot)
         try:
+            image = self._image(need.arch)
             made = [one for one in self.machines() if one.request_id == request_id]
         except ClientError as error:
             return _refusal(error)
@@ -156,18 +163,19 @@ class Aws:
         if made:
             alive = [one for one in made if one.state != "gone"]
             return Started(min(alive, key=lambda one: one.started_at)) if alive else Refused("ended")
-        for type_ in types:
-            for subnet in self.setup.subnets:
-                asked = self._request(request_id, profile, type_, subnet, image, need, data)
-                try:
-                    found = self.ec2.run_instances(**asked)
-                except ClientError as error:
-                    if _code(error) in NO_ROOM:
-                        continue
-                    return _refusal(error)
-                except BotoCoreError:
-                    return Unknown()
-                return Started(_machine(found["Instances"][0]))
+        if not image or not self.setup.subnets:
+            return Refused("bad_setup")
+        for type_, subnet in islice(_spread(types, self.setup.subnets), MOST_TRIES):
+            asked = self._request(request_id, profile, type_, subnet, image, need, data)
+            try:
+                found = self.ec2.run_instances(**asked)
+            except ClientError as error:
+                if _code(error) in NO_ROOM:
+                    continue
+                return _refusal(error)
+            except BotoCoreError:
+                return Unknown()
+            return Started(_machine(found["Instances"][0]))
         return Refused("no_room")
 
     def stop(self, machine_id: str) -> None:
@@ -196,9 +204,32 @@ class Aws:
         types = types_for(need)
         prices = self._priced(profile, types)
         return (
-            sorted((name for name in types if name in prices), key=prices.__getitem__)[:MOST_TRIES]
-            or types[:MOST_TRIES]
+            sorted((name for name in types if name in prices), key=prices.__getitem__)[:MOST_TYPES]
+            or types[:MOST_TYPES]
         )
+
+    def _image(self, arch: str) -> str | None:
+        """The newest image. A failed look-up uses the one found before."""
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        kept, at = self._images.get(arch), self.now()
+        if arch not in self.setup.image_names or (kept and at - kept[0] < IMAGE_FOR_S):
+            return kept[1] if kept else None
+        filters = [
+            {"Name": "name", "Values": [self.setup.image_names[arch]]},
+            {"Name": "state", "Values": ["available"]},
+        ]
+        try:
+            found = self.ec2.describe_images(Owners=[self.setup.image_owner], Filters=filters)["Images"]
+        except (BotoCoreError, ClientError):
+            if kept:
+                return kept[1]
+            raise
+        if not found:
+            return None
+        newest = max(found, key=lambda one: one["CreationDate"])["ImageId"]
+        self._images[arch] = (at, newest)
+        return newest
 
     def _request(
         self, request_id: str, profile: str, type_: str, subnet: str, image: str, need: Need, data: str
@@ -285,6 +316,13 @@ class Aws:
                     for rate in term["priceDimensions"].values():
                         found.append((type_, rate["pricePerUnit"].get("USD", "0")))
         return _highest(found)
+
+
+def _spread(types: list[str], subnets: tuple[str, ...]) -> Iterable[tuple[str, str]]:
+    """Every type once before any type again, each in another zone from the one before."""
+    for turn in range(len(subnets)):
+        for index, type_ in enumerate(types):
+            yield type_, subnets[(index + turn) % len(subnets)]
 
 
 def _code(error: Any) -> str:
