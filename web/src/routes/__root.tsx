@@ -16,6 +16,7 @@ import {
   pageShown,
   recordVisit,
   setRecentHere,
+  supportOn,
   faultedPage,
   useFaultedPage,
   useOpenTask,
@@ -685,7 +686,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             // a module the company runs off has no page in the menu (Company › Finance)
             can={pageShown(modulesOff(config))}
             note={note}
-            onHelp={press(supportUp ? 'support.close' : 'support.open')}
+            onHelp={supportOn(config) ? press(supportUp ? 'support.close' : 'support.open') : undefined}
             helpOpen={supportUp}
             onMessage={() => setMessaging(true)}
             onCall={() => setCalling(true)}
@@ -778,7 +779,7 @@ function AppRail({ note }: { note: ReactNode }) {
     <DeskRail
       can={pageShown(modulesOff(config))}
       counts={{ support: some(support) }}
-      onHelp={press(supportUp ? 'support.close' : 'support.open')}
+      onHelp={supportOn(config) ? press(supportUp ? 'support.close' : 'support.open') : undefined}
       helpOpen={supportUp}
       note={note}
       team={<AppTeam rail />}

@@ -35,6 +35,17 @@ export function modulesOff(config: unknown): ReadonlySet<string> {
   return new Set(MODULES.filter((m) => features[m] === false));
 }
 
+/** Whether the company runs this server itself: `hosted` is set on one Tico runs for it (TICO_HOSTED), and a demo or a
+    rehearsal copy is nobody's own server. False until the config is read. */
+export function selfHosted(config: unknown): boolean {
+  const c = config as { hosted?: string; demo?: boolean; rehearsal?: boolean } | undefined;
+  return !!c && !c.hosted && !c.demo && !c.rehearsal;
+}
+
+/** Whether this server lets messages to Tico support out: GET /api/v2/config says `support_on: false` with
+    TICO_SUPPORT=off, in a demo and in a rehearsal. On until it says so. */
+export const supportOn = (config: unknown): boolean => (config as { support_on?: boolean } | undefined)?.support_on !== false;
+
 /** Whether the menu, search and Recent views show a page ('company/finance', or one under it): every page, except a
     module's that is off. */
 export const pageShown = (off: ReadonlySet<string>) => (page: string) =>

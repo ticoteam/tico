@@ -373,6 +373,7 @@ export function NewAddressDialog({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={(o) => !o && onClose()}
       title="New Tico address"
+      description="Optional: an address Tico hosts, once this server is connected to Tico Inbox. Your own Gmail or Google Workspace works without it."
       actions={<Foot onClose={onClose} label="Make" busy={busy} ready={!!name.trim()} onGo={() => void go('tools.addTicoAddress', { name: name.trim() }, 'Not made')} />}
     >
       <Field label="Name" value={name} onValueChange={setName} placeholder="Account logins" autoFocus />

@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, useActorIdentity } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useActorIdentity } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -20,6 +20,7 @@ import type { MotionChoice } from '@/motion';
 import { Section } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
 import { Repositories, TeamIcon } from './Company';
+import { CompanyLink } from './CompanyLink';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
 import { TicoSection } from './Desktop';
@@ -61,6 +62,7 @@ export function General() {
   const owners = useQuery(pageOwnersQuery);
   const c = config.data;
   const pages = Object.entries(owners.data?.pages ?? {});
+  const admin = access.data?.you === 'owner' || access.data?.you === 'admin';
   return (
     <>
       <Section name="Company" target="setting:company">
@@ -74,7 +76,7 @@ export function General() {
           )}
         </Facts>
       </Section>
-      {access.data && (
+      {access.data && supportOn(c) && (
         <Section name="Agents" target="setting:reports">
           <Facts label="Agents">
             <SwitchLine
@@ -86,7 +88,8 @@ export function General() {
         </Section>
       )}
       {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
-      {access.data && <Repositories admin={access.data.you === 'owner' || access.data.you === 'admin'} owner={access.data.you === 'owner'} />}
+      {access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
+      {admin && <CompanyLink />}
       <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />
     </>
   );

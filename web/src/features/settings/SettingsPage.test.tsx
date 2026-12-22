@@ -197,6 +197,16 @@ describe('Settings', () => {
     expect(row.getAttribute('href')).toBe('/settings/people?open=p2');
   });
 
+  it('General leaves out Reports to Tico support when support is off on this server', async () => {
+    serve((url) => (url === '/api/v2/company/server-connection' ? ok({ company: null }) : url.startsWith('/api/v2/access') ? ok(ACCESS) : ok({ pages: {} })));
+    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
+    queryClient.setQueryData(['config'], { ...CONFIG, support_on: false });
+    show(<SettingsPage section="general" />, '/settings/general');
+    expect(await screen.findByRole('region', { name: 'Tico company' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Reports to Tico support' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('a switch shows at once and is taken back when the server refuses @s1072', async () => {
     let refuse!: () => void;
     serve((url, method) => {

@@ -466,6 +466,14 @@ describe('the root', () => {
     expect(help.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('with support off on this server the rail has no Help, and an old link still opens the chat that says so', async () => {
+    queryClient.setQueryData(['config'], { company_name: 'Fernhill', support_on: false });
+    show('/?chat=support');
+    await screen.findByRole('navigation', { name: 'Main' });
+    expect(await screen.findByRole('complementary', { name: 'Tico support' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Tico support/ })).toBeNull();
+  });
+
   it('Tico support opens over a teammate’s view; Esc closes a dialog of its own first, then it, then the view', async () => {
     people(MAYA, QA);
     const router = show('/tasks/eng');

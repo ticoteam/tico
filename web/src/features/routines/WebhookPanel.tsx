@@ -116,7 +116,13 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
               <span className="rr-addr">{`${h.url}/…`}</span>
             </LabelValue>
           )}
+          {h.relay && (
+            <LabelValue label="Relay">
+              <span className="rr-addr">{`${h.relay.address_prefix}/…`}</span>
+            </LabelValue>
+          )}
         </Facts>
+        {!h.builtin && !tmp && <RelayNote hook={h} />}
       </section>
       {!tmp && <Deliveries hook={h} />}
       {remove.node}
@@ -145,6 +151,18 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
         }
       />
     </SidePanel>
+  );
+}
+
+/** The server's own address is the one to give out; the relay through Tico Gateway is an extra for a server senders
+    cannot always reach. The command line makes it, so a server with no Gateway key has no button here that fails. */
+function RelayNote({ hook }: { hook: Hook }) {
+  return hook.relay ? (
+    <p className="rr-note">The relay holds calls while this server is off or asleep. The address above keeps working.</p>
+  ) : (
+    <p className="rr-note">
+      Calls come straight to this server. Optional relay for servers behind NAT or asleep, with a Tico Gateway key: <code>{`tico trigger relay create ${hook.id}`}</code>
+    </p>
   );
 }
 
@@ -300,6 +318,7 @@ export function HookDialog({ hook, onMade, onClose }: { hook?: Hook; onMade?: (m
       open
       onOpenChange={(o) => !o && onClose()}
       title={hook ? 'Edit webhook' : 'Add webhook'}
+      description={hook ? undefined : 'Its address is on this server, and senders call it directly.'}
       actions={
         <>
           <Button variant="quiet" onClick={onClose}>
