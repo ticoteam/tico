@@ -78,7 +78,7 @@ func scaler(t *testing.T) (*Scaler, *fakeGitHub, *fakeCompute) {
 }
 
 func (s *Scaler) all(t *testing.T) {
-	for _, now := range []phase{waiting, holding, moving} {
+	for _, now := range []phase{waiting, holding, reporting, ending} {
 		s.Tick(t.Context(), now)
 	}
 }
@@ -173,9 +173,9 @@ func TestARunnerThatJustGotAJobIsNotStopped(t *testing.T) {
 		}
 	}
 	compute.calls, github.busy = nil, true
-	s.Tick(t.Context(), moving)
+	s.Tick(t.Context(), ending)
 	compute.expect(t)
-	s.Tick(t.Context(), moving) // compute hears of it even when GitHub's word never comes
+	s.Tick(t.Context(), reporting) // compute hears of it even when GitHub's word never comes
 	compute.expect(t, "ready tico-1")
 	s.state.Runners["tico-1"].Ending = true // its job ended while Remove was on its way
 	if err := s.end(t.Context(), Runner{Name: "tico-1", GitHubID: 7}); err != nil || !s.state.Runners["tico-1"].Ending {
@@ -218,7 +218,7 @@ func TestStuckEndsHoldUpNoRenewal(t *testing.T) {
 		}
 		s.state.Runners["busy"] = &Runner{Name: "busy", Started: true, Reservation: "held"}
 		var ends sync.WaitGroup
-		ends.Go(func() { s.Tick(t.Context(), moving) })
+		ends.Go(func() { s.Tick(t.Context(), ending) })
 		synctest.Wait() // every slot has an End that does not answer
 		compute.calls = nil
 		for range 2 {

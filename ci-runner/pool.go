@@ -20,10 +20,10 @@ type Pool struct {
 	Shape Shape
 	http  *http.Client
 
-	// The service answers one request at a time and starting a machine is slow. One request of each kind at once means
-	// keeping a machine waits behind at most one start of each size.
-	asking, keeping sync.Mutex
-	renewed         sync.Map // name to the time of its last renewal
+	// Starting and giving back machines is slow for the service, so each goes one at a time. Ready and Renew hold a
+	// running job's place and wait for neither.
+	asking, ending sync.Mutex
+	renewed        sync.Map // name to the time of its last renewal
 }
 
 // Shape is the machine a job gets.
@@ -117,8 +117,6 @@ func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
 }
 
 func (p *Pool) Ready(ctx context.Context, runner Runner) (string, error) {
-	p.keeping.Lock()
-	defer p.keeping.Unlock()
 	var answer struct {
 		ReservationID string `json:"reservation_id"`
 	}
@@ -141,8 +139,6 @@ func (p *Pool) Renew(ctx context.Context, runner Runner) error {
 	if last, ok := p.renewed.Load(runner.Name); ok && time.Since(last.(time.Time)) < renewEvery {
 		return nil
 	}
-	p.keeping.Lock()
-	defer p.keeping.Unlock()
 	err := p.operate(ctx, "/v1/renew", runner)
 	if _, refused := err.(refusal); err != nil && !refused {
 		return err
@@ -152,8 +148,8 @@ func (p *Pool) Renew(ctx context.Context, runner Runner) error {
 }
 
 func (p *Pool) End(ctx context.Context, runner Runner) (bool, error) {
-	p.keeping.Lock()
-	defer p.keeping.Unlock()
+	p.ending.Lock()
+	defer p.ending.Unlock()
 	if runner.Reservation == "" {
 		var answer struct{ Status string }
 		err := p.post(ctx, "/v1/cancel", map[string]any{"kind": "ci", "work_id": runner.Name, "generation": 0}, &answer)

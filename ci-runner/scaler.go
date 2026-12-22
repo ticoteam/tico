@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -78,19 +77,22 @@ const renewFor = 15 * time.Second
 type phase int
 
 const (
-	waiting phase = iota // for a machine, or for a job
-	holding              // has a job, and compute knows: its place is renewed
-	moving               // has a job that compute has not heard of, or is ending
+	waiting   phase = iota // for a machine, or for a job
+	reporting              // has a job that compute has not heard of
+	holding                // has a job, and compute knows: its place is renewed
+	ending
 )
 
 func (r *Runner) phase() phase {
 	switch {
-	case !r.Ending && !r.Started:
+	case r.Ending:
+		return ending
+	case !r.Started:
 		return waiting
-	case !r.Ending && r.Reservation != "":
-		return holding
+	case r.Reservation == "":
+		return reporting
 	default:
-		return moving
+		return holding
 	}
 }
 
@@ -166,16 +168,7 @@ func (s *Scaler) Tick(ctx context.Context, now phase) {
 		}
 	}
 	s.mu.Unlock()
-	// The ones compute has not heard about go first: it stops a machine that nobody says is in use.
-	order := func(one Runner) int {
-		if one.Ending {
-			return 1
-		}
-		return 0
-	}
-	slices.SortFunc(runners, func(a, b Runner) int {
-		return cmp.Or(order(a)-order(b), a.QueuedAt.Compare(b.QueuedAt))
-	})
+	slices.SortFunc(runners, func(a, b Runner) int { return a.QueuedAt.Compare(b.QueuedAt) })
 
 	var work sync.WaitGroup
 	slots := make(chan struct{}, atOnce)
@@ -202,12 +195,12 @@ func (s *Scaler) change(name string, edit func(*Runner)) error {
 }
 
 func (s *Scaler) step(ctx context.Context, runner Runner) error {
-	switch {
-	case runner.Ending:
+	switch runner.phase() {
+	case ending:
 		return s.end(ctx, runner)
-	case !runner.Started:
+	case waiting:
 		return s.start(ctx, runner)
-	case runner.Reservation == "":
+	case reporting:
 		if runner.Request == "" { // the answer that named its machine was lost
 			place, err := s.Compute.Want(ctx, runner)
 			if err != nil {
