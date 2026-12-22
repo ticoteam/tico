@@ -66,11 +66,13 @@ export function capsSearch(limits: LimitsSearch): PermissionsSearch {
   };
 }
 
-/** Prefetch only what the open view needs so the others never block on `/permissions/me`. */
+/** Prefetch only what the open view needs so the others never block on `/permissions/me`. The open requests are counted
+    in every view's switch. */
 export function loadPermissions(qc: QueryClient, search?: PermissionsSearch) {
   const view = viewOf(search ?? {});
+  const requests = qc.prefetchQuery(permissionsRequestsQuery);
+  if (view === 'requests') return requests;
   if (view === 'caps') return qc.prefetchQuery(limitsCatalogQuery(search?.scope));
-  if (view === 'requests') return qc.prefetchQuery(permissionsRequestsQuery);
   const me = qc.prefetchQuery(permissionsMeQuery);
   if (search?.kind && search?.id) return Promise.all([me, qc.prefetchQuery(permissionsResourceQuery(search.kind, search.id))]);
   return me;

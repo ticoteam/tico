@@ -213,6 +213,16 @@ describe('PermissionsPage', () => {
     expect(reads).not.toContain('/permissions/me');
   });
 
+  it('shares the read its loader just made', async () => {
+    reads.length = 0;
+    await loadPermissions(queryClient, {});
+    show('/permissions');
+    expect(await screen.findByRole('button', { name: /^Requests \(1\)/ })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'People & agents' })).toBeTruthy();
+    expect(reads.filter((r) => r.includes('/permissions/me'))).toHaveLength(1);
+    expect(reads.filter((r) => r.includes('/permissions/requests'))).toHaveLength(1);
+  });
+
   it('switches between Access, Budgets and Requests in one control', async () => {
     show('/permissions');
     expect(await screen.findByRole('heading', { name: 'Access & Budgets' })).toBeTruthy();
