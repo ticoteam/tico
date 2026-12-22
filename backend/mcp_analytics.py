@@ -38,7 +38,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from clients import hubtools
 
-from . import census, observability, outbound_http, redaction, secret_drop
+from . import observability, outbound_http, redaction, secret_drop
 from .config import Settings
 from .replication import rehearsal_on
 from .store import H, encode
@@ -91,6 +91,7 @@ SECRET_TOOLS = frozenset(
     }
 )
 
+_OFF_VALUES = frozenset({"off", "0", "false", "no", "disabled"})
 _POSTHOG_KEY_RE = re.compile(r"phc_[A-Za-z0-9_-]+")
 _DISTINCT_ID_RE = re.compile(r"tico:[0-9a-f]{64}")
 _SESSION_ID_RE = re.compile(r"ses_[0-9a-f]{32}")
@@ -129,6 +130,17 @@ _SENSITIVE_KEY_PARTS = (
 )
 
 Sender = Callable[[str, str, list[dict[str, Any]]], None]
+
+
+def telemetry_env_off() -> str:
+    """Global environment off-switches (`TICO_REHEARSAL`, `TICO_TELEMETRY=off`, `DO_NOT_TRACK`)."""
+    if rehearsal_on():
+        return "TICO_REHEARSAL"
+    if os.environ.get("TICO_TELEMETRY", "").strip().lower() in _OFF_VALUES:
+        return "TICO_TELEMETRY"
+    if os.environ.get("DO_NOT_TRACK", "").strip().lower() not in ("", "0", "false", "no"):
+        return "DO_NOT_TRACK"
+    return ""
 
 
 def capture_mode(settings: Settings) -> str:
@@ -670,7 +682,7 @@ class McpAnalytics:
             return "demo"
         if self.settings.rehearsal or rehearsal_on():
             return "TICO_REHEARSAL"
-        env = census.env_off()
+        env = telemetry_env_off()
         if env:
             return env
         if self.mode == "off":
@@ -1006,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["test"])
     parser.parse_args(argv)
     settings = _cli_settings()
-    env_off = census.env_off()
+    env_off = telemetry_env_off()
     if env_off:
         print(f"MCP analytics is off ({env_off}).")
         return 1
