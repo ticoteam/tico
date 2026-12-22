@@ -1378,6 +1378,43 @@ class TestOriginAndFleetSeeks:
         assert not any(step.startswith("SCAN") for step in plan), plan
 
 
+MENTION_STATS = [
+    ("entity_mentions", "entity_mentions_entity", "36237 56 2"),
+    ("entity_mentions", "entity_mentions_mentionable", "36237 18119 3"),
+    ("entity_mentions", "sqlite_autoindex_entity_mentions_1", "36237 1"),
+]
+
+
+class TestMentionCount:
+    """Each text the linker reads counts its entities' mentions again, under the write lock: the count reads an index
+    alone, whether or not ANALYZE has seen that index yet, and never opens the mentions."""
+
+    @pytest.fixture(params=[None, MENTION_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_counting_an_entitys_mentions_again_opens_none_of_them(self, c):
+        from backend.entities import store as entities
+
+        c.execute(
+            "INSERT INTO entity_mentions(id, mentionable_type, mentionable_id, entity_id, role, method, status, created_at) "
+            "VALUES('men','message','m','acme','mentioned','exact','linked','2026-12-01T00:00:00Z')"
+        )
+        found = retention_plans(c, lambda: entities.replace_link_mentions(c, "message", "m", "2", []))
+        count = [plan for sql, plan in found.items() if "SET mentions_count" in sql]
+        assert len(count) == 1 and "SEARCH m USING COVERING INDEX entity_mentions_linked (entity_id=?)" in count[0], (
+            found
+        )
+
+
 FINANCE_WRITE_STATS = [
     ("fin_holds", None, "47000"),
     ("fin_holds", "fin_holds_expiry", "47000 15000 1"),
