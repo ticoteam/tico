@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { agentsQuery, computersQuery, machineLabel } from '@/features/team/routing';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
+import { SectionHead } from '@/kit/SectionHead';
 import { ComputerPanel, agentsOnComputer, computerKind, computerState } from './ComputerPanel';
 import { agentsWord } from './parts';
 import { cloudMachinesQuery, pooledIds, poolsQuery } from './queries';
@@ -23,7 +24,7 @@ export function ComputerList({ open }: { open?: string }) {
   const activeOverflow = pool ? 0 : live.filter((c) => c.overflow && (c.online || (c.bots?.length ?? 0) > 0)).length;
   return (
     <div className="computer-list">
-      {pool && shown.length > 0 && <h3 className="cpool-subhead">Your computers</h3>}
+      {pool && shown.length > 0 && <SectionHead name="Your computers" />}
       {activeOverflow > 0 && (
         <p className="set-cmd-note" role="status">
           Overflow: {activeOverflow} running (auto)

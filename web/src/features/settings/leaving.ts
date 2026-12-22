@@ -38,7 +38,7 @@ export function andList(names: string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/** The Remove button: it names how many bots lose their model, else plain Remove. */
+/** The Remove button: it names how many agents lose their model, else plain Remove. */
 export function removeLabel(v: Leaving | undefined): string {
   const n = v?.bots.length ?? 0;
   return n ? `Remove, and stop ${n === 1 ? "1 agent's" : `${n} agents'`} model` : 'Remove';

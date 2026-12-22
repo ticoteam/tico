@@ -44,15 +44,18 @@ function Membership({ computer }: { computer: Computer }) {
     ? act('settings.addPoolMember', { pool, computer: computer.id })
     : act('settings.removePoolMember', { pool: current?.id, computer: computer.id });
   return (
-    <Line label="Pool">
-      <Select label="Pool" labelHidden look="quiet" value={current?.id ?? ''}
-        options={[{ value: '', label: 'None (standalone)' }, ...data.map((p) => ({
-          value: p.id, label: p.name, disabled: !!current && current.id !== p.id,
-        }))]} onValueChange={(pool) => void change(pool)} />
-      {current && (draining ? (
-        <><span>Draining</span><Button onClick={() => void change(current.id)}>Cancel drain</Button></>
-      ) : <span className="row-sub">Remove from this Pool before joining another. Assigned agents drain first.</span>)}
-    </Line>
+    <>
+      <Line label="Pool">
+        <Select label="Pool" labelHidden look="quiet" value={current?.id ?? ''}
+          options={[{ value: '', label: 'None (standalone)' }, ...data.map((p) => ({
+            value: p.id, label: p.name, disabled: !!current && current.id !== p.id,
+          }))]} onValueChange={(pool) => void change(pool)} />
+        {current && draining && <><span>Draining</span><Button onClick={() => void change(current.id)}>Cancel drain</Button></>}
+      </Line>
+      {current && !draining && (
+        <p className="row-sub cpool-note">Remove from this Pool before joining another. Assigned agents drain first.</p>
+      )}
+    </>
   );
 }
 
