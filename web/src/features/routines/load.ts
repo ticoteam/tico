@@ -113,10 +113,8 @@ export function loadRules(qc: QueryClient, search: RulesSearch): Promise<unknown
   void qc.prefetchQuery(teamsQuery);
   void qc.prefetchQuery(orgRulesQuery('active'));
   void qc.prefetchQuery(stageRulesQuery('active'));
-  if (search.suggested) {
-    void qc.prefetchQuery(orgRulesQuery('suggested'));
-    void qc.prefetchQuery(stageRulesQuery('suggested'));
-  }
+  void qc.prefetchQuery(orgRulesQuery('suggested'));
+  void qc.prefetchQuery(stageRulesQuery('suggested'));
   return qc.ensureInfiniteQueryData(
     monitorsInventoryInfiniteQuery({
       scope: search.scope ?? 'all',

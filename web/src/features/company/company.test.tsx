@@ -196,6 +196,21 @@ describe('Company @s248 @s250', () => {
     expect(figs.textContent).not.toMatch(/Goals behind|Needs you/);
   });
 
+  it('a figure still reading holds its place; a refused one is left out', async () => {
+    let answer!: (r: { status: number; body: unknown }) => void;
+    const usage = new Promise<{ status: number; body: unknown }>((resolve) => (answer = resolve));
+    serve((url) => (url.includes('/api/v2/usage') ? usage : url.includes('/finance/metrics/revenue') ? { status: 403, body: { detail: 'forbidden' } } : nothing()));
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    show(<CompanyPage search={{}} />, '/company');
+    const figs = await screen.findByRole('group', { name: 'Company figures' });
+    const labels = () => [...figs.querySelectorAll('.co-fig-l')].map((el) => el.textContent);
+    await waitFor(() => expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']));
+    expect(within(figs).getByRole('link', { name: /Agent spend/ }).textContent).not.toContain('$');
+    answer({ status: 200, body: { rows: [], totals: { est_cost_usd: 1284 } } });
+    await waitFor(() => expect(figs.textContent).toContain('$1,284'));
+    expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']);
+  });
+
   it('draws a zero figure quiet', async () => {
     serve((url) => (url.includes('/api/v2/usage') ? { status: 200, body: { rows: [], totals: { est_cost_usd: 0 } } } : nothing()));
     queryClient.setQueryData(floorQuery.queryKey, floor);

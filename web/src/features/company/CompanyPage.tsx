@@ -23,6 +23,8 @@ export interface CompanySearch {
 }
 
 const CAP = 7;
+/** Keeps a figure's line its height while it reads. */
+const NBSP = '\u00a0';
 
 export function CompanyPage({ search }: { search: CompanySearch }) {
   const { data: floor } = useSuspenseQuery(floorQuery);
@@ -88,18 +90,19 @@ const openOf = (p: Pipeline) => p.stages.reduce((n, s) => n + s.count, 0);
 const waitsOf = (p: Pipeline) => p.stages.reduce((n, s) => n + s.needs_you, 0);
 const waitWords = (n: number) => `${n} ${n === 1 ? 'waits' : 'wait'} on you`;
 
-/** The figures: Revenue and Agent spend from their own areas, Open tasks and Waits on you summed from the floor. */
+/** The figures: Revenue and Agent spend from their own areas, Open tasks and Waits on you summed from the floor. One
+    still reading holds its place with no value, so the others never move over; one refused or not there is left out. */
 function CompanyFigures({ pipelines }: { pipelines: readonly Pipeline[] }) {
-  const revenue = useQuery(revenueQuery).data;
-  const spend = useQuery(spendQuery).data;
+  const { data: revenue, isPending: revenueReads } = useQuery(revenueQuery);
+  const { data: spend, isPending: spendReads } = useQuery(spendQuery);
   const figures: { label: string; value: string; zero: boolean; dot?: boolean; sub: string; to: string; target: string }[] = [];
-  if (typeof revenue?.value === 'number') {
-    const v = revenue.unit === 'minor' ? revenue.value / 100 : revenue.value;
-    figures.push({ label: 'Revenue', value: usd(v), zero: Math.round(v) === 0, sub: 'this week', to: '/company/finance', target: 'figure:revenue' });
+  if (revenueReads || typeof revenue?.value === 'number') {
+    const v = typeof revenue?.value !== 'number' ? null : revenue.unit === 'minor' ? revenue.value / 100 : revenue.value;
+    figures.push({ label: 'Revenue', value: v == null ? NBSP : usd(v), zero: v != null && Math.round(v) === 0, sub: 'this week', to: '/company/finance', target: 'figure:revenue' });
   }
-  if (spend) {
-    const v = spend.totals.est_cost_usd ?? 0;
-    figures.push({ label: 'Agent spend', value: usd(v), zero: Math.round(v) === 0, sub: '30 days', to: '/company/usage', target: 'figure:spend' });
+  if (spendReads || spend) {
+    const v = spend ? (spend.totals.est_cost_usd ?? 0) : null;
+    figures.push({ label: 'Agent spend', value: v == null ? NBSP : usd(v), zero: v != null && Math.round(v) === 0, sub: '30 days', to: '/company/usage', target: 'figure:spend' });
   }
   if (pipelines.length) {
     const open = pipelines.reduce((n, p) => n + openOf(p), 0);
