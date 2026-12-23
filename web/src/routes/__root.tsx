@@ -618,16 +618,18 @@ const some = (n: number | undefined) => (n ? n : undefined);
 /** A menu row's press: the same action Tico would run. */
 const press = (id: string, input: unknown = {}) => () => void run(id, input, { via: 'click' });
 
-/** You, as the menu and the title bar draw you: your directory row, else your email until it is read. */
+/** You, as the menu and the title bar draw you: your directory row, else your email. The face stays blank until the
+    directory is read, so it never opens in another colour. */
 function useMeMate(): { mate: MenuMate; email: string } {
   const { data: me } = useQuery(meQuery);
   const self = useActor(me?.id);
+  const read = useDirectory(() => true);
   const email = me?.email ?? '';
   return {
     email,
     mate: self
       ? mate(self)
-      : { id: me?.id ?? 'me', name: email, short: short(email), hue: 0, kind: 'person', to: `/team/${encodeURIComponent(bare(me?.id ?? ''))}` },
+      : { id: me?.id ?? 'me', name: email, short: read ? short(email) : '', hue: 0, kind: 'person', to: `/team/${encodeURIComponent(bare(me?.id ?? ''))}` },
   };
 }
 

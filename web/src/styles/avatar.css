@@ -3,6 +3,7 @@
 .av{--bg:oklch(var(--av-bg) var(--h));--fg:oklch(var(--av-fg) var(--h));display:inline-grid;place-items:center;flex:none;position:relative;background:var(--bg);color:var(--fg);
   font-weight:var(--w-title);line-height:1;letter-spacing:var(--track-initials);user-select:none}
 .av.is-person{border-radius:50%}
+.av.is-person:not(.av-16):empty{--bg:var(--well-2)}   /* not read yet: no letters, so no colour either */
 .av.is-agent{border-radius:var(--r-bot)}
 .av-16{width:var(--av-xs);height:var(--av-xs)}   /* no letters at 16 */
 .av-22{width:var(--av-sm);height:var(--av-sm);font-size:var(--av-sm-t)}
