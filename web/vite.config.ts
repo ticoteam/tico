@@ -87,6 +87,29 @@ const preloads: Plugin = {
   },
 };
 
+/* The page's first script (public/boot.js) under a name of its content, among the assets the browser keeps for good
+   (backend/web_routes.py IMMUTABLE). Under its own name every load waited for the server to say it had not changed. */
+let boot = '';
+const bootAsset: Plugin = {
+  name: 'tico:boot',
+  apply: 'build',
+  generateBundle: {
+    order: 'pre',
+    async handler() {
+      const source = await readFile(fileURLToPath(new URL('./public/boot.js', import.meta.url)));
+      boot = this.getFileName(this.emitFile({ type: 'asset', name: 'boot.js', source }));
+    },
+  },
+  transformIndexHtml: {
+    order: 'post',
+    handler(html, { path: file }) {
+      if (file !== '/index.html') return html;
+      if (!html.includes('/next/boot.js')) throw new Error('index.html no longer loads boot.js');
+      return html.replace('/next/boot.js', `/next/${boot}`);
+    },
+  },
+};
+
 /* Each text file of the build is also written compressed beside it (x.js.br, x.js.gz), so the server sends those bytes
    with no work of its own (backend/web_routes.py). Only where it pays: 1 kB and up, and only when smaller. Source maps
    are left alone: they are not served, and the Dockerfile compares two builds without them. */
@@ -168,6 +191,7 @@ export default defineConfig(({ command }) => ({
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     preloads,
+    bootAsset,
     precompress,
   ],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },

@@ -7,7 +7,8 @@
     <meta name="theme-color" content="#0B0B0B" />
     <title>Tico</title>
     <!-- No font preload: WebKit fetches a same-origin @font-face without CORS and Chromium with it, so one preload is
-         always the wrong mode for one of them (a second download and a "preloaded but not used" warning). -->
+         always the wrong mode for one of them (a second download and a "preloaded but not used" warning).
+         src/main.tsx asks for it instead. -->
     <script src="/boot.js"></script>
   </head>
   <body>
