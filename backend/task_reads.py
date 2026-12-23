@@ -24,7 +24,7 @@ the caller could read the task now, or could under one of those earlier states.
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import Response
@@ -751,21 +751,36 @@ def run_moved(c: "sqlite3.Connection", attempt_id: str) -> None:
         _send(c, [tid], "run")
 
 
+def _tells(c: "sqlite3.Connection", ids: Sequence[str], actors: Collection[str]) -> list[str]:
+    """Which of these open tasks say whether these agents can run: a wait on one of them (its turn, or Paused), or one
+    that waits only on people's answers, which holds its stage's slot while its owner is Paused (waiting_on.on_person).
+    The rest read the same either way: most of an agent's tasks sit in a stage left by hand or wait on something else."""
+    from . import waiting_on as W
+
+    return [
+        tid
+        for tid, waits in W.waiting_on_many(c, ids).items()
+        if any(w.who in actors and w.state in (W.BOT, W.PAUSED) for w in waits)
+        or (waits and all(w.state == W.PERSON and w.ask for w in waits))
+    ]
+
+
 def status_moved(
     c: "sqlite3.Connection", bots: Iterable[str] | None, tasks: Iterable[str] = (), kind: str = "status"
 ) -> None:
     """What decides whether these agents can run changed (a cloud machine's state, a hold, a computer assigned, placed or
-    revoked): every open task one of them owns or that waits on one of them (an ask), and `tasks`, is sent again, once
-    per transaction (`_send`). None is every agent (a company-wide hold): one `bulk` change. `kind` "shots": its paid
-    shots to reconcile moved (backend/paid_renders.py), so an open task view reads its waits again."""
+    revoked): every open task one of them owns or that waits on one of them (an ask), if it says so (`_tells`), and
+    `tasks`, is sent again, once per transaction (`_send`). None is every agent (a company-wide hold): one `bulk`
+    change. `kind` "shots": its paid shots to reconcile moved (backend/paid_renders.py), so an open task view reads its
+    waits again."""
     from .store import H
 
     if bots is None:
         _send(c, ["*"], "status")  # every list read again, once per transaction
         return
-    actors = json.dumps(sorted({f"bot:{H.actor_id(b)}" for b in bots if b}))
+    actors = sorted({f"bot:{H.actor_id(b)}" for b in bots if b})
     found = [
-        r[0]
+        str(r[0])
         for r in c.execute(
             "SELECT id FROM tasks WHERE status='open' AND owner_id IN (SELECT value FROM json_each(?1)) UNION "
             + " UNION ".join(
@@ -778,10 +793,10 @@ def status_moved(
                 "WHERE r.person_id IN (SELECT value FROM json_each(?1)) AND r.withdrawn_at IS NULL"
                 for join in ("v.id = r.visit_id", "v.stage_id = r.stage_id")
             ),
-            (actors,),
+            (json.dumps(actors),),
         )
     ]
-    _send(c, [*found, *tasks], kind)
+    _send(c, [*(_tells(c, found, actors) if found else ()), *tasks], kind)
 
 
 def comment_rights(c, auth, who, task_id):
