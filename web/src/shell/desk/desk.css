@@ -56,9 +56,8 @@
 .desk-tico{flex:1 1 0;min-width:0;display:flex;animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-tico[hidden]{display:none}
 .desk-tico>.pane{flex:1;min-width:0;box-shadow:var(--lift-2)}
-/* on Tico's sheet the page's fills lose their step: the field rises to --raised, the bubble and chips go a step down */
+/* on Tico's sheet the page's fills lose their step: the bubble and chips go a step down */
 .desk-tico .bubble,.desk-tico .qchip{background:var(--bubble-low)}
-.desk-tico .composer{background:var(--raised)}
 .desk-ws{flex:1 1 0;min-width:0;display:flex;gap:var(--gap-pane);animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-wspage{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-1);min-height:0}
 .desk-wspage>.pane,.desk-wspage>main{flex:1;min-height:0;min-width:0}

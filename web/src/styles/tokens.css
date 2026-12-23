@@ -66,6 +66,7 @@
   --well-2:#E9E9E9;        /* the chosen segment's track, a skeleton bar */
   --hover:#F3F3F3;         /* a row under the pointer */
   --selected:#EBEBEB;      /* the chosen row: a grey wash */
+  --well-low:#E9E9E9;--hover-low:#EBEBEB;   /* the well and the hover on Tico's sheet, which is as dark as the page's own two */
   --line:#E4E4E4;          /* dividers */
   --line-strong:#CECECE;   /* field borders, pipeline lines */
   --ink:#111111;--ink-2:#3B3B3B;--muted:#5E5E5E;--faint:#878787;
@@ -112,6 +113,7 @@
   --well-2:#2B2B2B;
   --hover:#212121;
   --selected:#2A2A2A;
+  --well-low:#222222;--hover-low:#212121;
   --line:#2C2C2C;
   --line-strong:#3A3A3A;
   --ink:#F2F2F2;--ink-2:#C8C8C8;--muted:#9C9C9C;--faint:#737373;
