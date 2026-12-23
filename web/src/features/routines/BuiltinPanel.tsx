@@ -7,7 +7,7 @@ import { Switch } from '@/kit/Switch';
 import { fmtDate } from '@/lib';
 import { SidePanel } from '@/pagekinds';
 import type { Builtin } from './actions';
-import { HeadSwitch, PanelRead, press, Verb, Word } from './parts';
+import { HeadSwitch, NoRuns, PanelRead, press, Verb, Word } from './parts';
 import { heartbeatQuery, maintenanceQuery, maintenanceRunsQuery, systemJobsQuery } from './queries';
 import type { JobPreset, SystemJob } from './types';
 import { agentWords, heartbeatChoices, MAINTENANCE_EVERY, timeChoices, type MaintenanceEvery } from './words';
@@ -79,6 +79,7 @@ function MaintenancePanel({ onClose }: { onClose: () => void }) {
           Last runs
           {can && <Verb onClick={() => void press('routines.runMaintenance', {})}>Run now</Verb>}
         </h3>
+        {runs.data?.length === 0 && <NoRuns />}
         {(runs.data ?? []).map((r) => {
           const what = r.result ? agentWords(r.result) : r.ok === 0 ? 'Failed' : r.finished_at ? `${r.steps?.length ?? 0} steps` : 'Running';
           return (
@@ -146,6 +147,7 @@ function HeartbeatPanel({ onClose }: { onClose: () => void }) {
           </section>
           <section className="rail-sec">
             <h3>Last runs</h3>
+            {!d.beats.length && <NoRuns />}
             {d.beats.map((b) => {
               const what = b.failed ? `${b.failed} failed` : b.did ? `${b.did} done` : 'Nothing to do';
               return (

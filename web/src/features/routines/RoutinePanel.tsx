@@ -16,7 +16,7 @@ import { fmtDate, fmtMoney, isTico, TICO_NAME } from '@/lib';
 import { ReadFault, SidePanel } from '@/pagekinds';
 import { BoardItemEditor, BoardView, type ItemRef } from './BoardEditor';
 import { routineBoard, takesTemplate } from './board';
-import { Ends, Face, HeadSwitch, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, useWhoName, Verb, Word } from './parts';
+import { Ends, Face, HeadSwitch, NoRuns, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, useWhoName, Verb, Word } from './parts';
 import { hooksQuery, reposQuery, routineQuery, routinesQuery, runsQuery, useEndRefresh, versionsQuery } from './queries';
 import { ApplyTemplate } from './Templates';
 import type { OnlyIf, Routine, Trigger, Version } from './types';
@@ -432,6 +432,7 @@ function Runs({ id }: { id: string }) {
           <ReadFault what="Runs" reads={[runs]} inline />
         </Word>
       )}
+      {runs.data?.length === 0 && <NoRuns />}
       {list.map((run) => {
         const at = run.started_at ?? run.finished_at;
         // A skipped run (its Only if, or dropped mid-run): one dim word, its reason on hover; a cost only when work was done.

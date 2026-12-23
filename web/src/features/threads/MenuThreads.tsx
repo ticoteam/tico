@@ -87,6 +87,12 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
             <TextLine key={it.key} t={it.t} />
           ),
         )}
+        {!reading && !items.length && !hideThreads && !list.hasNextPage ? (
+          <div className="tree-row ca-more">
+            <span className="tree-ic" />
+            <span className="tree-name">No threads yet</span>
+          </div>
+        ) : null}
         {list.hasNextPage && !hideThreads ? (
           <button type="button" className="tree-row ca-more" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
             <span className="tree-ic" />
