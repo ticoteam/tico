@@ -2795,8 +2795,10 @@ async def webhook(request: Request, deps: Injected):
 
 
 def _handle(headers, body, app: FastAPI, settings, store):
-    app_secret = app.state.github_app.webhook_secret()
-    if not (verify(settings.github_webhook_secret, headers, body) or verify(app_secret, headers, body)):
+    if not (
+        verify(settings.github_webhook_secret, headers, body)
+        or verify(app.state.github_app.webhook_secret(), headers, body)
+    ):
         # unset: nothing to verify against, and the path does not exist for anyone
         raise Problem("forbidden", "Bad signature", 403 if settings.github_webhook_secret else 404)
     try:

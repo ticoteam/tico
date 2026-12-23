@@ -699,14 +699,26 @@ class GitHubApp:
         return json.loads(blob)["pem"]
 
     def webhook_secret(self):
+        with self.lock:
+            if "webhook-secret" in self.live:
+                return self.live["webhook-secret"]
+            generation = self.generation
         with self.store.read() as c:
             row = self.row(c)
             if not row:
-                return ""
-            try:
-                return json.loads(self.open_sealed(c, row, b"tico-github-app:v1")).get("webhook_secret") or ""
-            except Exception:
-                return ""
+                secret = ""
+            else:
+                try:
+                    blob = self.open_sealed(c, row, b"tico-github-app:v1")
+                    if blob is None:
+                        return ""
+                    secret = json.loads(blob).get("webhook_secret") or ""
+                except Exception:
+                    return ""
+        with self.lock:
+            if generation == self.generation:
+                self.live["webhook-secret"] = secret
+        return secret
 
     def forget(self, c):
         c.execute("DELETE FROM github_app")
