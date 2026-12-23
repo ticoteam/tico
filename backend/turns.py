@@ -11,6 +11,7 @@ the reader could not open on its own (a task or a conversation outside their rea
 import json
 import re
 import sqlite3
+from collections import OrderedDict
 from contextlib import AbstractContextManager
 from typing import cast
 
@@ -20,6 +21,7 @@ from .store import H, Problem
 from . import api_routing
 from . import task_privacy as privacy
 from . import bot_settings as BS
+from . import read_cache, row_clock
 from .deps import Injected
 
 SAID_CHARS, THINKING_CHARS, STEP_LIMIT = 280, 2000, 300
@@ -540,6 +542,88 @@ def _run_windows(turns):
     return within
 
 
+STEP_COUNTS_KEPT = 4096
+# The states no step is added in or taken from: an `expired` run still gets its late output, and a held late reply
+# takes its text out again (Execution.forget_held_reply).
+SETTLED = ("completed", "failed", "interrupted")
+
+
+def forget_step_counts(c):
+    """Call it in the transaction that rewrites the stored steps of a run that may have ended. The counter commits or
+    rolls back with the rewrite, so a reader still on the steps from before cannot share its counts with a later one."""
+    c.execute("INSERT INTO row_clock VALUES('step_edits',1) ON CONFLICT(name) DO UPDATE SET value=row_clock.value+1")
+
+
+def _step_counts(c, reader, turns):
+    """{run: (steps, tool calls)} of `turns`, from the steps `reader` may read. A settled run's whole counts are shared
+    between requests with the tasks its steps name, and only a reader who may read every one of those now is given them;
+    anyone else's are counted from the rows. A run whose steps name a page or a meeting is never shared. What the steps
+    name moves only with the pages' identities and the tasks that exist (the `refs` counter): a new message or another
+    run moves neither."""
+    from . import files
+
+    cache, values = getattr(c, "row_cache", None), read_cache.cache(c)
+    settled, kept, hits, counts = {}, OrderedDict(), {}, {}  # settled: {run: what its kept counts must match}
+    if cache is not None and values is not None and not row_clock._written(c):
+        clocks = row_clock.counters(c, values)
+        moved = (clocks["page_identities"], clocks["refs"], clocks.get("step_edits", 0))
+        settled = {
+            aid: (*moved, t["state"], t["finished_at"])
+            for aid, t in turns.items()
+            if t["finished_at"] and t["state"] in SETTLED
+        }
+        with cache.lock:
+            kept = cache.values.setdefault("step_counts", kept)
+            for aid, mark in settled.items():
+                if aid in kept and kept[aid][0] == mark:
+                    kept.move_to_end(aid)
+                    hits[aid] = kept[aid]
+    if hits:
+        privacy.prime_references(c, [sorted(set().union(*(tasks for _, _, tasks in hits.values())))])
+        counts = {aid: found for aid, (_, found, tasks) in hits.items() if privacy.readable(c, reader, tasks)}
+    left = [aid for aid in turns if aid not in counts]
+    if not left:
+        return counts
+    step_rows = c.execute(
+        f"SELECT attempt_id,kind,payload,created_at FROM attempt_events WHERE attempt_id IN "
+        f"({','.join('?' * len(left))}) AND {STEP_EVENTS} ORDER BY attempt_id,seq",
+        left,
+    ).fetchall()
+    # Each step names its tool calls by id, a new string per step, and its run by id: look up the tasks they could name
+    # in one pass, not one query per step (or per run).
+    steps = [dict(row) for row in step_rows]
+    decoded = [e | {"payload": json.loads(e["payload"])} for e in steps]
+    privacy.prime_references(c, decoded)
+    meetings = privacy.meeting_sources(c)
+    events, named = {aid: [] for aid in left}, {aid: set() for aid in left}
+    for e, d in zip(steps, decoded, strict=True):
+        aid = e["attempt_id"]
+        # `d`, not `e`: a meeting named inside the payload keeps the run unshared too, though it hides no step.
+        if files.page_references(d, c) or meetings.references(d):
+            settled.pop(aid, None)
+            shown = privacy.content_readable(c, reader, e, d)
+        else:
+            # With no page and no meeting named, the tasks are all that privacy.content_readable checks.
+            tasks = privacy.references(c, d)
+            named[aid] |= tasks
+            shown = privacy.readable(c, reader, tasks)
+            if not shown:
+                settled.pop(aid, None)  # this reader's count leaves a step out
+        if shown:
+            events[aid].append((e["kind"], d["payload"], e["created_at"]))
+    for aid in left:
+        built = build_steps(events[aid])
+        counts[aid] = (len(built), sum(s["kind"] == "tool" for s in built))
+    if cache is not None and (fresh := [aid for aid in left if aid in settled]):
+        with cache.lock:
+            for aid in fresh:
+                kept[aid] = (settled[aid], counts[aid], frozenset(named[aid]))
+                kept.move_to_end(aid)
+            while len(kept) > STEP_COUNTS_KEPT:
+                kept.popitem(last=False)
+    return counts
+
+
 def annotate(c, auth, who, messages, *, filtered=False):
     """Add `run` (which run handled it), `ref_tasks`, `prompted_by` on a bot's loose message to a person,
     and, on a bot's reply, what the run did to messages this reader may already see. `filtered`: the caller read
@@ -572,7 +656,8 @@ def annotate(c, auth, who, messages, *, filtered=False):
     turns = {
         r["id"]: dict(r)
         for r in c.execute(
-            f"SELECT id,bot_id,created_at,started_at,finished_at FROM attempts WHERE id IN ({marks})", tuple(replies)
+            f"SELECT id,bot_id,state,created_at,started_at,finished_at FROM attempts WHERE id IN ({marks})",
+            tuple(replies),
         )
     }
     # What a bot did to answer is its run log: Read. Someone who may only write to it gets the answer.
@@ -658,27 +743,13 @@ def annotate(c, auth, who, messages, *, filtered=False):
             did[aid].append(
                 {"kind": "refused", "rule": row["rule"], "text": clip(detail, 200), "at": row["created_at"]}
             )
-    events = {aid: [] for aid in turns}
-    step_rows = c.execute(
-        f"SELECT attempt_id,kind,payload,created_at FROM attempt_events WHERE attempt_id IN "
-        f"({','.join('?' * len(turns))}) AND {STEP_EVENTS} ORDER BY attempt_id,seq",
-        tuple(turns),
-    ).fetchall()
-    # Each step names its tool calls by id, a new string per step, and its run by id: look up the tasks they could name
-    # in one pass, not one query per step (or per run).
-    steps = [dict(row) for row in step_rows]
-    decoded = [e | {"payload": json.loads(e["payload"])} for e in steps]
-    privacy.prime_references(c, decoded)
-    reader = privacy.actor(who)
-    for e, d in zip(steps, decoded, strict=True):
-        if privacy.content_readable(c, reader, e, d):
-            events[e["attempt_id"]].append((e["kind"], d["payload"], e["created_at"]))
+    counts = _step_counts(c, privacy.actor(who), turns)
     for aid, t in turns.items():
-        steps = build_steps(events[aid])
+        steps, tool_calls = counts[aid]
         replies[aid].setdefault("run", {}).update(
             did=sorted(did[aid], key=lambda d: d["at"]),
-            steps=len(steps),
-            tool_calls=sum(s["kind"] == "tool" for s in steps),
+            steps=steps,
+            tool_calls=tool_calls,
             took_s=seconds(t["started_at"], t["finished_at"]),
         )
     return messages

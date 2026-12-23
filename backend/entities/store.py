@@ -27,6 +27,7 @@ from backend import area_hooks
 from backend import hubdb as H
 from backend.access import PUBLIC_MAIL
 from backend.entities import visible as V
+from backend.hubdb_history import forget_task_history
 from backend.slugs import slugify
 
 SELF_ID = "company/self"  # our company's id; the self row keeps it
@@ -1760,6 +1761,7 @@ def erase_rows(c: sqlite3.Connection, actor: str, entity_id: str, reason: str) -
     if "history_events" in tables:
         scrubbed = c.execute(TASK_HISTORY_OF_ERASED, params).rowcount
         if scrubbed:
+            forget_task_history(c)
             removed["task_history"] = scrubbed
     return {"type": root["type"], "removed": removed, "suppressed": suppressed}
 

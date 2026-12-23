@@ -263,6 +263,8 @@ def store_for_bot(c, vault, who, env, bot, value, name="", kind="api_key", usern
 def redact_value(c, person, value, env, conversation_id="", attempt_id="", message_id=""):
     """Take a pasted secret out of what was stored: the person's own messages that hold it (in this conversation, or the one
     named), and what the current run recorded. Later events of the run are scrubbed as they arrive."""
+    from .turns import forget_step_counts
+
     label = f"{MASK} saved as {env}"
     forms = {value, json.dumps(value)[1:-1]}
     count = 0
@@ -290,6 +292,7 @@ def redact_value(c, person, value, env, conversation_id="", attempt_id="", messa
                 c.execute(
                     "UPDATE attempt_events SET payload=? WHERE id=?", (scrub(row["payload"], [value], label), row["id"])
                 )
+                forget_step_counts(c)
         row = c.execute("SELECT final_text FROM attempts WHERE id=?", (attempt_id,)).fetchone()
         if row and row["final_text"] and value in row["final_text"]:
             c.execute(
