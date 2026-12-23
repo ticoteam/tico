@@ -264,7 +264,7 @@ vi.mock('@/actions/run', async (orig) => {
 const MAYA = { id: 'human:maya', kind: 'person', name: 'Maya Okafor' };
 const QA = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa', team: 'Engineering' };
 // the directory knows each teammate by their full id and their bare one, as buildDirectory does
-const people = (...actors: { id: string }[]) =>
+const people = (...actors: { id: string; kind?: string; name?: string }[]) =>
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.id.slice(a.id.indexOf(':') + 1), a]])) });
 
 function show(at: string, browser = false, opened?: (p: { pipeline: string; task: string; tab?: string }) => ReactNode) {
