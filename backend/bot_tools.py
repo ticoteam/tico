@@ -457,16 +457,42 @@ AGENT_SQL = "SELECT profile,last_seen_at,revoked_at FROM agents WHERE bot=?"
 REQUESTS_SQL = "SELECT * FROM bot_tool_requests WHERE bot=? AND state='pending' ORDER BY created_at,id"
 
 
-class _ConfigRepo(tuple[Any, ...]):
-    """STATE_CONFIG_SQL's row, to prime from the roster's wider one: read by place or by name, as SQLite's own is."""
+class _ProjectedRow(tuple[Any, ...]):
+    """Row matching a narrow SQLite SELECT by place, name, dict(row), and keys()."""
 
     __slots__ = ()
+    _COLS: tuple[str, ...] = ()
+    _INDEX: dict[str, int] = {}
 
     def __getitem__(self, key: Any) -> Any:
-        return tuple.__getitem__(self, {"config": 0, "repo": 1}[key] if isinstance(key, str) else key)
+        return tuple.__getitem__(self, self._INDEX[key] if isinstance(key, str) else key)
 
     def keys(self) -> list[str]:
-        return ["config", "repo"]
+        return list(self._COLS)
+
+
+class _ConfigRepo(_ProjectedRow):
+    """STATE_CONFIG_SQL's row, to prime from the roster's wider one."""
+
+    __slots__ = ()
+    _COLS = ("config", "repo")
+    _INDEX = {"config": 0, "repo": 1}
+
+
+class _AgentRow(_ProjectedRow):
+    """AGENT_SQL's row, matching (profile, last_seen_at, revoked_at) without leading bot."""
+
+    __slots__ = ()
+    _COLS = ("profile", "last_seen_at", "revoked_at")
+    _INDEX = {"profile": 0, "last_seen_at": 1, "revoked_at": 2}
+
+
+class _StateRunnerRow(_ProjectedRow):
+    """STATE_RUNNER_SQL's row, matching (id, label, last_seen_at, revoked_at, readiness, capabilities)."""
+
+    __slots__ = ()
+    _COLS = ("id", "label", "last_seen_at", "revoked_at", "readiness", "capabilities")
+    _INDEX = {"id": 0, "label": 1, "last_seen_at": 2, "revoked_at": 3, "readiness": 4, "capabilities": 5}
 
 
 def prime_state(c, bots):
@@ -490,12 +516,14 @@ def prime_state(c, bots):
         prime(c, STATE_CONFIG_SQL, {(s,): stated.get(s) for s in part})
         read_cache.prime_metadata(c, ["agent-tools:" + s for s in part])
         agents = {
-            r["bot"]: r
+            r["bot"]: _AgentRow((r["profile"], r["last_seen_at"], r["revoked_at"]))
             for r in c.execute(f"SELECT bot,profile,last_seen_at,revoked_at FROM agents WHERE bot IN ({marks})", part)
         }
         prime(c, AGENT_SQL, {(s,): agents.get(s) for s in part})
         runners = {
-            r["bot"]: r
+            r["bot"]: _StateRunnerRow(
+                (r["id"], r["label"], r["last_seen_at"], r["revoked_at"], r["readiness"], r["capabilities"])
+            )
             for r in c.execute(
                 "SELECT a.bot,r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
                 f"JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot IN ({marks})",
