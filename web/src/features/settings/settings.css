@@ -48,6 +48,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-hl .row-title{grid-area:name}
 .g-hl .row-sub{grid-area:sub}
 .g-hl .row-state{grid-area:word}
+/* the word, not its icon, stands on the name's line */
+.g-hl :is(.row-state,.word){align-items:baseline}
+.g-hl .word>.ico{align-self:center}
 .hl-act{display:flex;justify-content:flex-end}
 .g-hl .hl-act{grid-area:fixes;min-width:0;flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
 .g-hl .hl-act>.verb{height:auto;min-height:var(--ctl-sm);max-width:100%;white-space:normal;overflow-wrap:anywhere}
@@ -56,7 +59,19 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .tbl-head{height:var(--ctl);display:grid;grid-template-columns:var(--g);column-gap:var(--s-3);align-items:center;padding:0 var(--s-2);box-shadow:inset 0 -1px 0 var(--line);font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .tbl-head .is-num{text-align:right}
 
-.g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
+/* the last column holds only Invited, or Restore for someone who left; the email takes the room */
+.g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.6fr) 62px 48px}
+.g-person:has(.row-age>.verb){--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
+/* a narrow pane gives the email its own line, as a phone does */
+@container page (max-width:520px){
+  .tbl-head.g-person{display:none}
+  .row.g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen";height:var(--row-2);align-content:center}
+  .g-person>:first-child{grid-area:av}
+  .g-person .row-title{grid-area:name}
+  .g-person .row-sub{grid-area:sub}
+  .g-person .row-cell{grid-area:role;text-align:right}
+  .g-person .row-age{grid-area:seen}
+}
 .g-tok{--g:minmax(0,1fr) 96px 120px 68px}
 .g-chg{--g:var(--av-sm) minmax(0,1fr) 160px}
 .g-hl{--g:120px minmax(0,1fr) auto auto;grid-template-areas:"name sub fixes word"}
@@ -206,7 +221,7 @@ html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .fl .fact.fl-paid{display:none}
 /* beside the section list on a small window: who pays gives way too (it is on the agent's open row), so the limit is not cut */
 @container fleet (max-width:480px){
-  html:not([data-layout="cards"]) .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1fr) minmax(76px,136px) minmax(56px,112px) 34px}
+  html:not([data-layout="cards"]) .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1.15fr) minmax(76px,1fr) minmax(56px,72px) 34px}
   html:not([data-layout="cards"]) .g-fleet .c-paid-by{display:none}
   html:not([data-layout="cards"]) .fl .fact.fl-paid:not(:has(.c-paid-by:empty)){display:grid}
 }
@@ -351,6 +366,8 @@ html[data-layout="cards"] .set-sw-detail{margin-top:calc(var(--s-1h) * -1)}
 .fact-v>.verb:first-child{margin-left:calc(var(--s-2) * -1)}
 /* a small number on a facts line: the field is as wide as the number (t-settings-people) */
 .set-num .field{width:72px}
+/* a line holding a control as tall as itself keeps a little air, so two in a row never touch */
+.pk-settings .facts .fact:has(.field,.seg,.btn){padding-block:var(--s-0)}
 /* Usage: the chart's section stands on the page's edge, as the figures and the table do (more.js) */
 .usage-page .pk-chart{padding-left:0;padding-right:0}
 

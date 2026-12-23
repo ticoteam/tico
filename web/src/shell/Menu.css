@@ -26,6 +26,12 @@
 .cat-title{font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
 .cat .acts{margin:0 calc(var(--s-2) * -1) 0 auto;display:flex;gap:calc(var(--s-0) / 2)}
 .ca-list{flex:1;min-height:var(--s-18);overflow:auto;scrollbar-width:none;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);align-content:start;padding-bottom:var(--s-2);margin:0;border-top:0}
+/* its loading rows stand as its own do: the face first, then the name, then the time */
+.ca-list .task.is-skeleton{grid-template-columns:var(--av-sm) minmax(0,1fr) 46px;grid-template-areas:"av title age";column-gap:var(--s-2)}
+.ca-list .task.is-skeleton>.sk{grid-area:title}
+.ca-list .task.is-skeleton>.sk-av{grid-area:av}
+.ca-list .task.is-skeleton>.sk-age{grid-area:age}
+.ca-list .task.is-skeleton>span:not(.sk){display:none}
 .ca .tree-team{font-size:inherit;font-weight:var(--w-text)}
 .ca .tree-row.is-new,.ca .tree-team.is-new{color:var(--ink);font-weight:var(--w-strong)}
 .ca .tree-row{color:var(--ink-2)}

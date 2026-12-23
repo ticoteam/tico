@@ -119,7 +119,7 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
             label="Mail"
             items={rows}
             getKey={(r) => r.letter.thread_id}
-            estimateSize={35}
+            estimateSize={55}
             measure
             onReachEnd={more}
             renderItem={(r) => <MailRow r={r} box={current} keep={keep} selected={!reading && r.letter.thread_id === letterId} />}

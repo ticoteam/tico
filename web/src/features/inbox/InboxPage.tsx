@@ -693,7 +693,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     void answeredHere(triage, current, true);
   };
 
-  const reply = !everyThread && !isSendBatchAnchor && (!mobileSimple || mobileReply) && (
+  // nothing left to answer on a phone: no reply box, so the bar's own box (Message Tico) is back in its place
+  const bare = cards && !!pages && !current && !isFetchingNextPage;
+  const reply = !everyThread && !isSendBatchAnchor && !bare && (!mobileSimple || mobileReply) && (
     <ReplyBar
       item={pages ? current : undefined}
       segment={activeSegment}
@@ -904,7 +906,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           {/* the cards as last read, while they are there: the deck and the box under it show the same card, though a read
               again failed */}
           {everyThread ? (
-            <Suspense fallback={<SkeletonRows label="Loading your threads" />}>
+            <Suspense fallback={<div className="ca-list"><SkeletonRows rows={3} label="Loading your threads" /></div>}>
               <MenuThreads asks={asksOf(catchUp).threads} />
             </Suspense>
           ) : !pages && read.isPending ? (
