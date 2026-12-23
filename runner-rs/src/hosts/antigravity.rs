@@ -4951,7 +4951,7 @@ for line in sys.stdin:
             company_skills: Some(rig.dir.join(skills).display().to_string()),
             ..rig.settings(&[])
         };
-        let mut thread = None;
+        let mut thread: Option<String> = None;
         for (at, skills) in ["ops-1", "ops-1", "ops-2"].into_iter().enumerate() {
             let s = turn(skills);
             let (host, mut rx) = rig.host();
@@ -4959,7 +4959,7 @@ for line in sys.stdin:
                 None => host.start_thread(&s),
                 Some(id) => {
                     host.resume_thread(id, &s).unwrap();
-                    String::clone(id)
+                    id.clone()
                 }
             };
             host.start_turn(&id, "go", Some("medium")).await.unwrap();
