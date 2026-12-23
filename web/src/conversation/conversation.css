@@ -52,7 +52,8 @@
 
 /* a message being written wraps in its box; it is never cut */
 .composer.is-typing{align-items:flex-end;padding-bottom:var(--s-1h);padding-top:var(--s-1h)}
-.composer.is-typing .composer-text{white-space:normal;overflow:visible;line-height:1.4;padding:var(--s-1h) 0;align-self:center}
+/* pre-wrap: Safari shows no line break in a textarea whose white-space is normal */
+.composer.is-typing .composer-text{white-space:pre-wrap;overflow:visible;line-height:1.4;padding:var(--s-1h) 0;align-self:center}
 
 /* the message box is a textarea that grows with what is typed (the mock draws it as text), to a share of what a phone's
    keyboard (--kb) leaves in sight, so its Send stays above the keys */
