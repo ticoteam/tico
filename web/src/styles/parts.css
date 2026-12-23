@@ -602,9 +602,12 @@ html[data-layout="cards"] .tl>.search-wide{margin:var(--s-1h) var(--s-2) var(--s
    as behind a picture opened from a chat; it fades back as the one above starts to leave. */
 .dialog-stack{position:relative;z-index:var(--z-dialog)}
 .dialog-stack:has(>.dialog-stack>.kit-scrim:not([data-ending-style]))>.kit-scrim{opacity:0}
-.modal{--surface:var(--raised);--pad-t:var(--s-5);--pad-x:var(--s-5);--pad-b:var(--s-5);width:400px;max-width:calc(100% - 32px);max-height:calc(100dvh - var(--s-5) * 2);overflow-y:auto;overscroll-behavior:contain;padding:var(--pad-t) var(--pad-x) var(--pad-b);border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-4)}
+.modal{--surface:var(--raised);--r:var(--r-pane);--pad-t:var(--s-5);--pad-x:var(--s-5);--pad-b:var(--s-5);width:400px;max-width:calc(100% - 32px);max-height:calc(100dvh - var(--s-5) * 2);overflow-y:auto;overscroll-behavior:contain;padding:var(--pad-t) var(--pad-x) var(--pad-b);border-radius:var(--r);background:var(--raised);box-shadow:var(--lift-3);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-4)}
 /* a dialog taller than the window scrolls between its title and its buttons, which stay (the pads are the modal's own) */
 .modal>h2:first-child,.modal-row{position:sticky;z-index:1;margin-inline:calc(var(--pad-x) * -1);padding-inline:var(--pad-x);background:var(--raised)}
+/* they stand inside the sheet's own edge line, which in the dark is drawn inside its box and would be covered */
+.modal>h2:first-child{clip-path:inset(var(--lift-in) var(--lift-in) 0 round var(--r) var(--r) 0 0)}
+.modal-row{clip-path:inset(-8px var(--lift-in) var(--lift-in) round 0 0 var(--r) var(--r))}
 /* stuck, the title keeps a little room under it, so what scrolls up goes out of sight there, not under its words */
 .modal>h2:first-child{top:calc(var(--pad-t) * -1);margin-block:calc(var(--pad-t) * -1) calc(var(--s-2) * -1);padding-block:var(--pad-t) var(--s-2)}
 /* a dialog that holds a form or a document of its own (a rule's editor, company defaults): roomier than a question */
@@ -641,7 +644,7 @@ html[data-layout="cards"] .tl>.search-wide{margin:var(--s-1h) var(--s-2) var(--s
   .scrim{place-items:end stretch}
   /* the bottom gap clears the home indicator (tokens-app.css --sheet-gap; 10px where there is none, as drawn) */
   /* --kb: the keyboard, while it is up (kit/Popover sheetRef): the sheet stands on it, all of it in view */
-  .menu.is-sheet,.modal{position:relative;width:auto;max-width:none;margin:0 10px calc(var(--sheet-gap) + var(--kb,0px));border-radius:24px}
+  .menu.is-sheet,.modal{--r:24px;position:relative;width:auto;max-width:none;margin:0 10px calc(var(--sheet-gap) + var(--kb,0px));border-radius:var(--r)}
   .menu.is-sheet{padding:var(--s-5) var(--s-2) var(--s-2);max-height:calc(100dvh - var(--s-10) - var(--sheet-gap) - var(--kb,0px) - var(--vv-top,0px));overflow-y:auto;overscroll-behavior:contain}
   .menu.is-sheet::before,.modal::before,.modal>h2:first-child::before{content:"";position:absolute;z-index:2;left:50%;top:var(--s-2);width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--line-strong)}
   .modal:has(>h2:first-child)::before{content:none}   /* the handle rides on the stuck title, so it stays when the sheet scrolls */

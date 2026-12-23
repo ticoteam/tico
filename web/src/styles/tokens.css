@@ -97,6 +97,7 @@
   --lift-0:0 0 0 1px rgba(0,0,0,.04);
   --lift-1:0 0 0 1px rgba(0,0,0,.045),0 1px 2px rgba(0,0,0,.05),0 10px 28px -14px rgba(0,0,0,.16);
   --lift-2:0 0 0 1px rgba(0,0,0,.055),0 2px 4px rgba(0,0,0,.06),0 16px 36px -12px rgba(0,0,0,.24);
+  --lift-in:0px;                              /* how far inside its box a sheet's edge line is drawn: outside it here */
   --lift-3:0 0 0 1px rgba(0,0,0,.07),0 4px 10px rgba(0,0,0,.08),0 28px 56px -16px rgba(0,0,0,.32);
 }
 [data-theme="dark"]{
@@ -140,6 +141,7 @@
   --lift-0:inset 0 0 0 1px rgba(255,255,255,.03);
   --lift-1:inset 0 1px 0 rgba(255,255,255,.05),inset 0 0 0 1px rgba(255,255,255,.035),0 12px 32px -14px rgba(0,0,0,.6);
   --lift-2:inset 0 1px 0 rgba(255,255,255,.075),inset 0 0 0 1px rgba(255,255,255,.05),0 18px 40px -12px rgba(0,0,0,.7);
+  --lift-in:1px;
   --lift-3:inset 0 1px 0 rgba(255,255,255,.1),inset 0 0 0 1px rgba(255,255,255,.075),0 30px 60px -16px rgba(0,0,0,.85);
 }
 /* a phone (the cards: html[data-layout], set by the shell): every control is a 44px target */
