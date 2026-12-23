@@ -109,10 +109,13 @@ def task_readable(c, who, row):
 
 
 def reference_strings(value):
-    return {
-        value[5:] if value.startswith("task:") else value,
-        *re.findall(r"(?:#/task/|/tasks/)([a-zA-Z0-9_-]+)", value),
-    }
+    """The task ids `value` could name: those in its task links, and the whole string (after `task:`) unless it is prose
+    or an address, which is no id: a message's body is not looked up as one."""
+    names = set(re.findall(r"(?:#/task/|/tasks/)([a-zA-Z0-9_-]+)", value))
+    raw = value[5:] if value.startswith("task:") else value
+    if len(raw) <= 256 and raw.split() == [raw] and not raw.startswith(("http://", "https://")):
+        names.add(raw)
+    return names
 
 
 def _candidates(value, out):
@@ -183,16 +186,17 @@ def references(c, value):
     return {tid for tid, row in _task_rows(c, names).items() if row is not None}
 
 
-def prime_references(c, values):
+def prime_references(c, values, tasks=()):
     """Look up every task id the given payloads could name in one pass, so the per-row checks that follow
-    (content_readable, message_readable) read them from this snapshot instead of one query each."""
+    (content_readable, message_readable) read them from this snapshot instead of one query each. `tasks`: ids the
+    caller knows already, read with them."""
     from .files import prime_page_references
 
     values = list(values)
-    names = set()
+    names = set(tasks)
     for value in values:
         _candidates(value, names)
-    names.discard("")
+    names -= {None, ""}
     _task_rows(c, names)
     prime_page_references(c, values)  # and the pages they name (files.page_ref_denials)
 
@@ -483,7 +487,8 @@ def prime_queued(c, messages):
     are read first, whole and without their tags (no check reads them), so the checks' party rows come from those."""
     snapshot(c)
     messages = [dict(m) for m in messages]
-    H.prime_message_rows(c, messages)
+    for m in messages:
+        m.pop("job_id", None)  # a running turn's inputs are read with their job (execution_inputs): no message column
     H.prime_conversations(c, {m.get("conversation_id") for m in messages})
     about = set()
     for m in messages:
@@ -495,7 +500,7 @@ def prime_queued(c, messages):
             )
         )
     H.prime_tasks(c, about, with_tags=False)
-    prime_messages(c, messages)
+    prime_messages(c, messages, stored=True)
 
 
 def prime_rooms(c, cids):
@@ -517,11 +522,12 @@ def prime_rooms(c, cids):
 _PRIMED_MESSAGES = ("task_privacy.prime_messages",)  # the messages whose provenance this snapshot has primed
 
 
-def prime_messages(c, messages):
+def prime_messages(c, messages, *, stored=False):
     """Before checking each of these stored messages: look up the tasks their refs name, the messages they reply to
     and answer, their rooms and meeting provenance, and the runs behind them together, so a long task's comments are
     not a few queries per comment. A message this snapshot primed already, as given or as another's ancestor, is
-    skipped: what it primed stays until a write drops it with the rest of the read cache."""
+    skipped: what it primed stays until a write drops it with the rest of the read cache. `stored`: they are whole
+    messages rows read in this snapshot (`rowid` beside them at most), so they are not read again."""
     values = read_cache.cache(c)
     done = values.setdefault(_PRIMED_MESSAGES, set()) if values is not None else set()
     messages = [m for m in map(dict, messages) if not m.get("id") or m["id"] not in done]
@@ -532,21 +538,31 @@ def prime_messages(c, messages):
     # given here as views: they are read as stored with the rest of their ancestry.
     parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs, strict=True)))
     # Views and joins may carry extra columns. Only rows fetched from messages seed its stored-row cache.
-    stored = H.prime_messages(c, parents | {m.get("id") for m in messages})
-    ancestry_rows = [dict(row) for row in H.prime_message_rows(c, stored.values())]
+    if stored:
+        own = {m["id"]: {k: v for k, v in m.items() if k != "rowid"} for m in messages if m.get("id")}
+        H._prime_message_lookups(c, list(own), own)
+    found = H.prime_messages(c, parents | {m.get("id") for m in messages})
+    ancestry_rows = [dict(row) for row in H.prime_message_rows(c, found.values())]
     ancestry = [H._json(row["refs"], {}) or {} for row in ancestry_rows]
     # A given message that is stored is among its ancestry rows as stored: its given copy is not parsed a second time.
-    given = [(m, r) for m, r in zip(messages, refs, strict=True) if m.get("id") not in stored]
+    given = [(m, r) for m, r in zip(messages, refs, strict=True) if m.get("id") not in found]
     messages, refs = [m for m, _ in given], [r for _, r in given]
     from .files import prime_page_references
 
     # The pages their words name too; their refs' are among them, so prime_references finds them looked up.
     prime_page_references(c, messages + ancestry_rows)
-    prime_references(c, refs + ancestry)
     rooms = {m.get("conversation_id") for m in messages + ancestry_rows}
     H.prime_conversations(c, rooms)
     if read_cache.cache(c) is not None:
         meeting_sources(c).prime_conversations(rooms)
+    about = {
+        H.message_task_id(
+            {**m, "refs": r}, H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None
+        )
+        for m, r in zip(messages + ancestry_rows, refs + ancestry, strict=True)
+        if isinstance(r, dict)
+    }
+    prime_references(c, refs + ancestry, about)
     runs = set()
     for ref in refs + ancestry:
         if not isinstance(ref, dict):
@@ -558,14 +574,6 @@ def prime_messages(c, messages):
         if isinstance(aid, str) and aid:
             runs.add(aid)
     prime_attempts(c, runs)
-    about = {
-        H.message_task_id(
-            {**m, "refs": r}, H.conversation(c, m["conversation_id"]) if m.get("conversation_id") else None
-        )
-        for m, r in zip(messages + ancestry_rows, refs + ancestry, strict=True)
-        if isinstance(r, dict)
-    }
-    _task_rows(c, about - {None, ""})
     done.update(m["id"] for m in messages + ancestry_rows if m.get("id"))  # once every read above is kept
 
 
@@ -896,11 +904,12 @@ def page(
                 return False
             if not readable(c, reader, tasks):
                 return False
-            if not page_message_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            refs = H._json(stored.get("refs"), {}) or {}
+            if not page_message_readable(c, reader, refs):
                 return False
             if not reply_pages_readable(c, reader, stored):
                 return False
-            if not run_pages_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            if not run_pages_readable(c, reader, refs):
                 return False
         except Problem:
             return False
@@ -909,7 +918,7 @@ def page(
         }
         from .files import readable_page_refs
 
-        message["refs"] = H._json(stored["refs"], {}) or {}
+        message["refs"] = refs
         message = readable_page_refs(c, auth, who, message, task_id=task_id)
         if max_bytes and len(visible) < limit:
             size += len(json.dumps(message, default=str).encode())
@@ -927,7 +936,7 @@ def page(
         """Prime this window, then apply the same visibility rules. A hidden message is still skipped."""
         if not window:
             return False
-        prime_messages(c, window)
+        prime_messages(c, window, stored=True)
         stop = False
         for stored in window:
             if consider(stored):
@@ -1789,7 +1798,7 @@ def job_count(c, who, bot, states=("queued",)):
         )
     ]
     jobs = [(row.pop("job_attempt"), row) for row in rows]
-    prime_messages(c, rows)
+    prime_messages(c, rows, stored=True)
     prime_attempts(c, [aid for aid, _ in jobs])
     return sum(
         message_readable(c, actor(who), row, current=True) and (not aid or attempt_readable(c, actor(who), aid))
