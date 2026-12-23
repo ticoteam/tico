@@ -307,13 +307,20 @@ def settled_state(conn, task_row, bot, started, attempt_id):
             return None
         # The hash includes related tasks' states too. Their events live on those tasks, not this one;
         # a change during the turn must not be saved as if the bot had already seen it.
-        if conn.execute(
-            "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id IN ("
-            "SELECT CASE WHEN from_task=? THEN to_task ELSE from_task END FROM task_relations "
-            "WHERE ? IN (from_task,to_task)) AND created_at>? AND actor_id<>? LIMIT 1",
-            (task_row["id"], task_row["id"], started, me),
-        ).fetchone():
-            return None
+        # One index search per side: `? IN (from_task,to_task)` reads every relation.
+        related = conn.execute(
+            "SELECT to_task FROM task_relations WHERE from_task=? "
+            "UNION SELECT from_task FROM task_relations WHERE to_task=?",
+            (task_row["id"], task_row["id"]),
+        )
+        for chunk in H.chunks(r[0] for r in related):
+            # Named, or the planner may take history_events_type_created and read every task's events since `started`.
+            if conn.execute(
+                "SELECT 1 FROM history_events INDEXED BY history_events_subject WHERE subject_type='task' "
+                f"AND subject_id IN ({','.join('?' * len(chunk))}) AND created_at>? AND actor_id<>? LIMIT 1",
+                (*chunk, started, me),
+            ).fetchone():
+                return None
         if conn.execute(
             "SELECT 1 FROM messages WHERE conversation_id=? AND created_at>? AND sender_id NOT IN (?,?) LIMIT 1",
             (task_row["conversation_id"], started, me, H.TICO_ACTOR),

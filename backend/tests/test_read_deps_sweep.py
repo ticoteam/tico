@@ -45,9 +45,9 @@ def test_a_long_backlog_is_settled_in_short_writes_each_through_the_writer_gate(
     store = api.app.state.store
     backlog(store, 5)
     settled = []
-    original = read_deps.settle
+    original = read_deps._flush
     monkeypatch.setattr(
-        read_deps, "settle", lambda conn, keys, walk=None: settled.append(len(keys)) or original(conn, keys, walk)
+        read_deps, "_flush", lambda conn, want, ok: settled.append(len(want)) or original(conn, want, ok)
     )
     monkeypatch.setattr(read_deps, "HOLD_MS", 0)  # every write gives the lock back after one row
     gate = Gate(store.writer)
@@ -242,21 +242,21 @@ def test_a_slow_row_ends_the_write_after_the_row_that_passes_the_budget(api, mon
     clock = [0.0]
     monkeypatch.setattr(read_deps, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(read_deps, "HOLD_MS", 200)
-    original, calls = read_deps.settle, []
+    original, calls = read_deps.Walk.message, []
 
-    def slow_settle(conn, keys, walk=None):
-        calls.append(list(keys))
+    def slow_message(self, row):
+        calls.append("m:" + row["id"])
         clock[0] += 0.15
-        return original(conn, keys, walk)
+        return original(self, row)
 
-    monkeypatch.setattr(read_deps, "settle", slow_settle)
+    monkeypatch.setattr(read_deps.Walk, "message", slow_message)
     with store.read() as c:
         keys = [r[0] for r in c.execute("SELECT key FROM read_dirty ORDER BY key LIMIT ?", (read_deps.BATCH,))]
         assert len(keys) == 10
         settled = read_deps._settle_some(c, keys)
         left = [r[0] for r in c.execute("SELECT key FROM read_dirty ORDER BY key")]
         index = {r[0] for r in c.execute("SELECT key FROM read_index")}
-    assert settled == 2 and calls == [keys[:1], keys[1:2]]
+    assert settled == 2 and calls == keys[:2]
     assert left == sorted(keys[2:])
     assert set(keys[:2]) <= index and not index & set(keys[2:])
 

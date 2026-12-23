@@ -208,27 +208,47 @@ def _chunks(values):
 
 def settle(conn, keys, walk=None):
     """Walk these rows now and record what they touched; the caller holds the write transaction. `walk`: one Walk
-    for the whole transaction, so its runs are walked once.
-
-    Only the nodes that changed are written: a run's state change queues every row naming it, and nearly all of them
-    touch the same nodes as before. The walk reads none of the three tables written here, so it goes first."""
+    for the whole transaction, so its runs are walked once."""
     keys = list(dict.fromkeys(keys))
-    if not keys:
-        return
-    walk = walk or Walk(conn)
-    want, have, settled = {key: set() for key in keys}, {key: set() for key in keys}, set()
+    if keys:
+        _settle_until(conn, keys, walk or Walk(conn), lambda: False)
+
+
+def _settle_until(conn, keys, walk, spent):
+    """Walk `keys` in order until `spent()`, asked after every row, then write the walked ones together; returns how
+    many of `keys` that covers. A key given twice is walked once, and one whose row is gone is written as touching
+    nothing."""
+    rows = {}
     for marks, chunk in _chunks([k[2:] for k in keys if k.startswith("m:")]):
         for row in conn.execute(
             f"SELECT id,conversation_id,refs,in_reply_to FROM messages WHERE id IN ({marks})", chunk
         ):
-            ok, want["m:" + row["id"]] = walk.message(row)
-            if ok:
-                settled.add("m:" + row["id"])
+            rows["m:" + row["id"]] = row
     for marks, chunk in _chunks([k[2:] for k in keys if k.startswith("a:")]):
-        for (aid,) in conn.execute(f"SELECT id FROM attempts WHERE id IN ({marks})", chunk):
-            ok, want["a:" + aid] = walk.attempt(aid)
-            if ok:
-                settled.add("a:" + aid)
+        for row in conn.execute(f"SELECT id FROM attempts WHERE id IN ({marks})", chunk):
+            rows["a:" + row["id"]] = row
+    want, settled, count = {}, set(), 0
+    for key in keys:
+        count += 1
+        if key not in want:
+            want[key] = set()
+            if key in rows:
+                ok, want[key] = walk.message(rows[key]) if key.startswith("m:") else walk.attempt(rows[key]["id"])
+                if ok:
+                    settled.add(key)
+        if spent():
+            break
+    _flush(conn, want, settled)
+    return count
+
+
+def _flush(conn, want, settled):
+    """Write what each walked row touched (`want`, {key: nodes}) and which of them are `settled`, and take them off the
+    queue.
+
+    Only the nodes that changed are written: a run's state change queues every row naming it, and nearly all of them
+    touch the same nodes as before. The walk reads none of the three tables written here, so it goes first."""
+    keys, have = list(want), {key: set() for key in want}
     for marks, chunk in _chunks(keys):
         for key, dep in conn.execute(f"SELECT key,dep FROM read_deps WHERE key IN ({marks})", chunk):
             have[key].add(dep)
@@ -261,21 +281,17 @@ def _write(conn, work, gate=None):
 
 
 def _settle_some(conn, keys, gate=None):
-    """Settle the first of `keys` in one write, row by row, until HOLD_MS has passed (the row that passes it is the
-    last); returns how many.
+    """Settle the first of `keys` in one write, walked row by row until HOLD_MS has passed (the row that passes it is
+    the last) and then written together; returns how many.
 
     The walks run under the lock (a walk outside it could miss a change landing before its write), so a write is cut
     short by time instead: a claim or heartbeat waiting at the gate goes before the next one (TK-INSRN53V). The clock is
-    read after every row, so a starved write overruns the budget by one row at most."""
+    read after every row, so a starved write overruns the budget by one row and the one write of the walked rows."""
     settled = [0]
 
     def work():
-        start, walk = time.monotonic(), Walk(conn)
-        for key in keys:
-            settle(conn, [key], walk)
-            settled[0] += 1
-            if (time.monotonic() - start) * 1000 >= HOLD_MS:
-                break
+        start = time.monotonic()
+        settled[0] = _settle_until(conn, keys, Walk(conn), lambda: (time.monotonic() - start) * 1000 >= HOLD_MS)
 
     _write(conn, work, gate)
     return settled[0]
