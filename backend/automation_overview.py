@@ -702,7 +702,7 @@ def automations_all_runs(
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         auth.domain(who)
         return runs(c, who, range, status, trigger, owner, ids, limit, before, store.settings)
 
@@ -722,6 +722,6 @@ def automations_stats(request: Request, deps: Injected, range: str = "1h"):
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         auth.domain(who)
         return stats(c, who, range, store.settings)
