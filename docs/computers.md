@@ -399,12 +399,14 @@ tico compute stop <job>
 
 - The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
   come back with `tico compute get`. Larger data moves by the command's own links.
-- With no room on any computer the job waits, and `tico compute show` says for what. Jobs take at most half of a
-  computer's memory and never start or rent a computer.
+- With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
+  half of a computer's memory and never start or rent a computer. A computer takes jobs only while **Performance** is
+  on, which is how Tico knows its free memory.
 - Tico wakes the agent on the task it started the job from when the job ends.
 - A job ends at its time limit, when it uses more memory than it asked for, or when its computer's disk is nearly full.
 - A computer that restarts, which every runner update does, runs the command again in the same folder, up to five
   starts. Have a long command save its progress there and go on from it.
+- A job whose computer is not heard from for 30 minutes starts again on another one, in a new folder.
 - A job gets no Tico token and no saved credential. It runs as the same system user as the agents' turns.
 - An agent uses only its own Pool, and sees only its own jobs. Owners and admins can use any Pool with `--pool`.
   Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.

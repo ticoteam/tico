@@ -45,6 +45,28 @@ def pool(api, *labels):
     return made
 
 
+def look(api, *, up=True):
+    """One pass of the server's loop; `up`: it has been there long enough to know a computer is gone."""
+    keeper = CJ.Upkeep(api.app.state.store)
+    keeper.since -= CJ.GONE_SECONDS if up else 0
+    keeper.one_pass()
+
+
+def unheard(api, r):
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-CJ.GONE_SECONDS - 60), r["runner_id"]),
+        )
+
+
+def change(api, job, **values):
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), job["id"])
+        )
+
+
 def ask(api, token="ana-test", expected=200, **fields):
     return post(api, "compute/jobs", {"command": "python3 count.py", **fields}, token=token, expected=expected)
 
@@ -99,11 +121,10 @@ def test_a_lost_computer_gives_its_job_back_and_repeated_restarts_end_it(api):
     sample(api, other, turns=9)
     job = ask(api)
     assert job["computer"] == "lost"
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
-            (H.shift(H.now(), seconds=-CJ.GONE_SECONDS - 60), lost["runner_id"]),
-        )
+    unheard(api, lost)
+    look(api, up=False)
+    assert get(api, "compute/jobs/" + job["id"])["computer"] == "lost", "the server was away as long itself"
+    look(api)
     assert [j["id"] for j in beat(api, other)["compute_jobs"]] == [job["id"]]
     path = "runners/compute/" + job["id"]
     for _ in range(CJ.MAX_STARTS):
@@ -122,6 +143,60 @@ def test_stop_reaches_the_computer_and_a_waiting_job_stops_at_once(api):
     assert get(api, "compute/jobs/" + job["id"])["state"] == "stopped"
 
 
+def test_a_stop_ends_the_job_of_an_offline_computer_at_once(api):
+    (only,) = pool(api, "only")
+    job, other = ask(api), ask(api)
+    unheard(api, only)
+    assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "stopped"
+    change(api, other, stop_asked=1)
+    look(api)
+    assert get(api, "compute/jobs/" + other["id"])["state"] == "stopped"
+
+
+def test_a_computer_that_no_longer_runs_jobs_gives_them_back_and_one_with_a_job_drains(api):
+    (only,) = pool(api, "only")
+    job = ask(api)
+    assert api.delete(f"/api/v2/pools/default/members/{only['runner_id']}", headers=headers()).json()["draining"]
+    change(api, job, starts=CJ.MAX_STARTS)
+    again = ask(api)
+    assert again["state"] == "queued", "a draining computer takes no more"
+    beat(api, only, capabilities=[])
+    look(api)
+    ended = get(api, "compute/jobs/" + job["id"])
+    assert (ended["state"], ended["reason"]) == ("failed", "Its computer went away")
+    assert get(api, "compute/jobs/" + again["id"])["reason"] == "Waiting for a computer that can run jobs"
+
+
+def test_a_job_waits_a_day_from_when_it_was_queued_and_an_ended_one_is_dropped_after_a_week(api):
+    (only,) = pool(api, "only")
+    sample(api, only, free_disk=20)
+    long_ago = H.shift(H.now(), seconds=-CJ.QUEUE_HOURS * 3600 - 60)
+    kept, late = ask(api), ask(api)
+    change(api, kept, created_at=long_ago)
+    change(api, late, queued_at=long_ago)
+    look(api)
+    assert get(api, "compute/jobs/" + kept["id"])["state"] == "queued"
+    ended = get(api, "compute/jobs/" + late["id"])
+    assert (ended["state"], ended["reason"]) == (
+        "failed",
+        "No computer had room within a day. Waiting for disk space on a computer",
+    )
+    change(api, late, ended_at=H.shift(H.now(), seconds=-CJ.KEEP_DAYS * 86400 - 60))
+    look(api)
+    get(api, "compute/jobs/" + late["id"], expected=404)
+
+
+def test_a_late_reading_still_counts_and_none_is_named(api):
+    late, silent = pool(api, "late", "silent")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runner_load_samples SET sampled_at=sampled_at-300 WHERE runner_id=?", (late["runner_id"],))
+        c.execute("UPDATE runners SET performance='off' WHERE id=?", (silent["runner_id"],))
+    assert ask(api)["computer"] == "late"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET performance='off'")
+    assert ask(api)["reason"] == "Waiting for Performance readings on a computer"
+
+
 def test_who_may_run_and_read_a_job(api):
     pool(api, "only")
     job = ask(api)
@@ -134,7 +209,7 @@ def test_who_may_run_and_read_a_job(api):
 
 
 def test_an_agent_uses_only_its_own_pool_and_is_told_when_its_job_ends(api):
-    pool(api, "only")
+    (only,) = pool(api, "only")
     _, _, attempt = setup_attempt(api)
     token, bot = attempt["token"], attempt["bot"]
     with api.app.state.store.transaction() as c:
@@ -149,13 +224,14 @@ def test_an_agent_uses_only_its_own_pool_and_is_told_when_its_job_ends(api):
         )
     ask(api, token=token, pool="other", expected=403)
     job = ask(api, token=token)
-    with api.app.state.store.read() as c:
-        rid = c.execute("SELECT runner_id FROM compute_jobs WHERE id=?", (job["id"],)).fetchone()[0]
-        before = c.execute("SELECT count(*) FROM messages").fetchone()[0]
-    assert rid
+    path = "compute/jobs/" + job["id"]
+    assert get(api, path, token=token)["id"] == job["id"]
+    # The run answered a person's own chat, so its command is not for another admin to read.
+    get(api, path, token="ben-test", expected=404)
+    assert get(api, "compute/jobs", token="ben-test")["jobs"] == []
+    post(api, "runners/" + path.replace("/jobs", ""), {"state": "done", "exit_code": 0}, token=only["token"])
     with api.app.state.store.transaction() as c:
-        row = c.execute("SELECT * FROM compute_jobs WHERE id=?", (job["id"],)).fetchone()
-        CJ.tell(c, row, "done", "")
-        assert c.execute("SELECT count(*) FROM messages").fetchone()[0] > before
+        told = c.execute("SELECT count(*) FROM messages WHERE body LIKE ?", (f"%({job['id']}) ended: done%",))
+        assert told.fetchone()[0] == 1
         bot_settings.update(c, bot, {"harness": "pi"})
     ask(api, token=token, expected=403)

@@ -6,6 +6,8 @@
 //!   environment holds no Tico token and no granted credential.
 //! - It ends at its time limit, when it holds more memory than it asked for, or when this computer's disk is nearly
 //!   full: it shares the computer with turns.
+//! - One that cannot reach the hub for CUT_OFF is stopped with its folder kept: the hub gives it to another computer
+//!   soon after. If it is still this computer's once the hub answers, it starts again there.
 //! - A runner that starts again stops what the last one left running and runs the command again in the same folder, so
 //!   a command that saves its progress there goes on from it. Jobs hold back neither a restart nor an update.
 
@@ -13,12 +15,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use crate::client::{ApiError, Client};
 use crate::turn_sweep::{Tracking, Turn, MARK_ENV};
@@ -29,6 +32,11 @@ pub const CAPABILITY: &str = "compute_jobs_v1";
 /// How often a job's memory, time and the disk are looked at.
 const TICK: Duration = Duration::from_secs(5);
 const LOG_EVERY: Duration = Duration::from_secs(60);
+/// How long a job goes on without an answer from the hub: less than the hub's GONE_SECONDS, after which it may run on
+/// another computer.
+const CUT_OFF: Duration = Duration::from_secs(25 * 60);
+/// How long a folder that could not be deleted waits for the next try.
+const CLEAR_AGAIN: Duration = Duration::from_secs(600);
 const LOG_BYTES: usize = 16_000;
 const OUTPUT_BYTES: usize = 10_000_000;
 /// The free disk a job stops at: the critical mark of backend/cloud_machines.py.
@@ -48,8 +56,6 @@ const RUN: &str =
 pub struct Jobs {
     /// The jobs this process holds, each with what stops it.
     held: Mutex<HashMap<String, Arc<Notify>>>,
-    /// The folders an earlier process left have been looked at.
-    swept: std::sync::atomic::AtomicBool,
 }
 
 /// How a job ended, before it is told to the hub.
@@ -105,12 +111,20 @@ impl Jobs {
     /// each heartbeat's list in turn: an older list would stop a newer job.
     pub fn take(self: &Arc<Self>, client: &Client, state_dir: &Path, listed: Vec<ListedJob>) {
         let root = crate::isolation::bot_state(state_dir).join("jobs");
-        if !self.swept.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            for name in left_behind(&root, &listed) {
-                tokio::spawn(clear(root.join(&name), name));
-            }
-        }
         let mut held = self.held.lock().unwrap();
+        for id in left_behind(&root, &listed) {
+            if held.contains_key(&id) {
+                continue;
+            }
+            held.insert(id.clone(), Arc::default());
+            let (jobs, folder) = (self.clone(), root.join(&id));
+            tokio::spawn(async move {
+                if !clear(folder, id.clone()).await {
+                    tokio::time::sleep(CLEAR_AGAIN).await;
+                }
+                jobs.held.lock().unwrap().remove(&id);
+            });
+        }
         for (id, stop) in held.iter() {
             if !listed.iter().any(|j| j.id == *id && !j.stop) {
                 stop.notify_one();
@@ -137,7 +151,7 @@ impl Jobs {
     }
 }
 
-/// The folders of jobs an earlier process ran that are no longer this computer's.
+/// The folders of jobs that are not this computer's, or no longer.
 fn left_behind(root: &Path, listed: &[ListedJob]) -> Vec<String> {
     std::fs::read_dir(root)
         .into_iter()
@@ -159,15 +173,29 @@ async fn end_processes(id: &str, tracking: Option<Arc<Mutex<Tracking>>>) {
     let _ = crate::turn_sweep::finish(turn, &format!("job[{id}]"), None).await;
 }
 
-async fn clear(folder: PathBuf, id: String) {
+/// Stop what is left of a job and delete its folder; whether it is gone.
+async fn clear(folder: PathBuf, id: String) -> bool {
     end_processes(&id, None).await;
-    // As the bot user: the folder holds whatever the command put there.
-    let _ = crate::isolation::command("rm")
+    // Both as the bot user: the folder holds whatever the command put there. The first is for folders the command made
+    // read-only, which not even their owner can empty.
+    let _ = crate::isolation::command("chmod")
+        .args(["-R", "u+rwX"])
+        .arg(&folder)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    let done = crate::isolation::command("rm")
         .arg("-rf")
         .arg(&folder)
         .stdin(Stdio::null())
         .status()
         .await;
+    let gone = matches!(done, Ok(status) if status.success());
+    if !gone {
+        log(&format!("job[{id}]: its folder could not be deleted"));
+    }
+    gone
 }
 
 /// One job, from reading it to deleting its folder. An error leaves it to the next heartbeat's list.
@@ -188,7 +216,13 @@ async fn run(client: &Client, root: &Path, id: &str, stop: &Notify) -> Result<()
         Err(reason) => End::failed(reason),
         Ok(()) => {
             if goes_on(client, &path, json!({"state": "running", "starting": true})).await? {
-                watch(client, &path, &folder, &job, stop, &tail).await
+                match watch(client, &path, &folder, &job, stop, &tail).await {
+                    Some(end) => end,
+                    None => {
+                        log(&format!("job[{id}]: stopped, the hub did not answer"));
+                        return Ok(());
+                    }
+                }
             } else {
                 End::stopped()
             }
@@ -329,8 +363,9 @@ fn command(folder: &Path, job: &ComputeJob) -> tokio::process::Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    // A session of its own: what the sweep finds by session is then the job's, never the runner's other processes.
+    crate::hosts::new_group(&mut cmd);
     for name in ["PATH", "LANG", "TZ"] {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
@@ -355,7 +390,8 @@ fn over(job: &ComputeJob, ran: Duration, memory: u64, disk: Option<(u64, u64)>) 
         .map(|_| "Its computer ran short of disk space".into())
 }
 
-/// Run the command to its end, or end it.
+/// Run the command to its end, or end it. None: the hub has not answered for CUT_OFF, so the job may be another
+/// computer's by now.
 async fn watch(
     client: &Client,
     path: &str,
@@ -363,10 +399,10 @@ async fn watch(
     job: &ComputeJob,
     stop: &Notify,
     tail: &Arc<Mutex<Vec<u8>>>,
-) -> End {
+) -> Option<End> {
     let mut child = match command(folder, job).spawn() {
         Ok(child) => child,
-        Err(e) => return End::failed(format!("It could not start: {e}")),
+        Err(e) => return Some(End::failed(format!("It could not start: {e}"))),
     };
     let began = Instant::now();
     let tracking = child.id().map(Tracking::new);
@@ -381,14 +417,14 @@ async fn watch(
     ));
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let (mut told, mut said) = (Instant::now(), String::new());
+    let (mut told, mut heard) = (began, began);
     let end = loop {
         tokio::select! {
-            status = child.wait() => break match status {
+            status = child.wait() => break Some(match status {
                 Ok(status) => End::of(status),
                 Err(e) => End::failed(e.to_string()),
-            },
-            _ = stop.notified() => break End::stopped(),
+            }),
+            _ = stop.notified() => break Some(End::stopped()),
             _ = tick.tick() => {}
         }
         let (tracked, at) = (tracking.clone(), folder.to_path_buf());
@@ -400,20 +436,18 @@ async fn watch(
         })
         .await;
         if let Some(why) = over(job, began.elapsed(), memory, disk) {
-            break End::failed(why);
+            break Some(End::failed(why));
         }
         if told.elapsed() < LOG_EVERY {
             continue;
         }
         told = Instant::now();
-        let now = text(tail);
-        if now != said {
-            // A missed log goes with the next one.
-            match goes_on(client, path, json!({"state": "running", "log": now})).await {
-                Ok(true) => said = now,
-                Ok(false) => break End::stopped(),
-                Err(_) => {}
-            }
+        // Sent with nothing new to say too: the answer is how this computer knows the job is still its own.
+        match goes_on(client, path, json!({"state": "running", "log": text(tail)})).await {
+            Ok(true) => heard = Instant::now(),
+            Ok(false) => break Some(End::stopped()),
+            Err(_) if heard.elapsed() >= CUT_OFF => break None,
+            Err(_) => {}
         }
     };
     end_processes(&job.id, tracking).await;
@@ -527,10 +561,57 @@ mod tests {
             stop.notify_one();
         };
         let (end, ()) = tokio::join!(watch(&client, "x", &folder, &job, &stop, &tail), stopping);
-        assert_eq!(end.state, "stopped");
+        assert_eq!(end.unwrap().state, "stopped");
         let child: i32 = text(&tail).trim().parse().unwrap();
         // SAFETY: signal 0 only asks whether the process this test started is there.
         assert_ne!(unsafe { libc::kill(child, 0) }, 0, "its child went on");
+    }
+
+    #[tokio::test]
+    async fn the_runners_other_processes_are_not_the_jobs() {
+        let dir = Folder::new();
+        let folder = dir.0.join(ID);
+        prepare(&dir.0, &folder, "").await.unwrap();
+        // As a turn's helper starts: in this process's session, with no mark.
+        let mut other = tokio::process::Command::new("sleep")
+            .arg("900")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let client = Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+        let (tail, stop) = (Arc::default(), Notify::new());
+        let end = watch(&client, "x", &folder, &job("exit 0"), &stop, &tail).await;
+        assert_eq!(end.unwrap().state, "done");
+        assert!(other.try_wait().unwrap().is_none(), "it was stopped too");
+        let mut leader = command(&folder, &job("sleep 900")).spawn().unwrap();
+        let pid = leader.id().unwrap() as i32;
+        // SAFETY: getsid only reads the session of a process this test started.
+        assert_ne!(unsafe { libc::getsid(pid) }, unsafe { libc::getsid(0) });
+        leader.kill().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_whose_hub_is_silent_stops_and_keeps_its_folder() {
+        let dir = Folder::new();
+        let folder = dir.0.join(ID);
+        prepare(&dir.0, &folder, "").await.unwrap();
+        let client = Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+        let (tail, stop, began) = (Arc::default(), Notify::new(), Instant::now());
+        let end = watch(&client, "x", &folder, &job("sleep 900"), &stop, &tail).await;
+        assert!(end.is_none() && began.elapsed() >= CUT_OFF);
+        assert!(folder.join("work").is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_folder_its_command_locked_is_deleted_and_one_never_made_counts_as_gone() {
+        let dir = Folder::new();
+        let folder = dir.0.join(ID);
+        prepare(&dir.0, &folder, "").await.unwrap();
+        std::fs::write(folder.join("work/kept"), "x").unwrap();
+        let locked = std::os::unix::fs::PermissionsExt::from_mode(0o500);
+        std::fs::set_permissions(folder.join("work"), locked).unwrap();
+        assert!(clear(folder.clone(), ID.into()).await && !folder.exists());
+        assert!(clear(folder, ID.into()).await);
     }
 
     #[test]

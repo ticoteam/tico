@@ -787,6 +787,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
             retention = thread_retention.Retention(store)
             loops.start(retention.periodic())
+            # Commands agents run on their Pool (backend/compute_jobs.py): placed, taken back and dropped.
+            from . import compute_jobs
+
+            loops.start(compute_jobs.Upkeep(store).periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             loops.start(app.state.granola.periodic())

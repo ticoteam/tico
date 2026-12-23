@@ -2,7 +2,7 @@
 
 - A job is one shell command with the memory, disk and hours it asks for. It goes to the least busy computer of the
   Pool with room, so machines already paid for are used first; it never starts or rents one. With no room it waits,
-  `reason` says why, and each heartbeat of a computer that can take jobs looks again (`place`).
+  `reason` says why, and the loop (`Upkeep`) looks again every LOOK seconds, as does the end of another job.
 - The computer hears its jobs' ids in the heartbeat answer (`for_runner`), reads each one, runs it as the bot user with
   no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
 - A job is no way around access: an agent uses only its own Pool, and one whose turns run as a user of their own (or on
@@ -14,12 +14,15 @@
 import base64
 import binascii
 import json
+import logging
+import time
 from types import SimpleNamespace
 
 from fastapi import Query, Request
 from pydantic import Field
 
 from . import api_routing, blobs as B, cloud_machines as CM, hubdb_pools as pools, performance, pool_scheduler
+from . import runner_online
 from . import task_privacy as privacy
 from .api_answers.compute_jobs import ComputeJob, ComputeJobList, ComputeOutput
 from .api_contract import api_v2
@@ -33,13 +36,17 @@ BODY = api_routing.BodyLimit(14_000_000, roles=("bot", "human", "owner"))
 REPORT = api_routing.BodyLimit(14_000_000, roles=("runner",))
 OPEN_PER_ACTOR = 20
 QUEUE_HOURS = 24
-GONE_SECONDS = 15 * 60
+# Longer than a runner goes on with a job while it cannot reach the server (CUT_OFF in runner-rs/src/jobs.rs), so one job
+# never runs on two computers.
+GONE_SECONDS = 30 * 60
+LOOK = 30
 MAX_STARTS = 5
 KEEP_DAYS = 7
 SPARE_MEMORY = 1024**3
 BUSY_CPU = 85
 GB = 1024**3
 
+log = logging.getLogger("hub")
 router = api_routing.router()
 
 
@@ -84,10 +91,24 @@ def mine(deps, who):
 
 
 def readable(c, deps, who, row):
-    """Its maker, or an admin; and only while they may read the run that asked, whose words the command can carry."""
+    """Its maker, or an admin; and only while they may read the run that asked, whose words the command can carry
+    (the rules of a run's steps, backend/turns.py)."""
     if row["actor"] != who.actor and not deps.auth.bot_admin(who):
         return False
-    return not row["attempt_id"] or privacy.attempt_readable(c, privacy.actor(who), row["attempt_id"])
+    if not row["attempt_id"]:
+        return True
+    ran = c.execute(
+        "SELECT a.bot_id,j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (row["attempt_id"],)
+    ).fetchone()
+    message = ran and H.message(c, ran["message_id"])
+    if not message:
+        return False
+    try:
+        deps.auth.run_conversation(c, who, ran["bot_id"], message)
+        privacy.require_attempt(c, who, row["attempt_id"])
+    except Problem:
+        return False
+    return True
 
 
 def find(c, deps, who, job_id):
@@ -148,7 +169,8 @@ def room(c, pid, at):
     out = []
     for m in members:
         sample = load[m["id"]]["latest_sample"] or {}
-        if sample.get("stale"):
+        # A busy computer reports late, so a reading counts for as long as one of its disk does.
+        if sample and at - sample["at"] > performance.DISK_FRESH_S:
             sample = {}
         jobs = held.get(m["id"])
         out.append(
@@ -168,30 +190,50 @@ def room(c, pid, at):
 
 def refusal(m, memory, disk):
     """Why this computer cannot take a job now, or "". Half its memory at most goes to jobs: the rest is for turns."""
-    if not m["disk"] or CM.low_disk(m["disk"]) or m["disk"]["free_bytes"] - m["jobs_disk"] < disk:
+    if not m["disk"] or not m["total"]:
+        return "Performance readings"
+    if CM.low_disk(m["disk"]) or m["disk"]["free_bytes"] - m["jobs_disk"] < disk:
         return "disk space"
-    if not m["total"] or m["jobs_memory"] + memory > m["total"] / 2 or m["free"] < memory + SPARE_MEMORY:
+    if m["jobs_memory"] + memory > m["total"] / 2 or m["free"] < memory + SPARE_MEMORY:
         return "memory"
     return "CPU" if m["cpu"] >= BUSY_CPU else ""
+
+
+def end(c, row, state, reason, **more):
+    """End a job and tell the agent that asked for it."""
+    values = {"state": state, "reason": reason, "ended_at": H.now(), **more}
+    c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
+    tell(c, row, state, reason)
+
+
+def give_back(c):
+    """Queue again the jobs of every computer that is gone, or that no longer runs jobs."""
+    now = H.now()
+    for row in c.execute(
+        """SELECT * FROM compute_jobs WHERE state='running' AND runner_id NOT IN
+        (SELECT id FROM runners_with_state WHERE last_seen_at>=? AND instr(capabilities,?))""",
+        (H.shift(now, seconds=-GONE_SECONDS), f'"{CAPABILITY}"'),
+    ).fetchall():
+        if row["stop_asked"]:
+            end(c, row, "stopped", "Stopped")
+        elif row["starts"] >= MAX_STARTS:
+            end(c, row, "failed", "Its computer went away")
+        else:
+            c.execute(
+                """UPDATE compute_jobs SET state='queued',runner_id=NULL,assigned_at=NULL,queued_at=?,
+                reason='Its computer went away' WHERE id=?""",
+                (now, row["id"]),
+            )
 
 
 def place(c, pid):
     """Give the Pool's waiting jobs a computer, oldest first; a small one may pass a large one that finds no room."""
     now = H.now()
-    c.execute(
-        """UPDATE compute_jobs SET
-        state=CASE WHEN stop_asked THEN 'stopped' WHEN starts>=? THEN 'failed' ELSE 'queued' END,
-        ended_at=CASE WHEN stop_asked OR starts>=? THEN ? END,
-        runner_id=NULL,assigned_at=NULL,reason='Its computer went away'
-        WHERE pool_id=? AND state='running' AND runner_id IN
-        (SELECT id FROM runners_with_state WHERE last_seen_at<? OR revoked_at IS NOT NULL)""",
-        (MAX_STARTS, MAX_STARTS, now, pid, H.shift(now, seconds=-GONE_SECONDS)),
-    )
-    c.execute(
-        """UPDATE compute_jobs SET state='failed',ended_at=?,reason='No computer had room within a day. '||reason
-        WHERE pool_id=? AND state='queued' AND created_at<?""",
-        (now, pid, H.shift(now, seconds=-QUEUE_HOURS * 3600)),
-    )
+    for row in c.execute(
+        "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
+        (pid, H.shift(now, seconds=-QUEUE_HOURS * 3600)),
+    ).fetchall():
+        end(c, row, "failed", f"No computer had room within a day. {row['reason']}".strip())
     waiting = c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
     ).fetchall()
@@ -221,29 +263,57 @@ def place(c, pid):
         events.tell_runners(c, "capacity", "SELECT ? AS rid", (best["id"],))
 
 
+class Upkeep:
+    """The loop that gives waiting jobs a computer, takes them back from one that is gone, and drops old ones."""
+
+    def __init__(self, store):
+        self.store = store
+        self.since = self.last = time.time()
+
+    def periodic(self):
+        from . import loops
+
+        return loops.Periodic("compute_jobs", self.one_pass, every=LOOK, on_error=self._failed)
+
+    def _failed(self, exc):
+        log.error("Compute jobs look failed", exc_info=exc)
+
+    def one_pass(self, at=None):
+        at = time.time() if at is None else at
+        if at - self.last > 4 * LOOK:  # this server slept: no computer could check in meanwhile
+            self.since = at
+        self.last = at
+        with self.store.read() as c:
+            if not c.execute(
+                "SELECT 1 FROM compute_jobs WHERE state IN ('queued','running') OR ended_at<? LIMIT 1", (kept_from(),)
+            ).fetchone():
+                return
+        with self.store.transaction() as c:
+            # A computer counts as gone only once this server has been there to hear it for as long.
+            if at - self.since >= GONE_SECONDS:
+                give_back(c)
+            for row in c.execute("SELECT DISTINCT pool_id FROM compute_jobs WHERE state='queued'").fetchall():
+                place(c, row["pool_id"])
+            forget(c)
+
+
 def for_runner(c, runner_id):
-    """The heartbeat's part: place what waits in this computer's Pools, then name every job it should be running."""
-    for row in c.execute(
-        """SELECT DISTINCT m.pool_id FROM compute_pool_members m JOIN compute_jobs j ON j.pool_id=m.pool_id
-        WHERE m.runner_id=? AND j.state IN ('queued','running')""",
-        (runner_id,),
-    ).fetchall():
-        place(c, row["pool_id"])
+    """The heartbeat's part: every job this computer should be running. Placing them is the loop's (`Upkeep`)."""
     return [
         {"id": r["id"], "stop": bool(r["stop_asked"])}
-        for r in c.execute(
-            "SELECT id,stop_asked FROM compute_jobs WHERE state IN ('queued','running') AND runner_id=?", (runner_id,)
-        )
+        for r in c.execute("SELECT id,stop_asked FROM compute_jobs WHERE state='running' AND runner_id=?", (runner_id,))
     ]
 
 
 def busy(c, runner_id):
     """Whether a job is running there, so the computer is not paused, stopped or removed under it."""
     return bool(
-        c.execute(
-            "SELECT 1 FROM compute_jobs WHERE state IN ('queued','running') AND runner_id=? LIMIT 1", (runner_id,)
-        ).fetchone()
+        c.execute("SELECT 1 FROM compute_jobs WHERE state='running' AND runner_id=? LIMIT 1", (runner_id,)).fetchone()
     )
+
+
+def kept_from():
+    return H.shift(H.now(), seconds=-KEEP_DAYS * 86400)
 
 
 def forget(c):
@@ -252,7 +322,7 @@ def forget(c):
 
     old = c.execute(
         "SELECT id,input_blob,output_blob FROM compute_jobs WHERE ended_at<? LIMIT 50",
-        (H.shift(H.now(), seconds=-KEEP_DAYS * 86400),),
+        (kept_from(),),
     ).fetchall()
     file_library.release_blobs(c, {b for r in old for b in (r["input_blob"], r["output_blob"]) if b}, H.now())
     c.executemany("DELETE FROM compute_jobs WHERE id=?", [(r["id"],) for r in old])
@@ -296,13 +366,12 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
 
     def run(c):
         pool = pool_for(c, deps, who, body.pool)
-        forget(c)
         count = c.execute(
             "SELECT count(*) FROM compute_jobs WHERE actor=? AND ended_at IS NULL", (who.actor,)
         ).fetchone()[0]
         if count >= OPEN_PER_ACTOR:
             raise Problem("conflict", f"{OPEN_PER_ACTOR} of your jobs are still open; wait for one or stop it", 409)
-        attempt = who.attempt_id or None
+        attempt, now = who.attempt_id or None, H.now()
         task = c.execute("SELECT task_id FROM attempts WHERE id=?", (attempt,)).fetchone() if attempt else None
         row = {
             "id": H.new_id(),
@@ -319,7 +388,8 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
             "hours": body.hours,
             "state": "queued",
             "input_blob": registered(c, who.actor, files),
-            "created_at": H.now(),
+            "created_at": now,
+            "queued_at": now,
         }
         c.execute(f"INSERT INTO compute_jobs({','.join(row)}) VALUES({','.join('?' * len(row))})", (*row.values(),))
         place(c, pool["id"])
@@ -373,11 +443,12 @@ def stop_job(request: Request, job: str, body: Empty, deps: Injected):
 
     def run(c):
         row = find(c, deps, request.state.identity, job)
+        seen = c.execute("SELECT last_seen_at FROM runner_states WHERE runner_id=?", (row["runner_id"],)).fetchone()
         if row["state"] == "queued":
-            c.execute(
-                "UPDATE compute_jobs SET state='stopped',ended_at=?,reason='Stopped before it started' WHERE id=?",
-                (H.now(), row["id"]),
-            )
+            end(c, row, "stopped", "Stopped before it started")
+        elif row["state"] == "running" and not (seen and runner_online.is_online(seen["last_seen_at"])):
+            # Its computer cannot be asked. One that comes back finds the job gone from its list and stops it.
+            end(c, row, "stopped", "Stopped while its computer was offline")
         elif row["state"] == "running":
             c.execute("UPDATE compute_jobs SET stop_asked=1 WHERE id=?", (row["id"],))
             events.tell_runners(c, "capacity", "SELECT ? AS rid", (row["runner_id"],))
@@ -422,22 +493,11 @@ def runner_report(request: Request, job: str, body: ComputeReport, deps: Injecte
             state, reason = "failed", "Its computer restarted too many times"
         ended = state != "running"
         c.execute(
-            """UPDATE compute_jobs SET state=?,starts=?,started_at=coalesce(started_at,?),log=?,exit_code=?,reason=?,
-            output_blob=?,ended_at=? WHERE id=?""",
-            (
-                state,
-                starts,
-                now,
-                body.log or row["log"],
-                body.exit_code,
-                reason,
-                registered(c, row["actor"], files),
-                now if ended else None,
-                row["id"],
-            ),
+            "UPDATE compute_jobs SET starts=?,started_at=coalesce(started_at,?),log=? WHERE id=?",
+            (starts, now, body.log or row["log"], row["id"]),
         )
         if ended:
-            tell(c, row, state, reason)
+            end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
             place(c, row["pool_id"])
         return {"stop": ended or bool(row["stop_asked"])}
 
