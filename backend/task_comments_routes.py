@@ -565,10 +565,9 @@ async def upload_task_session_comment(request: Request, tid: str, deps: Injected
         if body.text:
             reject_probe(who, body.text)
         counsel.no_attachments(who, files)
-        with store.read() as c:
-            task_id = auth.resolve_task(c, who, tid)
-            comment_rights(c, auth, who, task_id)
-            _session_target(auth, c, who, auth.task(c, who, task_id), body.comment())
+        with store.read_transaction() as c:
+            row = comment_rights(c, auth, who, auth.resolve_task(c, who, tid))
+            _session_target(auth, c, who, row, body.comment())
         judged = checked["judged"] = message_rule_text(body.text, files)
         checked["rule"] = _check_comment(auth, s, who, tid, body.comment(), judged)
 
@@ -597,10 +596,10 @@ async def upload_task_session_comment(request: Request, tid: str, deps: Injected
 def task_tree(request: Request, tid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        auth.task(c, who, task_id, tags=False)
         ids = [r["id"] for r in H.descendants(c, task_id)]
         if not ids:
             return []
@@ -616,14 +615,15 @@ def task_tree(request: Request, tid: str, deps: Injected):
 def get_task_links(request: Request, tid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         task_id = auth.resolve_task(c, request.state.identity, tid)
-        auth.task(c, request.state.identity, task_id)
+        auth.task(c, request.state.identity, task_id, tags=False)
         return {"links": H.task_links(c, task_id)}
 
 
-def _readers_answer(auth, c, who, task_id):
-    row = H.task(c, task_id)
+def _readers_answer(auth, c, who, task_id, row=None):
+    """Who can see the task. `row`: the task as it is now, when the caller has read it since any change."""
+    row = H.task_untagged(c, task_id) if row is None else row
     private = H.task_private(c, row)
     view = teammate_access.Known(c, who, auth).task({**row, "readers": H.task_readers(row) if private else []})
     assignee = view.get("assignee_id")
@@ -643,11 +643,10 @@ def get_task_readers(request: Request, tid: str, deps: Injected):
     """Who can see the task: on a private one its requester, owner, person assignee and readers (docs/tasks.md)."""
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
-        return _readers_answer(auth, c, who, task_id)
+        return _readers_answer(auth, c, who, task_id, auth.task(c, who, task_id, tags=False))
 
 
 def _change_readers(deps: Deps, request, tid, body, what, **change):
@@ -658,9 +657,9 @@ def _change_readers(deps: Deps, request, tid, body, what, **change):
     def work(c):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if not H.task_private(c, row):
-            return {**_readers_answer(auth, c, who, task_id), "note": COMPANY_READERS_NOTE}
+            return {**_readers_answer(auth, c, who, task_id, row), "note": COMPANY_READERS_NOTE}
         if delegated_unconfirmed(who):
             # Agent Ops acting for a person changes who sees a task only on that person's own tap (a Confirm card).
             return request.app.state.agent_ops_propose(
@@ -669,7 +668,7 @@ def _change_readers(deps: Deps, request, tid, body, what, **change):
                 request.method,
                 f"/api/v2/tasks/{tid}/readers",
                 body.model_dump(exclude_none=True),
-                what + " “" + H.task(c, task_id)["title"] + "”",
+                what + " “" + row["title"] + "”",
             )
         H.set_task_readers(
             c,
