@@ -1338,6 +1338,13 @@ describe('the matter shows the email that waits on the person', () => {
     expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
   });
 
+  it('in an agent’s chat beside the open email, its row says "Reviewing": the email\'s own Approve is the one way to answer @approvals', async () => {
+    serve(matter(), []);
+    show(<ChatDecision t={{ ...sub, children: [], email_send: { id: 's1', state: 'waiting_approval' } } as unknown as TaskData} onAsking={() => {}} />, '/tasks/general/12/email?ask=r1');
+    expect(await screen.findByText('Reviewing')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review ›' })).toBeNull();
+  });
+
   it('a PDF in its preview still offers Sign while an email waits on the person @approvals', async () => {
     const at = { n: 1, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 2048, url: '/api/v2/files/pdf1?v=1', answers: [], ask: null };
     const pdf = { id: 'pdf1', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 1, links: [], writers: [], versions: [at] };
