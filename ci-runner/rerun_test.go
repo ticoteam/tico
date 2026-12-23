@@ -21,6 +21,7 @@ func TestOnlyALostMachinesRunIsStartedAgain(t *testing.T) {
 		again                                  bool
 	}{
 		"the machine was reclaimed":  {"pull_request", "acme/app", "failed", reclaimed, "failure", 1, 1, 7, true},
+		"the machine was turned off": {"pull_request", "acme/app", "failed", `[{"message":"Process completed with exit code 143."}]`, "failure", 1, 1, 7, true},
 		"the tests failed":           {"pull_request", "acme/app", "failed", `[{"message":"Process completed with exit code 1."}]`, "failure", 1, 1, 7, false},
 		"the job passed":             {"pull_request", "acme/app", "succeeded", reclaimed, "failure", 1, 1, 7, false},
 		"the run was cancelled":      {"pull_request", "acme/app", "failed", reclaimed, "cancelled", 1, 1, 7, false},

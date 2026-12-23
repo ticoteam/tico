@@ -34,8 +34,13 @@ type Reruns struct {
 	runs sync.Map // runs that are waited for
 }
 
-// lost is what GitHub writes on a job whose machine was stopped or stopped answering.
-var lost = []string{"The runner has received a shutdown signal", "lost communication with the server"}
+// lost is what GitHub writes on a job whose machine was stopped or stopped answering. Exit code 143 is a step that was
+// told to stop. A machine that is turned off tells every process at once, and then the runner often says only that.
+var lost = []string{
+	"The runner has received a shutdown signal",
+	"lost communication with the server",
+	"Process completed with exit code 143.",
+}
 
 const (
 	mostAttempts = 3

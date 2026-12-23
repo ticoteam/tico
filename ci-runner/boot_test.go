@@ -25,6 +25,37 @@ func TestTheBootScriptIsValidBashAndTakesOnlyAConfig(t *testing.T) {
 	}
 }
 
+func TestTheRunnerIsStoppedOnlyAfterAWSTakesTheMachineBack(t *testing.T) {
+	here := t.TempDir()
+	log := filepath.Join(here, "log")
+	// Stand-ins: AWS has no notice at the first look, and one at the second.
+	for name, script := range map[string]string{
+		"curl": `case "$*" in
+*api/token*) echo key ;;
+*"token: key"*instance-action*) echo look >>"$LOG"; [ "$(grep -c look "$LOG")" = 2 ] ;;
+*) exit 1 ;;
+esac`,
+		"sleep": `echo "sleep $*" >>"$LOG"`,
+		"pkill": `echo "pkill $*" >>"$LOG"`,
+	} {
+		if err := os.WriteFile(filepath.Join(here, name), []byte("#!/bin/bash\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := exec.Command("bash", "-c", onReclaim)
+	run.Env = append(os.Environ(), "LOG="+log, "PATH="+here+":"+os.Getenv("PATH"))
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "look\nsleep 5\nlook\nsleep 75\npkill -INT -x Runner.Listener\n"; string(got) != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestAForksCodeFailsBeforeItsFirstStep(t *testing.T) {
 	for event, ok := range map[string]bool{
 		`{"ref":"refs/heads/main"}`:                                     true,
