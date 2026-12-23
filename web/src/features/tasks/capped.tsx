@@ -3,10 +3,10 @@ import { VirtualList } from '@/kit/VirtualList';
 
 /* A task list shows every task it holds and runs on down the page as it scrolls: no "N more" (task 3535). Past LONG
    rows only those near the screen are drawn, still in the page's own scroll. */
-const LONG = 100;
+const LONG = 30;
 export const ROW_H = 34;
 export const PHONE_ROW_H = 44;
-export const CARD_H = 96;
+export const CARD_H = 76;
 /** The scroller a list runs on in: List's body, the board, a page body (each marked `data-scroll`). */
 const SCROLLER = '[data-scroll]';
 /** How far below the screen a list's end starts the next read, so the rows are there by the time it shows. */

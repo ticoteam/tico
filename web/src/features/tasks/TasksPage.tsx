@@ -633,9 +633,9 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
     zones: COLUMN,
     controls: '.tk-more, .card-quick',
     drop: (zone, card) => {
-      if (zone.contains(card)) return;
       const task = card.getAttribute('data-task') ?? '';
       const to = zone.getAttribute('data-target')?.slice('stage:'.length) ?? '';
+      if (rows.find((t) => t.id === task)?.stage_id === to) return;
       const name = p.stages.find((s) => s.id === to)?.name;
       void move.run({ task, to }).then((r) => {
         if (!r.ok) return;
