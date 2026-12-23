@@ -874,6 +874,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       // a retry is the same message: it says the page it was first written on
       from: retry ? (retry.refs?.from_page ?? null) : at,
       me: myId,
+      box: boxId,
       ...(toDm && { toDm, onMoved, onFailed }),
       ...(task && { task }),
       ...(under && { under }),

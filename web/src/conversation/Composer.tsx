@@ -12,7 +12,7 @@ import { toast } from '@/kit/Toast';
 import { Viewer } from '@/kit/Viewer';
 import { fitText } from '@/lib/fitText';
 import { isComposing } from '@/lib/keyboard';
-import { readPref, writePref } from '@/prefs';
+import { readPref, removePref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
 
 /** A switcher can keep files for the lifetime of its sheet. Never persist them to storage. */
@@ -38,7 +38,33 @@ let settle: ReturnType<typeof setTimeout> | undefined;
 
 const storeDraft = (key: string, text: string) => writePref<Draft | null>(key, text ? { text, at: Date.now() } : null);
 
+/* The words of messages that were not sent (queries.ts), by the box they were written in: a page loaded again puts them
+   back in that box, before what was typed there since. Never their files. */
+const unsentKey = (who: string) => `unsent.v1:${who}`;
+const readUnsent = (who: string) => readPref<Record<string, Draft>>(unsentKey(who), {});
+const broughtBack = new Set<string>();
+
+function bringBack(who: string): void {
+  if (broughtBack.has(who)) return;
+  broughtBack.add(who);
+  const left = Object.entries(readUnsent(who));
+  if (!left.length) return;
+  removePref(unsentKey(who));
+  for (const [box, d] of left)
+    if (Date.now() - d.at < DRAFT_KEEP_MS) writeDraft(who, box, [d.text, readDraft(who, box)].filter((t) => t.trim()).join('\n\n'));
+}
+
+/** What the messages of a box not sent say, kept until they are sent (''). */
+export function keepUnsentWords(who: string, box: string, text: string): void {
+  bringBack(who);
+  const { [box]: was, ...rest } = readUnsent(who);
+  if (text) writePref(unsentKey(who), { ...rest, [box]: { text, at: Date.now() } });
+  else if (was && Object.keys(rest).length) writePref(unsentKey(who), rest);
+  else if (was) removePref(unsentKey(who));
+}
+
 export function readDraft(who: string, id: string): string {
+  bringBack(who);
   const waiting = typed.get(draftKey(who, id));
   if (waiting !== undefined) return waiting;
   const d = readPref<Draft | null>(draftKey(who, id), null);
