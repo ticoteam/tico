@@ -7,12 +7,18 @@ describe('fileKind', () => {
     expect(fileKind('text/plain', 'notes.md')).toBe('markdown');
     expect(fileKind('text/plain', 'fix.patch')).toBe('diff');
     expect(fileKind('', 'export.tsv')).toBe('tsv');
+    for (const name of ['run.jsonl', 'page.har', 'fix.sql', 'job.rb', 'build.cjs', 'test.out']) expect(fileKind('application/octet-stream', name), name).toBe('text');
   });
 
   it('trusts an exact type over the name, parameters and case aside', () => {
     expect(fileKind('Application/PDF; charset=binary', 'scan.bin')).toBe('pdf');
     expect(fileKind('text/html', 'page.txt')).toBe('html');
     expect(fileKind('message/rfc822', 'mail')).toBe('eml');
+  });
+
+  it('is not misled by a type guessed from the name', () => {
+    expect(fileKind('image/vnd.tencent.tap', 'unit.tap')).toBe('text');
+    expect(fileKind('application/json', 'trace.json.gz')).toBe('none');
   });
 
   it('tells the Office formats a browser can read apart from the rest', () => {
