@@ -1350,7 +1350,7 @@ def task_execution_read(request: Request, tid: str, deps: Injected, agent: str |
     auth = deps.auth
     who = request.state.identity
     with deps.store.read_transaction() as c:
-        row = auth.task(c, who, auth.resolve_task(c, who, tid))
+        row = auth.task(c, who, auth.resolve_task(c, who, tid), tags=False)
         if not agent:
             return {"execution": task_execution(c, auth, deps.settings, who, row)}
         bot = H.resolve_actor(c, agent)
