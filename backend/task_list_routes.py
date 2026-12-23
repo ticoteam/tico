@@ -21,6 +21,7 @@ from fastapi import Request
 from fastapi.responses import Response
 from . import api_routing
 from . import delivery
+from . import flight
 from . import lifecycle
 from . import org_rule_check
 from . import task_privacy as privacy
@@ -312,6 +313,7 @@ def tasks(
     the filters select in each stage, all pages together, so a board shows a stage's count with one page loaded.
     `link` keeps the tasks that link one outside item (backend/item_sources `parse_ref`), through its connection;
     `link_url` the tasks with a link to one URL, whatever it is."""
+    flight.handler_started()
     store = deps.store
     auth = deps.auth
     task_filters = _services(request).task_filters
@@ -440,7 +442,9 @@ def tasks(
             # reader may not open.
             filters["leave_out"] = (*LIST_LEAVE_OUT, "acceptance")
 
-        shape = {"brief": brief, "include_links": links}  # how each row is built, never which rows
+        # How each row is built, never which rows. A row says how many files its task has, not their names: hundreds on
+        # some, and half of the answer.
+        shape = {"brief": brief, "include_links": links, "include_attachments": False}
 
         def candidates_of(restrict=None, more=(), first=None):
             """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s),
@@ -468,7 +472,8 @@ def tasks(
             `restrict`'s); None when neither is set."""
             if not (match.words or match.turn is not None):
                 return None
-            return task_match.kept(c, match, candidates_of(restrict), visible_sql)
+            with flight.part("select"):
+                return task_match.kept(c, match, candidates_of(restrict), visible_sql)
 
         def palette_rows():
             """rank=search's page (task_match.ranked): Waiting on first narrows the rows, then the search ranks them."""
@@ -533,9 +538,10 @@ def tasks(
                     and threads.message_readable(c, viewer, dict(row))
                 )
 
-            ranked = task_match.ranked(
-                c, match, search, Groups(), limit, requests=requests, readable=readable, prime=prime
-            )
+            with flight.part("select"):
+                ranked = task_match.ranked(
+                    c, match, search, Groups(), limit, requests=requests, readable=readable, prime=prime
+                )
             if not ranked:
                 return []
             filters["ids"] = ranked
@@ -547,9 +553,6 @@ def tasks(
             for row in rows:
                 if not links:
                     row.pop("links", None)
-                # How many files a task has, not their names: hundreds on some, and half of the answer.
-                if "attachments" in row:
-                    row["files"] = len(row.pop("attachments"))
             # A board or a bot's task list polling many tasks needs neither their text nor their criteria.
             if brief:
                 for row in rows:
@@ -645,7 +648,8 @@ def tasks(
             trim_rows(rows)
             # The same call as the rows' with the same filters, grouped: the counts and the list cannot select
             # differently. A task in no stage counts in the total only.
-            per_stage = visible_tasks(c, who, owner, requester, per_stage=True, **filters) if counts else None
+            with flight.part("counts"):
+                per_stage = visible_tasks(c, who, owner, requester, per_stage=True, **filters) if counts else None
             tallies = (
                 {
                     "total": sum(per_stage.values()),
@@ -656,15 +660,16 @@ def tasks(
             )
             # The validator is the answer itself and the reader's access. A change this reader cannot read (a
             # hidden ticket, another team's) leaves it as it was, so it sends no new ETag for identical data.
-            tag = reads.etag(
-                "tasks",
-                rows,
-                next_offset,
-                next_after,
-                *reader,
-                *([tallies] if tallies is not None else []),
-                *([sorting] if sorting is not None else []),
-            )
+            with flight.part("etag"):
+                tag = reads.etag(
+                    "tasks",
+                    rows,
+                    next_offset,
+                    next_after,
+                    *reader,
+                    *([tallies] if tallies is not None else []),
+                    *([sorting] if sorting is not None else []),
+                )
             if fast is not None:
                 tag = f'W/"{fast}.{tag.removeprefix("W/").strip(chr(34))}"'
             if reads.fresh(request, tag) or _held_answer(request, tag):
@@ -1259,15 +1264,17 @@ def readers(auth):
                 value["origin_thread"] = {"id": room["id"], "title": room["subject"] or ""}
         from . import task_reads
 
-        value["cover"] = task_reads.covers(c, [row["id"]]).get(row["id"])
         from .blobs import brief
 
-        value["attachments"] = [
+        attachments = [
             brief(r)
             for r in c.execute(
                 "SELECT b.* FROM blobs b JOIN task_assets a ON a.blob_id=b.id WHERE a.task_id=?", (row["id"],)
             )
         ]
+        pictured = {row["id"]} if has_media(attachments) else set()
+        value["cover"] = task_reads.covers(c, [row["id"]], asset_ids=pictured).get(row["id"])
+        value["attachments"] = attachments
         value["links"] = H.task_links(c, row["id"])
         value["children_summary"] = H.children_summary(c, row["id"], visible_sql, has_children=has_children)
         value["pr_state"] = H.pr_state(value["links"])
@@ -1350,16 +1357,24 @@ def readers(auth):
             kept.update({("task_links", tid): shown for tid, shown in found.items()})
         return {tid: [dict(link) for link in kept[("task_links", tid)]] for tid in ids}
 
-    def whole_parts(c, ids):
+    def has_media(files):
+        """Whether one of these attachments is an image or a video, as task_reads.covers finds them: lowercased, as
+        SQLite's LIKE ignores case."""
+        return any(str(f["content_type"] or "").lower().startswith(("image/", "video/")) for f in files)
+
+    def whole_parts(c, ids, include_attachments=True):
         """{task id: (requester stats, roles, attachments, routine id, origin actor, filer)}: what a whole list row adds
         as stored, with no condition on who reads it. Read once a snapshot for each task, the same for every reader;
-        each caller gets dicts and lists of its own, which it then cuts to what its reader may open."""
+        each caller gets dicts and lists of its own, which it then cuts to what its reader may open. Without
+        `include_attachments`, (how many it has, whether one is an image or a video) stands in their place, kept apart
+        so a caller that needs them never gets the count."""
         from . import read_cache
         from .task_publication import EMPTY_STATS, stats
 
         values = read_cache.cache(c)
         kept = {} if values is None else values
-        unread = [tid for tid in ids if ("task_whole_neutral", tid) not in kept]
+        kind = "task_whole_neutral" if include_attachments else "task_whole_counts"
+        unread = [tid for tid in ids if (kind, tid) not in kept]
         if unread:
             marks = ",".join("?" * len(unread))
             requesters, roles, filed = stats(c, unread), TRo.grouped(c, unread), SRC.filers(c, unread)
@@ -1369,14 +1384,23 @@ def readers(auth):
                     f"SELECT task_id,schedule_id FROM schedule_occurrences WHERE task_id IN ({marks})", unread
                 )
             }
-            attachments = {tid: [] for tid in unread}
-            # Each without its URL, /api/v2/files/<id> (the task's own read has it): a task can carry hundreds.
-            for asset in c.execute(
-                f"SELECT a.task_id,b.id,b.name,b.size,b.content_type FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
-                f"WHERE a.task_id IN ({marks})",
-                unread,
-            ):
-                attachments[asset["task_id"]].append({k: asset[k] for k in ("id", "name", "size", "content_type")})
+            attachments: dict[str, Any] = {tid: [] if include_attachments else (0, False) for tid in unread}
+            if include_attachments:
+                # Each without its URL, /api/v2/files/<id> (the task's own read has it): a task can carry hundreds.
+                for asset in c.execute(
+                    f"SELECT a.task_id,b.id,b.name,b.size,b.content_type FROM task_assets a "
+                    f"JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({marks})",
+                    unread,
+                ):
+                    attachments[asset["task_id"]].append({k: asset[k] for k in ("id", "name", "size", "content_type")})
+            else:
+                for tid, count, media in c.execute(
+                    f"SELECT a.task_id,COUNT(*),MAX(b.content_type LIKE 'image/%' OR b.content_type LIKE 'video/%') "
+                    f"FROM task_assets a JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({marks}) "
+                    f"GROUP BY a.task_id",
+                    unread,
+                ):
+                    attachments[tid] = (count, bool(media))
             origins = {}
             for event in c.execute(
                 f"SELECT target,detail FROM events WHERE actor=? AND action='task.origin' "
@@ -1388,7 +1412,7 @@ def readers(auth):
                 origin = (H._json(event["detail"], {}) or {}).get("bot")
                 origins[event["target"]] = origin if H.is_bot(origin) else None
             for tid in unread:
-                kept[("task_whole_neutral", tid)] = (
+                kept[(kind, tid)] = (
                     {**EMPTY_STATS, **requesters.get(tid, {})},
                     roles[tid],
                     attachments[tid],
@@ -1398,18 +1422,20 @@ def readers(auth):
                 )
         found = {}
         for tid in ids:
-            counts, roles, files, *plain = kept[("task_whole_neutral", tid)]
+            counts, roles, files, *plain = kept[(kind, tid)]
             own_roles = {role: list(actors) for role, actors in roles.items()}
-            found[tid] = (dict(counts), own_roles, [dict(file) for file in files], *plain)
+            files = [dict(file) for file in files] if include_attachments else files
+            found[tid] = (dict(counts), own_roles, files, *plain)
         return found
 
-    def task_views(rows, c, who, visible_sql="1", brief=False, include_links=True):
+    def task_views(rows, c, who, visible_sql="1", brief=False, include_links=True, include_attachments=True):
         """One task-list page (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): each row's plain fields
         and the engine's brief ones (turn, snoozed), with a fixed number of reads for the whole page. `rows`
         were read on `c` under `visible_sql`, the reader's rule, as every list does. With `brief=True`, skips
         detail-only rollups (requester stats, covers, relations, roles, attachments, children_summary, parts,
         origin_actor, filer, routine_id, pr_state) that board/list and live-stream callers do not read. A brief row
-        with `include_links=False` has no `links`, and they are not read; a whole row's pr_state is made from them."""
+        with `include_links=False` has no `links`, and they are not read; a whole row's pr_state is made from them.
+        A whole row with `include_attachments=False` has `files`, how many attachments it has, in their place."""
         if not rows:
             return []
         H.hydrate_task_tags(c, [row for row in rows if "tags" not in row])  # H.tasks' rows have theirs
@@ -1433,15 +1459,10 @@ def readers(auth):
             }
             covers = relations = stored = summaries = {}
         else:
-            stored = whole_parts(c, ids)
+            stored = whole_parts(c, ids, include_attachments)
             for row in rows:
                 row.update(stored[row["id"]][0])
-            # Lowercased, as SQLite's LIKE ignores case.
-            pictured = {
-                tid
-                for tid in ids
-                if any(str(f["content_type"] or "").lower().startswith(("image/", "video/")) for f in stored[tid][2])
-            }
+            pictured = {tid for tid in ids if (has_media(stored[tid][2]) if include_attachments else stored[tid][2][1])}
             covers = task_reads.covers(c, ids, asset_ids=pictured)
             relations = TR.grouped(c, ids, visible_sql)
             # Parent ids come straight from `relations`, which already checked `visible_sql` (private placeholders carry id=None).
@@ -1496,7 +1517,7 @@ def readers(auth):
                         "parts": {"total": summary["direct_total"] or 0, "done": summary["direct_done"] or 0},
                         "children_summary": summary,
                         "pr_state": H.pr_state(links[tid]),
-                        "attachments": attachments,
+                        **({"attachments": attachments} if include_attachments else {}),
                         "cover": covers.get(tid),
                         "origin_actor": origin_actor,
                     }
@@ -1507,6 +1528,8 @@ def readers(auth):
                     value["filer"] = filer
             if tid in email_sends:
                 value["email_send"] = email_sends[tid]
+            if stored and not include_attachments:
+                value["files"] = stored[tid][2][0]
             result.append(value)
         from .files import readable_page_refs
 
@@ -1538,6 +1561,7 @@ def readers(auth):
         ids_only=False,
         brief=False,
         include_links=True,
+        include_attachments=True,
         **more,
     ):
         """A page of the tasks `who` may read. `narrow` is a further WHERE fragment over the task's own columns (a
@@ -1562,14 +1586,30 @@ def readers(auth):
         )
         if per_stage:
             return H.tasks(c, per_stage=True, **selection)
+
+        def views_of(rows):
+            with flight.part("views"):
+                return task_views(
+                    rows,
+                    c,
+                    who,
+                    visible_sql,
+                    brief=brief,
+                    include_links=include_links,
+                    include_attachments=include_attachments,
+                )
+
         if per_stage_limit is not None:
-            rows = H.tasks(c, per_stage_limit=per_stage_limit, **selection)
-            return task_views(rows, c, who, visible_sql, brief=brief, include_links=include_links), None
+            with flight.part("select"):
+                rows = H.tasks(c, per_stage_limit=per_stage_limit, **selection)
+            return views_of(rows), None
         if ids_only:
-            return [row[0] for row in H.tasks(c, limit=None, keys_only=True, **selection)]
-        rows = H.tasks(c, limit=limit + 1, offset=offset, **selection)
+            with flight.part("select"):
+                return [row[0] for row in H.tasks(c, limit=None, keys_only=True, **selection)]
+        with flight.part("select"):
+            rows = H.tasks(c, limit=limit + 1, offset=offset, **selection)
         page, has_more = rows[:limit], len(rows) > limit
-        shown = task_views(page, c, who, visible_sql, brief=brief, include_links=include_links)
+        shown = views_of(page)
         if keyset:
             return shown, H.task_sort_key(page[-1], order) if has_more else None
         return shown, offset + limit if has_more else None
