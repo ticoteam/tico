@@ -60,7 +60,7 @@ grant (clients/tool_call.py `not_proxied`). The MCP tool `tico_tool_call` runs i
 Tico's own variables only, so it cannot see a key in the agent's shell: with none of its own it says how to look
 (a Python line that prints the `JIRA_` names, never values) and what to do either way. One exception holds a bot at Read to reads on a computer tool too: a bot granted Read gets the tool's
 read key when there is one, else (only a Read and write key) a proxy token as for a proxied tool, so its calls go through
-the proxy's Read rules; a tool with no API address cannot be held to reads, and Who can use it marks that bot's row.
+the proxy's Read rules; a tool with no API address cannot be held to reads, and Who may use it marks that bot's row.
 
 **Write keys of ads, payments and CRM tools live in the proxy** (Meta Ads, Stripe, Brex, Mercury, Close, HubSpot,
 Pipedrive, Attio: `tool_services.GATED`, known by a vendor's id, an explicit alias or its API's exact host, never a
@@ -246,7 +246,7 @@ password may be left blank for a site a person signs in to by hand (Google or SS
 passkey): a bot's fill or copy of the missing value is refused with `no_password` (or `no_username`), and the bot asks a
 person to sign in through the live view; **Replace login** adds a password later.
 
-- **Shared** account: used by the people, bots and groups it is shared with (**Who can use it**, the same grants as any
+- **Shared** account: used by the people, bots and groups it is shared with (**Who may use it**, the same grants as any
   Credential). Credential administrators add one. A new shared account is used by nobody until you choose in **Who can
   use it**: **All bots** reaches every bot, including bots added later. People always need their own grant (or a group).
   Existing accounts keep their saved access. All bots is a website-account grant, not permission to reveal a password

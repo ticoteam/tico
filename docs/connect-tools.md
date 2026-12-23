@@ -320,7 +320,7 @@ which level, never a key).
 
 An API tool (`/api/v2/api-tools`) is a service's base URL, how its key goes on a request, and a cheap check path; known
 services (backend/tool_services.py) fill these in from the name. It holds at most one key per level, **Read** or **Read
-and write**, each a vault credential, and **Who can use it** gives a person or bot a level: Read uses the Read key when
+and write**, each a vault credential, and **Who may use it** gives a person or bot a level: Read uses the Read key when
 there is one, else the full key at Read. Only credential administrators add keys or set levels; a person with a level
 reads the tool's page.
 
