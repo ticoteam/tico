@@ -5,7 +5,7 @@ import { run, useAction } from '@/actions';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
 import { agentWords, ChatBones, Conversation, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
-import { meQuery, readJustNow, taskMoved, useActorIdentity } from '@/data';
+import { meQuery, readJustNow, taskMoved, useActorIdentity, useNaming } from '@/data';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -168,6 +168,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, ext
   const me = useQuery(meQuery).data?.id;
   const owner = useActorIdentity(t.owner_id);
   const agent = useActorIdentity(session);
+  const naming = useNaming();
   if (!t.conversation_id) return null;
   if (own && session)
     return (
@@ -175,7 +176,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, ext
         key={session}
         id={t.conversation_id}
         variant="task"
-        title={agent?.name ?? agentWords(session)}
+        title={agent?.name ?? (naming ? '' : agentWords(session))}
         actor={session}
         view={{ session }}
         mentionFirst={onTask(t)}
@@ -593,6 +594,7 @@ export function TaskChat({ task }: TaskChatProps) {
   const session = own ? open : undefined;
   const who = session ?? t?.owner_id;
   const owner = useActorIdentity(who);
+  const naming = useNaming();
   const [asking, setAsking] = useState(false);
   // What waits on the person sits over the box, on a phone too: Review › for a thing to read, else the decision.
   const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
@@ -601,7 +603,7 @@ export function TaskChat({ task }: TaskChatProps) {
   // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says only
   // the second, since the task's own title is already the line over it (TaskHead).
   if (!t) return <ChatBones />;
-  const name = owner?.name ?? (who ? unnamedWords(who, 'Person') : 'Person');
+  const name = owner?.name ?? (naming ? '\u00a0' : who ? unnamedWords(who, 'Person') : 'Person');
   const place: Session | null = own === false ? 'main' : null;
   const sub = place && <SessionLine session={place} />;
   return (

@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-it('keeps the room a page’s buttons took last until they have landed', () => {
+it('keeps the room a page’s buttons took last while the page is open, until the window changes size', () => {
   writePref('strip-room.v2', { '/rules': 210 });
   const { getByTestId } = render(<End page="/rules" full />);
   const room = () => getByTestId('end').style.getPropertyValue('--room');
@@ -28,6 +28,10 @@ it('keeps the room a page’s buttons took last until they have landed', () => {
   vi.advanceTimersByTime(1600);
   expect(room()).toBe('210px');
   vi.advanceTimersByTime(1500);
+  // noted for the next opening, but no tab moves in this one
+  expect(readPref('strip-room.v2', {})).toEqual({ '/rules': 0 });
+  expect(room()).toBe('210px');
+  window.dispatchEvent(new Event('resize'));
   expect(room()).toBe('');
 });
 

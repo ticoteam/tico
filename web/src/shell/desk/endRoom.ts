@@ -4,7 +4,7 @@ import { readPref, writePref } from '@/prefs';
 const ROOM = 'strip-room.v2';
 /** A page neither listed below nor opened here before: about a search and two buttons. */
 const GUESS = 320;
-/** By when a page with buttons has drawn its first, and all of them. */
+/** By when a page with buttons has drawn its first, and all of them (their width is noted then for the next opening). */
 const FIRST = 1500;
 const ALL = 3000;
 const FINANCE = '/company/finance';
@@ -37,6 +37,7 @@ const TOOK: Readonly<Record<string, number>> = {
   '/company/products': 105,
   '/company/risk': 219,
   '/company/risk/disputes': 241,
+  '/company/listening': 0,
   '/company/routines': 375,
   '/company/usage': 0,
 };
@@ -52,7 +53,7 @@ export function roomOf(drawn: string, tab: unknown, open: string | undefined): s
 }
 
 /** Keeps the room a page's buttons took here last while they load, so the strip's tabs do not go under More as they
-    land (desk.css `--room`). `page`: roomOf. */
+    land (desk.css `--room`), and as long as the page is open, so no tab moves again. `page`: roomOf. */
 export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | undefined) {
   useLayoutEffect(() => {
     const el = end.current;
@@ -62,13 +63,17 @@ export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | un
       el.style.removeProperty('--room');
       el.removeAttribute('data-room');
     };
-    if (known !== 0) {
+    const keep = () => {
       el.style.setProperty('--room', `${known ?? GUESS}px`);
       el.setAttribute('data-room', '');
-    }
+    };
+    if (known !== 0) keep();
     const settle = () => {
+      const kept = el.hasAttribute('data-room');
+      // measured without the room, which is back before anything is drawn
       drop();
       const width = Math.ceil(el.getBoundingClientRect().width);
+      if (kept) keep();
       // still loading: what it has is not known yet
       if (!width && document.querySelector('main [aria-busy="true"]')) return;
       const all = readPref<Record<string, number>>(ROOM, {});
@@ -79,7 +84,10 @@ export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | un
       if (known === undefined && !el.firstElementChild?.childElementCount) drop();
     }, FIRST);
     const last = setTimeout(settle, ALL);
+    // another window size fits the tabs again anyway
+    window.addEventListener('resize', drop);
     return () => {
+      window.removeEventListener('resize', drop);
       clearTimeout(first);
       clearTimeout(last);
       drop();

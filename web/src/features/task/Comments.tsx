@@ -4,7 +4,7 @@ import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
 import { aimWords, mentionText, rowsOf, timelineQuery, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
 import { isTico, TICO_NAME, unnamedWords } from '@/lib/actors';
-import { directoryQuery, meQuery } from '@/data';
+import { directoryQuery, meQuery, useNaming } from '@/data';
 import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
@@ -105,10 +105,11 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
     messages' time (`windowOf`), split by those messages; none while no message is loaded. */
 function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string | undefined): StreamLine[] {
   const names = useIdentities()?.byId;
+  const naming = useNaming();
   const name: NameOf = (actor) => {
     if (!actor) return 'Someone';
     if (isTico(actor)) return TICO_NAME;
-    return names?.[actor]?.name ?? unnamedWords(actor, 'Someone');
+    return names?.[actor]?.name ?? (naming ? '' : unnamedWords(actor, 'Someone'));
   };
   const events = inWindow(t.events ?? [], windowOf(rows, readAt));
   const times = rows.filter((m) => !m.hidden && !m.pending).map((m) => Date.parse(m.created_at ?? '')).filter((n) => !Number.isNaN(n));
