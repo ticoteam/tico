@@ -1227,7 +1227,9 @@ class Auth:
         if self.bot_admin(who):
             return True
         row = (
-            c.execute("SELECT owner_id,bot_owners FROM bot_config WHERE bot=?", (slug,)).fetchone()
+            read_cache.value(
+                c, ("bot_configs_by_bot",), lambda: {r["bot"]: r for r in read_cache.configs(c)}, shared=True
+            ).get(slug)
             if config is False
             else config
         )
