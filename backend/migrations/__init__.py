@@ -48,6 +48,8 @@ from .. import hubdb as H
 DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
+    # `compute_pools.guidance` goes on the table the Pools migration makes, whichever runs first.
+    "20261223150000_pool_guidance": ("20261217071708_compute_pools.py",),
     # An endpoint's `booking_url` goes on the table the availability migration makes, whichever runs first.
     "20261215220142_availability_booking_url": ("20261215130501_availability.py",),
     # `update_settings.every_hours` goes after `every_days`, whichever runs first.

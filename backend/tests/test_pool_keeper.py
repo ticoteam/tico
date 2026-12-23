@@ -2,14 +2,14 @@
 
 import pytest
 
-from backend import cloud_machines as CM, pool_keeper as PK
+from backend import cloud_machines as CM, cloud_machines_bases as bases, pool_keeper as PK, pool_scheduler as scheduler
 from backend.tests.helpers.api import get, headers, post, runner
 from backend.tests.helpers.cloud_machines import (
     cloud,  # noqa: F401 - the fixture
     work,
 )
 from backend.tests.helpers.cloud_machines_shared import balance, base_computer
-from backend.tests.helpers.pools import add, host, pool, report, sample, where
+from backend.tests.helpers.pools import add, away, host, pool, report, sample, where
 
 GUIDANCE = "Keep QA off the studio"
 
@@ -137,17 +137,38 @@ def test_it_reads_the_jobs_and_load_and_people_can_change_the_guidance(cloud):
     assert get(api, "pools/production")["guidance"] == ""
 
 
-def test_a_full_computer_gives_one_agent_an_hour_but_guidance_moves_as_many_as_it_names(cloud):
+def test_a_full_computer_gives_one_agent_an_hour_with_or_without_guidance(cloud):
     api = cloud.api
     studio, spare = two(api, "ops", "finance", guidance="")
     full(api, studio)
     look(cloud, Decides("ops", "spare"))
     cloud.at[0] += PK.EVERY
-    look(cloud, Decides("finance", "spare"))
+    decides = Decides("finance", "spare")
+    look(cloud, decides)
+    guide(api, "production", GUIDANCE)
+    look(cloud, decides)
     assert (where(api), where(api, "finance")) == (spare["runner_id"], studio["runner_id"])
-    guide(api, "production", "Empty the studio")
-    look(cloud, Decides("finance", "spare"))
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=NULL")
+    look(cloud, decides)
     assert where(api, "finance") == spare["runner_id"]
+
+
+def test_an_agent_the_scheduler_just_moved_rests_too(cloud):
+    api = cloud.api
+    studio, spare = two(api, "ops")
+    with cloud.store.transaction() as c:
+        bases.settle(c, "ops", cloud.at[0])
+    decides = Decides("ops", "spare")
+    look(cloud, decides)
+    assert (decides.read, where(api)) == ([], studio["runner_id"])
+    cloud.at[0] += scheduler.GUIDED_REST
+    report(api, studio, 70, "ops")
+    report(api, spare, 70)
+    look(cloud, decides)
+    assert where(api) == spare["runner_id"]
+    with cloud.store.read() as c:
+        assert not bases.settled(c, "ops", cloud.at[0])
 
 
 def test_a_computer_that_went_silent_is_not_full_and_its_old_readings_are_left_out(cloud):
@@ -184,8 +205,28 @@ def test_a_rented_machine_that_is_stopping_gets_no_agent_and_guidance_keeps_one_
     report(api, rented, 70, "ops")
     cloud.at[0] += 8 * 86400
     report(api, studio, 70)
+    look(cloud, Decides())
     balance(cloud)
     assert where(api) == rented["runner_id"]
-    guide(api, pid, "")
+    cloud.at[0] += scheduler.GUIDING_FOR  # no decision model since: the usual moves carry on
     balance(cloud)
     assert where(api) == studio["runner_id"]
+
+
+def test_it_takes_an_agent_off_a_sleeping_machine_but_never_sends_one_there(cloud):
+    api = cloud.api
+    pid = pool(api)
+    guide(api, pid, GUIDANCE)
+    studio = add(api, pid, paid=runner(api, label="studio"))
+    rented = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    host(api, pid, rented, "ops")
+    host(api, pid, studio, "finance")
+    report(api, rented, 70, "ops")
+    report(api, studio, 70, "finance")
+    away(api, rented, 900)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="stopped")
+    decides = Decides("ops", "studio")
+    look(cloud, decides)
+    assert where(api) == studio["runner_id"]
+    assert {a["name"] for a in decides.read[0][1]["agents"].values()} == {"ops"}

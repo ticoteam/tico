@@ -12,6 +12,8 @@ RECLAIM_GAP = 30 * 60
 RECLAIM_KEY = "cloud-machine-base-reclaim:"
 GUIDED_KEY = "pool-keeper-moved:"  # + bot or computer key: when the Pool keeper last moved it, or a bot off it
 GUIDED_REST = 6 * 3600  # the keeper's move stands this long, so nothing sends the bot back and forth
+GUIDING_KEY = "pool-keeper-guiding:"  # + Pool: when the keeper last had a decision model for this Pool's guidance
+GUIDING_FOR = 3600
 
 
 def fleet(c, pid, at):
@@ -208,6 +210,7 @@ def movable(c, m, reason, at):
         and (reason != "disk_hold" or source_idle(c, m["id"], r["bot"]))
         and (reason not in ("reclaim", "gentle") or not bases.settled(c, r["bot"], at))
         and (reason not in ("reclaim", "gentle", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
+        and (reason != "guided" or elapsed(c, bases.SETTLED_KEY + r["bot"], at, GUIDED_REST))
         and (
             not evacuate
             or any(
@@ -244,6 +247,7 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 c.execute("RELEASE pool_move")
             if reason == "guided":
                 # Not `settle`: a paid home gives the bot back once this rest is over and a computer has room.
+                c.execute("DELETE FROM registry_metadata WHERE key=?", (bases.SETTLED_KEY + bot,))
                 CM.put_meta(c, GUIDED_KEY + bot, str(at))
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
             else:
@@ -334,11 +338,12 @@ def configured(c):
 def balance(c, execution, at, looks, cloud, drain_only=False):
     """With no executor, preview in a read snapshot so idle ticks never open a write."""
     any_changed = False
-    # In a Pool with guidance, Decide weighs load and cost beside it (backend/pool_keeper.py): no reclaim or gentle move
-    # here would undo what people asked for.
+    # While Decide answers for a Pool's guidance it weighs load and cost too (backend/pool_keeper.py): no reclaim or
+    # gentle move here then undoes what people asked for.
     for pool in c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall():
         changed = False
         pid = pool["id"]
+        guided = pool["guidance"] and not elapsed(c, GUIDING_KEY + pid, at, GUIDING_FOR)
         members = fleet(c, pid, at)
         if not drain_only and scale.pool_scale(c, execution, pool, members, at, looks, cloud):
             any_changed = True
@@ -370,11 +375,11 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                     changed = True
                     if execution:
                         CM.put_meta(c, bases.MOVED_KEY + key, str(at))
-            elif m["tier"] and not pool["guidance"]:
+            elif m["tier"] and not guided:
                 byo = [t for t in others if reclaimable(c, t, at)]
                 if byo:
                     changed |= transfer(c, execution, m, byo, "reclaim", at)
-        if not drain_only and "gentle" in looks and not changed and not pool["guidance"]:
+        if not drain_only and "gentle" in looks and not changed and not guided:
             changed |= gentle(c, execution, members, targets, pid, at)
         any_changed |= changed
     return any_changed

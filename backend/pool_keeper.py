@@ -2,12 +2,13 @@
 
 - A person writes how the Pool should be used in plain English (`compute_pools.guidance`, `tico pool set --guidance`).
   What code can count stays in code (backend/pool_scheduler.py): low disk, offline and drained computers, scaling.
-  In a Pool with guidance Decide also replaces the scheduler's reclaim and gentle moves, which would work against it.
+  In a Pool with guidance Decide also replaces the scheduler's reclaim and gentle moves, which would work against it,
+  for as long as there is a decision model to ask (GUIDING_KEY).
 - It asks only while an online computer is full or the Pool has guidance, and only when another computer has room, so
   a quiet Pool costs nothing. Two choices per look: the agent (or `leave`), then the computer (or `stay`).
 - Decide only picks from what the scheduler allows: an idle agent, moved at most once per GUIDED_REST, onto an online
-  computer with room, disk and the agent's tools. It never wakes or rents a machine. Without guidance a full computer
-  gives one agent an hour, since its running turns stay and an emptied one is no less full.
+  computer with room, disk and the agent's tools. It never wakes or rents a machine, but may take an agent off one that
+  is asleep. A full computer gives one agent an hour, since its running turns stay and an emptied one is no less full.
 - The Pool is looked at again as the move is made. No answer, or one below the set's threshold, changes nothing.
 """
 
@@ -32,7 +33,7 @@ def look(c, pool, at):
     members = {
         key: m
         for key, m in scheduler.fleet(c, pool["id"], at).items()
-        if m["id"] and m["online"] and not m["revoked_at"]
+        if m["id"] and not m["revoked_at"] and (m["online"] or m["cloud"].get("state") in ("stopping", "stopped"))
     }
     if len(members) < 2:
         return None
@@ -40,7 +41,8 @@ def look(c, pool, at):
     room = {
         key
         for key, m in members.items()
-        if scheduler.available(c, m)
+        if m["online"]
+        and scheduler.available(c, m)
         and not CM.claim_status(c, m["id"])[0]
         and not CM.low_disk(m["disk"])
         and scheduler.has_capacity(c, m, loads[m["id"]])
@@ -49,7 +51,8 @@ def look(c, pool, at):
     full = {
         key
         for key, m in members.items()
-        if not scheduler.has_capacity(c, m, loads[m["id"]])
+        if m["online"]
+        and not scheduler.has_capacity(c, m, loads[m["id"]])
         and (start_places.computer_hold(c, m["id"], row=m, status=loads[m["id"]]) or ("",))[0]
         != start_places.NOT_REPORTING
     }
@@ -59,7 +62,8 @@ def look(c, pool, at):
     found = {
         r["bot"]: key
         for key in (members if guidance else full)
-        if room - {key} and (guidance or scheduler.elapsed(c, scheduler.GUIDED_KEY + key, at, bases.BASE_MOVE_GAP))
+        if room - {key}
+        and (key not in full or scheduler.elapsed(c, scheduler.GUIDED_KEY + key, at, bases.BASE_MOVE_GAP))
         for r in scheduler.movable(c, members[key], "guided", at)
     }
     minutes = bases.turn_minutes(c, list(found), at)
@@ -110,6 +114,7 @@ def computer(c, m, sample, full):
     return {
         "name": m["label"],
         "owned": not m["tier"],
+        "asleep": not m["online"],
         "full": full,
         "cpu_pct": sample.get("cpu_pct"),
         "memory_pct": sample.get("mem_pct"),
@@ -137,11 +142,18 @@ class Keeper:
         with self.store.read_transaction() as c:
             pools = c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall()
             looks = [found for pool in pools if (found := look(c, pool, at))]
-            if not looks:
+            guided = [pool["id"] for pool in pools if pool["guidance"]]
+            if not looks and not guided:
                 return
             primary = self.engine or decide.primary_engine(self.store.settings, self.store)
             engine = decide.server_engine(self.store, c, primary)
-        for found in looks if engine else ():
+        if not engine:
+            return
+        if guided:
+            with self.store.transaction() as c:
+                for pid in guided:
+                    CM.put_meta(c, scheduler.GUIDING_KEY + pid, str(at))
+        for found in looks:
             self.consider(found, engine, at)
 
     def ask(self, engine, question, state, options):
