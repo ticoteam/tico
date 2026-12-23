@@ -37,6 +37,13 @@ def test_inputs_and_host_are_checked_before_any_reclamation(tmp_path, monkeypatc
         assert not check.runs_on(bad)
     with pytest.raises(RuntimeError, match='never run on a user or bot host'):
         check.capacity(tmp_path, 30 * check.GIB, {'GITHUB_ACTIONS': 'true', 'TICO_HOSTED_ENVIRONMENT': 'runs-on'})
+    # So does a VM of the CI pool: its boot script names the runner and sets the hook.
+    vm = {'RUNNER_NAME': 'tico-public-4cpu-x64-qawjrproojh6', 'ACTIONS_RUNNER_HOOK_JOB_STARTED': '/opt/no-forks.sh'}
+    assert check.ci_pool(vm)
+    for bad in ({**vm, 'RUNNER_NAME': 'bot-box'}, {'RUNNER_NAME': vm['RUNNER_NAME']}, {}):
+        assert not check.ci_pool(bad)
+    with pytest.raises(RuntimeError, match='never run on a user or bot host'):
+        check.capacity(tmp_path, 30 * check.GIB, {'GITHUB_ACTIONS': 'true', 'TICO_HOSTED_ENVIRONMENT': 'ci-pool'})
 
 
 def test_source_bytes_must_match_the_native_build_id(tmp_path, monkeypatch):

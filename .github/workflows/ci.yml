@@ -86,7 +86,7 @@ jobs:
   # What to validate: the requested candidate against the requested published release.
   candidate:
     needs: ceiling
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-2cpu-x64' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
       previous: ${{ steps.pick.outputs.previous }}
@@ -172,7 +172,7 @@ jobs:
         include:
           - {arch: x64, name: linux-x86_64, target: x86_64-unknown-linux-musl}
           - {arch: arm64, name: linux-arm64, target: aarch64-unknown-linux-musl}
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-{0}cpu-{1}', matrix.arch == 'x64' && '8' || '4', matrix.arch) || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 20
     steps:
       - name: Free disk on a GitHub-hosted runner that has less than 30 GB
@@ -253,7 +253,7 @@ jobs:
         image: [tico, tico-runner, tico-updater]
         platform: [amd64, arm64]
     # Each architecture builds natively: emulating npm and pip installs is slow and flaky.
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && (matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}/extras=s3-cache', github.run_id, matrix.platform == 'arm64' && 'arm64' || 'x64', matrix.platform != 'arm64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && (matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-4cpu-{0}', matrix.platform == 'arm64' && 'arm64' || 'x64') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}/extras=s3-cache', github.run_id, matrix.platform == 'arm64' && 'arm64' || 'x64', matrix.platform != 'arm64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 30
     permissions:
       actions: read   # watches this run's native-linux build
@@ -429,7 +429,7 @@ jobs:
       # The VMs: the full validation's (release_increment.full_matrix), or an incremental plan's (--plan).
       matrix: ${{ fromJSON(needs.candidate.outputs.matrix) }}
     # With TICO_CI_HOSTED=false an incremental validation's python and browser VMs still run on hosted runners.
-    runs-on: ${{ (vars.TICO_CI_HOSTED != 'false' || (inputs.anchor != '' && matrix.part != 'product')) && 'ubuntu-24.04' || format('runs-on={0}/runner={1}/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, matrix.runner) }}
+    runs-on: ${{ (vars.TICO_CI_HOSTED != 'false' || (inputs.anchor != '' && matrix.part != 'product')) && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner={1}/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, matrix.runner) }}
     env:
       CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
       PREVIOUS_RELEASE: ${{ needs.candidate.outputs.previous }}
@@ -465,13 +465,16 @@ jobs:
           import os, re
           assert re.fullmatch(r'[0-9a-f]{40}', os.environ['CANDIDATE_SHA']), 'A full lowercase commit SHA is required'
           assert re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', os.environ['PREVIOUS_RELEASE']), 'A stable previous release is required'
-          # A RunsOn VM is a self-hosted runner, but like a GitHub-hosted one it is launched for this job alone.
+          # A RunsOn or CI pool VM is a self-hosted runner, but like a GitHub-hosted one it is launched for this job alone.
           kind = os.environ['TICO_HOSTED_ENVIRONMENT']
           instance = os.environ.get('RUNS_ON_INSTANCE_ID', '')
           if kind == 'self-hosted' and re.fullmatch(r'i-[0-9a-f]{8,17}', instance) \
                   and os.environ.get('RUNNER_NAME', '').startswith(f'runs-on--{instance}--'):
               kind = 'runs-on'
-          assert kind in ('github-hosted', 'runs-on'), 'A GitHub-hosted or RunsOn VM is required'
+          elif kind == 'self-hosted' and os.environ.get('RUNNER_NAME', '').startswith('tico-public-') \
+                  and os.environ.get('ACTIONS_RUNNER_HOOK_JOB_STARTED') == '/opt/no-forks.sh':
+              kind = 'ci-pool'
+          assert kind in ('github-hosted', 'runs-on', 'ci-pool'), 'A GitHub-hosted, RunsOn or CI pool VM is required'
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write(f'TICO_HOSTED_ENVIRONMENT={kind}\n')
           PY
@@ -819,7 +822,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
     timeout-minutes: 25
     env:
       TICO_BROWSER_CHANNEL: ''
