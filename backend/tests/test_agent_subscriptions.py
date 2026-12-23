@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend import agent_subscriptions as paid_by
+from backend import bot_settings as BS
 from backend import model_subscriptions as MS
 from backend import claude_login, login_holds, providers
 from backend import subscription_refresh as refresh
@@ -332,11 +333,14 @@ def test_a_refusal_from_work_the_viewer_cannot_read_says_only_its_code_in_their_
     company(api)
     on(api, "ops", "claude", "claude-sonnet-5-5")
     box = machine(api, signed_in=True)
+    plan = add(api)["id"]
+    choose(api, "ops", {"kind": "plan", "subscription_id": plan})
     report(api, box, ["ops"])
     post(api, "chat/ops", {"text": "Ana's private question."})
     post(api, "chat/ops", {"text": "Ben's question."}, "ben-test")
     store = api.app.state.store
     with store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", H.now(), error="usage limit reached")
         jobs = c.execute(
             "SELECT j.id, j.message_id, m.sender_id, coalesce(t.root_id,t.id) AS root FROM jobs j JOIN messages m "
             "ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id WHERE j.bot_id='ops'"
@@ -769,6 +773,60 @@ def test_full_plan_and_pool_waits_name_live_turns_in_chat_without_leaking_to_non
 
     # Privacy guard: limit_words ignores plain {'text'} (such as an exit computer wait) so private labels never leak.
     assert queue_refusals.limit_words({"text": "Waiting for Owner exit"}) == ""
+
+
+def test_each_queued_turn_shows_its_own_wait_beside_an_older_turn_its_plan_holds(api):
+    """An agent's oldest queued turn waits on its full plan while the agent is at its turn limit. Its other turns run on
+    a plan with room: their task, their chat and Health's counts say what each one waits for, never the plan's hold."""
+    from backend import queue_refusals
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    plan = add(api)["id"]
+    key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {
+        "claude": {"kind": "plan", "subscription_id": plan},
+        "codex": {"kind": "key", "subscription_id": key},
+    }
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    post(api, "chat/ops", {"text": "This Claude turn must wait."})
+    review = {"owner": "ops", "body": "Review it.", "check_model": "codex", "check_role": "review"}
+    subs = [
+        post(api, "tasks", {**review, "title": title, "parent": running["task"]["id"]}, running["token"])
+        for title in ("Review the import", "Review the export")
+    ]
+    asked = post(api, f"tasks/{subs[1]['id']}/comments", {"text": "@ops please look at the totals first"})["comment"]
+    store = api.app.state.store
+    with store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "turns_at_once": 1})
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", H.now(), error="usage limit reached")
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE bot_id='ops' AND state='queued'", (H.shift(H.now(), minutes=-30),)
+        )
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE message_id IN (SELECT id FROM messages WHERE body LIKE 'This Claude%')",
+            (H.shift(H.now(), minutes=-40),),
+        )
+        queue_refusals.observe(c, store.settings)
+        assert queue_refusals.state(c, "ops")["reason"] == "payer_wait"
+        root = c.execute(
+            "SELECT coalesce(root_id,id) FROM conversations WHERE id=?", (asked["conversation_id"],)
+        ).fetchone()[0]
+
+    assert get(api, f"tasks/{subs[0]['id']}")["waiting_for"] == "At its turn limit"
+    [row] = get(api, f"threads/{root}/bot-status")["bots"]
+    assert (row["state"], row["code"], row["fix"]) == ("up_next", None, None), row
+
+    health = get(api, "health")
+    [stuck] = [r for r in health["stuck"] if r["bot"] == "ops"]
+    [item] = [i for check in health["checks"] if check["id"] == "queue" for i in check["items"]]
+    for shown in (stuck, item):
+        assert shown["queued"] == sum(r["queued"] for r in shown["queue_reasons"])
+        counts = {r["reason"]: r["queued"] for r in shown["queue_reasons"]}
+        assert counts["payer_wait"] == 1 and counts["bot_limit"] >= 1, counts
 
 
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
