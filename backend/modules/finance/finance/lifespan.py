@@ -277,7 +277,7 @@ class Upkeep:
             except Exception as exc:  # noqa: BLE001 - one step's fault goes on the pass's run row; the next still runs
                 failures.append({name: type(exc).__name__})
                 failed += 1
-        # One run of Finance upkeep per pass (Automations > Routines, Automations); a pass with nothing due folds.
+        # One run of Finance upkeep per pass (Automations > Routines); a pass with nothing due folds.
         run = SR.Run("finance_upkeep")
         if failed:
             run.error = "Failed: " + SR.count_words(failed, "step") + " of " + str(len(steps)) + " did not finish"

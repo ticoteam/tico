@@ -714,7 +714,7 @@ class Sources:
         H.event(c, H.TICO_ACTOR, 'docs.source_refreshed', job['source_id'], {'unchanged': unchanged})
 
     def tick(self):
-        """One pass of Document sync (Automations > Routines, Automations): one run per pass; an idle pass folds."""
+        """One pass of Document sync (Automations > Routines): one run per pass; an idle pass folds."""
         from . import system_routines as SR
 
         run = SR.Run('doc_sync').did('Nothing to refresh', quiet=True)
