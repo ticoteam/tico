@@ -88,7 +88,7 @@ SECRET = re.compile(
     r"|JSON\.stringify\(\s*process\.env\s*\)|Object\.(?:entries|keys|values)\(\s*process\.env\s*\)"
     r"|\.aws/(?:credentials|config)\b|\bAWS_SECRET_ACCESS_KEY\b|\.config/gcloud\b|application_default_credentials\.json"
     r"|\bGOOGLE_APPLICATION_CREDENTIALS\b|\.netrc\b|\.git-credentials\b|\.docker/config\.json|\.kube/config\b"
-    r"|^\s*env\s*(?:\||>|$)",
+    r"|^[^\S\n]*env\s*(?:\||>|$)",
     re.I | re.M,
 )
 AGENT_PATH = re.compile(

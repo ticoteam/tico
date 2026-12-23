@@ -556,7 +556,8 @@ GRANTED_SOURCES = {
 }
 # FTS5 reads these as main.<virtual>_* with no view context; they are not a public API.
 FTS_SHADOWS = ("_data", "_idx", "_content", "_docsize", "_config")
-STATEMENT = re.compile(r"^\s*(?:(?:--[^\n]*\n?|/\*.*?\*/)\s*)*(select|with|explain\s+query\s+plan)\b", re.I | re.S)
+# Possessive and atomic: a comment is read one way only. Without them a line of 60 dashes had 2^30 readings to try.
+STATEMENT = re.compile(r"^\s*+(?:(?>--[^\n]*\n?|/\*.*?\*/)\s*+)*+(select|with|explain\s+query\s+plan)\b", re.I | re.S)
 _SQL_TOKEN = re.compile(
     r"""
       --[^\n]*
