@@ -1,11 +1,15 @@
 """The Pool keeper: Decide picks one agent and one computer from what the scheduler allows, or nothing moves."""
 
-from backend import pool_keeper as PK
+import pytest
+
+from backend import cloud_machines as CM, pool_keeper as PK
 from backend.tests.helpers.api import get, headers, post, runner
-from backend.tests.helpers.cloud_machines import cloud  # noqa: F401 - the fixture
-from backend.tests.helpers.cloud_machines import work
-from backend.tests.test_compute_jobs import sample
-from backend.tests.test_pool_scheduler import add, host, pool, report, where
+from backend.tests.helpers.cloud_machines import (
+    cloud,  # noqa: F401 - the fixture
+    work,
+)
+from backend.tests.helpers.cloud_machines_shared import balance, base_computer
+from backend.tests.helpers.pools import add, host, pool, report, sample, where
 
 GUIDANCE = "Keep QA off the studio"
 
@@ -103,14 +107,15 @@ def test_it_asks_nothing_when_no_computer_has_room_or_no_agent_may_move(cloud):
     assert (decides.read, where(api)) == ([], studio["runner_id"])
 
 
-def test_a_room_lost_while_decide_thought_cancels_the_move(cloud):
+@pytest.mark.parametrize("changes", ["room", "guidance"])
+def test_a_change_while_decide_thought_cancels_the_move(cloud, changes):
     api = cloud.api
     studio, spare = two(api, "ops")
     decides = Decides("ops", "spare")
 
     def slow(state, questions, label=None):
         if "computer" in questions:
-            full(api, spare)
+            full(api, spare) if changes == "room" else guide(api, "production", "")
         return decides(state, questions, label)
 
     slow.model = "test"
@@ -121,7 +126,7 @@ def test_a_room_lost_while_decide_thought_cancels_the_move(cloud):
 def test_it_reads_the_jobs_and_load_and_people_can_change_the_guidance(cloud):
     api = cloud.api
     studio, _ = two(api, "ops")
-    sample(api, studio, used=8, cpu=40)
+    sample(api, studio, used=8, cpu=40, at=cloud.at[0])
     post(api, "compute/jobs", {"command": "true", "about": "Count the listings", "pool": "production"})
     decides = Decides()
     look(cloud, decides)
@@ -130,3 +135,57 @@ def test_it_reads_the_jobs_and_load_and_people_can_change_the_guidance(cloud):
     assert {(c["name"], c["cpu_pct"], c["memory_pct"]) for c in state["computers"].values()} >= {("studio", 40, 50)}
     assert guide(api, "production", "") == ""
     assert get(api, "pools/production")["guidance"] == ""
+
+
+def test_a_full_computer_gives_one_agent_an_hour_but_guidance_moves_as_many_as_it_names(cloud):
+    api = cloud.api
+    studio, spare = two(api, "ops", "finance", guidance="")
+    full(api, studio)
+    look(cloud, Decides("ops", "spare"))
+    cloud.at[0] += PK.EVERY
+    look(cloud, Decides("finance", "spare"))
+    assert (where(api), where(api, "finance")) == (spare["runner_id"], studio["runner_id"])
+    guide(api, "production", "Empty the studio")
+    look(cloud, Decides("finance", "spare"))
+    assert where(api, "finance") == spare["runner_id"]
+
+
+def test_a_computer_that_went_silent_is_not_full_and_its_old_readings_are_left_out(cloud):
+    api = cloud.api
+    studio, _ = two(api, "ops", guidance="")
+    sample(api, studio, at=cloud.at[0] - 3600)
+    decides = Decides("ops", "spare")
+    look(cloud, decides)
+    assert decides.read == []
+    guide(api, "production", GUIDANCE)
+    look(cloud, decides)
+    shown = {c["name"]: c for c in decides.read[0][1]["computers"].values()}
+    assert (shown["studio"]["full"], shown["studio"]["cpu_pct"]) == (False, None)
+
+
+def test_a_rented_machine_that_is_stopping_gets_no_agent_and_guidance_keeps_one_there(cloud):
+    api = cloud.api
+    pid = pool(api)
+    guide(api, pid, "Keep ops on the rented machine")
+    studio = add(api, pid, paid=runner(api, label="studio"))
+    rented = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    host(api, pid, studio, "ops")
+    report(api, studio, 70, "ops")
+    decides = Decides("ops")
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="stopping")
+    look(cloud, decides)
+    assert (decides.read, where(api)) == ([], studio["runner_id"])
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="running")
+        label = c.execute("SELECT label FROM runners WHERE id=?", (rented["runner_id"],)).fetchone()[0]
+    look(cloud, Decides("ops", label))
+    assert where(api) == rented["runner_id"]
+    report(api, rented, 70, "ops")
+    cloud.at[0] += 8 * 86400
+    report(api, studio, 70)
+    balance(cloud)
+    assert where(api) == rented["runner_id"]
+    guide(api, pid, "")
+    balance(cloud)
+    assert where(api) == studio["runner_id"]

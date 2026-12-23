@@ -2,11 +2,13 @@
 
 - A person writes how the Pool should be used in plain English (`compute_pools.guidance`, `tico pool set --guidance`).
   What code can count stays in code (backend/pool_scheduler.py): low disk, offline and drained computers, scaling.
+  In a Pool with guidance Decide also replaces the scheduler's reclaim and gentle moves, which would work against it.
 - It asks only while an online computer is full or the Pool has guidance, and only when another computer has room, so
   a quiet Pool costs nothing. Two choices per look: the agent (or `leave`), then the computer (or `stay`).
-- Decide only picks from what the scheduler allows: an idle agent, moved at most once per REST, onto an online computer
-  with room, disk and the agent's tools. It never wakes or rents a machine. The move is checked again as it is made.
-- No answer, or one below the set's threshold, changes nothing.
+- Decide only picks from what the scheduler allows: an idle agent, moved at most once per GUIDED_REST, onto an online
+  computer with room, disk and the agent's tools. It never wakes or rents a machine. Without guidance a full computer
+  gives one agent an hour, since its running turns stay and an emptied one is no less full.
+- The Pool is looked at again as the move is made. No answer, or one below the set's threshold, changes nothing.
 """
 
 import logging
@@ -20,15 +22,9 @@ from .store import H
 
 QUESTION_SET = "pool-keeper"
 EVERY = 10 * 60
-REST = 6 * 3600  # an agent that moved stays this long, so two looks never send it back and forth
-AGENTS = 40  # the options of one look: the agents with the most turn time
+AGENTS = 200  # the most options of one look (a choice takes 255), the agents with the most turn time first
 
 log = logging.getLogger("hub")
-
-
-def rested(c, bot, at):
-    last = CM.meta_float(c, bases.SETTLED_KEY + bot)
-    return last is None or at - last >= REST
 
 
 def look(c, pool, at):
@@ -44,18 +40,27 @@ def look(c, pool, at):
     room = {
         key
         for key, m in members.items()
-        if scheduler.available(c, m) and not CM.low_disk(m["disk"]) and scheduler.has_capacity(c, m, loads[m["id"]])
+        if scheduler.available(c, m)
+        and not CM.claim_status(c, m["id"])[0]
+        and not CM.low_disk(m["disk"])
+        and scheduler.has_capacity(c, m, loads[m["id"]])
     }
-    full = {key for key, m in members.items() if not scheduler.has_capacity(c, m, loads[m["id"]])}
-    guidance = pool["guidance"].strip()
+    # A computer that only stopped sending readings is not known to be full.
+    full = {
+        key
+        for key, m in members.items()
+        if not scheduler.has_capacity(c, m, loads[m["id"]])
+        and (start_places.computer_hold(c, m["id"], row=m, status=loads[m["id"]]) or ("",))[0]
+        != start_places.NOT_REPORTING
+    }
+    guidance = pool["guidance"]
     if not room or not (guidance or full):
         return None
     found = {
         r["bot"]: key
         for key in (members if guidance else full)
-        if room - {key}
+        if room - {key} and (guidance or scheduler.elapsed(c, scheduler.GUIDED_KEY + key, at, bases.BASE_MOVE_GAP))
         for r in scheduler.movable(c, members[key], "guided", at)
-        if rested(c, r["bot"], at)
     }
     minutes = bases.turn_minutes(c, list(found), at)
     chosen = sorted(found, key=lambda b: (-minutes.get(b, 0), b))[:AGENTS]
@@ -81,7 +86,7 @@ def look(c, pool, at):
             "guidance": guidance,
             "now": time.strftime("%A %H:%M UTC", time.gmtime(at)),
             "computers": {
-                option: computer(c, m, loads[m["id"]]["latest_sample"] or {}, m["key"] in full)
+                option: computer(c, m, loads[m["id"]]["latest_sample"], m["key"] in full)
                 for option, m in computers.items()
             },
             "agents": {
@@ -101,6 +106,7 @@ def look(c, pool, at):
 
 
 def computer(c, m, sample, full):
+    sample = sample if sample and not sample["stale"] else {}
     return {
         "name": m["label"],
         "owned": not m["tier"],
@@ -131,11 +137,12 @@ class Keeper:
         with self.store.read_transaction() as c:
             pools = c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall()
             looks = [found for pool in pools if (found := look(c, pool, at))]
+            if not looks:
+                return
             primary = self.engine or decide.primary_engine(self.store.settings, self.store)
-            engine = decide.server_engine(self.store, c, primary) if looks else None
-        if engine:
-            for found in looks:
-                self.consider(found, engine, at)
+            engine = decide.server_engine(self.store, c, primary)
+        for found in looks if engine else ():
+            self.consider(found, engine, at)
 
     def ask(self, engine, question, state, options):
         """The option picked at or above the set's threshold, else None: `leave`, `stay`, unsure or no answer."""
@@ -146,6 +153,8 @@ class Keeper:
         with self.store.transaction() as c:
             for call in calls:
                 H.event(c, H.TICO_ACTOR, "judge.call", qset["label"], DG.audit_row(call, qset["label"], about="pool"))
+        if not isinstance(reply, dict):
+            return None
         try:
             picked, confidence = J.choice(reply.get("answers") or {}, question)
         except (AttributeError, KeyError, TypeError, ValueError):
@@ -172,7 +181,12 @@ class Keeper:
         if not target:
             return
         with self.store.transaction() as c:
-            now = scheduler.fleet(c, found["pool"], at)
-            here, there = (now.get(computers[o]["key"]) for o in (on, target))
-            if here and there and rested(c, bot, at) and scheduler.has_capacity(c, there):
+            pool = c.execute("SELECT * FROM compute_pools WHERE id=?", (found["pool"],)).fetchone()
+            now = pool and look(c, pool, at)
+            if not now or now["state"]["guidance"] != state["guidance"]:
+                return
+            sources = {who: now["computers"][o] for who, o in now["agents"].values()}
+            room = {now["computers"][o]["key"]: now["computers"][o] for o in now["room"]}
+            here, there = sources.get(bot), room.get(computers[target]["key"])
+            if here and there and here["key"] == computers[on]["key"]:
                 scheduler.transfer(c, self.execution, here, [there], "guided", at, bot)

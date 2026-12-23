@@ -100,6 +100,8 @@ def update_pool(request: Request, pool: str, body: PoolChange, deps: Injected):
             raise Problem("validation", "Unknown Tico machine size", 422)
         if body.name:
             fields["name"] = body.name.strip()
+        if body.guidance is not None:
+            fields["guidance"] = body.guidance.strip()
         pools.update(c, found["id"], fields)
         if found["is_default"] and fields.keys() - {"name", "burst_enabled", "guidance"}:
             mode = body.tico_machines_mode or found["tico_machines_mode"]

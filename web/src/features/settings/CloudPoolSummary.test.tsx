@@ -173,7 +173,7 @@ describe('CloudPoolSummary', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('on a standalone server shows no control for machines it cannot have, and still deletes an empty Pool', async () => {
+  it('on a standalone server shows no control for machines it cannot have, and still takes guidance and deletes an empty Pool', async () => {
     const pools = [
       { id: 'default', name: 'Default', is_default: true, bot_count: 1, bots: [], members: [], tico_machines_mode: 'auto', tico_machines_min: 1 },
       { id: 'spare', name: 'Spare', is_default: false, bot_count: 0, bots: [], members: [], tico_machines_mode: 'off' },
@@ -184,7 +184,10 @@ describe('CloudPoolSummary', () => {
     });
     show(selfHosted({ mode: 'standalone', linked: false }));
     const spare = await screen.findByRole('region', { name: 'Spare' });
-    expect(within(screen.getByRole('region', { name: 'Default' })).queryByRole('button', { name: /Settings/ })).toBeNull();
+    const standard = screen.getByRole('region', { name: 'Default' });
+    fireEvent.click(within(standard).getByRole('button', { name: /Settings/ }));
+    expect(within(standard).getByRole('textbox', { name: 'Guidance' })).toBeTruthy();
+    expect(within(standard).queryByRole('button', { name: 'Delete pool' })).toBeNull();
     fireEvent.click(within(spare).getByRole('button', { name: /Settings/ }));
     expect(within(spare).getByRole('button', { name: 'Delete pool' })).toBeTruthy();
     for (const label of ['Tico machines', 'Always on', 'Burst overflow']) expect(screen.queryByText(label)).toBeNull();

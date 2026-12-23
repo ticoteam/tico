@@ -10,8 +10,8 @@
       "dynamic": true,
       "instructions": {
         "question": "Which one agent, if any, should move to another of the `computers` now?",
-        "focus": "Follow `guidance` first when it has something to say about where agents or jobs run. Otherwise move an agent only off a computer that is `full`, and pick one that takes much of its time there while another computer has room.",
-        "not_for": "An agent that already is where `guidance` wants it. A computer that is only busy, not `full`, when `guidance` says nothing about it."
+        "focus": "Follow `guidance` first when it has something to say about where agents or jobs run. Otherwise move an agent only off a computer that is `full`, and pick one that takes much of its time there while another computer has room; or, when `guidance` is not empty and does not speak against it, off a rented computer (`owned` false) onto an owned one with plenty of room, since that saves money.",
+        "not_for": "An agent that already is where `guidance` wants it. An owned computer that is only busy, not `full`, when `guidance` says nothing about it."
       },
       "criteria": {"leave": "No agent needs to move now, or the facts do not settle it"}
     },
