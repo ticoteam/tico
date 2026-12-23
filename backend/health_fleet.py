@@ -4,6 +4,7 @@
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
 
+from functools import cache
 from typing import Any, cast
 
 from .plain_time import minutes_words
@@ -776,12 +777,9 @@ def _waiting(
     # Bots on a cloud machine (backend/cloud_machines.py): one stopped for want of work is not offline.
     from .cloud_machines import GOING, STALE, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    full_disks: dict[Any, bool] = {}
-
-    def disk_full(runner_id: Any) -> bool:  # one read per computer, however many of its bots wait
-        if runner_id not in full_disks:
-            full_disks[runner_id] = bool(cast(Any, start_places).disk_full(c, runner_id))
-        return full_disks[runner_id]
+    @cache
+    def full_disks() -> set[Any]:  # one read for every computer, and only when a queue has no other reason
+        return cast(Any, start_places).full_disks(c, online_ids)
 
     on_cloud = cast(Any, homes)(c)
 
@@ -955,7 +953,7 @@ def _waiting(
                 if where[0] in updating
                 else "restarting"
                 if where[0] in restarting
-                else refused or ("disk_full" if idle and disk_full(where[0]) else "slow")
+                else refused or ("disk_full" if idle and where[0] in full_disks() else "slow")
             )
             if reason == "disk_full":
                 for group in row["queue_reasons"]:
