@@ -1476,14 +1476,18 @@ def wake_note_threads(c: Any, bot: Any, notes: Any) -> list[Any]:
     """One run in each thread whose notes a run of `bot` had to leave, in that thread's own session, where they fit. A bot's
     plain mention still waits for the bot's next run: this is called only at one, per thread and not per message, and a
     thread with such a run waiting gets no other. The run it starts carries them, so it writes no further one for them.
+    A thread whose task lets no such run start (it ended, or it is not the bot's turn: task_wakes.may_carry) gets none:
+    its claim would cancel it, and the bot's next run would only write it again. Its notes wait for a run there.
     Returns the notices written."""
+    from . import task_wakes
+
     T = _T()
     written: list[Any]
     seen: set[Any]
     written, seen = [], set()
     for item in notes:
         source, thread, root = T._note_source(c, item)  # pyright: ignore[reportPrivateUsage]
-        if source is None or got(root)["id"] in seen:
+        if source is None or got(root)["id"] in seen or not task_wakes.may_carry(c, got(thread), source, str(bot)):
             continue
         seen.add(got(root)["id"])
         if len(seen) > T.NOTE_WAKE_THREADS:
