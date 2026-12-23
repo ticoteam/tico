@@ -1405,9 +1405,9 @@ RULES = [
         "ratchet",
         lambda path: py_test(path) and path != WAIT_HELPER,
         [re.compile(r"\b(time|asyncio)\.sleep\(\s*(?!0\s*\)|0\.0\s*\))")],
-        "Fixed sleep in a test. Wait on the event the fake emits (threading.Event, Stream.until), or move the clock "
-        "with H.now or time_machine.travel(..., tick=False). A sleep guesses how long real work takes and fails on a "
-        "loaded runner.",
+        "Fixed sleep in a test. Wait on the event the fake emits (threading.Event, Stream.until), or move the "
+        "application clock. Use time_machine.travel(..., tick=False) only in isolated tests without concurrent "
+        "clock readers. A sleep guesses how long real work takes and fails on a loaded runner.",
         "L02",
     ),
     Rule(
@@ -1454,7 +1454,8 @@ RULES = [
         ],
         "This replaces sleep, time or monotonic on the time module for the whole process, so every thread sees it. "
         "Give the module its own seam (def _sleep(seconds): time.sleep(seconds); def _now(): return time.time()), "
-        "as in clients/tico.py and docker/updater.py, and patch that, or use time_machine for the wall clock.",
+        "as in clients/tico.py and docker/updater.py, and patch that. Use time_machine for the wall clock only "
+        "in isolated tests without concurrent clock readers (L68).",
         "L31",
         view="raw",
     ),
