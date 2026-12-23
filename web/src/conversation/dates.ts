@@ -1,4 +1,5 @@
 // The words a chat puts on time: "10:02 AM" beside a message, "Today", "Yesterday" or "Tue, Nov 17" on a day break.
+import { dayOffset } from '@/lib';
 
 const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -23,10 +24,9 @@ export const dayKey = (iso: string | undefined) => {
 export function dayLabel(iso: string | undefined, now = new Date()): string {
   const d = parse(iso);
   if (!d) return '';
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((start(now) - start(d)) / 86_400_000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
+  const off = dayOffset(d, now);
+  if (off === 0) return 'Today';
+  if (off === -1) return 'Yesterday';
   return (d.getFullYear() === now.getFullYear() ? day : dayYear).format(d);
 }
 

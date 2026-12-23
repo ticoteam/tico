@@ -1,6 +1,7 @@
 // The calendar's arithmetic: which days a view shows, its steps, its words, and where a thing sits in the hours.
 // Pure functions on local days ("2026-11-18"), so tests need no clock and no server.
 import type { CalendarOccurrence } from '@/api/schema';
+import { dayOffset } from '@/lib';
 
 export type CalView = 'day' | '3day' | 'week' | 'month' | 'list';
 export const VIEWS: readonly CalView[] = ['day', '3day', 'week', 'month', 'list'];
@@ -80,9 +81,7 @@ export function rangeWords(view: CalView, day: Date, weekends = true, short = fa
 
 /** "Today", "Tomorrow", "Yesterday", else "Wed, Nov 18". */
 export function dayName(d: Date, today: Date): string {
-  const off = Math.round(
-    (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86_400_000,
-  );
+  const off = dayOffset(d, today);
   return off === 0 ? 'Today' : off === 1 ? 'Tomorrow' : off === -1 ? 'Yesterday' : dl(d);
 }
 

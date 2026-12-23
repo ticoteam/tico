@@ -1,5 +1,6 @@
 import type { InfiniteData } from '@tanstack/react-query';
 import type { ThreadView } from '@/api/schema';
+import { dayOffset } from '@/lib';
 import { idWords } from '@/lib/actors';
 
 /* Plain shapes and rules for threads, mail, texts and updates: no server calls, no React (queries.ts and the pages
@@ -312,10 +313,8 @@ export function updateRest(u: Update): string {
 /** "Today", "Yesterday", else the weekday and date. */
 export function dayLabel(day: string, now = new Date()): string {
   const d = new Date(`${day}T12:00:00`);
-  const today = new Date(now);
-  today.setHours(12, 0, 0, 0);
-  const diff = Math.round((today.getTime() - d.getTime()) / 864e5);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+  const off = dayOffset(d, now);
+  if (off === 0) return 'Today';
+  if (off === -1) return 'Yesterday';
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 }
