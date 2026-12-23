@@ -7,7 +7,8 @@ Who may do what:
   declines or retries one.
 - Slots and bookings are for the endpoint's `callers` (a service key with the `availability` scope, or a bot), for the
   people above, and, on a `public` endpoint, for a bot that may book the hosts (backend/reach.py). Everyone else gets
-  404, so a slug never leaks.
+  404, so a slug never leaks. A caller never lists bookings, which hold what guests typed, with one exception: a
+  service key with the `bookings` scope, which does that and nothing else.
 - An endpoint with a `booking_url`, the page where guests book, is one the team shares: every person on the
   team reads its title, length, hours, hosts and that address, never its slug, rules, callers or bookings. Bots do not,
   since a public endpoint never names its hosts to one.
@@ -347,8 +348,9 @@ def _listed_caller(c: Any, ref: str) -> str:
     kind, _, ident = value.partition(":")
     if kind == "service":
         key = c.execute("SELECT scope,revoked_at FROM service_keys WHERE id=?", (ident,)).fetchone()
-        if key is None or key["revoked_at"] or key["scope"] != "availability":
-            raise Problem("validation", f"callers: {value[:80]} is not a live service key of scope availability", 422)
+        if key is None or key["revoked_at"] or key["scope"] not in ("availability", "bookings"):
+            said = f"callers: {value[:80]} is not a live service key of scope availability or bookings"
+            raise Problem("validation", said, 422)
         return value
     bot = H.resolve_bot(c, ident) if kind == "bot" else None
     if bot is None:
@@ -1996,9 +1998,10 @@ def cancel_booking(
     **api_v2(
         "Availability",
         "listAvailabilityBookings",
-        "An endpoint's bookings, newest first, for its owner and the admins; `before` is the last page's `next`, and "
-        "`from` and `to` keep those on the calendar between two times",
+        "An endpoint's bookings, newest first, for its owner, the admins and a `bookings` service key it lists; "
+        "`before` is the last page's `next`, and `from` and `to` keep those on the calendar between two times",
         AvailabilityBookingList,
+        security=DOOR,
     ),
 )
 def list_bookings(
@@ -2012,11 +2015,15 @@ def list_bookings(
     starts_before: Annotated[str, Query(alias="to", max_length=40)] = "",
 ) -> Row:
     store: Any = deps.store
+    who = request.state.identity
     lo = cal._z(cal._instant(starts_after, "from")) if starts_after else ""
     hi = cal._z(cal._instant(starts_before, "to")) if starts_before else ""
     out: list[Row] = []
     with store.read() as c:
-        ep = _managed(c, deps.auth, request.state.identity, slug)
+        ep = _by_slug(c, slug, archived=True)
+        reads = who.role == "service" and who.scope == "bookings" and who.actor in ep["callers"]
+        if not reads and not _manages(c, deps.auth, who, ep):
+            raise _unknown()
         size = 0
         rows = c.execute(
             "SELECT * FROM availability_bookings WHERE endpoint_id=? AND (?='' OR status=?) AND (?='' OR created_at<?) "

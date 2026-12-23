@@ -468,7 +468,8 @@ def spec(app):
                     "scheme": "bearer",
                     "description": "A service key, tico_sk_...: a tasks key reaches POST /api/v2/inbound/tasks and nothing else "
                     "(an update key reaches only /api/v2/system/update, an availability key only an availability endpoint's "
-                    "slots, book and bookings routes, docs/service-keys.md).",
+                    "slots and book routes and one booking's, a bookings key only its list of bookings, "
+                    "docs/service-keys.md).",
                 },
                 "cookie": {
                     "type": "apiKey",

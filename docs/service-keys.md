@@ -3,7 +3,8 @@
 A service key lets another system, such as your product's backend, put work in front of a person or a bot in Tico,
 change it, and take it away when the work is done over there. An [update key](#update-keys) instead lets a release bot
 on another install update this one, and an [availability key](#availability-keys) lets a booking page read open times
-and book. A weekly report is ready, so its account manager gets a
+and book; a [bookings key](#bookings-keys) only reads the bookings made. A weekly report is ready, so its
+account manager gets a
 task to review it; the report is sent, so the task closes. The key files, updates and closes tasks and does nothing
 else. Do not put a personal API token in a product backend: it carries everything its person may do.
 
@@ -119,6 +120,23 @@ route `403`:
 | `POST /api/v2/availability/{slug}/book` | Book one |
 | `PATCH`, `DELETE /api/v2/availability/{slug}/bookings/{id}` | Move or cancel a booking, with its `manage_token` or as the key that made it |
 
+An availability key never lists bookings: it sits behind a public page, and a booking holds a guest's details.
+
+## Bookings keys
+
+A bookings key lets another system, such as your reporting, read an endpoint's bookings and do nothing else. The owner
+and the admins make one, then list it on the endpoint beside the callers it has:
+
+```sh
+tico service-key create --label "Acme reporting" --scope bookings
+tico availability update acme-demo --caller service:<website key id> --caller service:<reporting key id>
+```
+
+It reaches `GET /api/v2/availability/{slug}/bookings` only, on endpoints whose `callers` list it, archived ones
+included; any other endpoint answers `404`, and every other route `403`. It gets what the endpoint's owner reads there:
+each booking's times, host, status, live meeting link (`meet_url`) and what the rules said, and the guest's name, email,
+answers and `context`. Keep it on a server.
+
 ## What a person sees
 
 The task arrives like any other, added by Tico, which files it as it files a routine's tasks. Its first message ends
@@ -128,7 +146,8 @@ as made by Tico.
 ## Security
 
 - A tasks key works on `POST /api/v2/inbound/tasks` only, an update key on the four update routes only, an
-  availability key on the slots and bookings of the endpoints that list it. Anywhere else that needs a sign-in it is refused with `403`, the
+  availability key on the slots, booking and single bookings of the endpoints that list it, and a bookings key on
+  their lists of bookings. Anywhere else that needs a sign-in it is refused with `403`, the
   SQL page, MCP and the service key routes included. A tasks key is told only a task id and write flags; task contents, comments, links and attachments are never returned.
 - A task marked private is refused with `403` before any update, reopen or close, even when this key filed it.
   A `create_only` call changes nothing, so it gets its usual answer: the id the key was given when it filed the task,
@@ -138,8 +157,9 @@ as made by Tico.
   not found with the new one, so close those tasks first, or let people close them.
 - Tasks are filed by Tico itself, so a key does not carry its maker's access: it can give work to any active bot and any
   person on the roster. Keep it as you would any credential with that reach.
-- The audit log has every key made (`service_key.create`), every call (`service_key.use`, with the `key` and the task)
-  and every revocation (`service_key.revoke`). A call the task rules refuse (a request's wording, an inactive bot) is
-  recorded as a refusal under the key.
+- The audit log has every key made (`service_key.create`), every call a tasks key makes (`service_key.use`, with the
+  `key` and the task) and every revocation (`service_key.revoke`). For the other keys it has the updates they start and
+  the bookings they make, move or cancel; a read, so all a bookings key does, only sets the key's `last_used_at`. A
+  call the task rules refuse (a request's wording, an inactive bot) is recorded as a refusal under the key.
 - A key made with a personal token stops with that token, so a leaked token leaves no key behind. Keys made signed in,
   and keys made before this rule, last until revoked.

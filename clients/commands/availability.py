@@ -171,8 +171,8 @@ def _endpoint_flags(parser, creating):
         "--caller",
         action="append",
         metavar="CALLER",
-        help="who may read and book: service:<key id> or bot:<slug>; repeat for more. Replaces the whole list; '' alone "
-        "empties it",
+        help="who may read and book: service:<key id> or bot:<slug> (a bookings key only lists the bookings); repeat for "
+        "more. Replaces the whole list; '' alone empties it",
     )
     rules = parser.add_mutually_exclusive_group()
     rules.add_argument("--rules", help="plain English: who may book, what to hold or decline, which host takes what")
