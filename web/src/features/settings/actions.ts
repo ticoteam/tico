@@ -750,6 +750,7 @@ export const updatePoolAction = defineAction({
     tico_machines_count: z.optional(count),
     always_on: z.optional(z.boolean()),
     burst_enabled: z.optional(z.boolean()),
+    guidance: z.optional(z.string().check(z.maxLength(1000))),
   }),
   run: (_ctx, { pool, ...change }) => updatePool(pool, change),
   did: () => 'Updated Pool settings',
