@@ -6,6 +6,8 @@ health.py re-exports every name here, and the code reaches health's own helpers 
 
 from typing import Any, cast
 
+from .plain_time import minutes_words
+
 
 # What health re-exports: the private ones too, which health itself and its callers use.
 __all__ = [
@@ -107,9 +109,9 @@ def _queue_words(row: Any, minutes: Any):
     HE = _HE()
     words: list[Any] = []
     if row["queued"]:
-        words.append(f"{HE._plural(row['queued'], 'job')} queued, oldest {HE.H.minutes_words(minutes)}")
+        words.append(f"{HE._plural(row['queued'], 'job')} queued, oldest {minutes_words(minutes)}")
     if row.get("dead"):
-        age = "" if row["queued"] else f", oldest {HE.H.minutes_words(minutes)}"
+        age = "" if row["queued"] else f", oldest {minutes_words(minutes)}"
         words.append(f"{HE._plural(row['dead'], 'job')} behind an interrupted run awaiting review{age}")
     if row.get("held"):
         words.append(f"{row['held']} held on purpose")

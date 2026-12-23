@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from . import holds
 from . import hubdb as H
+from .plain_time import day_time
 from .store import Problem
 
 if TYPE_CHECKING:
@@ -144,7 +145,7 @@ def waiting_words(found: Record) -> str:
 
 def _held_line(found: Record) -> str:
     return (
-        f"Held: all bots on Tico Team are paused by {found['paused_by_name']} since {H.day_time(found['paused_at'])}. "
+        f"Held: all bots on Tico Team are paused by {found['paused_by_name']} since {day_time(found['paused_at'])}. "
         "The owner or an admin can resume them; this task starts when they do."
     )
 

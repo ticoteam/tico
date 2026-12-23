@@ -45,6 +45,7 @@ from .. import health_monitor as HM
 from .. import maintenance_health as MH
 from .. import run_triggers as RT
 from .. import sources as SRC
+from ..plain_time import day_time
 from ..store import H
 
 log = logging.getLogger("tico.maintenance.check_health")
@@ -623,7 +624,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         if not resting and _comment(
             c,
             task["id"],
-            f"Back: {rows[0]['title']} (seen {total} times, last on {H.day_time(now)}). "
+            f"Back: {rows[0]['title']} (seen {total} times, last on {day_time(now)}). "
             f"The task was marked cleared; this is the same problem again.\n\nFix:\n{rows[0]['fix']}\n\n{where}",
             wake=False,
         ):
@@ -635,7 +636,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
             wakes.append(task["id"])
     elif severity == MH.BAD and reg.get("severity") == MH.WARN and not resting:
         if _comment(
-            c, task["id"], f"Worse: {row['title']} is bad now (last seen {H.day_time(now)}).\n\n{where}", wake=False
+            c, task["id"], f"Worse: {row['title']} is bad now (last seen {day_time(now)}).\n\n{where}", wake=False
         ):
             reg["severity"] = severity
             shown = True
@@ -648,7 +649,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         if _comment(
             c,
             task["id"],
-            f"{said} {places} {noun} now (last seen {H.day_time(now)}): {rows[0]['title']}.\n\n{where}\n\nFix:\n"
+            f"{said} {places} {noun} now (last seen {day_time(now)}): {rows[0]['title']}.\n\n{where}\n\nFix:\n"
             f"{rows[0]['fix']}",
             wake=False,
         ):
@@ -727,7 +728,7 @@ def _cleared_comment(c, sig, now, wakes):
         HM.cleared(reg)
         HM.save_registry(c, sig, reg)
         return
-    said = f"Cleared on {H.day_time(now)}: the check passes now. {str(task['title']).removeprefix('Health: ')}"
+    said = f"Cleared on {day_time(now)}: the check passes now. {str(task['title']).removeprefix('Health: ')}"
     if not _person_wrote(c, task["id"]):
         if _close(c, task["id"], said):
             HM.cleared(reg)
@@ -774,7 +775,7 @@ def _task_body(sig, rows, total, now):
     lines = [f"{r['title']}\n{r['detail']}\n\nFix:\n{r['fix']}" for r in rows]
     return (
         f"{rows[0]['title']}\n\nSignature: {sig}\nSeen: {total} time(s) on {len(rows)} place(s), first at "
-        f"{H.day_time(min(r['first_seen_at'] for r in rows))} (opened {H.day_time(now)}).\n\n"
+        f"{day_time(min(r['first_seen_at'] for r in rows))} (opened {day_time(now)}).\n\n"
         + "\n\n".join(lines)
         + "\n\nGreen: the check no longer finds this, and Health shows it passing. This task stays open while the check "
         "finds it and closes itself when the check passes, unless a person wrote here: then it gets a cleared comment and "

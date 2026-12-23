@@ -5,6 +5,7 @@ from typing import Any, NotRequired, TypedDict, cast
 from clients import gateway
 
 from . import execution as E, hubdb as H, login_holds, usage_limits
+from .plain_time import day_time
 
 EVENT = 'job.refusal-observed'
 KEY = 'queue-refusal:'
@@ -113,7 +114,7 @@ def limit_words(payer):
         return gateway.PAUSED_MESSAGE
     plan, until = (payer or {}).get('plan'), (payer or {}).get('until')
     if plan and until:
-        return f'It hit its {plan} usage limit (resets {H.day_time(until)})'
+        return f'It hit its {plan} usage limit (resets {day_time(until)})'
     return str((payer or {}).get('busy') or '')
 
 

@@ -31,6 +31,7 @@ import time
 from collections.abc import Callable, Coroutine
 from typing import Any, Protocol
 
+from .plain_time import day_time
 from .store import H
 
 log = logging.getLogger("tico.lifespan_workers")
@@ -343,6 +344,6 @@ def dead(c: Any, limit: int = 500) -> list[str]:
     out: list[str] = []
     for row in rows:
         key, detail = str(row[0]), json.loads(row[1])
-        at = H.day_time(detail.get("at"))
+        at = day_time(detail.get("at"))
         out.append(f"{key[len(PREFIX) :]}: {detail.get('error') or 'an error'} on {at}")
     return out

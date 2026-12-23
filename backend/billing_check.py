@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 import httpx
 
 from .census import hq_url
+from .plain_time import day_time
 from .store import H
 
 ENV_KEY = "TICO_HQ_STAFF_READ_KEY"
@@ -215,7 +216,7 @@ def health(c, settings=None, now=None):
             _bad(
                 "unread",
                 f"Could not read Tico HQ's nightly billing check since "
-                f"{H.day_time(stored['failing_since'])}: "
+                f"{day_time(stored['failing_since'])}: "
                 f"{FAILURES.get(stored['failure'], 'HQ did not answer')}. Until it is read again, "
                 "a billing mismatch would not show here.",
             )
@@ -225,7 +226,7 @@ def health(c, settings=None, now=None):
     check = stored["check"]
     if check is None:
         return out + [_bad("missed", "Tico HQ has no nightly billing check yet: no company's ledger has been checked.")]
-    at = H.day_time(check["checked_at"])
+    at = day_time(check["checked_at"])
     if _hours(check["checked_at"], now) >= STALE_HOURS:
         out.append(
             _bad(

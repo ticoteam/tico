@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from . import flight, hook_relay, lifespan_workers, run_failures
+from .plain_time import day_time
 from .store import H
 
 log = logging.getLogger(__name__)
@@ -351,7 +352,7 @@ def health_checks(c):
         check = BY_ID.get(row["check_id"])
         if not check or check.id in LIVE:
             continue
-        since = H.day_time(row["started_firing_at"])
+        since = day_time(row["started_firing_at"])
         out.append(row_for(check, row["count"], json.loads(row["examples"] or "[]"), since))
     for check_id in LIVE:
         hits = BY_ID[check_id].read(c, None)

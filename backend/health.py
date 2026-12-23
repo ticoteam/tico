@@ -54,6 +54,7 @@ def _harness_name(runtime):
     return HARNESS_NAMES.get(runtime) or str(runtime).title()
 
 
+from .plain_time import day_time, minutes_words
 from .store import H, Problem
 from .views import ops_health_reader, roster, team_services
 from . import bot_settings as BS
@@ -1009,9 +1010,9 @@ def _never_stuck_check(c, task_sql, *, full, filing):
     # Two hourly runs missed: its numbers say nothing about now, so it cannot tell.
     stale = bool(at) and at < H.shift(H.now(), minutes=-NEVER_STUCK_STALE_MINUTES)
     if stale:
-        summary = f"The hourly reading last ran {H.day_time(at)}. " + summary
+        summary = f"The hourly reading last ran {day_time(at)}. " + summary
     elif at and at < H.shift(H.now(), minutes=-NEVER_STUCK_FRESH_MINUTES):
-        summary += f" Read on {H.day_time(at)}; tasks closed since are left out."
+        summary += f" Read on {day_time(at)}; tasks closed since are left out."
     if counts["idle_bot"]:
         summary += f" {_plural(counts['idle_bot'], 'task waits', 'tasks wait')} for an idle agent with no queued work."
     if counts["no_one"]:
@@ -1600,7 +1601,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             def age(since):
                 now = datetime.now(timezone.utc)
                 minutes = int(max(0, (now - (H.parse_ts(since) or now)).total_seconds()) // 60)
-                return H.minutes_words(minutes)
+                return minutes_words(minutes)
 
             checks.append(
                 _check(
@@ -2220,7 +2221,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         names = ", ".join(w["name"] for w in waiting_here[:5])
         # Work piling up behind a computer that stopped checking in is an outage even while another computer is up.
         stopped = "".join(
-            f" {x['label'] if full else 'A computer'} has not checked in for {H.minutes_words(x['minutes'])} "
+            f" {x['label'] if full else 'A computer'} has not checked in for {minutes_words(x['minutes'])} "
             f"with {_silent_words(x)}."
             for x in silent_here[:3]
         )
@@ -2347,7 +2348,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "setup:" + slug,
                 "Onboarding not finished",
                 "warn",
-                f"{name} is still onboarding; {_plural(count, what)} waiting since {H.day_time(oldest)}.",
+                f"{name} is still onboarding; {_plural(count, what)} waiting since {day_time(oldest)}.",
                 [_fix("Open its page", "#/bot/" + slug)],
             )
         )

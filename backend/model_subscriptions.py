@@ -27,6 +27,7 @@ from . import hubdb as H, plan_exits
 from .credentials import SERVICE, Vault, keep_service
 from .deps import Injected
 from .models import Contract, Empty, ID
+from .plain_time import day_time
 from .store import Problem, encode, readiness_document
 from .api_contract import KEYLESS, api_v2, error, ref
 
@@ -811,7 +812,7 @@ def _name_of(c, actor):
     return _display_name(person) or "A teammate"
 
 
-_when = H.day_time  # a hold's end, as agent_subscriptions words it
+_when = day_time  # a hold's end, as agent_subscriptions words it
 
 
 def hold_words(held, label, runtime, *, manages=False):
@@ -827,7 +828,7 @@ def hold_words(held, label, runtime, *, manages=False):
         RUNTIME_LABELS.get(runtime, runtime),
     )
     limit = f"its {held['limit']} usage limit" if held["limit"] else "its usage limit"
-    until = f" until {H.day_time(held['until'])}" if held["until"] else ""
+    until = f" until {day_time(held['until'])}" if held["until"] else ""
     if held["pinned"]:
         problem = f"{label}'s only {tool} plan, {held['plan']}, is at {limit}{until}"
     else:

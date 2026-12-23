@@ -433,23 +433,6 @@ class _Switching:
             raise sqlite3.OperationalError(self.errors.pop(0))
 
 
-def test_a_stored_time_reads_with_its_day_and_never_as_a_stamp():
-    assert H.day_time("2026-11-13T13:01:22.000000Z") == "Nov 13, 13:01 UTC"
-    assert H.day_time("2026-11-13T22:01:00-08:00") == "Nov 14, 06:01 UTC"  # another zone is turned to UTC
-    assert (H.day_time("soon"), H.day_time(None)) == ("soon", "")
-
-
-def test_a_length_of_time_reads_in_its_largest_whole_unit():
-    assert [H.minutes_words(n) for n in (0, 119, 120, 2879, 2880, 26257)] == [
-        "0 min",
-        "119 min",
-        "2 h",
-        "47 h",
-        "2 days",
-        "18 days",
-    ]
-
-
 def test_the_wal_switch_tries_again_while_another_connection_holds_the_new_file():
     conn = _Switching("database is locked", "database is locked")
     H.wal_mode(conn)

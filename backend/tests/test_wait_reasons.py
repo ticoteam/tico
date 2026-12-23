@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 from backend import holds, queue_refusals, setup_drafts, wait_reasons
+from backend.plain_time import day_time
 
 BACKEND = Path(__file__).resolve().parents[1]
 # The functions whose answer is a claim's or a job's refusal code, by file, with the code's place in a tuple answer
@@ -281,7 +282,7 @@ def test_a_usage_limit_with_no_paid_by_names_the_provider_and_reset_never_out_of
         detail, fix, code = thread_bot_status._blocked(
             c, "ops", location, {"reason": "cooling_off", "runner_id": "box", "payer": limit}
         )
-    assert detail == f"It hit its Antigravity usage limit (resets {H.day_time(held['until'])})"
+    assert detail == f"It hit its Antigravity usage limit (resets {day_time(held['until'])})"
     assert thread_bot_status.OUT_OF_BUDGET not in detail
     assert (fix["label"], code) == ("Switch model", "cooling_off")
 
