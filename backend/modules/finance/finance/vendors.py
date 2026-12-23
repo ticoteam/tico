@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
+from ....plain_time import counted
 from .context import Ctx
 from .core import budgets as B
 from .core import kinds as K
@@ -188,7 +189,7 @@ def vendor_merge(ctx: Ctx, who: str, p: V.Payload) -> Plan:
 
     return Plan(
         K.default_gate(ctx.org, who, "vendor_merge"),
-        f"Merge {len(moves)} name(s) into {target['name']}",
+        f"Merge {counted(len(moves), 'name')} into {target['name']}",
         apply,
     )
 

@@ -47,6 +47,7 @@ from backend import task_text_keys
 from . import slack_errors as SE
 from . import slack_gateway as G
 from backend.auth import Identity
+from backend.plain_time import counted
 from backend.store import Problem
 from backend.api_contract import api_v2
 from backend.deps import Injected
@@ -777,13 +778,13 @@ class Bridge:
             if problems:
                 return self._refuse(
                     link,
-                    f"{len(problems)} channel member(s) cannot be in a linked channel ({problems[0]})",
+                    f"{counted(len(problems), 'channel member')} cannot be in a linked channel ({problems[0]})",
                 )
             if not managed:
                 with self.store.read() as c:
                     unreadable = [pid for pid in persons if not self.can_read(c, thread, pid)]
                 if unreadable:
-                    return self._refuse(link, f"{len(unreadable)} channel member(s) can't read the thread")
+                    return self._refuse(link, f"{counted(len(unreadable), 'channel member')} can't read the thread")
             return self._activate(link, info, persons, need)
         except (G.SlackError, G.SlackUnreachable) as exc:
             LOG.warning(

@@ -36,7 +36,7 @@ from . import (
 )
 from . import models as M
 from .models import Contract
-from .plain_time import day_time, minutes_words
+from .plain_time import counted, day_time, minutes_words
 from .store import H, Problem
 from . import bot_settings as BS
 from .api_contract import api_v2
@@ -209,6 +209,12 @@ def _holding_fix(label):
     )
 
 
+def _names(c, bots):
+    """The agents' names, in order, for a list of their ids (or the ids joined with commas)."""
+    ids = bots.split(",") if isinstance(bots, str) else bots
+    return ", ".join(sorted(H.actor_name(c, H.bot_actor(bot)) for bot in ids))
+
+
 def _update_stuck(c, machine, found, live):
     """The one finding for a computer whose update holds new work too long or stopped moving (runner_versions.stuck):
     what it observed, the queued work assigned to it, and the way out for its kind of computer."""
@@ -221,7 +227,7 @@ def _update_stuck(c, machine, found, live):
         (machine["id"],),
     ).fetchone()
     waits = (
-        f" {queued} queued job(s) are assigned to this computer ({bots.replace(',', ', ')})."
+        f" {counted(queued, 'queued job is', 'queued jobs are')} assigned to this computer ({_names(c, bots)})."
         if queued
         else " No queued work is assigned to this computer."
     )
@@ -241,7 +247,13 @@ def _update_stuck(c, machine, found, live):
         f"Computer {label} has taken no new work for {found['held']} min to update"
         + (f" to Tico {update['target']}" if update.get("target") else "")
         + f"; its update ({update['update_state'] or 'unknown'}) has not moved for {quiet_words}."
-        + (f" Its drain: {progress}." if progress else f" {running} turn(s) still run there." if running else "")
+        + (
+            f" Its drain: {progress}."
+            if progress
+            else f" {counted(running, 'turn still runs', 'turns still run')} there."
+            if running
+            else ""
+        )
         + waits,
         f"Nothing to do by hand while turns still run on {label}: its update starts when they end. "
         "Stopping one is a person's choice (Runs)."
@@ -285,8 +297,10 @@ def _runner_checks(c, settings, stuck=None):
         rows = held.get(machine["id"], [])
         holds = (
             (
-                f" {health.updating_words(rows[0], advise=False)}; it holds {sum(r['queued'] for r in rows)} queued "
-                "job(s) for " + ", ".join(r["name"] for r in rows) + "."
+                f" {health.updating_words(rows[0], advise=False)}; it holds "
+                f"{counted(sum(r['queued'] for r in rows), 'queued job')} for "
+                + ", ".join(r["name"] for r in rows)
+                + "."
             )
             if rows
             else ""
@@ -332,7 +346,8 @@ def _runner_checks(c, settings, stuck=None):
         ).fetchone()[0]
         since = day_time(r["restart_since"])
         holds = (
-            f"; it holds {sum(x['queued'] for x in rows)} queued job(s) for " + ", ".join(x["name"] for x in rows)
+            f"; it holds {counted(sum(x['queued'] for x in rows), 'queued job')} for "
+            + ", ".join(x["name"] for x in rows)
             if rows
             else ""
         )
@@ -343,7 +358,7 @@ def _runner_checks(c, settings, stuck=None):
                 SETUP,
                 f"{r['label']} has been restarting since {since}",
                 f"Computer {r['label']} has said since {since} that it is restarting, which takes at most "
-                f"{health.RESTART_STUCK_MINUTES} minutes; {running} turn(s) still run there{holds}.",
+                f"{health.RESTART_STUCK_MINUTES} minutes; {counted(running, 'turn still runs', 'turns still run')} there{holds}.",
                 f"Agent Ops: look at the turns still running on {r['label']} (Runs); stopping one is a person's "
                 f"choice. If none runs, restart Tico on {r['label']} by hand (`tico-computer restart`).",
             )
@@ -358,7 +373,7 @@ def _runner_checks(c, settings, stuck=None):
                 SETUP,
                 f"{x['label']} has not checked in for {minutes_words(x['minutes'])}",
                 f"Computer {x['label']} was last heard from on {day_time(x['last_seen_at'])}; "
-                f"{x['queued'] + x['dead']} job(s) wait for {', '.join(x['bots'])}.",
+                f"{counted(x['queued'] + x['dead'], 'job waits', 'jobs wait')} for {_names(c, x['bots'])}.",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "
                 "(`tico-computer status`; `tico-computer restart` starts it again), or move its agents to an online computer.",
             )
@@ -717,7 +732,7 @@ def _bot_checks(c, settings=None):
                     SETUP,
                     f"{label} stopped: its {login} login is used up",
                     f"{label} stopped: its {login} login is used up, and no computer here can run Tico "
-                    f"Gateway work. {n} turn(s) stopped in the last 24 hours.",
+                    f"Gateway work. {counted(n, 'turn')} stopped in the last 24 hours.",
                     f"Sign in another {login} login, or add a Docker runner.",
                 )
                 | _rest(_bot_wait(hits[bot]))
@@ -729,7 +744,7 @@ def _bot_checks(c, settings=None):
                     "limited_no_fallback",
                     SETUP,
                     f"{label} stopped on a usage limit and has no fallback model",
-                    f"{n} turn(s) of {label} stopped on a subscription or spend limit in the last 24 hours, "
+                    f"{counted(n, 'turn')} of {label} stopped on a subscription or spend limit in the last 24 hours, "
                     "and the agent has no fallback model to finish them on.",
                     f"Agent Ops: give {label} a fallback model on another provider (Fallback, "
                     "in its Settings), or raise its limit if the team chose one.",
@@ -743,7 +758,7 @@ def _bot_checks(c, settings=None):
                 "stuck_setup",
                 SETUP,
                 f"{name} has been stuck in setup since {day_time(oldest)}",
-                f"{name} is still in setup and holds {count} {what}(s), the oldest from {day_time(oldest)}.",
+                f"{name} is still in setup and holds {counted(count, what)}, the oldest from {day_time(oldest)}.",
                 f"Agent Ops: finish {name}'s setup with the person it serves, or pause it so its work is not held.",
             )
         )
@@ -769,7 +784,7 @@ def _bot_checks(c, settings=None):
                     "queue_idle",
                     BUG,
                     f"{row['name']}'s work is queued but no turn starts",
-                    f"{row['queued']} job(s) for {row['name']} queued since {day_time(row['oldest'])} on "
+                    f"{counted(row['queued'], 'job')} for {row['name']} queued since {day_time(row['oldest'])} on "
                     f"{row['computer']}, which is online, not full and not limited. The claim's own checks "
                     "(draining, worktree maintenance, a lapsed lease still running, interrupted work, usage "
                     "limit, readiness, sign-in, subscription profile, check model, lane) hold none of it.",
@@ -1222,7 +1237,7 @@ def report_message(c, row):
         + (f"Process: {process}\n" if process else "")
         + (f"Where: {where}\n" if where else "")
         + f"Signature: {row['signature']}\nKind: {row['kind']}\nTico: {releases.version()}\n"
-        f"First seen: {day_time(row['first_seen_at'])}; seen {seen['times'] or 1} time(s) in {seen['n']} place(s).\n\n"
+        f"First seen: {day_time(row['first_seen_at'])}; seen {counted(seen['times'] or 1, 'time')} in {counted(seen['n'], 'place')}.\n\n"
         "What it means: "
         + BUG_FIX.get(row["check_id"], "Tico bug.")
         + "\n\nThe redacted diagnostics bundle is attached."

@@ -1402,10 +1402,10 @@ def workflow_health(service, accepted, refused=False, flag='run_workflows'):
 
 
 def _workflow_grants(c, flag):
-    """`bot: owner/name` for each grant with `flag`, a chosen grant's or an All ticked repos tick."""
+    """`Agent: owner/name` for each grant with `flag`, a chosen grant's or an All ticked repos tick."""
     return sorted(
         {
-            bot + ': ' + name
+            f'{H.actor_name(c, H.bot_actor(bot))}: {name}'
             for key in (STORED[flag], ALL_STORED[flag])
             for bot, names in metadata(c, key).items()
             for name in names or ()
@@ -1414,7 +1414,7 @@ def _workflow_grants(c, flag):
 
 
 def workflows_waiting(c, flag='run_workflows'):
-    """The `bot: owner/name` grants with `flag` that cannot use it yet, because the installation last said it lacks
+    """The `Agent: owner/name` grants with `flag` that cannot use it yet, because the installation last said it lacks
     the permission; empty when it has it, nothing is flagged, or no token was asked for since."""
     if metadata(c, STORED[flag] + ':accepted').get('accepted') is not False:
         return []
