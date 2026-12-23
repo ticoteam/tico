@@ -110,7 +110,7 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .pnl .pnl-fig b{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
 .pnl .pnl-fig>span:not(.pill){color:var(--muted)}
 .pnl .pnl-fig .pill{margin-left:auto;align-self:center}
-.pnl .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
+:where(.pnl) .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
 
 
 /* the goal forms: label, control */

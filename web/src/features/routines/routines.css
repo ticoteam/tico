@@ -2,16 +2,11 @@
    the scale. Everything sits under .rr: the page sheet and each of its panels (drawn in the shell's place) carry it. Type comes from type.css classes (t-read) in the markup. Rows here hang no mark in the
    margin, so their padding puts the title on the section name's edge (--s-8). */
 
-/* ---------- shared: a word, a quiet verb, a muted line, the setting line ---------- */
-.rr .word{display:inline-flex;align-items:center;gap:calc(var(--s-1) + 1px);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
-.rr .word .ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:2;flex:none}
-.rr .verb{height:var(--ctl-sm);display:inline-flex;align-items:center;padding:0 var(--s-2);margin:0 calc(-1 * var(--s-1));border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;text-decoration:none}
-.rr .verb:hover{background:var(--well-2)}
-.rr .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
+/* ---------- shared: a quiet verb, a mark, a figure ---------- */
+.rr .verb{min-height:0;margin:0 calc(-1 * var(--s-1))} /* a phone's taller target is its ::before */
 .rr .row-state{display:flex;justify-content:flex-end;align-items:center;color:var(--muted)}
 .rr .row-state .ico{width:var(--ico-sm);height:var(--ico-sm)}
 .rr .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
-.rr .is-off .row-title{color:var(--muted)}
 .rr .rr-none{padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 .rr .rr-more{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 
@@ -24,7 +19,6 @@
 .rr .rule-marks>span{display:grid}
 .rr .rule .ib{color:var(--faint)}
 .rr .rule:hover .ib{color:var(--muted)}
-.rr .rule.is-off .row-title{color:var(--muted)}
 /* the sentence is the link; it covers the row, the marks and "⋯" stay pressable over it */
 .rr .rule.is-link .row-title::before{content:"";position:absolute;inset:0;border-radius:inherit}
 .rr .rule.is-link .rule-marks>*,.rr .rule.is-link>.ib,.rr .rule.is-link>[aria-haspopup]{position:relative;z-index:var(--z-page)}

@@ -159,6 +159,11 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .row.is-selected{--surface:var(--selected);background:var(--selected)}
 .row:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .row-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
+.row.is-off .row-title{color:var(--muted)}
+:where(div.row){cursor:default}
+:where(button.row){width:100%;border:0;background:none;text-align:left}
+.row-title .pill{margin-left:var(--s-2)}
 .row-age{text-align:right;color:var(--muted);font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap}
 
 /* ---------- task rows, empty, skeleton ---------- */
@@ -315,6 +320,9 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .doc-tab.is-on{color:var(--ink);font-weight:var(--w-strong)}
 .doc-tab.is-on::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--ink)}
 .doc-tab.is-none{color:var(--faint)}
+/* holds the bold width, so choosing a tab moves no other */
+.doc-tab>span[data-t]{display:inline-grid;justify-items:center}
+.doc-tab>span[data-t]::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
 .doc-tab .ico{width:14px;height:14px;stroke-width:2.2}
 .hollow{width:9px;height:9px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--line-strong)}
 
@@ -372,7 +380,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   /* a task on a phone: one column. Back and the place in the run, the title, where it stands, then one row of tabs.
      The answer is one slim row docked above the bar. */
   .tv-where{order:2;margin-top:8px}
-  .doc-tab{height:44px}
+  .doc-tab{height:44px;min-width:44px;justify-content:center}
   .frame,.frame.is-inset:not(.is-themed){padding:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
   .frame.is-inset:not(.is-themed) iframe{border-radius:0;box-shadow:none}
   /* the bottom of the page, right above the bar: the answer */
@@ -538,6 +546,20 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .line-act[aria-busy="true"]{pointer-events:none;animation:rest var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
 .composer:focus-visible,.composer:focus-within{box-shadow:inset 0 0 0 1.5px var(--focus)}
 .composer.is-typing .composer-text{color:var(--ink)}
+
+/* a mark and a word. Something is wrong, said in ink and weight: no red, no amber. Fine is the same shape, quiet. */
+.word{display:inline-flex;align-items:center;gap:var(--s-1h);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
+.word .ico{width:14px;height:14px;stroke-width:2;flex:none}
+.word.is-fine{font-weight:var(--w-text);color:var(--muted)}
+.word.is-fine .ico{stroke-width:1.8}
+
+/* a quiet verb: an action that is not a button until you point at it */
+.verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
+.verb:hover{background:var(--well-2)}
+.verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
+.fact-v .verb{margin-left:var(--s-1h)}
+.fact-v .word{margin-right:var(--s-1)}
+:where(html[data-layout="cards"]) .verb{min-height:var(--ctl)}
 
 /* ---------- task view: a page tab with no page, and marks ---------- */
 .doc-tab.is-none{color:var(--muted)}            /* was faint: 2.9 to 1 on the sheet. The hollow ring says "not yet". */
