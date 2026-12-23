@@ -187,7 +187,8 @@ html:not([data-layout="cards"]) .board.is-loading .col{min-width:224px;max-width
 .read ul+p,.read ol+p,.read blockquote+p{margin-top:var(--s-3)}
 .read blockquote{margin:var(--s-3h) 0 0;padding:var(--s-0) 0 var(--s-0) var(--s-3h);border-left:2px solid var(--line-strong)}
 .read blockquote p{color:var(--ink)}
-.read :not(pre)>code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
+/* a brief, an instruction and an agent's questions too: written text outside a page or a chat */
+:is(.read,.inst,.dream-text,.dream-q,.tv-brief-text) :not(pre)>code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
 .read>:first-child{margin-top:0}
 .pk .pk-doc-body.is-framed{display:flex;padding:0;-webkit-mask-image:none;mask-image:none}
 .pk-doc-side{width:24%;flex:none;min-height:0;overflow:auto;scrollbar-width:none;padding:var(--s-4) var(--s-5) var(--s-10);border-left:1px solid var(--line)}
@@ -282,6 +283,8 @@ html[data-layout="cards"] .pk .page-tabs .doc-tab{min-width:44px;justify-content
 html[data-layout="cards"] .pk-list .filter-row{display:none}
 html[data-layout="cards"] .pk-panel{left:0;width:auto;z-index:var(--z-overlay)}
 html[data-layout="cards"] .pk-panel>.side{display:flex}
+/* the foot's fade would cut a panel drawn inside the body (a computer's) to the body, its head with it */
+html[data-layout="cards"] .set-body:has(.pk-panel){-webkit-mask-image:none;mask-image:none}
 /* a side panel on a phone is a page pushed over the page (layout.md 8): SidePanel's back arrow stands for the x; the
    head clears the status bar, rows are a finger tall, and the end (the foot, or the body when there is none) keeps a
    little room */

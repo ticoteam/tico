@@ -32,6 +32,10 @@ const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Leading marks a name may carry ("#concierge", "#412"), not part of what is typed. */
 const bare = (t: string) => t.replace(/^[^\p{L}\p{N}]+/u, '');
 
+/** Every word of the query starts a word of the text (both in lower case). */
+const starts = (t: string, ws: string[]) =>
+  ws.every((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(bare(w) || w)}`, 'u').test(t));
+
 /**
  * How well a text answers the words, for ranking: 0 when a word is missing. The whole text, then its start, then the
  * start of a word for every word, then anywhere; and among those a short text the words mostly fill beats a long one,
@@ -43,13 +47,19 @@ export function score(text: string, q: string): number {
   if (!ws.length || !ws.every((w) => t.includes(w))) return 0;
   const phrase = bare(ws.join(' '));
   const name = bare(t);
-  const atWord = (w: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${esc(bare(w) || w)}`, 'u').test(t);
-  const base = name === phrase ? 1000 : name.startsWith(phrase) ? 600 : ws.every(atWord) ? 400 : 200;
+  const base = name === phrase ? 1000 : name.startsWith(phrase) ? 600 : starts(t, ws) ? 400 : 200;
   return base + Math.round(400 * Math.min(1, phrase.length / Math.max(1, name.length)));
 }
 
-/** A hit's score: by its title or its own name, whichever answers better. */
-export const hitScore = (h: SearchHit, q: string): number => Math.max(score(h.title, q), h.name ? score(h.name, q) : 0);
+/** Found by what else a thing is called: after any match at the start of a name's words. */
+const ALSO = 350;
+
+/** A hit's score: by its title, its own name or what else it is called, whichever answers best. */
+export function hitScore(h: Pick<SearchHit, 'title' | 'name' | 'words'>, q: string): number {
+  const named = Math.max(score(h.title, q), h.name ? score(h.name, q) : 0);
+  const also = !!h.words && starts(`${h.title} ${h.words}`.toLowerCase(), words(q));
+  return also ? Math.max(named, ALSO) : named;
+}
 
 /** What a hit does: two hits that do the same are one thing. */
 export const runKey = (h: SearchHit) => `${h.run.id}:${JSON.stringify(h.run.input)}`;
