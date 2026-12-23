@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as Actions from '@/actions';
-import { Shelf } from './Rich';
+import { ChatPlace, linkRender, Shelf } from './Rich';
 import type { Attachment, ChatMessage } from './types';
 
 const run = vi.hoisted(() => vi.fn());
@@ -81,5 +81,16 @@ describe('a message’s own media under its words', () => {
       { file: 'p9', held: { url: '/api/v2/files/p9?v=2', mime: 'application/pdf', name: 'lease.pdf', filename: 'lease.pdf' } },
       { via: 'click' },
     );
+  });
+});
+
+describe('a link in a message', () => {
+  it('to Tico support opens its chat over the thread, which stays', () => {
+    render(<ChatPlace value="thread:t1">{linkRender('#/support', 'Message the Tico team', false)}</ChatPlace>);
+    const link = screen.getByRole('link', { name: 'Message the Tico team' });
+    // a new tab opens it too: the thread's own chat never takes support's place in the address
+    expect(link.getAttribute('href')).toBe('/company?chat=support');
+    expect(fireEvent.click(link)).toBe(false);
+    expect(run).toHaveBeenCalledWith('support.open', {}, { via: 'click' });
   });
 });
