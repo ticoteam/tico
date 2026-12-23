@@ -154,7 +154,7 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .last-stop .pill{display:block;overflow:hidden;text-overflow:ellipsis}
 @container rec (width < 520px){.last-stop{display:none}}
 /* its dialog's labels and values wrap; nothing is cut */
-.lr-facts .fact>span:first-child,.lr-facts .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.lr-facts .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .lr-facts .fact{align-items:start;padding-top:var(--s-1h);padding-bottom:var(--s-1h);line-height:var(--lh-read)}
 
 /* A list's filter: one row per line, its field, its value, then remove */
