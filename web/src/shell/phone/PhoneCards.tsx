@@ -381,22 +381,33 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       update(panned);
     });
     const focusMoved = () => update(false);
+    let held = false;
+    const settled = () => {
+      if (held) blur = window.setTimeout(settled, 50);
+      else focusMoved();
+    };
     const later = () => {
       raisedFor = null; // a field focused again starts a new session, whatever its last keyboard did
       clearTimeout(blur);
-      blur = window.setTimeout(focusMoved, 50);
+      blur = window.setTimeout(settled, 50);
     };
-    // A button takes the focus as the finger goes down on it: the bar and the keys' room come back after the press, or
-    // the button moves from under the finger and the press is lost.
+    const hold = (e: Event) => {
+      held = e.type === 'pointerdown';
+    };
+    // A button takes the focus as the finger or the mouse goes down on it: the bar and the keys' room come back once it
+    // is let go, or the button moves from under it and the press is lost.
     const focusCame = (e: FocusEvent) => (typedIn(e.target as HTMLElement) ? focusMoved() : later());
     el.addEventListener('focusin', focusCame);
     el.addEventListener('focusout', later);
+    const presses = ['pointerdown', 'pointerup', 'pointercancel'];
+    for (const type of presses) window.addEventListener(type, hold, true);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
       el.removeEventListener('focusin', focusCame);
       el.removeEventListener('focusout', later);
+      for (const type of presses) window.removeEventListener(type, hold, true);
     };
   }, []);
 

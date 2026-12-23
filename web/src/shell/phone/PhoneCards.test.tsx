@@ -577,8 +577,15 @@ describe('phone: the bar while typing', () => {
       render(cards({ page: <><input aria-label="Name" /><button type="button">Save</button></> }));
       act(() => screen.getByRole('textbox', { name: 'Name' }).focus());
       expect(typing()).toBe('page');
-      act(() => screen.getByRole('button', { name: 'Save' }).focus()); // as the finger goes down
+      const save = screen.getByRole('button', { name: 'Save' });
+      fireEvent.pointerDown(save);
+      act(() => save.focus());
+      act(() => {
+        vi.advanceTimersByTime(1000); // a slow press
+      });
       expect(typing()).toBe('page');
+      fireEvent.pointerUp(save);
+      expect(typing()).toBe('page'); // the click comes right after
       act(() => {
         vi.advanceTimersByTime(100);
       });
