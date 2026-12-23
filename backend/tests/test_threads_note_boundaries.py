@@ -180,7 +180,6 @@ def test_a_backlog_of_private_notes_ends_with_nothing_left_and_no_loop(api):
     assert waiting(api) == []
 
 
-# ----------------------------------------------------------------------------- /notes asks who is reading
 def test_a_note_about_an_ended_task_wakes_nothing_run_after_run(api):
     """Its wake was written at each of the bot's runs and cancelled at its claim, for as long as the bot ran: at one
     company, half of everything Tico wrote."""
@@ -223,6 +222,7 @@ def test_threads_whose_task_ended_take_no_live_threads_wake(api, monkeypatch):
     assert [run["root"] for run in runs] == [public, live] and "Zebra live" in runs[1]["notes"][0]
 
 
+# ----------------------------------------------------------------------------- /notes asks who is reading
 def private_note(api):
     thread = new_thread(api, members=("human:ben", "bot:cpo", "bot:ops"), token="ben-test")
     bot_says(api, thread, "@cpo Zebrawire salary")
