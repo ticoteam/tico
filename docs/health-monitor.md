@@ -25,7 +25,9 @@ This record does not provide the separate automatic fixer.
 Health's **Stuck bots** check and `tico health check` name the bot, its queue split (jobs
 that can start, jobs behind an interrupted run awaiting review, jobs held after repeated refusals until cooldown,
 jobs held on purpose), the oldest age, why it cannot
-start, and a fix or a command to inspect its runs. Work held on purpose never makes a bot stuck. The web Stuck list
+start, and a fix or a command to inspect its runs. A bot's `reason` is its main cause and `queued` its whole queue; its
+jobs can wait for different things, so count jobs by reason from `queue_reasons`, which has each reason's own count and
+oldest age. Work held on purpose never makes a bot stuck. The web Stuck list
 and the silent-computer line split the queue the same way. Settings > Status > Health > Details
 shows the same summaries.
 

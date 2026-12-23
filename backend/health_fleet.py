@@ -96,6 +96,17 @@ def _queue_items(rows: Any, full: Any, bot_reader: Any):
                 "oldest": oldest,
                 "oldest_minutes": minutes,
                 "reason": row["reason"],
+                # `reason` is the row's main cause and `queued` its whole queue: count by reason from these groups.
+                **(
+                    {
+                        "queue_reasons": [
+                            {key: group[key] for key in ("reason", "queued", "oldest")}
+                            for group in row["queue_reasons"]
+                        ]
+                    }
+                    if row.get("queue_reasons")
+                    else {}
+                ),
                 "text": f"{row['name'][:120]} ({row['slug']}): {HE._queue_words(row, minutes)}; {why}",
                 "fixes": fixes,
                 "fix": command if bot_reader else (row.get("fix") or cast("dict[Any, Any]", {})).get("label", ""),

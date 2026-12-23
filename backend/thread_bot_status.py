@@ -7,8 +7,9 @@ reads) and one for its wakes no run took yet (naming the newest), in plain words
 
 - `up_next`: its work here waits behind other work: "Finishing <task title>" or "Finishing #<thread>" when the viewer
   reads that place, else "Busy with other work"; "Starting" while nothing holds it.
-- `cant_reply`: something stops it: its computer is offline, its claim is refused (queue_refusals, the claim's own
-  rule), it is paused, out of budget, or the loop guard holds it. `fix` links to where a person fixes it.
+- `cant_reply`: something stops it: its computer is offline, the claim refuses this wake's own job
+  (queue_refusals.of_job, never the hold of another of the bot's jobs), it is paused, out of budget, or the loop
+  guard holds it. `fix` links to where a person fixes it.
 - `working`: a run took it and is going; `run_id` and `detail` (the run's current step) only when the viewer reads
   the run as the `runs` stream would send it (events._runs: the bot's activity, the run's source thread, the run).
 - `replied`, `no_reply`, `stopped`: how it ended, for ENDED_S after the run ended. `replied` only when the run that took
@@ -527,8 +528,8 @@ def _elsewhere(c, v, bot_id, root_id):
 
 
 def _refusal_seen(c, v, refusal, root_id):
-    """The bot's recorded refusal as far as viewer `v` may read it. The refusal is the bot's oldest queued job, which
-    can be other, restricted work: where its checkout or saved session is and what its Paid by waits for are said only
+    """A refusal of the bot (queue_refusals.of_job) as far as viewer `v` may read it. It can be about its oldest queued
+    job, other, restricted work: where its checkout or saved session is and what its Paid by waits for are said only
     when the viewer reads that job's own message, in its own thread (a message inside a readable root can still be
     restricted, and a sub-thread narrower than its root). Otherwise only the code and its computer remain."""
     from . import task_privacy, threads
@@ -801,6 +802,7 @@ def status(c, v, root):
     order = [(actor, by_bot.get(actor, [])) for actor in sorted(actors, key=lambda a: (first_at[a], a))[:MAX_BOTS]]
     shown = _runs_shown(c, v, [w for _, wakes in order for w in wakes if w["kind"] == "working"])
     refusals = queue_refusals.states(c, [H.actor_id(actor) for actor, _ in order])
+    settings = getattr(v.auth, "settings", None)
     from .names import lookup
 
     names = lookup(c, [actor for actor, _ in order])
@@ -829,6 +831,7 @@ def status(c, v, root):
                 waiting = waiting or {**base, "since": w["created_at"], "capped": False}
                 waiting["capped"] = waiting["capped"] or w["kind"] == "capped"
                 at = waiting
+                waiting["job"] = w["own_job"]
             at["message_id"], at["wake_id"] = w["message_id"], w["wake_id"]
             if w["run"] and w["kind"] == "stopped":
                 # The newest wake its run took names the run a Retry claims: its id only to one who may Retry it, as
@@ -843,7 +846,9 @@ def status(c, v, root):
             if waiting["capped"]:
                 waiting.update(state="cant_reply", detail=CAPPED)
             else:
-                refusal = _refusal_seen(c, v, refusals.get(bot), root_id)
+                # The recorded refusal is the bot's oldest held job, often another chat's: this row says its own.
+                own = queue_refusals.of_job(c, settings, bot, waiting["job"], refusals.get(bot))
+                refusal = _refusal_seen(c, v, own, root_id)
                 blocked = _blocked(c, bot, _location(c, bot), refusal)
                 if blocked:
                     waiting.update(state="cant_reply", detail=blocked[0], fix=blocked[1], code=blocked[2])
