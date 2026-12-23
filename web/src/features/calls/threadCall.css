@@ -23,7 +23,8 @@
 .pick-row:hover,.pick-row:focus-visible{background:var(--raised-hover)}
 .pick-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pick-row small{font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
-.pick hr{border:0;border-top:1px solid var(--line);margin:calc(var(--s-1) + 1px) var(--s-1h)}
+/* a rule is overflow:hidden of its own: in a list at its full height Safari and Firefox then give it no room */
+.pick hr{overflow:visible;border:0;border-top:1px solid var(--line);margin:calc(var(--s-1) + 1px) var(--s-1h)}
 .pick-ico{width:22px;height:22px;flex:none;border-radius:var(--r-chip);display:grid;place-items:center;background:var(--well-2);color:var(--ink-2)}
 .pick-ico .ico{width:14px;height:14px}
 .pop-go{width:100%}
