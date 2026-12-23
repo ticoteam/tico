@@ -218,6 +218,13 @@ describe('Loading Usage', () => {
     expect(range.isConnected).toBe(true);
   });
 
+  it('a range with no runs says so once, with no empty chart over it', async () => {
+    serve(async () => ok({ from: '', to: '', totals: { ...FIG, runs: 0 }, rows: [] }));
+    show(<UsagePage search={{}} />, '/company/usage');
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'By day' })).toBeNull();
+  });
+
   it('another range never says it had no runs before its answer is in, and marks the last one', async () => {
     let release!: () => void;
     const month = new Promise<void>((resolve) => { release = resolve; });
@@ -237,6 +244,7 @@ describe('Loading Usage', () => {
     }
     show(<Page />, '/company/usage');
     expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'By day' })).toBeTruthy();
     held = true;
     fireEvent.click(screen.getByRole('button', { name: 'Longer' }));
     await waitFor(() => expect(document.querySelector('.usage-page.is-reading')).toBeTruthy());
