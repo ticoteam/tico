@@ -308,7 +308,8 @@ function SlackRow({ t }: { t: SlackThread }) {
  * else, and while it loads or if it fails, the column goes on without it.
  */
 function SlackSection({ id, path, handle }: { id: string; path: string; handle?: string }) {
-  const { data: threads } = useQuery(slackQuery(id));
+  const me = useQuery(meQuery).data;
+  const { data: threads } = useQuery({ ...slackQuery(id), enabled: !!me && (me.role === 'owner' || bareId(me.id) === id) });
   if (!threads) return null;
   if (!threads.length)
     return (

@@ -1763,8 +1763,11 @@ export interface GoogleOAuthApp {
 export interface MyGoogle {
   configured: boolean;
   mailbox: string;
+  /** `none`, `signing_in`, `finishing`, `connected`, `disconnected` or `failed`. */
   status: string;
   message: string | null;
+  /** What to do about the message. */
+  hint?: string | null;
 }
 
 export const googleQuery = queryOptions({ queryKey: ['tools', 'google'], queryFn: () => api.get<GoogleState>('/api/v2/google') });

@@ -512,6 +512,7 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
   const v = models.data;
   const { models: usable } = pickable(v, { managed: true, model: now?.model ?? undefined });
   const efforts = usable.find((m) => m.id === model)?.efforts ?? [];
+  const same = model ? model === now?.model && effort === (now.reasoning_effort ?? '') : !now?.model && !now?.reasoning_effort;
   const save = async () => {
     setBusy(true);
     const r = await run('settings.taskModel', { agent: slug, model, ...(model && effort ? { effort } : {}) }, { via: 'click' });
@@ -530,7 +531,7 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
           <Button onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" busy={busy} onClick={() => save()}>
+          <Button variant="primary" busy={busy} disabled={same} onClick={() => save()}>
             Save
           </Button>
         </>
