@@ -27,6 +27,7 @@ def test_resumed_runs_from_the_last_35_days_get_their_idle_time_and_running_it_a
     post(api, "tasks", {"owner": "ops", "title": "Watch the release", "body": "Each hour."})
     lease = claim(api, r)  # a real job and computer for the leases below to point at
     with api.app.state.store.transaction() as c:
+        c.execute("DROP INDEX attempts_bot_created")  # a later index that holds the column
         c.execute("ALTER TABLE attempts DROP COLUMN idle_s")
         rows = [
             # id, claimed (created_at), settled, session, task[, started]: two days ago the bot ran, then resumed 61 minutes after it settled

@@ -66,7 +66,7 @@ class Instance(Contract):
 
 class Provider(Protocol):
     """Bound each operation including retries well below the 60 seconds of renewal slack.
-    The host serves leases during serialized provider calls. Report transport errors as
+    The host can call start and stop concurrently with each other and reads. Report transport errors as
     OSError, and an uncertain start as Unknown so the host can reconcile it.
     """
 

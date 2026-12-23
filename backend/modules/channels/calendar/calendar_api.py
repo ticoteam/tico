@@ -23,7 +23,7 @@ import hashlib
 import logging
 import threading
 import time as clock
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -38,7 +38,7 @@ from backend import audit_log as _audit_log
 from . import calendar_derived as _derived
 from . import calendar_events as _calendar_events
 from . import calendar_store as _store
-from backend import api_routing
+from backend import api_routing, channel_hooks
 from backend import connectors as _connectors
 from backend.modules.channels.calendar import gcal_live as _gcal
 from backend.modules.channels.calendar import gcal_watch as _gcal_watch
@@ -46,6 +46,7 @@ from backend import google_workspace as _workspace
 from backend import groups as _groups
 from backend import people as _people
 from backend import reach as _reach
+from backend import read_cache as _read_cache
 from backend.deps import Injected
 from backend.models import Contract
 from backend.store import H as _H, Problem, encode
@@ -60,6 +61,7 @@ workspace: Any = _workspace
 groups: Any = _groups
 people_mod: Any = _people
 reach: Any = _reach
+read_cache: Any = _read_cache
 gcal: Any = _gcal
 gcal_watch: Any = _gcal_watch
 calendar_events: Any = _calendar_events
@@ -274,19 +276,44 @@ def _obj(cal: Row) -> Row:
 
 def _person(c: Any, pid: str) -> Row | None:
     row = c.execute("SELECT * FROM humans WHERE id=?", (pid,)).fetchone()
-    if not row:
-        return None
-    human = dict(row)
+    return _person_cal(dict(row), lambda email: gcal.connected(c, email)) if row else None
+
+
+def _person_cal(human: Row, connected: Callable[[str], bool]) -> Row:
+    pid = str(human["id"])
     email = str(human.get("email") or "").strip().lower()
-    home = "google" if email and gcal.connected(c, email) else "tico"
+    home = "google" if email and connected(email) else "tico"
     name = human.get("name") or email or pid
     return {"ref": "human:" + pid, "type": "human", "id": pid, "name": name, "home": home, "email": email, "row": human}
 
 
+def _google_homes(c: Any) -> Callable[[str], bool]:
+    """gcal.connected for many addresses in this snapshot: the same rule, over one read of every live grant."""
+    grants: dict[str, str | None] = {}
+    for row in c.execute(
+        "SELECT lower(mailbox) AS box, grant_scopes FROM google_connects WHERE grant_sealed IS NOT NULL ORDER BY rowid"
+    ):
+        grants.setdefault(row["box"], row["grant_scopes"])
+    key = workspace.active(c)
+    held = set(workspace.authorized(key))
+    delegated = any(set(t["calendar"]) <= held for t in (workspace.WORKSPACE_SCOPES, workspace.READ_ONLY_SCOPES))
+    connect = gcal.google_connect
+
+    def connected(email: str) -> bool:
+        kind = workspace._decide(email, key, grants)
+        if kind == "personal":
+            return connect.G + "calendar.events.readonly" in connect.refresh_scopes("calendar", grants[email])
+        return kind == "workspace" and delegated
+
+    return connected
+
+
 def _bot(c: Any, ident: str) -> Row | None:
     bot = H.resolve_bot(c, ident)
-    if not bot:
-        return None
+    return _bot_cal(bot) if bot else None
+
+
+def _bot_cal(bot: Row) -> Row:
     name = bot.get("display_name") or bot.get("slug") or bot["id"]
     return {
         "ref": "bot:" + bot["id"],
@@ -300,8 +327,10 @@ def _bot(c: Any, ident: str) -> Row | None:
 
 def _shared(c: Any, ident: str) -> Row | None:
     row = cal_store.get(c, ident)
-    if not row or row["owner_type"] != "shared":
-        return None
+    return _shared_cal(row) if row and row["owner_type"] == "shared" else None
+
+
+def _shared_cal(row: Row) -> Row:
     return {
         "ref": "shared:" + row["id"],
         "type": "shared",
@@ -489,24 +518,54 @@ def working_at(human: Row, at: datetime, zone: str | None = None) -> bool:
     return bool(_working(work_settings(human, zone), at, at + timedelta(seconds=1)))
 
 
-def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Row:
+def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row, ctx: "_ListCtx | None" = None) -> Row:
     out = {**_obj(cal), "home": cal["home"]}
     if cal["type"] == "google":
         out |= {"time_zone": None, "work_starts": None, "work_ends": None, "work_days": None}
     else:
         out |= _settings_of(c, cal)
-    out["can_write"] = _write_refusal(c, auth, who, caller, cal) is None
+    out["can_write"] = _write_refusal(c, auth, who, caller, cal, ctx) is None
     out["can_set_hours"] = cal["type"] == "human" and _may_set_hours(auth, who, cal["id"])
     return out
 
 
 # ----------------------------------------------------------------------------- who may write
-def _groups_of(c: Any, caller: Row) -> set[str]:
-    roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
-    found = cast(
-        "list[Row]",
-        groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+@dataclass(frozen=True)
+class _ListCtx:
+    """What `_write_refusal` reads for one caller, read once for a whole list of calendars."""
+
+    writable: set[tuple[str, str]]  # (type, id) of the Tico calendars given to the caller or their team to change
+    levels: dict[str, str]  # the caller's level on each mailbox they hold
+    configs: dict[str, Any]  # each bot's bot_config row, for an Assistant's check of who manages it
+    company: Problem | None
+
+
+def _list_ctx(c: Any, who: Any, caller: Row, teams: list[Row], google: bool) -> _ListCtx:
+    """`teams` is every group's row; `google` says whether the list holds a Google calendar."""
+    member, kind = _groups_of(c, caller, teams), caller["kind"]
+    given = c.execute(
+        "SELECT s.owner_type, CASE s.owner_type WHEN 'shared' THEN s.id ELSE s.owner_id END AS ident, a.grantee_type, "
+        "a.grantee_id FROM calendar_accesses a JOIN calendars s ON s.id=a.calendar_id WHERE a.level='read_write' "
+        "AND (a.grantee_type='group' OR (a.grantee_type=? AND a.grantee_id=?))",
+        ("bot" if kind == "bot" else "human", caller["id"]),
     )
+    return _ListCtx(
+        writable={
+            (r["owner_type"], r["ident"]) for r in given if r["grantee_type"] != "group" or r["grantee_id"] in member
+        },
+        levels=channel_hooks.mail().levels_for(c, who) if google and kind != "bot" else {},
+        configs={r["bot"]: r for r in read_cache.configs(c)} if kind == "assistant" else {},
+        company=_company_writes(c),
+    )
+
+
+def _groups_of(c: Any, caller: Row, found: list[Row] | None = None) -> set[str]:
+    if found is None:
+        roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
+        found = cast(
+            "list[Row]",
+            groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+        )
     key = "people" if caller["kind"] != "bot" else "bots"
     return {g["id"] for g in found if caller["id"] in (g.get(key) or [])}
 
@@ -526,6 +585,12 @@ def _granted(c: Any, caller: Row, calendar_id: str | None) -> bool:
     return False
 
 
+def _given(c: Any, caller: Row, cal: Row, ctx: _ListCtx | None) -> bool:
+    if ctx:
+        return (cal["type"], cal["id"]) in ctx.writable
+    return _granted(c, caller, _tico_id(c, cal))
+
+
 def _is_admin(c: Any, auth: Any, who: Any) -> bool:
     from backend import teammate_access
 
@@ -539,7 +604,13 @@ def _company_writes(c: Any) -> Problem | None:
     return None
 
 
-def _mailbox_write(c: Any, who: Any, address: str, person: Row | None = None) -> Problem | None:
+def _mailbox_write(
+    c: Any, who: Any, address: str, person: Row | None = None, ctx: _ListCtx | None = None
+) -> Problem | None:
+    if ctx:
+        if ctx.levels.get(address.strip().lower()) == "read_write":
+            return ctx.company
+        return Problem("forbidden", "Changing that calendar needs Read and write on its mailbox", 403)
     try:
         connectors.calendar_allowed(c, who, address, person, change=True)
     except Problem as refused:
@@ -547,9 +618,9 @@ def _mailbox_write(c: Any, who: Any, address: str, person: Row | None = None) ->
     return _company_writes(c)
 
 
-def _write_refusal(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Problem | None:
+def _write_refusal(c: Any, auth: Any, who: Any, caller: Row, cal: Row, ctx: _ListCtx | None = None) -> Problem | None:
     """Why the caller may not write this calendar, or None (spec 13). Booking a person is the bot's to ask of
-    reach.may_book, checked by the write itself."""
+    reach.may_book, checked by the write itself. A list gives `ctx`, so no calendar of it reads anything of its own."""
     kind = caller["kind"]
     if kind == "person" and cal["home"] == "tico":
         if cal["type"] == "human" and cal["id"] == caller["id"]:
@@ -558,26 +629,27 @@ def _write_refusal(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Proble
     if cal["type"] == "human":
         if cal["home"] == "google":
             if kind == "bot":
-                return _company_writes(c)
-            return _mailbox_write(c, who, cal["email"], cal.get("row"))
-        if kind == "bot" or cal["id"] == caller["id"] or _granted(c, caller, _tico_id(c, cal)):
+                return ctx.company if ctx else _company_writes(c)
+            return _mailbox_write(c, who, cal["email"], cal.get("row"), ctx)
+        if kind == "bot" or cal["id"] == caller["id"] or _given(c, caller, cal, ctx):
             return None
         return Problem("forbidden", f"{cal['name']}'s calendar is not yours to change", 403)
     if cal["type"] == "bot":
         if kind == "bot" and cal["id"] == caller["id"]:
             return None
-        if kind == "assistant" and auth.bot_manager(c, who, cal["id"]):
+        config = ctx.configs.get(cal["id"]) if ctx else False  # False: bot_manager reads the bot's row itself
+        if kind == "assistant" and auth.bot_manager(c, who, cal["id"], config=config):
             return None
-        if _granted(c, caller, _tico_id(c, cal)):
+        if _given(c, caller, cal, ctx):
             return None
         return Problem("forbidden", f"Only {cal['name']} and its managers change its calendar", 403)
     if cal["type"] == "shared":
         if kind == "assistant" and _is_admin(c, auth, who):
             return None
-        if _granted(c, caller, cal["id"]):
+        if _given(c, caller, cal, ctx):
             return None
         return Problem("forbidden", f"{cal['name']} needs Read and write for you to change it", 403)
-    return _mailbox_write(c, who, cal["id"])
+    return _mailbox_write(c, who, cal["id"], ctx=ctx)
 
 
 # ----------------------------------------------------------------------------- reading Google
@@ -2138,31 +2210,34 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
     # LIST_SECONDS after them: Google being slow never holds the read or the list up for long.
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-list") if viewer else None
     listing = pool.submit(_google_calendars, store, viewer) if pool is not None and viewer else None
-    with store.read() as c:
+    with store.read_transaction() as c:
         out: list[Row] = []
+        roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
+        teams = cast(
+            "list[Row]",
+            groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+        )
+        humans = {str(h["id"]): h for h in cast("list[Row]", H.humans(c))}
+        shown = [str(p.get("id")) for p in cast("list[Row]", people_mod.visible_people(roster))]
+        connected = _google_homes(c)
+        persons = [_person_cal(humans[pid], connected) for pid in shown if pid in humans]
+        google = bool(viewer) or any(cal["home"] == "google" for cal in persons)
+        ctx = _list_ctx(c, who, caller, teams, google)
 
         def add(c: Any, cal: Row, kind: str, *more: object) -> None:
             words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
             if len(out) < LIST_MAX and (not needle or needle in words):
-                out.append({**_view(c, auth, who, caller, cal), "kind": kind})
+                out.append({**_view(c, auth, who, caller, cal, ctx), "kind": kind})
 
-        roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
-        for person in cast("list[Row]", people_mod.visible_people(roster)):
-            cal = _person(c, str(person.get("id")))
-            if cal:
-                add(c, cal, "person", cal["email"])
-        for bot in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY display_name, slug"):
-            cal = _bot(c, bot["id"])
-            if cal:
-                add(c, cal, "bot", cal.get("slug"))
-        for row in cast("list[Row]", cal_store.shared(c)):
-            cal = _shared(c, row["id"])
-            if cal:
-                add(c, cal, "shared")
-        for g in cast(
-            "list[Row]",
-            groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
+        for cal in persons:
+            add(c, cal, "person", cal["email"])
+        for bot in c.execute(
+            "SELECT id, slug, display_name FROM bots WHERE state<>'archived' ORDER BY display_name, slug"
         ):
+            add(c, _bot_cal(dict(bot)), "bot", bot["slug"])
+        for row in cast("list[Row]", cal_store.shared(c)):
+            add(c, _shared_cal(row), "shared")
+        for g in teams:
             if len(out) < LIST_MAX and (not needle or needle in str(g["name"]).lower()):
                 out.append(
                     {
@@ -2194,15 +2269,17 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
             listed_google = [
                 _google(str(item["id"]), item.get("name")) for item in listing.result() if not item.get("primary")
             ]
-    with store.read() as c:
-        for gcal_row in listed_google:
-            add(c, gcal_row, "google")
-        personal_refs = _personal_calendar_refs(c, listed_google, viewer) if listed_google else []
-        if not personal_refs and listed_google and viewer:
-            from backend import visibility
+    personal_refs: list[str] = []
+    if listed_google:
+        with store.read() as c:
+            for gcal_row in listed_google:
+                add(c, gcal_row, "google")
+            personal_refs = _personal_calendar_refs(c, listed_google, viewer)
+            if not personal_refs and viewer:
+                from backend import visibility
 
-            if visibility.mailbox_is_personal(c, viewer):
-                personal_refs = ["google:" + viewer]
+                if visibility.mailbox_is_personal(c, viewer):
+                    personal_refs = ["google:" + viewer]
     # Guard S1 + Blocker 3: returning personal Google calendar names/IDs during an Assistant turn taints the conversation.
     _taint_personal_calendar(store, who, personal_refs)
     return {"calendars": out, "errors": errors}

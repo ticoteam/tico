@@ -227,23 +227,42 @@ def shared_files(c, files, who, attachments):
     reader is checked against the page's audience as it is now, wherever the thread is read or the page opened. Page
     permissions are independent of the thread's: narrowing a page takes it from the thread's readers outside it."""
     from .blobs import register
-    from .files import page_rows, stored_version, version_refusal as files_version_refusal
+    from .files import ANY_OF, page_rows, prime_visible, version_refusal as files_version_refusal
 
-    items = []
-    for attachment in attachments:
-        fid, number, title = visuals.parse(attachment)
-        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
-        version = (
-            c.execute("SELECT * FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone()
-            if row and not row["archived"] and files.visible(c, who, row, {})
-            else None
+    if not attachments:
+        return []
+    parsed = [visuals.parse(a) for a in attachments]
+    fids = list(dict.fromkeys(fid for fid, _, _ in parsed))
+    rows = {r["id"]: r for r in c.execute(f"SELECT * FROM bot_files WHERE id IN {ANY_OF}", (json.dumps(fids),))}
+    # Joined to its blob, as files.stored_version reads it: a version with no blob is none.
+    versions = {
+        (v["file_id"], v["version"]): v
+        for v in c.execute(
+            "SELECT v.* FROM json_each(?) w JOIN bot_file_versions v ON v.file_id=json_extract(w.value,'$[0]') "
+            "AND v.version=json_extract(w.value,'$[1]') JOIN blobs b ON b.id=v.blob_id",
+            (json.dumps(parsed),),
         )
+    }
+    pages = page_rows(c, fids)
+    prime_visible(c, list(rows.values()))
+    # Every check before the first new blob: a write empties the snapshot's cache the checks share.
+    for fid, number, _ in parsed:
+        row, version = rows.get(fid), versions.get((fid, number))
         # The exact version, as its download checks it (version_refusal): a file one may open can hold a version one
         # may not (a page's audience, a scan, a fenced blob).
-        if version is None or files_version_refusal(c, files.auth, who, row, number, stored_version(c, fid, number)):
+        if (
+            not row
+            or row["archived"]
+            or not files.visible(c, who, row, {})
+            or version is None
+            or files_version_refusal(c, files.auth, who, row, number, version)
+        ):
             raise Problem("not_found", SHARE_REFUSED.format(ref=f"{fid}@{number}"), 404)
-        title = title or row["title"] or version["name"]
-        if page_rows(c, [fid]):
+    items = []
+    for fid, number, title in parsed:
+        version = versions[fid, number]
+        title = title or rows[fid]["title"] or version["name"]
+        if fid in pages:
             items.append(visuals.linked(fid, dict(version), title))
             continue
         item = register(c, who, version["digest"], version["size"], version["name"], version["mime"])
@@ -1336,15 +1355,14 @@ def edit_message(request: Request, deps: Injected, message_id: str, body: Messag
     changes nothing and Send anyway makes it."""
     who = request.state.identity
     viewer = threads.viewer(deps.auth, who)
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         # Only one's own message one can read is edited: anything else is the 404/403 before any check, so neither
         # the reach check nor the rule check reads (or names who reads) a message hidden from the caller.
         # Writer refusals belong in the mutation transaction; this lookup only checks ownership.
         thread_id = (
             threads._own_say(c, *threads._actor_of(viewer), message_id, check_writer=False).get("conversation_id") or ""
         )
-    if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
-        with deps.store.read() as c:
+        if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
             secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text)
     # A bot's edit that @mentions someone new out of its reach is refused before the rule check spends judgment.
     reach.precheck(deps.store, who, lambda c: reach.check_edit(c, who, message_id, body.text, viewer))

@@ -298,9 +298,10 @@ def _bot_owner(conn: "sqlite3.Connection", bot: object) -> str | None:
     if not is_bot(bot):
         return None
     found = read_cache.one(conn, _OWNER_SQL, (actor_id(bot),))  # `_blocked_bots` reads every bot's together
-    if not found or not found[0]:
+    owner_id = found["owner_id"] if found else None  # by name: Health primes this statement with whole bot_config rows
+    if not owner_id:
         return None
-    owner = str(found[0]) if is_human(found[0]) else human_actor(found[0])
+    owner = str(owner_id) if is_human(owner_id) else human_actor(owner_id)
     return owner if R.active_person(conn, owner) else None
 
 
@@ -1180,29 +1181,19 @@ def _blocked_bots(conn: "sqlite3.Connection", person: str, company: bool) -> set
     """The bots that cannot run whose fixer (`_fixer`) is `person`: the bots they own, and for the company's person
     every bot (a cause that stops them all, an owner who left), and every bot a task or a stage still names that has
     no `bots` row (task_wakes: "was removed", which only the company's person fixes)."""
+    owners = {str(row["bot"]): row["owner_id"] for row in read_cache.configs(conn)}
     if company:
         bots = [str(found[0]) for found in conn.execute(_NAMED_BOTS).fetchall()]
     else:
-        bots = [
-            str(found[0])
-            for found in conn.execute(
-                "SELECT bot FROM bot_config WHERE owner_id IN (?, ?)", (person, actor_id(person))
-            ).fetchall()
-        ]
+        bots = [bot for bot, owner in owners.items() if owner in (person, actor_id(person))]
     actors = [f"bot:{bot}" for bot in bots]
     task_wakes.prime_bots(conn, actors)
-    # Each bot that cannot run asks who owns it (`_fixer`): every one's owner in one statement.
-    owners = (
-        {}
-        if not bots
-        else {
-            str(found[0]): (found[1],)
-            for found in conn.execute(
-                "SELECT bot, owner_id FROM bot_config WHERE bot IN (SELECT value FROM json_each(?))", _listed(bots)
-            ).fetchall()
-        }
+    # Each bot that cannot run asks who owns it (`_fixer`): every one's owner is primed together.
+    read_cache.prime(
+        conn,
+        _OWNER_SQL,
+        {(bot,): read_cache.one_col("owner_id", owners[bot]) if bot in owners else None for bot in bots},
     )
-    read_cache.prime(conn, _OWNER_SQL, {(bot,): owners.get(bot) for bot in bots})
     seen = _seen(conn)
     out: set[str] = set()
     for bot in actors:

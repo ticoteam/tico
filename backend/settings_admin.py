@@ -2185,7 +2185,7 @@ class SettingsAdmin:
         the effort or harness it names; a null `model` clears the task's choice, so its runs use the bot's task model
         again. A model the bot's computer cannot run is saved all the same: its runs fall back until it can, and
         `readiness` says so."""
-        row = H.task(c, task_id)
+        row = H.task_untagged(c, task_id)
         if not row:
             raise Problem("not_found", "Task not found", 404)
         if not H.is_bot(row["owner_id"]):
