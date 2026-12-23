@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQueries, useQuery, useSuspenseQuery } from '@tanst
 import { defaultStringifySearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { ApiError } from '@/api/client';
-import { ChatFault, clock, dayKey, dayLabel, MessageBones } from '@/conversation';
+import { ChatFault, clock, dayKey, dayLabel, MessageBones, useToday } from '@/conversation';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -409,6 +409,7 @@ function ContactRow({ t, selected }: { t: Text; selected: boolean }) {
 
 /** One contact's texts, oldest first, with a break at each day; each text in full. */
 function Texts({ from }: { from: string }) {
+  const today = useToday();
   const list = useInfiniteQuery(textsBySenderQuery(from));
   const texts = (list.data?.pages.flatMap((p) => p.messages.filter((t) => t.from === from)) ?? []).reverse();
   const full = useQueries({ queries: texts.map((t) => textQuery(t.message_id)) });
@@ -429,7 +430,7 @@ function Texts({ from }: { from: string }) {
           <div key={t.message_id}>
             {brk && (
               <div className="day">
-                <span>{dayLabel(t.received_at)}</span>
+                <span>{dayLabel(t.received_at, today)}</span>
               </div>
             )}
             <div className="msg">

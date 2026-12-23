@@ -14,6 +14,7 @@ export { SessionLine, type Session } from './Session';
 export { StatusDots, useDoneLines, useDoneReading } from './StatusDots';
 export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';
 export { clock, dayKey, dayLabel } from './dates';
+export { useToday } from './useToday';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
 export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';
 export { activityQuery, watchThread, dropRun, liveQuery, waitsQuery, rootOf, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendFailure, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';
