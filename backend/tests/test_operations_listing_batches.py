@@ -3,6 +3,7 @@
 import json
 
 from backend import bot_settings as BS
+from backend.config import ROOT
 from backend.tests.helpers.api import get, headers, runner  # noqa: F401
 from backend.tests.helpers.chat_goals import setup
 from backend.tests.helpers.task_privacy_reads import traced
@@ -60,6 +61,9 @@ def test_the_lists_leave_out_what_has_its_own_read(api):
     page = get(api, "operations")
     assert page["machines"] == [{k: page["computers"][0][k] for k in ("id", "label", "last_seen_at", "revoked_at")}]
     assert page["computers"][0]["id"] == machine["runner_id"]
+    # The release checks read each computer's readiness: from the full list, never the short one (v0.6.588 failed so).
+    for script in ("docker/smoke.sh", "scripts/journey-test.sh"):
+        assert '["machines"]' not in (ROOT / script).read_text(), script
     assert "commands" not in page["computers"][0]["readiness"]["bots"]["ops"]
     ops = next(row for row in api.get("/api/employees", headers=headers()).json() if row["name"] == "ops")
     assert ops["runtime"] == "codex" and "instructions" not in ops
