@@ -1,9 +1,9 @@
+import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { refusalFor } from '@/actions';
 import { Composer, sendToDm, type FromPage } from '@/conversation';
-import { useActorIdentity } from '@/data';
+import { meQuery, useActorIdentity } from '@/data';
 import { toast } from '@/kit/Toast';
-import { useMe } from './people';
 
 export interface AgentBoxProps {
   /** The agent that handles the conversation (bot:<id or slug>). */
@@ -22,7 +22,7 @@ export interface AgentBoxProps {
  * Refused, the words stay in the box; held by the org rules, they are in the hold and nothing opens.
  */
 export function AgentBox({ agent, from, draftId }: AgentBoxProps) {
-  const me = useMe();
+  const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(agent);
   const router = useRouter();
   // where the box is: the page and all its address names (Mail's mailbox, view and open mail), but the chat beside it

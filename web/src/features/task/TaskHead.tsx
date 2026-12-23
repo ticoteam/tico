@@ -1,7 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { run } from '@/actions';
-import { meQuery, useActorIdentity, useNaming } from '@/data';
+import { useActorIdentity, useMyId, useNaming } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
 import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
@@ -84,7 +83,7 @@ function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | und
 
 /** The faces of who is on the task, quiet, before ⋯. */
 function People({ t }: { t: TaskData }) {
-  const me = useQuery(meQuery).data?.id;
+  const me = useMyId();
   const people = peopleOn(t);
   if (!people.length) return null;
   return (

@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { refusalFor, run, useAction } from '@/actions';
 import type { NeedsYouItem } from '@/api/schema';
 import { clock } from '@/conversation';
-import { directoryQuery, meQuery, queryClient } from '@/data';
+import { directoryQuery, meQuery, queryClient, useMyId } from '@/data';
 import { useActorIdentity } from '@/data/directory';
 import {
   accessDone,
@@ -80,7 +80,7 @@ const mateHref = (id: string | null | undefined) => {
 
 /** Resolve requester display identity for the mobile header row (Avatar + name left, date right). */
 function useRequester(item: InboxItem, overrideActor?: string | null) {
-  const me = useQuery(meQuery).data?.id;
+  const me = useMyId();
   const actorId = item.lane === 'mail' ? null : (overrideActor ?? item.sender ?? null);
   const system = item.lane !== 'mail' && isTico(actorId);
   const actor = useActorIdentity(item.lane === 'mail' || system ? null : actorId);
