@@ -153,7 +153,7 @@ def told(conn: "sqlite3.Connection", task_id: str, by: str, filing_readers: list
     from . import hubdb, task_engine
 
     H: Any = hubdb  # untyped module
-    row: Row | None = H.task(conn, task_id)
+    row: Row | None = H.task_untagged(conn, task_id)
     if not row or not row.get("pipeline_id") or not H.task_private(conn, row):
         return None
     # Include the assignee in the warning about stage access, as in the preview before the assignment is written.
