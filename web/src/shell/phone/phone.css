@@ -23,7 +23,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 
 /* a live call on another page: its bar heads the window, under the status bar, and the phone takes the room under it */
 .shell-col:has(>.phone)>.call-top{height:52px;margin-top:calc(env(safe-area-inset-top,0px) + var(--gap-pane))}
-.shell-col:has(>.call-top)>.phone{--sat:0px;--cb-room:calc(env(safe-area-inset-top,0px) + var(--gap-pane) + 52px);top:var(--cb-room);height:calc(100dvh - var(--cb-room))}
+.shell-col:has(>.call-top)>.phone{--sat:0px;--page-top:0px;--cb-room:calc(env(safe-area-inset-top,0px) + var(--gap-pane) + 52px);top:var(--cb-room);height:calc(100dvh - var(--cb-room))}
 
 /* the page and the cards: the first row, one over another */
 .phone>:is(.pg,.ly){grid-row:1;grid-column:1;position:relative;min-height:0;margin:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);display:flex;flex-direction:column;overflow:hidden}
@@ -180,7 +180,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone[data-split]>.pg .rec.is-col>.page-head>.col-marks{order:2;align-self:center;max-width:calc(100% - var(--ctl) - var(--s-2))}
 .phone[data-split]>.pg .rec.is-col>.page-head>.ib{order:3;margin-left:auto}
 .phone[data-split]>.pg .rec.is-col>.page-head>.owns{order:4;flex-basis:100%;margin:0}
-.phone[data-split]>.pg{grid-row:2}
+.phone[data-split]>.pg{grid-row:2;--page-top:0px}
 .phone[data-split]>.ly-chat:not(.is-sheet){grid-row:2/-1;padding-top:0}
 .phone[data-split]>.ph-dock{grid-row:3}
 .phone[data-split]>.ph-offline{grid-row:4}
