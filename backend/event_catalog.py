@@ -304,7 +304,7 @@ def _build():
     )
     add(
         "booking.declined",
-        "A booking was declined, by its endpoint's owner or by the booking check.",
+        "A booking was turned away by the booking check or by a person, or its hold ended without one.",
         "Booking declined",
         {**{k: v for k, v in booking.items() if k != "meet_url"}, "status": "declined"},
     )

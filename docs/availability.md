@@ -105,7 +105,7 @@ tico webhook create --name "Acme bookings" --url https://hooks.acme.example/tico
 | `booking.confirmed` | A held booking was approved |
 | `booking.rescheduled` | It moved; `replaces` is the earlier booking's id |
 | `booking.cancelled` | Cancelled in Tico, or its event was deleted in Google Calendar |
-| `booking.declined` | Turned away by the rules or by a person, or nobody answered the hold |
+| `booking.declined` | Turned away by the rules or by a person, or a hold ended without a booking: nobody answered, or the host was no longer free when it was approved (`status` is then `slot_taken`) |
 
 Each carries the times, the host, the booker, their answers and the `context` you sent with the booking. The details
 reach webhooks and automations of the owner, the admins, the endpoint's owner and the bots it lists, nobody else's.
@@ -208,7 +208,8 @@ The same `request_id` with the same body is the same booking, however often it i
 named `_hp` is a trap for scripts: leave the field hidden and empty.
 
 Limits: 10 bookings a minute, 60 an hour and 300 a day on an endpoint; 3 a day for one email address; 5 an hour and 10 a
-day for one IP address. A booking that failed because the time was gone or the calendar did not take it does not count
+day for one IP address. An endpoint holds at most 10 bookings an hour and 20 a day for a person; past that, one the rules
+would hold is declined. A booking that failed because the time was gone or the calendar did not take it does not count
 against the address or the IP.
 
 ## After the booking
@@ -265,7 +266,9 @@ It must be `https`. With an address, every person on the team reads the endpoint
 address (`GET /api/v2/availability/links`); its slug, rules, callers and bookings stay with its owner and the admins,
 except that a [bookings key](service-keys.md#bookings-keys) the endpoint lists reads its bookings.
 
-`--owner` names who gets the tasks and may decide on bookings; by default it is whoever made the endpoint. Archiving stops
-new bookings and leaves those on the calendar alone. A guest can still cancel one; moving waits until it is restored.
+`--owner` names who may decide on held bookings beside the hosts, and who gets the task when the calendar refuses a
+booking; by default it is whoever made the endpoint. A task about a booking holds the guest's details, so it is private.
+Archiving stops new bookings and leaves those on the calendar alone. A guest can still cancel one; moving waits until it
+is restored.
 
 The routes and their fields are in the API document (`GET /api/v2/openapi.json`, tag Availability).

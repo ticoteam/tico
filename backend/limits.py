@@ -74,7 +74,7 @@ CEILINGS: dict[str, dict[str, int]] = {
     "availability.book": {"min": 10, "hr": 60, "day": 300},
     "availability.book_email": {"day": 3},
     "availability.book_ip": {"hr": 5, "day": 10},
-    "availability.hold": {"hr": 10},
+    "availability.hold": {"hr": 10, "day": 20},  # a hold can last a day, so no more than 20 are live at once
     "decide.availability": {"hr": 120, "day": 1_000},
 }
 SEMANTICS: dict[str, str] = {

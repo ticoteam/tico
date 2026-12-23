@@ -1451,12 +1451,25 @@ def _quoted(text: str) -> str:
 
 def _ask_owner(c: Any, ep: Row, row: Row, title: str, lines: list[str], *, host: str = "") -> None:
     """A task about one booking, named on the booking: for `host` when one is given and can have it, else for the
-    endpoint's owner. Never undoes the booking's change."""
+    endpoint's owner. It holds the guest's address and answers, so it is private: only who may act on it (and the
+    admins) reads it. Never undoes the booking's change."""
+    # Somebody no longer on the roster is left out: a reader who is not there refuses the whole task.
+    readers = [r for r in (ep["owner"], *ep["hosts"]) if H.human(c, H.actor_id(r))] if host else []
     typed = _typed(ep, row["booker_name"], json.loads(row["answers"]))
     body = "\n\n".join([*lines, _quoted(f"{row['booker_email']}, {row['start_at']}\n{typed}")])
     for person in dict.fromkeys([host or ep["owner"], ep["owner"]]):
         try:
-            task = H.task_create(c, H.TICO_ACTOR, title, body, person, None, deduplicate=False, lint=False)
+            task = H.task_create(
+                c,
+                H.TICO_ACTOR,
+                title,
+                body,
+                person,
+                deduplicate=False,
+                lint=False,
+                private=True,
+                readers=readers,
+            )
         except (H.Refused, Problem) as refused:
             log.warning("%s was given no task for booking %s: %s", person, row["id"], refused)
             continue
@@ -2136,6 +2149,7 @@ def approve_booking(request: Request, response: Response, deps: Injected, slug: 
         )
 
     def work(c: Any) -> None:
+        _managed(c, deps.auth, who, slug, hosts=True)  # a host may be taken off while the calendar is read
         now = _booking(c, booking_id)
         if now["status"] == "held" and now["hold_until"] <= cal._z(_now()):
             raise Problem("not_held", "This booking's hold has run out", 409)
@@ -2143,6 +2157,8 @@ def approve_booking(request: Request, response: Response, deps: Injected, slug: 
         if not _move(c, who.actor, booking_id, "held", to, decided_by=who.actor, reason=reason):
             raise _not_held(now)
         _close_task(c, now, "Approved." if state == "free" else "The host is no longer free then.")
+        if state == "busy":
+            _publish(c, "booking.declined", booking_id, who.actor)
 
     store.write(who, work)
     if state == "busy":

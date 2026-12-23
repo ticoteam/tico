@@ -6,6 +6,7 @@ import json
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
@@ -13,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from backend import channel_hooks, drains, google_tokens
+from backend import channel_hooks, drains, google_tokens, limits
 from backend.modules.channels.calendar import availability, calendar_api, gcal_live, gcal_watch
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
@@ -888,18 +889,44 @@ def test_a_held_booking_waits_for_a_person_whose_first_answer_counts(site, googl
 
 def test_a_held_booking_is_its_hosts_to_decide_and_nobody_elses(site, google, api, monkeypatch):
     google.events["cara@acme.example"], google.busy["cara@acme.example"] = {}, []
-    site.change(rules=RULES, hosts=["human:ana", "human:cara"])
+    with site.store.transaction() as c:
+        c.execute("INSERT OR IGNORE INTO humans(id,name,email) VALUES('dee','Dee','dee@acme.example')")
+    site.change(rules=RULES, hosts=["human:ana", "human:cara"], owner="human:dee")
     # The claim leads with Ana; the rules seat Cara, who neither owns the endpoint nor is an admin.
     Decide(api, "hold", host="Cara")
     held = site.book(at(10), expected=202)["booking"]
     assert site.row(held["id"])["host"] == "human:cara"
     task = get(api, "tasks/" + site.row(held["id"])["task_id"], "cara-test")["task"]
     assert task["owner_id"] == "human:cara"
+    # It holds the guest's answers: who may decide reads it, and no other teammate.
+    get(api, "tasks/" + task["id"], "eve-test", expected=404)
+    signed_in = api.app.state.auth.settings.test_identities
+    signed_in["ben-test"] = replace(signed_in["ben-test"], direct_human=True)  # an admin, in their own session
+    get(api, "tasks/" + task["id"], "ben-test")
+    with site.store.read() as c:
+        kept = H.task_untagged(c, task["id"])
+        assert [who for who in ("ana", "cara", "dee", "eve") if H.task_private_readable(c, "human:" + who, kept)] == [
+            "ana",
+            "cara",
+            "dee",
+        ]
     path = f"availability/demo/bookings/{held['id']}/"
     for word in ("approve", "decline"):
         assert post(api, path + word, {}, "eve-test", expected=404)["error"]["code"] == "not_found"
     post(api, path + "retry", {}, "cara-test", expected=404)
     get(api, "availability/demo/bookings", "cara-test", expected=404)
+    # Taken off the endpoint while her calendar is read, she decides nothing.
+    live = availability._live
+
+    def taken_off(*args):
+        site.change(hosts=["human:ana"])
+        return live(*args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(availability, "_live", taken_off)
+        post(api, path + "approve", {}, "cara-test", expected=404)
+    assert site.row(held["id"])["status"] == "held" and google.calls == []
+    site.change(hosts=["human:ana", "human:cara"])
     assert post(api, path + "approve", {}, "cara-test")["booking"]["status"] == "confirmed"
     assert len(google.live("cara@acme.example")) == 1
 
@@ -912,7 +939,7 @@ def test_a_held_booking_is_its_hosts_to_decide_and_nobody_elses(site, google, ap
 
     monkeypatch.setattr(H, "task_create", refuse_cara)
     second = site.book(at(11), email="kim@shop.example", expected=202)["booking"]
-    assert get(api, "tasks/" + site.row(second["id"])["task_id"])["task"]["owner_id"] == "human:ana"
+    assert get(api, "tasks/" + site.row(second["id"])["task_id"])["task"]["owner_id"] == "human:dee"
     path = f"availability/demo/bookings/{second['id']}/"
     assert post(api, path + "decline", {}, "cara-test")["booking"]["status"] == "declined"
 
@@ -929,6 +956,30 @@ def test_a_hold_lasts_a_day_and_never_past_the_notice(site, api):
     site.change(policy={"min_notice_minutes": notice})
     near = site.book(at(14), email="kim@shop.example", expected=202)["booking"]
     assert site.row(near["id"])["hold_until"] == z(at(14) - timedelta(minutes=notice))
+
+
+def test_past_the_days_holds_a_booking_is_declined_and_its_time_stays_open(site, api):
+    endpoint = site.endpoint("solo", rules=RULES)["endpoint"]
+    earlier = limits.clock_ms() - 2 * 3_600_000
+    with site.store.transaction() as c:
+        for n in range(20):
+            limits.record(c, f"held-{n}", {"endpoint:" + endpoint["id"]: "availability.hold"}, now_ms=earlier)
+    Decide(api, "hold")
+    row = site.row(site.book(at(10), slug="solo")["booking"]["id"])
+    assert (row["status"], row["reason"], row["task_id"]) == ("declined", "hold_cap", None)
+    assert z(at(10)) in site.starts("solo")
+
+
+def test_a_held_booking_whose_host_is_busy_when_approved_is_let_go_and_told(site, google, api, told):
+    site.endpoint("solo", rules=RULES)
+    Decide(api, "hold")
+    held = site.book(at(10), slug="solo", expected=202)["booking"]
+    google.busy[ANA] = [(at(10), at(11))]
+    post(api, f"availability/solo/bookings/{held['id']}/approve", {}, expected=409)
+    assert [(name, data["status"]) for name, data in told] == [
+        ("booking.created", "held"),
+        ("booking.declined", "slot_taken"),
+    ]
 
 
 def test_a_hold_nobody_answers_is_declined_and_its_time_opens(site, api, told):
