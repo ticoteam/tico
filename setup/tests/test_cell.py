@@ -1287,7 +1287,8 @@ def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(read
 
 
 def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(tmp_path):
-    """Run cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL SQLite DB while a writer commits concurrently."""
+    """Run cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL SQLite DB, a page at a time, while a writer never stops
+    committing: the copy keeps to the snapshot it began with, so it does not start over at each commit."""
     import sqlite3
     import threading
 
@@ -1296,7 +1297,7 @@ def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(
     conn = sqlite3.connect(db)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, val TEXT)")
-    conn.executemany("INSERT INTO log VALUES(?, ?)", [(i, f"row-{i}") for i in range(500)])
+    conn.executemany("INSERT INTO log VALUES(?, ?)", [(i, f"row-{i}" * 40) for i in range(500)])
     conn.commit()
     conn.close()
 
@@ -1306,7 +1307,7 @@ def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(
     def writer():
         w = sqlite3.connect(db, timeout=30)
         i = 500
-        while not stop.is_set() and i < 700:
+        while not stop.is_set():
             w.execute("INSERT INTO log VALUES(?, ?)", (i, f"concurrent-{i}"))
             w.commit()
             writes.append(i)
@@ -1315,10 +1316,10 @@ def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(
 
     t = threading.Thread(target=writer)
     t.start()
-    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
+    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db))).replace("16 << 20", "4096")
     try:
         res = subprocess.run(
-            [sys.executable, "-c", script, str(part), "30"], capture_output=True, text=True, timeout=30
+            [sys.executable, "-c", script, str(part), "20"], capture_output=True, text=True, timeout=30
         )
     finally:
         stop.set()
@@ -1328,8 +1329,9 @@ def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(
     check = sqlite3.connect(part)
     assert check.execute("PRAGMA quick_check").fetchone()[0] == "ok"
     count = check.execute("SELECT count(*) FROM log").fetchone()[0]
+    pages = check.execute("PRAGMA page_count").fetchone()[0]
     check.close()
-    assert count >= 500
+    assert pages > 20 and 500 <= count <= 500 + len(writes)
 
 
 def _cores(host, *names, fresh=()):
