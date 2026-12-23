@@ -13,7 +13,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import automations, bot_stops, claim_loads, company_pause, credentials, events, execution
 from backend import execution_claims, file_library, holds, inbox_threads, login_holds, model_subscriptions
-from backend import rule_links, run_diagnostics, run_failures, task_quarantine, task_reads, threads
+from backend import rule_links, run_diagnostics, run_failures, start_places, task_quarantine, task_reads, threads
 from backend import hubdb as H
 from backend import task_requirements as R
 from backend.auth import Identity
@@ -870,6 +870,11 @@ class TestSeekingReads:
         with closing(H.connect(copy_of(migrated, tmp_path / "hub.db"))) as conn:
             conn.execute("PRAGMA foreign_keys=OFF")  # bare rows: no bots, stages or pipelines behind them
             yield conn
+
+    def test_a_restart_finds_leased_runs_without_reading_every_run(self, c):
+        [found] = [q for q in statements(c, lambda: start_places.restore_waits(c)) if "FROM attempts" in q]
+        steps = seek_plan(c, found)
+        assert any("INDEX attempts_live_lease" in step for step in steps), steps
 
     def test_a_bots_status_change_finds_its_tasks_through_indexes_and_only_its_open_ones(self, c, monkeypatch):
         at = "2026-12-01T00:00:00Z"
