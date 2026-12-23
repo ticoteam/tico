@@ -9,6 +9,7 @@ import { Search } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Select } from '@/kit/Select';
 import { SkeletonRows } from '@/kit/Skeleton';
+import { zones } from '@/lib/zones';
 import { ReadFault } from '@/pagekinds';
 import { clock, daysWords, DOW, WEEKDAYS, zoneWords } from './model';
 import { press, useMe } from './parts';
@@ -56,10 +57,6 @@ export function DayPick({ name, value, disabled, onChange }: { name: string; val
   );
 }
 
-const zones = (now: string) => {
-  const all = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
-  return [...new Set([...all, 'UTC', now])].filter(Boolean).map((z) => ({ value: z, label: z.replace(/_/g, ' ') }));
-};
 export function ZonePick({ name, value, disabled, onChange }: { name: string; value: string; disabled?: boolean; onChange: (zone: string) => void }) {
   return <Combobox label={name} labelHidden items={zones(value)} value={value} disabled={disabled} onValueChange={(z) => z && z !== value && onChange(z)} />;
 }
