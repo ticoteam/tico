@@ -221,7 +221,7 @@ html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 /* a long name wraps, the row growing with it */
 html:not([data-layout="cards"]) .row.g-fleet{height:auto;min-height:var(--row);padding-block:var(--s-0)}
 html:not([data-layout="cards"]) .row.g-fleet>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
-html:not([data-layout="cards"]) .row.g-fleet .dd{height:auto;min-height:var(--ctl-sm);line-height:1.25}
+html:not([data-layout="cards"]) .row.g-fleet .dd{height:auto;min-height:var(--ctl-sm);line-height:1.15}
 html:not([data-layout="cards"]) .row.g-fleet .dd>span{white-space:normal}
 /* a limit, a link to where it is changed */
 .fl-lim{display:flex;align-items:center;justify-self:end;height:var(--ctl-sm);margin:0 calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}

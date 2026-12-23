@@ -463,7 +463,7 @@ html[data-layout="cards"] .li{padding-block:calc(var(--s-3) + 1px)}
 .li-mark .ico{width:13px;height:13px;stroke-width:2.2}
 .li.is-done .li-mark{color:var(--muted)}
 .li-main{min-width:0;display:grid;justify-items:start;gap:var(--s-1h)}
-.li-title{max-width:100%;font-size:var(--t-sm);line-height:18px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.li-title{max-width:100%;font-size:var(--t-sm);line-height:18px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .li.is-on .li-title{color:var(--ink);font-weight:var(--w-strong)}
 .li.is-done .li-title{color:var(--muted)}
 .li-who{display:flex;align-items:center;gap:var(--s-1h);margin:calc(-1 * var(--s-0)) 0}

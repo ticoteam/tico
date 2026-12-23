@@ -45,9 +45,10 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 /* a tag: a quiet pill on a row; greys only */
 .lib .tag{height:20px;max-width:100%;display:inline-flex;align-items:center;gap:var(--s-1);flex:none;padding:0 var(--s-1h);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);line-height:20px;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
 .lib .row:hover .tag{background:var(--well-2)}
-/* the name keeps most of the row; its tags share what is left, a short one whole before a long one grows */
-.lib .row-tags{min-width:0;display:grid;grid-auto-flow:column;grid-auto-columns:fit-content(240px);align-items:center;justify-content:end;gap:var(--s-1);padding-right:var(--s-4)}
-.lib .row-tags .tag{min-width:0}
+.lib .row-tags{min-width:0;display:flex;align-items:center;justify-content:flex-end;gap:var(--s-1);padding-right:var(--s-4)}
+/* the name keeps most of the row; its tags share what is left, the task's giving way before the short ones do */
+.lib .row-tags .tag{flex:0 1 auto;min-width:0;max-width:240px}
+.lib .row-tags .tag.is-task{flex-shrink:999;min-width:var(--s-8)}
 .lib .tag .ico{width:12px;height:12px;flex:none;color:var(--muted)}
 .lib .tag>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 
