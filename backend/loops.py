@@ -269,6 +269,7 @@ STARTUP_STAGGER: dict[str, float] = {
     "letters": 65.0,
     "thread_retention": 75.0,
     "compute_jobs": 80.0,
+    "pool_keeper": 95.0,
     "finance_upkeep": 85.0,
     "finance_demo": 90.0,
 }

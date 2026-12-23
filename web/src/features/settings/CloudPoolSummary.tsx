@@ -179,6 +179,17 @@ function reading(m: PoolComputer, computer?: Computer): CloudPoolBase {
 
 const counts = Array.from({ length: 9 }, (_, i) => ({ value: String(i), label: String(i) }));
 
+/** What Decide reads when it moves agents between the Pool's computers (backend/pool_keeper.py). */
+function GuidanceLine({ pool }: { pool: PoolDetail }) {
+  return (
+    <Line label="Guidance">
+      <Field key={pool.guidance} label="Guidance" labelHidden area defaultValue={pool.guidance} maxLength={1000}
+        placeholder="Keep QA agents off studio"
+        onCommit={(v) => v.trim() !== pool.guidance && void act('settings.updatePool', { pool: pool.id, guidance: v.trim() })} />
+    </Line>
+  );
+}
+
 function PoolLines({ pool, cloud, linked }: { pool: PoolDetail; cloud?: CloudPool | null; linked: boolean }) {
   const { data: burst } = useQuery({ ...burstAutoscaleQuery, enabled: linked, retry: false });
   const mode = pool.tico_machines_mode;
@@ -238,7 +249,7 @@ function PoolSettings({ pool, cloud, cluster, admin, mode }: {
   // With no company linked there are no Tico machines to set: only an empty Pool still has something here, its removal.
   const machines = mode === 'standalone' ? undefined : pool;
   const removable = !!pool && !pool.is_default && !pool.bot_count && !pool.members.length;
-  if (!machines && !multi && !(admin && removable)) return null;
+  if (!machines && !multi && !(admin && pool)) return null;
   const summary = [multi && `Default: ${PROVIDERS[multi.default_provider]}`, machines && poolSummary(machines)].filter(Boolean).join(' · ');
   if (!admin) return <div className="cpool-foot is-readonly"><span>Tico machines</span><span>{summary}</span></div>;
   return (
@@ -249,10 +260,11 @@ function PoolSettings({ pool, cloud, cluster, admin, mode }: {
       </button>
       {open && (
         <div id={body} className="cpool-settings-body">
-          {(multi || machines) && (
+          {(multi || pool) && (
             <Facts label="Settings">
               {multi && <ClusterLines cluster={multi} />}
               {machines && <PoolLines pool={machines} cloud={cloud} linked={mode === 'hybrid'} />}
+              {pool && <GuidanceLine pool={pool} />}
             </Facts>
           )}
           {pool && removable && (

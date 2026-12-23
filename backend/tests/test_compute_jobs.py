@@ -3,9 +3,11 @@
 import base64
 import time
 
-from backend import bot_settings, compute_jobs as CJ, performance
+from backend import bot_settings, performance
+from backend import compute_jobs as CJ
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, runner, setup_attempt
+from backend.tests.helpers.pools import sample
 
 GB = 1024**3
 
@@ -13,24 +15,6 @@ GB = 1024**3
 def beat(api, r, **more):
     body = {"version": "2", "platform": "linux", "capabilities": [CJ.CAPABILITY], **more}
     return post(api, "runners/heartbeat", body, token=r["token"])
-
-
-def sample(api, r, *, free_disk=100, used=4, cpu=5, turns=0):
-    """The computer's newest reading: 16 GB of memory and a 200 GB disk."""
-    at = int(time.time())
-    minute = at // 60 * 60
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE runners SET performance='on' WHERE id=?", (r["runner_id"],))
-        c.execute(
-            """INSERT OR REPLACE INTO perf_points(runner_id,span,created_at,n,cpu,cpu_max,disk_free,disk_total)
-            VALUES(?,?,?,1,?,?,?,?)""",
-            (r["runner_id"], performance.MINUTE, minute, cpu, cpu, free_disk * GB, 200 * GB),
-        )
-        c.execute(
-            """INSERT OR REPLACE INTO runner_load_samples
-            (runner_id,created_at,sampled_at,cpu_pct,mem_used,mem_total,running_turns) VALUES(?,?,?,?,?,?,?)""",
-            (r["runner_id"], minute, at, cpu, used * GB, 16 * GB, turns),
-        )
 
 
 def pool(api, *labels):
