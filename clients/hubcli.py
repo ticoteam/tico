@@ -423,12 +423,25 @@ def _bad_command_word(p, message):
     )
 
 
+class CommandsOnce(argparse.HelpFormatter):
+    """Help that names a level's commands once, each beside what it does. argparse also writes them all in the usage line
+    and above the list: 115 words, twice, before the first line that says anything."""
+
+    def _metavar_formatter(self, action, default_metavar):
+        if isinstance(action, argparse._SubParsersAction):
+            return lambda size: ("<command>",) * size
+        return super()._metavar_formatter(action, default_metavar)
+
+
 class HubParser(argparse.ArgumentParser):
     """The parser of the root and of every command: argparse builds each subparser from this class, so one error
     method covers all of them. Each error says what would have worked: the closest command, the closest flag, or the
     example of a command that was missing its id."""
 
     whole = None  # on a section's root (parser_for): the whole parser, whose commands an error's hint names
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **{"formatter_class": CommandsOnce, **kwargs})
 
     def parse_known_args(self, args=None, namespace=None):
         """argparse's parse, with each list, dict or set on the answer a copy: a flag left out gets its default object
@@ -451,6 +464,8 @@ class HubParser(argparse.ArgumentParser):
         parsing, argv = _PARSING.get()
         if parsing is not self:
             argv = None  # the line is the parser `parse` was given's; a subparser's own error names none
+        if _bad_command_word(self, message):  # our own hint names the whole command; newer Pythons add only its word
+            message = re.sub(r", maybe you meant '[^']*'\?", "", message)
         if argv is not None and message.startswith("argument cmd: invalid choice"):
             names = [" ".join(path) for path in command_paths(self)]
             hint = did_you_mean(typed_words(argv), names) + FIND_HINT
@@ -556,7 +571,9 @@ def _alerts(sub, off):
     from clients.commands import admin as admin_commands
 
     cli_spec.add(sub, admin_commands.ALERTS)  # tico alerts: clients/commands/admin.py (all but `set`)
-    item = _group_subparsers(sub, "alerts").add_parser("set")  # hand-built: see ALERTS in clients/commands/admin.py
+    item = _group_subparsers(sub, "alerts").add_parser(  # hand-built: see ALERTS in clients/commands/admin.py
+        "set", help="change your alert preferences"
+    )
     item.set_defaults(fn="alerts set")
     item.add_argument("--monthly-cap", type=int)
     for flag in ("urgent-needs", "legal-mail", "bot-stuck", "urgent-calls", "emergency-exception"):
@@ -690,7 +707,7 @@ def _conversation(sub, off):
     s = (
         sub.add_parser("conversation", help="what was said in a conversation")
         .add_subparsers(dest="sub")
-        .add_parser("show")
+        .add_parser("show", help="its messages, a page at a time")
     )
     s.add_argument("conversation")
     s.add_argument("--before", help="the page before this message id: a page's next_before")
@@ -779,12 +796,16 @@ def _task(sub, off):
     worktree = task.add_parser("worktree", help="create or attach this task's worktree").add_subparsers(
         dest="worktree_sub"
     )
-    for operation, argument in (("add", "repo"), ("attach", "path"), ("setup", "repo")):
-        s = worktree.add_parser(operation)
+    for operation, argument, does in (
+        ("add", "repo", "make a worktree of a repository for the task"),
+        ("attach", "path", "attach a worktree that is already on this computer"),
+        ("setup", "repo", "run the repository's setup in the task's worktree"),
+    ):
+        s = worktree.add_parser(operation, help=does)
         s.add_argument(argument)
         s.add_argument("--task", help="task id; defaults to this run's task")
         s.set_defaults(fn="task worktree " + operation)
-    s = task.add_parser("create")
+    s = task.add_parser("create", help="create a task and give it to someone")
     s.add_argument("--visibility", choices=["public", "private"])
     s.add_argument(
         "--public-title",
@@ -2036,7 +2057,8 @@ def _run(argv, who, profile, fields, off):
     except SystemExit as e:  # argparse already said what was wrong, or printed help
         return 0 if not e.code else cli_plumbing.EXIT_USAGE
     if not getattr(args, "fn", None):
-        parser(off).print_help(sys.stderr)  # the whole CLI's commands, not only the section that parsed the line
+        node, words = named_command(p, argv)  # a group with no command (`tico email`) lists its own
+        (node if words else parser(off)).print_help(sys.stderr)
         return cli_plumbing.EXIT_USAGE
     local = cli_plumbing.local_command(args)  # tico auth add|list|use|remove: no company needed
     if local is not None:

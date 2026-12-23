@@ -1307,7 +1307,7 @@ def _link(client, fields):
 # out with `omit`. `-m` and `--why` (or `--note`) are one flag spelled twice. A write that answers `{"task": ...}` alone
 # prints the task (`_via`). The hand parser keeps the leaves clients/hubcli.py names: their arguments are not the tool's.
 TASK = (
-    Group("task", aliases=("tasks",)),
+    Group("task", "tasks: create, read, answer, move and finish them", aliases=("tasks",)),
     Command("task tree", "show nested subtasks", example="tico task tree T1"),
     Command(
         "task caps",
