@@ -600,6 +600,39 @@ def test_a_bot_reply_is_escaped_so_it_cannot_page_the_channel_or_lose_prose(gate
     assert gateway.slack.posts[1]["text"] == "&lt;!everyone&gt; &lt;!here&gt;\n\n(sent from Legal)"
 
 
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("**Done** and *checked*, ~~late~~", "*Done* and *checked*, ~late~"),
+        ("## Next **steps**\n- one\n  * two\n3 - 2 = 1", "*Next steps*\n• one\n  • two\n3 - 2 = 1"),
+        ("See [the R&D plan](https://ex.com/a?b=1&c=2)", "See <https://ex.com/a?b=1&amp;c=2|the R&amp;D plan>"),
+        ("In [the task](/tasks/all/1)", "In <https://tico.example.com/tasks/all/1|the task>"),
+        ("[x](javascript:alert) [y] (z)", "[x](javascript:alert) [y] (z)"),
+        (
+            "<https://ex.com/a|the plan> <https://ex.com> <#C1|ops>",
+            "<https://ex.com/a|the plan> <https://ex.com> <#C1|ops>",
+        ),
+        ("<@U1|Ana R> <@U2> <@U3>", "@Ana R @Bo &lt;b&gt; @U3"),
+        (
+            "<!channel> <!subteam^S1|@eng> <https://ex.com|<!here>>",
+            "&lt;!channel&gt; &lt;!subteam^S1|@eng&gt; <https://ex.com|&lt;!here>&gt;",
+        ),
+        ("`**a** <@U1|Ana>`\n```python\n- **b** < c\n```", "`**a** &lt;@U1|Ana&gt;`\n```\n- **b** &lt; c\n```"),
+    ],
+)
+def test_what_an_agent_writes_reads_properly_in_slack(written, shown):
+    assert G.slack_text(written, {"U2": "Bo <b>"}, "https://tico.example.com") == shown
+
+
+def test_a_reply_names_a_person_by_their_slack_id_and_pages_nobody(gateway, hub):
+    routed_reply(gateway, hub, "**Shipped**, thanks <@U1> and <@U99|Sam>")
+    with hub.transaction() as c:
+        c.execute("UPDATE humans SET slack_id='U1' WHERE id='ana'")
+        name = c.execute("SELECT name FROM humans WHERE id='ana'").fetchone()[0]
+    gateway.tick()
+    assert gateway.slack.posts[0]["text"] == f"*Shipped*, thanks @{name} and @Sam\n\n(sent from Legal)"
+
+
 def thread_of(hub, channel):
     return rows(hub, "SELECT thread_id FROM slack_thread_links WHERE channel_id=?", channel)[0]["thread_id"]
 

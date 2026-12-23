@@ -383,6 +383,16 @@ def test_a_tico_message_goes_out_as_the_app_with_the_person_named(world):
     assert one(world, "SELECT state FROM message_deliveries WHERE message_id=?", message_id)["state"] == "delivered"
 
 
+def test_a_tico_message_reads_as_slack_writes_it_and_a_long_one_says_it_was_cut(world):
+    activate_marketing(world)
+    send_as_ana(world, "**Ship it**\n- today & tomorrow")
+    send_as_ana(world, "&" * (G.POST_CHARS + 50))
+    world.bridge.outbound()
+    first, long = [p["text"] for p in world.slack.posts]
+    assert first == "*Ana Rivera* · via Tico\n*Ship it*\n• today &amp; tomorrow"
+    assert long.endswith("&amp;&amp; …") and long.count("&amp;") == G.POST_CHARS
+
+
 def test_a_revision_goes_out_as_an_update_and_a_delete_as_a_delete(world):
     activate_marketing(world)
     message_id = send_as_ana(world, "Ship it")
