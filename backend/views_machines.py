@@ -1020,6 +1020,9 @@ def queued_label(
     ):
         # On Linux, a person's priority cannot make memory available for another process.
         label = "Saved — waiting: " + hold[1]
+    elif start_places.disk_full(c, cast("dict[str, Any]", location["machine"] or {}).get("runner_id")):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.disk_full
+        computer = cast("dict[str, Any]", location["machine"] or {}).get("label") or ""
+        label = "Saved — " + wait_reasons.say("disk_full", computer=computer)[0]
     elif not location["ready"]:
         problems: list[Any] = cast("dict[str, Any]", location.get("readiness") or {}).get("problems") or []
         if any(str(p).startswith("No AI provider is chosen") for p in problems):

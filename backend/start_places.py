@@ -1,5 +1,6 @@
 """Short computer reservations, separate from a worker's renewable delivery lease."""
 
+import json
 from types import MappingProxyType
 from typing import Any
 
@@ -114,6 +115,42 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
     if hold_state & 2:
         return MEMORY_HOLD, f'{MEMORY_HOLD} pressure'
     return None
+
+
+def full_disks(c, runner_ids):
+    """The computers among these that take no new turn because their disk is almost full (cloud_machines.
+    disk_holds_claims). The claim says so to the computer, not of a bot's job: whatever tells a person why work waits
+    asks here. The same few reads however many computers: only one whose own reading is under the floor is asked for
+    its whole claim state."""
+    from . import performance
+    from .cloud_machines import DISK_HELD, claim_status, out_of_disk
+
+    reports = {
+        row['id']: readiness_document(row['readiness']).get('disk')
+        for row in c.execute(
+            "SELECT k.value AS id,s.readiness FROM json_each(?) k LEFT JOIN runner_states s ON s.runner_id=k.value "
+            "WHERE k.value IN (SELECT runner_id FROM compute_pool_members) "
+            "OR k.value IN (SELECT runner_id FROM cloud_machines)",
+            (json.dumps(sorted(runner_ids)),),
+        )
+    }
+    if not reports:
+        return set()
+    samples = performance.latest_disks(c, reports)
+
+    def low(disk):
+        return isinstance(disk, dict) and isinstance(disk.get('free_bytes'), int) and out_of_disk(disk)
+
+    return {
+        rid
+        for rid, reported in reports.items()
+        if (low(samples.get(rid)) or low(reported)) and claim_status(c, rid)[0] == DISK_HELD
+    }
+
+
+def disk_full(c, runner_id):
+    """`full_disks` for one computer, or none."""
+    return bool(runner_id) and bool(full_disks(c, (runner_id,)))
 
 
 def memory_holds(mem, was_held):
@@ -700,7 +737,8 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     }
     statuses = performance.load_statuses(c, runner_ids)
     asleep = resting(c)
-    holds = {}  # a computer's hold, asked once and only for a computer with queued work
+    holds = {}  # a computer's hold and its code, asked once and only for a computer with queued work
+    full = None  # the computers whose disk is almost full, read once and only when work waits with no other reason
     labels = {}  # a computer's label, read once
 
     def asleep_words(bot):
@@ -888,8 +926,14 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             continue
         if not why:
             if rid not in holds:
-                holds[rid] = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
-            why = holds[rid][0] if holds[rid] else ''
+                hold = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
+                holds[rid] = (hold[0] if hold else '', '')
+                if not hold:
+                    if full is None:
+                        full = full_disks(c, runner_ids)
+                    if rid in full:
+                        holds[rid] = (phrase('disk_full'), 'disk_full')
+            why, code = holds[rid]
         if why:
             add(rid, why, count, oldest, code, home)
         else:
