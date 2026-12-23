@@ -33,11 +33,6 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .word.is-fine{font-weight:var(--w-text);color:var(--muted)}
 .word.is-fine .ico{stroke-width:1.8}
 
-/* a quiet verb: an action that is not a button until you point at it */
-.verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
-.verb:hover{background:var(--well-2)}
-.verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
-.fact-v .verb{margin-left:var(--s-1h)}
 .fact-v .word{margin-right:var(--s-1)}
 .fact-dim{color:var(--muted);white-space:nowrap}
 /* a sentence, not a value: it wraps */
@@ -57,8 +52,8 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .row-state{display:flex;align-items:center}
 .row.is-off .row-title{color:var(--muted)}
 .row.is-bad .row-title{font-weight:var(--w-strong)}
-.row.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
-.row.is-total:hover{background:none}
+.g-use.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
+.g-use.is-total:hover{background:none}
 .row-title .pill{margin-left:var(--s-2)}
 button.row{width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 button.row:hover{background:var(--hover)}

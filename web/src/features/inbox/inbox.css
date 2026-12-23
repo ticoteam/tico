@@ -354,6 +354,37 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-1);
+  margin-top: var(--s-2h);
+}
+/* someone picked, as a chat's own chips have it (threads.css .to-chip) */
+.ibx-pass-on {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1h);
+  height: 28px;
+  padding: 0 var(--s-0) 0 var(--s-1h);
+  border-radius: var(--r-chip);
+  background: var(--well-2);
+  white-space: nowrap;
+}
+.ibx-pass-on button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--muted);
+}
+.ibx-pass-on button:hover {
+  color: var(--ink);
+}
+.ibx-pass-on button .ico {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
 }
 .ibx-pass-share {
   display: flex;
@@ -1225,6 +1256,14 @@
   }
   .ibx-pass-chip {
     min-height: var(--ctl-sm);
+  }
+  .ibx-pass-on {
+    height: 32px;
+  }
+  .ibx-pass-on button::before {
+    content: "";
+    position: absolute;
+    inset: -11px;
   }
   .ibx-chat .chat-body {
     overscroll-behavior: auto;

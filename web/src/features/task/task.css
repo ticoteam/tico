@@ -220,7 +220,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 
 /* ---------- a task's files and pages: two versions side by side, link a page, add from disk, who can see a page ---------- */
 .frame.fv-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-.fv-side{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--desk)}
+.fv-signed{color:var(--muted);white-space:nowrap}
+.fv-pair>.fv-side{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--desk)}
 .fv-side+.fv-side{box-shadow:inset 1px 1px 0 var(--line)}
 .fv-side>small{flex:none;padding:var(--s-1) var(--s-3);font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
 .fv-side>img,.fv-side>video,.fv-side>iframe{flex:1;min-width:0;min-height:0;width:100%;height:100%;object-fit:contain;border:0}
@@ -455,7 +456,6 @@ html[data-layout="cards"] .th-pipe{line-height:var(--ctl)}
 .li-pick>.li-stage-name{flex:0 1 auto}
 .li-pick>.li-n{flex:none;color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums;margin-left:var(--s-0)}
 .li-pick>.ico{flex:none}
-.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
 .li-head~.filter-row{padding:0 var(--s-2h) var(--s-2)}
 .li-more{width:100%;border:0;background:none;text-align:left;color:var(--muted)}
 

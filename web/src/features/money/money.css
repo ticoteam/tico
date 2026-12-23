@@ -20,7 +20,7 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 }
 
 /* meter, with a tick for where today is in the period */
-.money .meter{display:block;height:var(--s-1);border-radius:var(--r-pill);background:var(--line-strong);position:relative}
+.money .meter{display:block;height:var(--s-1);border-radius:var(--r-pill);background:var(--line-strong);position:relative;overflow:visible}
 .money .meter i{display:block;height:100%;border-radius:var(--r-pill);background:var(--ink-2);max-width:100%}
 .money .meter.is-over i{background:var(--ink)}
 .money .meter u{position:absolute;top:-3px;width:1.5px;height:10px;border-radius:var(--r-pill);background:var(--muted);text-decoration:none}
@@ -40,7 +40,7 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
    definitions. The panel keeps its own 12. */
 :where(html:not([data-layout="cards"])) .money .pk-body :is(.t-scroll,.two-col) .table :is(th,td):first-child{padding-left:var(--page-x)}
 :where(html:not([data-layout="cards"])) .money .pk-body .table tr.is-sub td:first-child{padding-left:calc(var(--page-x) + var(--s-4))}
-:where(html:not([data-layout="cards"])) .money .pk-body :is(.ctl-row,.rule,.fold){padding-left:var(--page-x)}
+:where(html:not([data-layout="cards"])) .money .pk-body :is(.ctl-row,.mrule,.fold){padding-left:var(--page-x)}
 .money .table tr.is-pct td{color:var(--muted);font-size:var(--t-sm)}
 .money .table tr.is-net td{height:var(--s-10);font-family:var(--font-display);font-size:var(--t-base);font-weight:var(--w-title);line-height:1;border-top:1.5px solid var(--ink-2);border-bottom:0}
 .money .table tr.is-net:hover td,.money .table tr.is-pct:hover td{background:none}
@@ -105,10 +105,10 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .two-col>.stage+.stage{margin-top:0;padding-top:0;border-top:0}
 
 /* a rule on one line: what it matches, where it sends it */
-.money .rule{grid-template-columns:minmax(0,1fr) var(--s-4) minmax(0,1fr) var(--s-18);column-gap:var(--s-2h);padding:0 var(--s-3)}
-.money .rule .ico{width:14px;height:14px;color:var(--faint)}
-.money .rule.is-quiet{color:var(--muted)}
-.money .rule.has-act{grid-template-columns:minmax(0,1fr) var(--s-4) minmax(0,1fr) var(--s-18) var(--s-10)}
+.money .mrule{grid-template-columns:minmax(0,1fr) var(--s-4) minmax(0,1fr) var(--s-18);column-gap:var(--s-2h);padding:0 var(--s-3)}
+.money .mrule .ico{width:14px;height:14px;color:var(--faint)}
+.money .mrule.is-quiet{color:var(--muted)}
+.money .mrule.has-act{grid-template-columns:minmax(0,1fr) var(--s-4) minmax(0,1fr) var(--s-18) var(--s-10)}
 .money .rule-to{display:flex;align-items:center;gap:var(--s-2);min-width:0;color:var(--ink-2)}
 .money .rule-to span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
@@ -140,6 +140,8 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .pfig b{font-family:var(--font-display);font-size:var(--t-lg);font-weight:var(--w-title);line-height:1.1;font-variant-numeric:tabular-nums}
 .money .pfig span{font-size:var(--t-sm);color:var(--muted)}
 .money .pfig .meter{margin-top:var(--s-2h)}
+/* as the ledger has it, whichever pages' styles are loaded (settings.css .row-fig is smaller) */
+.money .row-fig{color:inherit;font-size:inherit}
 .money .row-sub{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .money .prow{grid-template-columns:minmax(0,1fr) auto 76px;column-gap:var(--s-3)}
 .money .prow.is-plan .row-title,.money .prow.is-plan .row-fig{color:var(--muted)}
@@ -203,9 +205,9 @@ html[data-layout="cards"] .money .facts .field{width:104px}
   .money .ctl-row{padding:var(--s-3) var(--s-2) var(--s-2h)}
   .money .two-col{grid-template-columns:minmax(0,1fr)}
   .money .two-col>*+*{box-shadow:none;border-top:1px solid var(--line);margin-top:var(--s-2)}
-  .money .rule{grid-template-columns:minmax(0,1fr) auto;height:auto;min-height:52px;padding:var(--s-2) var(--s-2)}
-  .money .rule>.ico{display:none}
-  .money .rule.has-act{grid-template-columns:minmax(0,1fr) auto auto}
+  .money .mrule{grid-template-columns:minmax(0,1fr) auto;height:auto;min-height:52px;padding:var(--s-2) var(--s-2)}
+  .money .mrule>.ico{display:none}
+  .money .mrule.has-act{grid-template-columns:minmax(0,1fr) auto auto}
   .money .fold{height:var(--tap);padding:0 var(--s-2)}
 }
 

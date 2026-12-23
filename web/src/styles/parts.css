@@ -169,6 +169,11 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .stage-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;position:relative;top:.5px}
 .task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) minmax(var(--av-sm),max-content) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
 .row-mark{display:flex;align-items:center}
+/* a quiet verb: an action that is not a button until you point at it */
+.verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
+.verb:hover{background:var(--well-2)}
+.verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
+.fact-v .verb{margin-left:var(--s-1h)}
 .row-pills{display:flex;gap:6px;padding:0 14px 0 16px;min-width:0;overflow:hidden}
 .row-pills>.pill{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .stage-fold{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;min-height:var(--row);margin-top:6px;padding:8px 0 0 32px;border-top:1px solid var(--line);font-size:var(--t-sm);color:var(--muted)}
