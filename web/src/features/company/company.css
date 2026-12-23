@@ -16,7 +16,6 @@
 .co-fig-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-xs);color:var(--muted)}
 .co-fig:hover{color:var(--ink)}
 .co-fig:hover .co-fig-v{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
-.co-fig:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 @container page (max-width:900px){
   .co-fig{padding:0 var(--s-4)}
   .co-fig:first-child{padding-left:0}

@@ -130,7 +130,6 @@ html[data-layout="cards"] .perm-lede {
 }
 
 .perm-row:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 
@@ -322,11 +321,6 @@ html[data-layout="cards"] .perm-lede {
 .perm-acc-name.is-link:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.perm-acc-name.is-link:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-gap);
 }
 
 .perm-acc-level {

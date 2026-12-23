@@ -322,11 +322,12 @@ describe('Settings › Health @s1082', () => {
 // Read with node's fs: web's types leave node out, and `?raw` CSS is empty under vitest.
 const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
 const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
-const css = (file: string) => fs.readFileSync(new URL(file, here), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
 const block = (at: string) => new RegExp(`@${at}[^{]*\\{(?:[^{}]*\\{[^{}]*\\})*[^{}]*\\}`, 'g');
+const PARTS = fs.readFileSync(new URL('../../styles/parts.css', here), 'utf8');
+const SETTINGS = fs.readFileSync(new URL('./settings.css', here), 'utf8');
 const PAGE_CSS =
-  css('../../styles/parts.css').replace(block('(?:media|container|supports|keyframes)'), '') +
-  css('./settings.css').replace(block('container'), ''); // the fleet's and computers' narrow cards only
+  bare(PARTS).replace(block('(?:media|container|supports|keyframes)'), '') + bare(SETTINGS).replace(block('container'), ''); // the fleet's and computers' narrow cards only
 
 /** Drops each `:where(…)`, which counts for nothing, matching its brackets however deep they go. */
 function dropWhere(sel: string): string {

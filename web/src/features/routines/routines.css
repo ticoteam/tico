@@ -130,7 +130,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
 .sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
 .sf-x:hover{background:var(--hover);color:var(--ink)}
-.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
 .sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
@@ -227,7 +227,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-pill{height:var(--ctl-sm);display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-ctl);background:none;box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);font:inherit;font-size:var(--t-sm);white-space:nowrap;cursor:pointer}
 .rr .rr-pill:hover{color:var(--ink)}
 .rr .rr-pill.is-on{background:var(--selected);box-shadow:none;color:var(--ink);font-weight:var(--w-strong)}
-.rr .rr-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.rr .rr-pill:focus-visible{outline-offset:var(--focus-gap-in)}
 .rr .rr-pill-t{display:inline-grid;justify-items:center}   /* holds the bold width, as Segmented does, so a choice moves no other */
 .rr .rr-pill-t::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
 .rr .rr-pill-n{font-weight:var(--w-text);font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}

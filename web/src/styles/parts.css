@@ -157,7 +157,6 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .row{height:var(--row);display:grid;align-items:center;border-radius:var(--r-row);padding:0 8px;position:relative;transition:background var(--dur-fast) var(--ease)}
 .row:hover{--surface:var(--hover);background:var(--hover)}
 .row.is-selected{--surface:var(--selected);background:var(--selected)}
-.row:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .row-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
 .row.is-off .row-title{color:var(--muted)}
@@ -408,10 +407,10 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .btn-fill:hover{background:var(--fill-hover)}
 
 /* ---------- states by class, so a sheet or a test can hold one still: is-hover is-pressed is-focus is-disabled ---------- */
-/* Focus has three shapes. Something you press: a ring 2px off its edge. A row in a list: the ring inside its edge.
-   Something you type in: the edge itself turns to ink. */
-.ib:focus-visible,.btn:focus-visible,.scope-pick:focus-visible,.li-pick:focus-visible,.pill:focus-visible,.switch:focus-visible,.check:focus-visible .check-box,.radio:focus-visible .radio-box,.seg button:focus-visible,.send:focus-visible,.file:focus-visible,.starter:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
-.nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+/* Focus has three shapes. Something you press: a ring 2px off its edge (`:focus-visible` above, said once for every page).
+   A row in a list: the ring inside its edge, by its offset alone. Something you type in: the edge itself turns to ink. */
+.check:focus-visible .check-box,.radio:focus-visible .radio-box{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline-offset:var(--focus-gap-in)}
 .doc-tab:focus-visible{border-radius:var(--r-chip)}
 .row:hover{--surface:var(--hover);background:var(--hover)}
 .tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
@@ -541,7 +540,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .line-act{display:inline;height:auto;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-weight:var(--w-strong);position:relative;cursor:pointer}
 .line-act::before{content:"";position:absolute;inset:-12px -8px}
 .line-act:hover{text-decoration:underline;text-underline-offset:2px}
-.line-act:focus-visible{outline:var(--focus-ring);outline-offset:2px;border-radius:var(--r-chip)}
+.line-act:focus-visible{border-radius:var(--r-chip)}
 .line-act:disabled{color:var(--muted);cursor:default;text-decoration:none}
 .line-act[aria-busy="true"]{pointer-events:none;animation:rest var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
 .composer:focus-visible,.composer:focus-within{box-shadow:inset 0 0 0 1.5px var(--focus)}

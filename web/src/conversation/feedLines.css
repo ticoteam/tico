@@ -2,7 +2,7 @@
    line that is a button: it opens its rows in place, under the line. */
 .feed-head{width:100%;padding:0;border:0;background:none;font:inherit;text-align:left;cursor:pointer;border-radius:var(--r-row)}
 .feed-head:hover{color:var(--ink-2)}
-.feed-head:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.feed-head:focus-visible{outline-offset:var(--focus-gap-in)}
 .feed-group.is-done .did-ico{color:var(--st-done)}
 .feed-chev{display:flex;flex:none;transition:transform .15s}
 .feed-chev .ico{width:12px;height:12px}
@@ -30,6 +30,6 @@
 /* a past day of updates alone, folded: the chevron, the day, its count; it opens in place */
 .quiet-day{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;margin:0;padding:0;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer}
 .quiet-day:hover{color:var(--ink-2)}
-.quiet-day:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.quiet-day:focus-visible{outline-offset:var(--focus-gap-in)}
 .quiet-day .feed-chev{color:var(--faint)}
 .quiet-day[aria-expanded="true"] .feed-chev{transform:rotate(90deg)}

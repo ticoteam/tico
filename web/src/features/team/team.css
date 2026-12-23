@@ -145,7 +145,6 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 
 /* Last run: the pill beside the name is the button that opens what happened */
 .last-stop{display:inline-flex;padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;border-radius:var(--r-chip)}
-.last-stop:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* The name keeps the head: what follows it gives way first (the title shrinks at a tenth of their rate), and on a
    narrow page the pill leaves for ⋯, which opens the same dialog. */
 .rec .pk-head>.pk-title{flex-shrink:.1}
@@ -209,7 +208,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .col-owns-label{margin-right:var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 .own{display:inline-flex;flex:none;border-radius:var(--r-bot);text-decoration:none}
 .own.is-stage{border-radius:50%}
-.own:focus-visible,.own-pill:focus-visible,.own-more:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.own:focus-visible,.own-pill:focus-visible,.own-more:focus-visible{outline-offset:var(--focus-gap-in)}
 .own:hover .av{opacity:.85}
 .av.own-stage{--bg:var(--surface,var(--sheet));box-shadow:inset 0 0 0 1.5px var(--fg)}
 .own-pill{display:inline-flex;align-items:center;gap:var(--s-1h);min-width:0;max-width:100%;padding:var(--s-0) var(--s-2) var(--s-0) var(--s-0);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2);text-decoration:none}
