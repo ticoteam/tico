@@ -183,7 +183,8 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   const mayClose = t.can_close && t.status === 'open' && !send;
   const closable = mayClose && ready && preview?.stage === true;
   // Until that is read, its place in the sheet's row is kept: come late, it would wrap the row and move what is under it.
-  const closeKept = mayClose && flat && !phone && !slim && shown.isPending;
+  // Not for an ask that names what it shows: that OK is bound to it, and Close never comes.
+  const closeKept = mayClose && !r.shows?.length && flat && !phone && !slim && shown.isPending;
 
   useEffect(() => {
     if (!open) return;
@@ -329,7 +330,7 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
               </Menu>
             )}
             {closeKept && (
-              <Button variant="quiet" disabled style={{ visibility: 'hidden' }}>
+              <Button variant="quiet" disabled aria-hidden style={{ visibility: 'hidden' }}>
                 Close
               </Button>
             )}

@@ -123,7 +123,7 @@ export function loadRules(qc: QueryClient, search: RulesSearch): Promise<unknown
     }),
   );
   // the bar of suggested rules stands over the table: read with it, so it never pushes the table down
-  const suggested = Promise.all([qc.prefetchQuery(orgRulesQuery('suggested')), qc.prefetchQuery(stageRulesQuery('suggested'))]);
+  const suggested = Promise.all([firstRead(qc, orgRulesQuery('suggested')), firstRead(qc, stageRulesQuery('suggested'))]);
   return Promise.all([rules, inTime(suggested, 1500)]);
 }
 

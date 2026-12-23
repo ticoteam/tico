@@ -113,7 +113,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
       </ActLink>
     );
   const titled = (r: BudgetLine) => (
-    <span className="tx-name">
+    <span className={phone ? undefined : 'tx-name'}>
       <span>{name(r)}</span>
       {r.booked && !phone && <span className="word-booked">booked</span>}
       {r.flag && <Pill flag>{r.flag}</Pill>}

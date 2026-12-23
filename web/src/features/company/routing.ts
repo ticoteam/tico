@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { inTime } from '@/data';
+import { firstRead, inTime } from '@/data';
 import { floorQuery, mattersQuery, productsQuery, revenueQuery, riskQuery, risksQuery, ruleLinksQuery, spendQuery } from './queries';
 
 // What the routes use before a page's code loads: the address checks and the first reads. No components here: the
@@ -24,7 +24,7 @@ export const loadProducts = (qc: QueryClient) => qc.ensureQueryData(productsQuer
 export function loadRisk(qc: QueryClient, risk?: string): Promise<unknown> {
   if (risk) return qc.ensureQueryData(riskQuery(risk));
   // a live risk heads its open matters: read with it, so they never push the risks under them down
-  return Promise.all([qc.ensureQueryData(risksQuery), inTime(qc.prefetchQuery(mattersQuery('open')), 1500)]);
+  return Promise.all([qc.ensureQueryData(risksQuery), inTime(firstRead(qc, mattersQuery('open')), 1500)]);
 }
 export const loadDisputes = (qc: QueryClient) => qc.ensureQueryData(mattersQuery('disputes'));
 export const loadRuleLinks = (qc: QueryClient) => qc.ensureQueryData(ruleLinksQuery);

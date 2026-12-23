@@ -446,7 +446,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         // a key held down presses the answer once
         if (e.repeat) return;
         // the card's answers, in left-to-right order in the footer slot
-        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button')[Number(k) - 1];
+        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button:not([aria-hidden])')[Number(k) - 1];
         if (chip && !chip.disabled) {
           chip.click();
         } else if (k === '1') {

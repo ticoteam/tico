@@ -17,7 +17,7 @@ import { MenuItem, MenuRule } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
-import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section, SidePanel } from '@/pagekinds';
+import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfColumn, ShelfSection, shelfRows, SnoozedFold, useShelves } from './Archived';
 import { BoardLog } from './BoardLog';
@@ -29,13 +29,24 @@ import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 
-/** The editor's place while its code loads, so the board beside it is drawn once, at the width it keeps. */
+/** The editor's place while its code loads, so the board beside it is drawn once, at the width it keeps. No Panel of its
+    own: that would take the focus, and the editor could not give it back to what opened it. */
 function EditorFrame({ panel, p, onClose }: { panel: string; p: Pipeline | undefined; onClose: () => void }) {
   const stage = panel.startsWith('stage:') ? p?.stages.find((s) => `stage:${s.id}` === panel)?.name : undefined;
+  const cards = useCards();
   return (
-    <SidePanel title={panel === 'new-pipeline' ? 'New pipeline' : (stage ?? p?.name ?? 'Pipeline')} onClose={onClose}>
-      {null}
-    </SidePanel>
+    <aside className="pane side pnl" aria-busy="true">
+      <header className="side-head">
+        {cards && (
+          <button type="button" className="ib back pk-back" aria-label="Back" title="Back" onClick={onClose}>
+            <Icon name="chevron" className="flip" />
+          </button>
+        )}
+        <b>{panel === 'new-pipeline' ? 'New pipeline' : (stage ?? p?.name ?? 'Pipeline')}</b>
+        <span className="grow" />
+        {!cards && <IconButton icon="close" label="Close" quiet onClick={onClose} />}
+      </header>
+    </aside>
   );
 }
 import { Blocks, Faces, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';

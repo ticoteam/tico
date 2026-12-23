@@ -66,7 +66,7 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 
 /* the last column holds only Invited, or Restore for someone who left; the email takes the room */
 .g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.6fr) 62px 48px}
-.g-person:has(.row-age>.verb){--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
+.g-person:where(:has(.row-age>.verb)){--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
 /* a narrow pane gives the email its own line, as a phone does */
 @container page (max-width:640px){
   .tbl-head.g-person{display:none}

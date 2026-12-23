@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { inTime } from '@/data';
+import { firstRead, inTime } from '@/data';
 import { budgetDay, monthSpan, pnlRange } from './model';
 import { accessQuery, budgetsQuery, inboxQuery, pnlQuery, sourcesQuery } from './queries';
 import type { FinanceSearch } from './search';
@@ -9,7 +9,7 @@ import type { FinanceSearch } from './search';
 
 export function loadFinance(qc: QueryClient, search: FinanceSearch): Promise<unknown> {
   // which tabs there are, and their counts: read with the page, so no tab comes, goes or widens under the pointer
-  const head = inTime(Promise.all([qc.prefetchQuery(accessQuery), qc.prefetchQuery(inboxQuery(search.as))]), 1500);
+  const head = inTime(Promise.all([firstRead(qc, accessQuery), firstRead(qc, inboxQuery(search.as))]), 1500);
   const ym = budgetDay().slice(0, 7);
   const as = search.as;
   const month = pnlQuery({ ...monthSpan(ym), period: 'month', basis: 'accrual' }, as);
