@@ -392,12 +392,13 @@ function TxName({ t, edit }: { t: Tx; edit: Editing }) {
   );
 }
 
-function TxRow({ t, first, onShare, edit }: { t: Tx; first: boolean; onShare?: (line: string) => void; edit: Editing }) {
+/** `at` and `measure`: its place among drawn rows, and what reads its height (its words may take two lines). */
+function TxRow({ t, first, onShare, edit, at, measure }: { t: Tx; first: boolean; onShare?: (line: string) => void; edit: Editing; at?: number; measure?: (el: HTMLElement | null) => void }) {
   const lines = onShare ? linesOf(t) : [];
   const on = edit.open === t.id && edit.settable(t);
   return (
     <>
-      <tr className={[t.pending && 'is-quiet', on && 'is-selected'].filter(Boolean).join(' ') || undefined}>
+      <tr ref={measure} data-index={at} className={[t.pending && 'is-quiet', on && 'is-selected'].filter(Boolean).join(' ') || undefined}>
         <td className="t-words">{first ? dayHead(t.date) : ''}</td>
         <td className="t-name">
           {/* the words give way to the pill, which is never cut */}
@@ -471,7 +472,7 @@ function TxBody({ rows, onEnd, onShare, edit }: { rows: readonly Tx[]; onEnd?: (
       {before > 0 && <tr aria-hidden="true" style={{ height: before } as CSSProperties} />}
       {items.map((it) => {
         const t = rows[it.index]!;
-        return <TxRow key={t.id} t={t} first={first(it.index)} onShare={onShare} edit={edit} />;
+        return <TxRow key={t.id} t={t} first={first(it.index)} onShare={onShare} edit={edit} at={it.index} measure={v.measureElement} />;
       })}
       {after > 0 && <tr aria-hidden="true" style={{ height: after } as CSSProperties} />}
     </tbody>

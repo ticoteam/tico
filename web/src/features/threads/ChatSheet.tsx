@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChatBones, ChatFault, Conversation, SideHead, StatusDots, useDoneLines, visibilityText, type FromPage, type Session } from '@/conversation';
+import { ChatBones, ChatFault, Conversation, SideHead, StatusDots, useDoneLines, useDoneReading, visibilityText, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, useApprovals } from '@/features/task/exports';
 import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';
@@ -30,6 +30,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
   const approvals = useApprovals({ agent: actor }, chat);
   const tasksOf = tasksAgentOf(t, me);
   const done = useDoneLines(tasksOf);
+  const doneReading = useDoneReading(tasksOf);
   if (isError)
     return (
       <>
@@ -60,7 +61,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       status={tasksOf && <StatusDots who={tasksOf} />}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals.cards, ...done] : approvals.cards}
-      extraPending={approvals.pending}
+      extraPending={approvals.pending || doneReading}
       canPost={t.me?.can_post !== false}
       readOnly={readOnlyOf(t, name)}
       // a 1:1 chat with an agent: every message reaches it, so the box has no @ list

@@ -121,6 +121,21 @@ function draw(open: Parameters<typeof InboxPage>[0] = {}) {
 }
 
 describe('the Inbox page', () => {
+  it('draws no card before the names it says are read, so none is first an id', async () => {
+    answer = page([item(1, 0.5)]);
+    let named = () => {};
+    const read = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+      if (pathname === '/api/v2/org') await new Promise<void>((r) => (named = r));
+      return read(input, init);
+    });
+    const client = draw();
+    await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['inbox'] }).some((q) => q.state.status === 'success')).toBe(true));
+    expect(screen.queryByTestId('card')).toBeNull();
+    act(() => named());
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+  });
   it('says how many items the daily tidy cleared, in one line that opens the list, and nothing when none', async () => {
     answer = page([item(1, 0.5)]);
     tidied = {

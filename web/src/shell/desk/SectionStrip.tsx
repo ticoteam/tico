@@ -1,11 +1,11 @@
-import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useRouterState, type LinkProps } from '@tanstack/react-router';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { useStripSlot } from '@/shell/Sheet';
 import { useDrawnPath } from './drawn';
-import { BARE, useEndRoom } from './endRoom';
+import { roomOf, useEndRoom } from './endRoom';
 import { sectionOf, sectionPageOf, type SectionPage } from './model';
 import { fitTabs, scrollTabFor } from './stripFit';
 
@@ -22,11 +22,12 @@ export interface SectionStripProps {
 export function SectionStrip({ can = () => true }: SectionStripProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
   const drawn = useDrawnPath();
+  const tab = useRouterState({ select: (s) => (s.matches.at(-1)?.search as { tab?: unknown } | undefined)?.tab });
   const section = sectionOf(drawn);
   const pages = section?.pages.filter((k) => can(k.id)) ?? [];
   if (!section || pages.length < 2) return null;
   const open = sectionPageOf(sectionOf(path) === section ? path : drawn);
-  return <Row items={pages} open={open?.to} page={BARE.has(drawn) ? drawn : open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
+  return <Row items={pages} open={open?.to} page={roomOf(drawn, tab, open?.to)} label={`${section.label} pages`} cls={`is-${section.id}`} />;
 }
 
 const same = (a: readonly number[] | null, b: readonly number[] | null) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));

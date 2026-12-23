@@ -58,7 +58,7 @@ import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
-import { isTico, TICO_NAME } from '@/lib/actors';
+import { idWords, isTico, TICO_NAME } from '@/lib/actors';
 import { ReadFault } from '@/pagekinds';
 import { Dot } from '@/tico/dot';
 import { isDocumentApproval, lineOf, MailBody, SideChatBody, SideSegment, TaskRequest, ThreadBody } from './InboxCard';
@@ -95,7 +95,7 @@ function useRequester(item: InboxItem, overrideActor?: string | null) {
       ? senderName({ from_header: item.sender }) || item.sender || 'Sender'
       : system
         ? TICO_NAME
-        : actor?.name ?? actorId ?? '';
+        : actor?.name ?? (actorId ? idWords(actorId) : '');
   const href = item.lane === 'mail' || system ? null : mateHref(actorId);
   return { name, self, system, actor, href };
 }

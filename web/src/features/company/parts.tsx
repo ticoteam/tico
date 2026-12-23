@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal as shared, useAction, type Result } from '@/actions';
 import { ApiError } from '@/api/client';
-import { useActorIdentity, useFace, useWorking } from '@/data/directory';
+import { useActorIdentity, useFace, useNaming, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
@@ -24,7 +24,8 @@ export function Face({ id, size = 22, live }: { id: string | null | undefined; s
 /** A teammate's name by actor id. */
 export function NameOf({ id }: { id: string | null | undefined }) {
   const a = useActorIdentity(id);
-  return <>{a?.name ?? (id ? idWords(id) : '')}</>;
+  const naming = useNaming();
+  return <>{a?.name ?? (id && !naming ? idWords(id) : '')}</>;
 }
 
 /** Where a teammate's page is: `/team/<slug or id>`. */

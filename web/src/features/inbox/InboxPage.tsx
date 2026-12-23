@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { refusalFor } from '@/actions';
-import { meQuery, threadLost } from '@/data';
+import { meQuery, threadLost, useNaming } from '@/data';
 import { askOf, decisionShownQuery, emailOf, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { MenuThreads } from '@/features/threads/exports';
@@ -114,7 +114,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const { data: tidied } = useQuery({ ...inboxTidiedQuery, enabled: !everyThread });
   const rulesDetail = useQuery({ ...inboxRulesQuery, enabled: rulesOpen });
   const drawQuick = read.isPending && read.isFetching && !!quickPage;
-  const pages = useMemo(() => read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined), [read.data, drawQuick, quickPage]);
+  // A card says who it is from: it waits a moment for the names, so none is first drawn as an id.
+  const naming = useHeld(useNaming());
+  const opening = naming || read.isPending;
+  const pages = useMemo(() => (naming ? undefined : (read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined))), [naming, read.data, drawQuick, quickPage]);
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
   // reset page immediately in render so stale pre-reset pages never flash before the cache trims.
   const resetAt = pages ? pages.findLastIndex((p, n) => n > 0 && p.reset) : -1;
@@ -706,7 +709,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   );
   const showDesktopRail = railOpen && !cards && !everyThread;
   // The quick read's few rows are not in the full read's order: the queue is drawn once, unless the full read is slow.
-  const queueHeld = useHeld(isQuick || (!pages && read.isPending));
+  const queueHeld = useHeld(isQuick || (!pages && opening));
   const queueNode = (
     <InboxList
       items={queueHeld ? [] : items}
@@ -714,8 +717,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       section={section}
       lane={lane}
       passedCount={counts?.passed ?? 0}
-      loading={queueHeld || (!pages && read.isPending)}
-      failed={!pages && read.isError}
+      loading={queueHeld || (!pages && opening)}
+      failed={!pages && !opening && read.isError}
       hasMore={hasNextPage}
       loadingMore={isFetchingNextPage}
       onSelect={selectFromQueue}
@@ -743,7 +746,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const tidiedCount = tidied?.items.length ?? 0;
   const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
   // short notes: beside the pager on a computer, a row over the card on a phone
-  const waiting = !current && !everyThread && !cards && !pages && read.isPending;
+  const waiting = !current && !everyThread && !cards && !pages && opening;
   const notes = (view || first?.scoring || reprioritizing || showTidied) && (
     <div className={waiting ? 'ibx-notes is-waiting' : 'ibx-notes'}>
       {view && (
@@ -911,7 +914,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             <Suspense fallback={<div className="ca-list"><SkeletonRows rows={3} label="Loading your threads" /></div>}>
               <MenuThreads asks={asksOf(catchUp).threads} />
             </Suspense>
-          ) : !pages && read.isPending ? (
+          ) : !pages && opening ? (
             <SkeletonRows label="Loading your Inbox" />
           ) : !pages ? (
             <ReadFault what="Your Inbox" reads={[read]} variant="primary" />

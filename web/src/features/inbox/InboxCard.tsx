@@ -15,7 +15,7 @@ import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
-import { isTico, TICO_NAME } from '@/lib/actors';
+import { idWords, isTico, TICO_NAME } from '@/lib/actors';
 import { Dot } from '@/tico/dot';
 import { receivedLetters, splitQuotedMail } from './mailFormat';
 import { isRewriteEligible, normalizeRewrite, splitAskLead, useStableRewrite, type SplitAsk } from './mobileRewrite';
@@ -32,7 +32,7 @@ const mateHref = (id: string | null | undefined) => {
 function From({ item }: { item: InboxItem }) {
   const system = item.lane !== 'mail' && isTico(item.sender);
   const actor = useActorIdentity(item.lane === 'mail' || system ? null : item.sender);
-  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? TICO_NAME : actor?.name ?? item.sender ?? '';
+  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? TICO_NAME : actor?.name ?? (item.sender ? idWords(item.sender) : '');
   if (!name) return null;
   const face = (
     <>

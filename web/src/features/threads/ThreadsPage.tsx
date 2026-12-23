@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, useDoneLines } from '@/conversation';
+import { Conversation, useDoneLines, useDoneReading } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, useApprovals } from '@/features/task/exports';
 import { AgentBox } from './AgentBox';
@@ -37,6 +37,7 @@ function ThreadConversation({ id, message }: { id: string; message?: string }) {
   const me = useMe();
   const approvals = useApprovals({ agent: agentOf(data, me) }, `thread:${id}`);
   const done = useDoneLines(tasksAgentOf(data, me));
+  const doneReading = useDoneReading(tasksAgentOf(data, me));
   const team = data && teamOf(data);
   // 1:1 chat with an agent
   const agent = dmAgentOf(data, me);
@@ -50,7 +51,7 @@ function ThreadConversation({ id, message }: { id: string; message?: string }) {
       title={title || undefined}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals.cards, ...done] : approvals.cards}
-      extraPending={approvals.pending}
+      extraPending={approvals.pending || doneReading}
       // no box until the thread says who may write in it; its room is kept meanwhile
       canPost={!isPending && !outside && data?.me?.can_post !== false}
       boxPending={isPending}

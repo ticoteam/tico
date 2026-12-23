@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { run } from '@/actions';
-import { meQuery, useActorIdentity } from '@/data';
+import { meQuery, useActorIdentity, useNaming } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
 import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
@@ -62,7 +62,8 @@ export function peopleOn(t: Pick<TaskData, 'requester_id' | 'owner_id' | 'assign
 /** One face of the head's people, named with its roles ("Ana · Requester, Assignee") on fast hover/focus. */
 function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | undefined }) {
   const a = useActorIdentity(id);
-  const who = id === me ? 'You' : (a?.name ?? idWords(id));
+  const naming = useNaming();
+  const who = id === me ? 'You' : (a?.name ?? (naming ? '' : idWords(id)));
   const role = roles.join(', ');
   return (
     <Tooltip

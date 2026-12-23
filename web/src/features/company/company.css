@@ -199,6 +199,8 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .co .rk-rules .ico{width:14px;height:14px}
 .co .rk-live+.rk-live{margin-top:var(--s-1h)}
 .co .rk-m{grid-template-columns:12px minmax(0,1fr) auto 128px var(--av-sm) 34px}
+.co .rk-m{height:auto;min-height:var(--row);padding-block:var(--s-1)}
+.co .rk-m .row-title{white-space:normal;line-height:1.35;overflow-wrap:break-word}
 .co .rk-m.is-in .row-title{padding-left:var(--s-5)}
 .co .rk-m.is-one{grid-template-columns:12px minmax(0,1fr) auto 84px 104px 128px var(--av-sm) 34px}
 .co .rk-m .row-pills,.co .rk-d .row-pills{padding:0}

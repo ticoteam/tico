@@ -62,6 +62,8 @@
   }
 }
 .ibx-pager-btn {
+  /* "10 of 10": Next keeps its place from the quick read's few to the whole count */
+  min-width: calc(8ch + 2 * var(--s-1h));
   padding: var(--s-0) var(--s-1h);
   border: 0;
   border-radius: var(--r-ctl);

@@ -12,6 +12,10 @@
 /* ---------- head: one height; the title holds only the name (where it sits is the frame's trail) ---------- */
 .pk .pk-head{height:var(--head-h)}
 .pk-title{min-width:0;display:flex;flex-direction:column;justify-content:center}
+/* the Calendar's own head has no title this narrow (calls.css): none while it loads */
+@container page (width <= 480px){
+  .pk-days .pk-title{visibility:hidden}
+}
 .pk-title h1{min-width:0;line-height:1.2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 /* the one-line crumb head: every part one size, the page brighter than the step above it */
 .pk-crumb{min-width:0;display:flex;align-items:center;gap:var(--s-1h);font-size:var(--t-md);font-weight:var(--w-strong);line-height:var(--lh-tight);white-space:nowrap}

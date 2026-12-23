@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChatBones, Conversation, useDoneLines } from '@/conversation';
+import { ChatBones, Conversation, useDoneLines, useDoneReading } from '@/conversation';
 import { meQuery, useActorIdentity, useMyId } from '@/data';
 import { approvalCard, useApprovals } from '@/features/task/exports';
 import { Avatar } from '@/kit/Avatar';
@@ -38,6 +38,7 @@ export function TeammateChat({ who }: { who: string }) {
   const approvals = useApprovals({ agent }, chat);
   // its finished tasks as ✓ lines among its messages (its open ones are the head's dots), a run of them as one line
   const done = useDoneLines(agent);
+  const doneReading = useDoneReading(agent);
   // a chat shows as loading at once, but on the page this device knows as mine
   if (!other) return actor && me.isPending && actor.id !== myId ? <ChatBones page /> : null;
   if (dm.isError) return <ReadFault what="The chat" reads={[dm]} />;
@@ -60,7 +61,7 @@ export function TeammateChat({ who }: { who: string }) {
       actor={actor.id}
       card={approvalCard}
       extra={done.length ? [...approvals.cards, ...done] : approvals.cards}
-      extraPending={approvals.pending}
+      extraPending={approvals.pending || doneReading}
       foldDone
       starters={agent ? startersFor(actor.template) : undefined}
       mentionOnly={[actor.id]}

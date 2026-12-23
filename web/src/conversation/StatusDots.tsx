@@ -58,6 +58,13 @@ export function useDoneLines(who: string | undefined): ChatMessage[] {
   return lines;
 }
 
+/** Whether those lines are still being read: a chat that first loads waits a moment for them (useLanded). */
+export function useDoneReading(who: string | undefined): boolean {
+  const template = useActorIdentity(who)?.template;
+  const on = who && !isAssistant(who, template) ? who : null;
+  return useQueries({ queries: (on ? dotRoles(on) : []).map((r) => doneTasksQuery(r, on!)) }).some((r) => r.isLoading);
+}
+
 export function StatusDots({ who }: { who: string }) {
   const template = useActorIdentity(who)?.template;
   if (isAssistant(who, template)) return null;

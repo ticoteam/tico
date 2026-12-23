@@ -95,8 +95,10 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-props{display:grid;grid-template-columns:96px minmax(0,1fr);column-gap:var(--s-3);row-gap:0;padding:var(--s-1) var(--s-2) var(--s-2)}
 .dt-props>.dt-kv{grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:var(--row);padding:var(--s-1) 0;border-radius:0}
 .dt-props>.dt-kv:hover{background:none}
-/* a value with a line under it (Waiting on): the key sits by its first line */
-.dt-props>.dt-kv:has(>.dt-v>*+small){align-items:baseline}
+/* a value with a line under it (Waiting on): the key sits by its first line, a face high (never by its baseline, which
+   moves as the face gets its letters) */
+.dt-props>.dt-kv:has(>.dt-v>*+small){align-items:start}
+.dt-props>.dt-kv:has(>.dt-v>*+small)>.dt-k{line-height:22px}
 .dt-props>.dt-kv>.dt-k{grid-column:1}
 .dt-props>.dt-kv>.dt-v{grid-column:2/-1;min-height:20px}
 .dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
