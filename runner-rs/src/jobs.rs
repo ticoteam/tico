@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -29,6 +29,9 @@ use crate::util::log;
 use crate::wire::{decode, ComputeAnswer, ComputeJob, ListedJob};
 
 pub const CAPABILITY: &str = "compute_jobs_v1";
+/// Only on Linux. macOS hides the environment of its own programs, /bin/sh among them, so a runner that starts again
+/// there could not find and stop what the last one left running.
+pub const RUNS_HERE: bool = cfg!(target_os = "linux");
 /// How often a job's memory, time and the disk are looked at.
 const TICK: Duration = Duration::from_secs(5);
 const LOG_EVERY: Duration = Duration::from_secs(60);
@@ -418,6 +421,7 @@ async fn watch(
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let (mut told, mut heard) = (began, began);
+    let mut awake = SystemTime::now();
     let end = loop {
         tokio::select! {
             status = child.wait() => break Some(match status {
@@ -427,6 +431,11 @@ async fn watch(
             _ = stop.notified() => break Some(End::stopped()),
             _ = tick.tick() => {}
         }
+        // A computer that slept is as good as cut off, and `Instant` does not count its sleep.
+        if awake.elapsed().is_ok_and(|gap| gap >= CUT_OFF) {
+            break None;
+        }
+        awake = SystemTime::now();
         let (tracked, at) = (tracking.clone(), folder.to_path_buf());
         let (memory, disk) = crate::util::off_worker(move || {
             (

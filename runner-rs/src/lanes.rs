@@ -175,7 +175,7 @@ pub fn capabilities(computer_logins: bool) -> Vec<&'static str> {
         .chain(browser)
         .chain([PLAN_USAGE])
         .chain(computer_logins.then_some(COMPUTER_LOGINS))
-        .filter(|c| !held_back(c))
+        .filter(|c| !held_back(c) && (*c != crate::jobs::CAPABILITY || crate::jobs::RUNS_HERE))
         .collect()
 }
 

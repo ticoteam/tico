@@ -137,9 +137,12 @@ def test_stop_reaches_the_computer_and_a_waiting_job_stops_at_once(api):
     (only,) = pool(api, "only")
     job, waiting = ask(api, memory_gb=6), ask(api, memory_gb=6)
     assert post(api, f"compute/jobs/{waiting['id']}/stop", {})["state"] == "stopped"
+    path = "runners/compute/" + job["id"]
+    post(api, path, {"state": "running", "starting": True}, token=only["token"])
     assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "running"
     assert beat(api, only)["compute_jobs"] == [{"id": job["id"], "stop": True}]
-    post(api, "runners/compute/" + job["id"], {"state": "stopped"}, token=only["token"])
+    post(api, path, {"state": "stopped"}, token=only["token"])
+    assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "stopped", "a second stop changes nothing"
     assert get(api, "compute/jobs/" + job["id"])["state"] == "stopped"
 
 
@@ -148,7 +151,7 @@ def test_a_stop_ends_the_job_of_an_offline_computer_at_once(api):
     job, other = ask(api), ask(api)
     unheard(api, only)
     assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "stopped"
-    change(api, other, stop_asked=1)
+    change(api, other, stopped_by="human:ana")
     look(api)
     assert get(api, "compute/jobs/" + other["id"])["state"] == "stopped"
 
@@ -233,5 +236,10 @@ def test_an_agent_uses_only_its_own_pool_and_is_told_when_its_job_ends(api):
     with api.app.state.store.transaction() as c:
         told = c.execute("SELECT count(*) FROM messages WHERE body LIKE ?", (f"%({job['id']}) ended: done%",))
         assert told.fetchone()[0] == 1
+    own = ask(api, token=token)
+    assert post(api, f"compute/jobs/{own['id']}/stop", {}, token=token)["state"] == "stopped"
+    with api.app.state.store.transaction() as c:
+        told = c.execute("SELECT count(*) FROM messages WHERE body LIKE ?", (f"%({own['id']}) ended%",))
+        assert told.fetchone()[0] == 0, "it knows what it stopped itself"
         bot_settings.update(c, bot, {"harness": "pi"})
     ask(api, token=token, expected=403)

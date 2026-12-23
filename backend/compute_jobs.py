@@ -200,10 +200,11 @@ def refusal(m, memory, disk):
 
 
 def end(c, row, state, reason, **more):
-    """End a job and tell the agent that asked for it."""
+    """End a job and tell the agent that asked for it, unless it stopped the job itself."""
     values = {"state": state, "reason": reason, "ended_at": H.now(), **more}
     c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
-    tell(c, row, state, reason)
+    if state != "stopped" or row["stopped_by"] != row["actor"]:
+        tell(c, row, state, reason)
 
 
 def give_back(c):
@@ -214,7 +215,7 @@ def give_back(c):
         (SELECT id FROM runners_with_state WHERE last_seen_at>=? AND instr(capabilities,?))""",
         (H.shift(now, seconds=-GONE_SECONDS), f'"{CAPABILITY}"'),
     ).fetchall():
-        if row["stop_asked"]:
+        if row["stopped_by"]:
             end(c, row, "stopped", "Stopped")
         elif row["starts"] >= MAX_STARTS:
             end(c, row, "failed", "Its computer went away")
@@ -285,7 +286,7 @@ class Upkeep:
         self.last = at
         with self.store.read() as c:
             if not c.execute(
-                "SELECT 1 FROM compute_jobs WHERE state IN ('queued','running') OR ended_at<? LIMIT 1", (kept_from(),)
+                "SELECT 1 FROM compute_jobs WHERE ended_at IS NULL OR ended_at<? LIMIT 1", (kept_from(),)
             ).fetchone():
                 return
         with self.store.transaction() as c:
@@ -300,8 +301,8 @@ class Upkeep:
 def for_runner(c, runner_id):
     """The heartbeat's part: every job this computer should be running. Placing them is the loop's (`Upkeep`)."""
     return [
-        {"id": r["id"], "stop": bool(r["stop_asked"])}
-        for r in c.execute("SELECT id,stop_asked FROM compute_jobs WHERE state='running' AND runner_id=?", (runner_id,))
+        {"id": r["id"], "stop": bool(r["stopped_by"])}
+        for r in c.execute("SELECT id,stopped_by FROM compute_jobs WHERE state='running' AND runner_id=?", (runner_id,))
     ]
 
 
@@ -442,15 +443,17 @@ def stop_job(request: Request, job: str, body: Empty, deps: Injected):
     from . import events
 
     def run(c):
-        row = find(c, deps, request.state.identity, job)
+        who = request.state.identity
+        row = find(c, deps, who, job)
+        if row["ended_at"]:
+            return view(row)
+        c.execute("UPDATE compute_jobs SET stopped_by=? WHERE id=?", (who.actor, row["id"]))
+        row = find(c, deps, who, job)
         seen = c.execute("SELECT last_seen_at FROM runner_states WHERE runner_id=?", (row["runner_id"],)).fetchone()
-        if row["state"] == "queued":
-            end(c, row, "stopped", "Stopped before it started")
-        elif row["state"] == "running" and not (seen and runner_online.is_online(seen["last_seen_at"])):
-            # Its computer cannot be asked. One that comes back finds the job gone from its list and stops it.
-            end(c, row, "stopped", "Stopped while its computer was offline")
-        elif row["state"] == "running":
-            c.execute("UPDATE compute_jobs SET stop_asked=1 WHERE id=?", (row["id"],))
+        if not row["starts"] or not (seen and runner_online.is_online(seen["last_seen_at"])):
+            # Nothing runs yet, or its computer cannot be asked. One that has the job finds it gone from its list.
+            end(c, row, "stopped", "Stopped")
+        else:
             events.tell_runners(c, "capacity", "SELECT ? AS rid", (row["runner_id"],))
         return view(find(c, deps, request.state.identity, job))
 
@@ -499,6 +502,6 @@ def runner_report(request: Request, job: str, body: ComputeReport, deps: Injecte
         if ended:
             end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
             place(c, row["pool_id"])
-        return {"stop": ended or bool(row["stop_asked"])}
+        return {"stop": ended or bool(row["stopped_by"])}
 
     return deps.mutate(request, said, run)

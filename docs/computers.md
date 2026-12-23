@@ -400,8 +400,8 @@ tico compute stop <job>
 - The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
   come back with `tico compute get`. Larger data moves by the command's own links.
 - With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
-  half of a computer's memory and never start or rent a computer. A computer takes jobs only while **Performance** is
-  on, which is how Tico knows its free memory.
+  half of a computer's memory and never start or rent a computer.
+- Only Linux computers take jobs, and only while **Performance** is on, which is how Tico knows their free memory.
 - Tico wakes the agent on the task it started the job from when the job ends.
 - A job ends at its time limit, when it uses more memory than it asked for, or when its computer's disk is nearly full.
 - A computer that restarts, which every runner update does, runs the command again in the same folder, up to five
