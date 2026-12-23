@@ -503,12 +503,8 @@ impl Runner {
             }
             // Legacy keys only hold threads from before computer fences were tracked.
             let can_adopt = session_fence.unwrap_or_default() == 0 && !(side_run || binding_changed || fresh_chat || release_run);
-            let one_off_continued = (fresh_session || !fork_thread.is_empty()) && !continuing.is_empty() && !side_run;
             let mut previous = if binding_changed || fresh_chat || release_run {
                 None
-            } else if one_off_continued {
-                // A one-off run's thread is not the one saved for its conversation, so it is resumed by name.
-                Some(continuing.clone())
             } else {
                 self.state.session(&bot, if side_run { &side_conv } else { &conv }, &runtime)?
             };

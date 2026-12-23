@@ -7494,38 +7494,6 @@ async fn a_turn_at_capacity_after_it_acted_keeps_its_thread_and_the_next_turn_co
     }
 }
 
-#[tokio::test]
-async fn a_one_off_run_continues_its_own_thread_and_leaves_the_rooms_own() {
-    let _controls = RunControls;
-    let (url, seen, server) = recording_server().await;
-    let (runner, dir) = runner_at(&url, "one-off-continued");
-    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
-    one_off_host(&dir);
-    runner
-        .state
-        .save_session("ops", "bot", "claude", "room-session")
-        .unwrap();
-    let paused = json!({"fresh_session": true, "continue_thread": "one-off-session"});
-    run_room_turns(&runner, &seen, &[("a-continued", paused)]).await;
-    let args = argvs(&dir);
-    assert!(
-        args[0]
-            .windows(2)
-            .any(|w| w == ["--resume", "one-off-session"]),
-        "{args:?}"
-    );
-    assert_eq!(
-        runner
-            .state
-            .session("ops", "bot", "claude")
-            .unwrap()
-            .as_deref(),
-        Some("room-session")
-    );
-    server.abort();
-    std::fs::remove_dir_all(dir).ok();
-}
-
 /// A synthetic Claude process that answers every turn under the session it was given (`--session-id`, else the one
 /// it resumes), and refuses a fork of `gone-session` as a session not on this computer. Every argv is kept in
 /// argv.jsonl.

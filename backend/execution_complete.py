@@ -795,15 +795,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     )
     if token_gap:
         body = body.model_copy(update={"outcome": "interrupted", "auth_rejected": None, "retryable": True})
-    # A scheduled run starts in a session of its own, so its next claim would begin again from nothing and repeat what
-    # this turn did. It continues this turn's thread instead. A burst's yield is held for recovery, which decides that.
-    one_off_yield = (
-        body.outcome == "interrupted"
-        and body.yielded
-        and not burst
-        and row["started_at"]
-        and bool((E.H._json(row["wake"], {}) or {}).get("release"))  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType] - private, untyped hubdb._json, called as before the move
-    )
     # What the claim handed the turn, not what the bot is set to now. Read before `forget` drops it.
     gateway_handed = E.gateway_connection.handed(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped gateway_connection.handed
     c.execute(
@@ -821,8 +812,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     **({"planned_hand_back": True} if planned and body.yielded and not skipped else {}),
                     **({'source_pause': 'quota'} if source_pause else {}),
                     **({"credit_refused_before_work": True} if credit_refused_before_work else {}),
-                    **({"token_gap": True} if token_gap and row["thread_id"] else {}),
-                    **({"lease_continue": True} if (token_gap or one_off_yield) and row["thread_id"] else {}),
+                    **({"token_gap": True, "lease_continue": True} if token_gap and row["thread_id"] else {}),
                     **({"check": check["runtime"]} if check else {}),
                     # A held reply's marker: its capture is never taken again (attempt_capture).
                     **({"held_reply": True} if held else {}),

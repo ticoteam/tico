@@ -484,6 +484,20 @@ def fresh_session(job, *, stale_fork=False):
     )
 
 
+def paused(c, job):
+    """Whether this released job's last turn started and was paused, as an update does. Its next turn goes on in the
+    session its conversation saved: a fresh one would begin the routine again and could repeat what it did."""
+    if job["wake_class"] not in POLICY_CLASSES or not job["released"] or not job["attempt_id"]:
+        return False
+    last = c.execute("SELECT started_at,state,result FROM attempts WHERE id=?", (job["attempt_id"],)).fetchone()
+    return bool(
+        last
+        and last["started_at"]
+        and last["state"] == "interrupted"
+        and (H._json(last["result"], None) or {}).get("yielded")
+    )
+
+
 def reported_session(kind, why):
     """What the run record's fork/fresh says once the runner reports how the session began: `fork`, `fresh` or
     `resumed` (a job that asked for one and resumed its conversation's instead, e.g. on an older runner)."""

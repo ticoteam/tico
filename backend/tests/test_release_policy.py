@@ -494,21 +494,22 @@ def test_a_released_job_without_a_fork_candidate_can_resume_on_the_same_computer
     assert "fresh_session" not in following and "fork_thread" not in following
 
 
-def test_a_scheduled_run_paused_by_an_update_continues_its_own_thread_and_counts_as_one_start(api):
+def test_a_scheduled_run_paused_by_an_update_continues_its_session_and_counts_as_one_start(api):
     machine = task_bot(api, lanes=True)
     ready(api, machine, ["ops"], capabilities=["task_lanes_v2", "fork_session_v1", "fresh_session_v1"])
     routine = held(api, session=W.FRESH)
     tick(api, H.now())
     turn = claim(api, machine)
-    assert turn["job_id"] == routine["id"] and turn["fresh_session"] and "continue_thread" not in turn
-    # Paused twice: each turn goes on in the thread that holds what the one before it did.
+    assert turn["job_id"] == routine["id"] and turn["fresh_session"]
+    assert "paused partway" not in turn["message"]["body"]
+    # Paused twice: each turn goes on in the session its conversation saved, told to check what was done.
     for thread in ("first-visit", "second-visit"):
         post(api, f"attempts/{turn['id']}/started", {"thread_id": thread}, machine["token"])
         done = {"outcome": "interrupted", "yielded": True, "last_seq": 0}
         post(api, f"attempts/{turn['id']}/complete", done, machine["token"])
         turn = claim(api, machine)
-        assert turn["job_id"] == routine["id"] and turn["continue_thread"] == thread
-        assert "Check prior work and finish only what remains" in turn["message"]["body"]
+        assert turn["job_id"] == routine["id"] and not {"fresh_session", "fork_thread"} & turn.keys()
+        assert "paused partway by an update. Check what it already did" in turn["message"]["body"]
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "second-visit"}, machine["token"])
     with api.app.state.store.read() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (routine["id"],)).fetchone()
