@@ -176,7 +176,7 @@ function Dots({ who }: { who: string }) {
   if (!needs || !list.length) return <span className="sd-box" ref={box} />;
   const made = new Map((rows ?? []).map((t) => [t.id, t.created_at]));
   return (
-    <span className="sd-box" ref={box}>
+    <span className="sd-box" ref={box} data-one={list.length === 1 || undefined}>
       <button
         ref={button}
         type="button"
