@@ -32,9 +32,8 @@ pub(super) fn child(test: &str) -> bool {
 }
 
 pub(super) fn prefix(command: &tokio::process::Command, argv: &[String]) {
-    let cmd = command.as_std();
-    assert_eq!(cmd.get_program(), crate::isolation::SETPRIV);
     let mut expected = vec![
+        crate::isolation::SETPRIV.into(),
         format!(
             "--reuid={}",
             std::env::var(crate::isolation::UID_ENV).unwrap()
@@ -45,12 +44,7 @@ pub(super) fn prefix(command: &tokio::process::Command, argv: &[String]) {
         "--ambient-caps=-all".into(),
     ];
     expected.extend_from_slice(argv);
-    assert_eq!(
-        cmd.get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(crate::isolation::switched(command.as_std()), expected);
 }
 
 pub(super) struct Fixture {

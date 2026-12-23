@@ -581,15 +581,10 @@ mod tests {
             .into_iter()
             .collect();
         let command = app_server(std::path::Path::new("/tools/codex"), &env);
-        let command = command.as_std();
-        assert_eq!(command.get_program(), crate::isolation::SETPRIV);
-        let args: Vec<String> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
         assert_eq!(
-            args,
+            crate::isolation::switched(command.as_std()),
             [
+                crate::isolation::SETPRIV.into(),
                 format!("--reuid={uid}"),
                 "--regid=10002".into(),
                 "--clear-groups".into(),
