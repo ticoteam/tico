@@ -786,6 +786,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                 onClick={toggleRail}
               />
             )}
+            {/* its place while the list is read: what stands after it does not move as it lands */}
+            {!current && !everyThread && !cards && !pages && read.isPending && (
+              <span className="ibx-pager is-waiting" aria-hidden="true">
+                <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled />
+                <span className="ibx-pager-btn">10 of 10</span>
+                <IconButton icon="chevron" label="Next" size="sm" quiet disabled />
+              </span>
+            )}
             {current && !everyThread && (
               <span className="ibx-pager">
                 <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />

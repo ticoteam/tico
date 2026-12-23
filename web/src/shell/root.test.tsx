@@ -821,7 +821,7 @@ describe('the root', () => {
     // the desk's rail: no company pick, no Settings; Help at its foot
     expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: /^Tico support/ })).toBeTruthy();
+    expect(await within(nav).findByRole('button', { name: /^Tico support/ })).toBeTruthy();
     // the title bar: the company with its wheel over the rail, search, then the trail and you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
     expect(within(title).getByRole('navigation', { name: 'Breadcrumb' }).closest('.shell-title-end')).toBeTruthy();

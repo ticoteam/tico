@@ -184,7 +184,7 @@ function decisionRows(t: TaskData, me: string | undefined, tabs: Tab[], settled:
 /** An approval card's key as `decisionRows` notes what it draws: its task and its requirement. */
 const approvalKey = (task: string, requirement: string) => `${task}:${requirement}`;
 
-/** The chat's approval cards (ThreadCards useApprovalCards) less each ask a live row in Comments already draws, by its
+/** The chat's approval cards (ThreadCards useApprovals) less each ask a live row in Comments already draws, by its
     exact task and requirement: one card per ask, never two. Any other (another OK on a "Send:" task, one whose row is
     not drawn) stays. */
 export function notDrawn(extra: ChatMessage[], drawn: Set<string>): ChatMessage[] {
@@ -214,8 +214,8 @@ function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[])
 }
 
 /** What a task's Comments draws besides its messages, the row a deep link lands on, and whom its box writes to (`aim`):
-    `?ask=` names an open ask (its R2), `#msg-<id>` a message. Each thing that waits on them is a row. */
-export function useCommentRows(t: TaskData, thread: string | null, onAsking: (asking: boolean) => void): { lines: StreamLine[]; asks: StreamAsk[]; focus: string | null; aim: Aim | null; drawn: Set<string> } {
+    `?ask=` names an open ask (its R2), `#msg-<id>` a message. Each thing that waits on them is a row; `pending` until they are read. */
+export function useCommentRows(t: TaskData, thread: string | null, onAsking: (asking: boolean) => void): { lines: StreamLine[]; asks: StreamAsk[]; focus: string | null; aim: Aim | null; drawn: Set<string>; pending: boolean } {
   const me = useQuery(meQuery).data?.id;
   const { ask, session } = useTaskWords();
   const navigate = useNavigate();
@@ -231,5 +231,5 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   const hash = useMessageInHash();
   const named = ask && decisions.waiting.includes(ask) ? ask : null;
   const aim = useDefaultAim(t, me, rows);
-  return { lines, asks: decisions.rows, focus: named ?? hash, aim, drawn: decisions.drawn };
+  return { lines, asks: decisions.rows, focus: named ?? hash, aim, drawn: decisions.drawn, pending: !settled };
 }

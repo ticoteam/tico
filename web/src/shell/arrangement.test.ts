@@ -22,7 +22,7 @@ describe('arrangementFor', () => {
     expect(arrangementFor('/team/anyone')).toBe('agent');
   });
 
-  it('opens your own page as a plain page, and a person only once you are known', () => {
+  it('opens your own page as a plain page, and everyone else as a teammate from the first frame', () => {
     const dir: Record<string, { id: string; kind: 'person' | 'agent' }> = {
       qa: { id: 'bot:qa', kind: 'agent' },
       'human:me1': { id: 'human:me1', kind: 'person' },
@@ -34,8 +34,8 @@ describe('arrangementFor', () => {
     expect(at('p2', 'human:me1')).toBe('agent');
     expect(at('qa', 'human:me1')).toBe('agent');
     expect(at('engineering', 'human:me1')).toBe('page');
-    // me not known yet: a person's page stays plain, an agent's is already the teammate arrangement
-    expect(at('p2')).toBe('page');
+    // me not known yet: a person's page is already the teammate arrangement, as an agent's is
+    expect(at('p2')).toBe('agent');
     expect(at('qa')).toBe('agent');
     // the directory not here yet: anyone but you is a teammate
     expect(at('qa', 'human:me1', false)).toBe('agent');

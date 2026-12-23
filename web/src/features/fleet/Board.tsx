@@ -38,6 +38,8 @@ type Controls = {
     message: (a: Person, peers: string[]) => void;
     goal: (a: Person) => void;
     allowed: Set<string>;
+    /** Who I am is not read yet, so neither is whose goals I may add to. */
+    waits?: boolean;
   };
   detail: (g: Objective, close: () => void) => ReactNode;
   notice?: ReactNode;
@@ -206,7 +208,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
     if (!mobile) return null;
     const file = plan(a);
     const canAdd = mobile.allowed.has(a.id);
-    const canChat = !!viewer && a.id !== viewer;
+    const canChat = a.id !== viewer;
     if (!file && !canAdd && !canChat) return null;
     return (
       <div className="mc-shortcuts">
@@ -232,7 +234,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           <span>{g.title}</span>
         </button>
       ))
-    ) : n.person && mobile?.allowed.has(n.person.id) ? null : (
+    ) : n.person && mobile && (mobile.waits || mobile.allowed.has(n.person.id)) ? null : (
       <span className="mc-no">No goals</span>
     );
   }

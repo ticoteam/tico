@@ -9,6 +9,7 @@ import {
   configQuery,
   forgetView,
   meQuery,
+  useMyId,
   modulesOff,
   noteView,
   pageKey,
@@ -89,7 +90,9 @@ import {
   type MenuTeam,
   orgTree,
   TitleBar,
+  TrailWaits,
   trailOf,
+  trailWaits,
   type OrgNode,
   type TrailPart,
 } from '@/shell';
@@ -296,9 +299,10 @@ function App() {
   // A teammate's own page is the `agent` arrangement; a team's old address and your own page are plain pages. Only that
   // one answer is read from the directory, so an agent's status line does not redraw the shell.
   const who = top === 'team' && a ? decodePart(a) : '';
-  const known = useDirectory((d) => (who ? isTeammate(who, (key) => d.byId[key], me.data?.id) : false));
+  const myId = useMyId();
+  const known = useDirectory((d) => (who ? isTeammate(who, (key) => d.byId[key], myId) : false));
   // a team's old address is a plain page on its way home; a teammate's page is your DM with them
-  const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, me.data?.id));
+  const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, myId));
   // Tico support is never the second chat: it floats over the frame (SupportPop), so the frame's chat is any other
   const second = at.chat === SUPPORT_CHAT ? undefined : at.chat;
   const arrangement = arrangementFor(at.path, second ? { chat: second } : {}, isActor);
@@ -310,11 +314,11 @@ function App() {
   }, [matePath]);
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
-  const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? who;
+  const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? '';
   const teamTab = useLocation({ select: (l) => validateTeamSearch(l.search as Record<string, unknown>).tab });
   const pagePart = !!teamTab;
   useNotePlaces();
-  const trail = useTrailParts(at.path, who);
+  const { trail, waits } = useTrailParts(at.path, who);
   useRecentHere(trail, me.data?.id);
   // a task open over the page (`?task=`, lib/taskAddress): the task modal, over whatever page is under it
   const taskOpen = useLocation({ select: (l) => !!openOf(l.search as Record<string, unknown>) });
@@ -429,6 +433,7 @@ function App() {
         <Later on={isCallActive(callNow) || callOut}>
           <CallBar />
         </Later>
+        <TrailWaits value={waits}>
         <Frame
           arrangement={callChat || barShown ? 'chat' : arrangement}
           tico={
@@ -488,6 +493,7 @@ function App() {
           onClosePanel={closePanel}
           bar={barShown ? bar : undefined}
         />
+        </TrailWaits>
       </div>
       {/* Tico support over any page, until it is closed */}
       <Later on={supportUp}>{supportUp ? <SupportPop /> : null}</Later>
@@ -530,7 +536,7 @@ function CallSideBeside({ room }: { room: string }) {
 
 /** The trail over every page (shell/Trail.tsx), with the names it needs: the company's, as the menu reads it; a
     pipeline's; the teammate `/team/<who>` names; and the open page's own. */
-function useTrailParts(path: string, who: string): TrailPart[] {
+function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: boolean } {
   const company = useCompanyName();
   const { data: pipelines } = useQuery(pipelinesQuery);
   const name = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined));
@@ -539,7 +545,10 @@ function useTrailParts(path: string, who: string): TrailPart[] {
   const room = /^\/call\/([^/]+)/.exec(path)?.[1];
   const call = useQuery({ ...callQuery(room ? decodePart(room) : ''), enabled: !!room, select: (c) => c.title });
   const page = room ? call.data || head : head;
-  return trailOf(path, { company, pipelines, who: name, page });
+  // between two pages the name read is still the last page's
+  const between = useRouterState({ select: (s) => s.status !== 'idle' });
+  const names = { company, pipelines, who: name, page };
+  return { trail: trailOf(path, names), waits: between || trailWaits(path, names) };
 }
 
 /** Recent views (data/recentViews.ts): whose list it is, which view is open, and each view the person opens, noted as

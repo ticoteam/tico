@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pageNamed, trailOf, upOf, type TrailNames, type TrailPart } from './Trail';
+import { pageNamed, trailOf, trailWaits, upOf, type TrailNames, type TrailPart } from './Trail';
 
 /* The trail is the address read as the menu names it, then the open page's own name (its h1) when the address does
    not already say it. Written "label → to"; the last part is the open page, with nowhere to go. */
@@ -106,5 +106,19 @@ describe("a phone's Back", () => {
     expect(up('/calendar', 'Calendar')).toBeUndefined();
     expect(up('/library/files', 'Files')).toBeUndefined();
     expect(upOf(trailOf('/team/maya', names('Maya Okafor', { who: 'Maya Okafor' })))).toBeUndefined();
+  });
+});
+
+describe('trailWaits', () => {
+  const n = { company: 'Fernhill', page: '' };
+  it('waits for the names an address cannot say', () => {
+    expect(trailWaits('/tasks', { ...n, company: '' })).toBe(true);
+    expect(trailWaits('/tasks', n)).toBe(false);
+    expect(trailWaits('/tasks/eng', { ...n, page: 'Engineering' })).toBe(true);
+    expect(trailWaits('/tasks/eng', { ...n, page: 'Engineering', pipelines: [] })).toBe(false);
+    expect(trailWaits('/team/qa', { ...n, page: 'QA' })).toBe(true);
+    expect(trailWaits('/team/qa', { ...n, page: 'QA', who: 'QA' })).toBe(false);
+    expect(trailWaits('/threads/t1', n)).toBe(true);
+    expect(trailWaits('/threads/t1', { ...n, page: 'Launch' })).toBe(false);
   });
 });

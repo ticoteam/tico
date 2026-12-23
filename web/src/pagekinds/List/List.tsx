@@ -38,13 +38,14 @@ const word = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** The title a page has before its reads arrive: its tab's name in its section ("/permissions" is Access & Budgets), so
     its head stands as it will; else its own where the address says it ("/library/docs" is Docs), else its area's
-    ("/settings/people" is Settings). */
+    ("/settings/people" is Settings). None for one thing by its id (a thread, a doc) or an address that passes on: its
+    own name comes with it. */
 export function pendingTitle(path: string): string {
   const tab = sectionPageOf(path);
   if (tab) return tab.label;
   const [, area = '', step = ''] = path.split('/');
-  if ((area === 'library' || area === 'threads') && NAMED.has(step)) return word(step);
-  return area === 'fleet' ? 'Home' : area ? word(area) : 'Tico';
+  if ((area === 'library' || area === 'threads') && step) return NAMED.has(step) ? word(step) : '';
+  return area === 'fleet' ? 'Home' : word(area);
 }
 
 /** The router's page while a new page's reads are on their way. The router holds the old page for 150 ms first

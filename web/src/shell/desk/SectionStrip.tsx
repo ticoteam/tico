@@ -5,6 +5,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { useStripSlot } from '@/shell/Sheet';
 import { useDrawnPath } from './drawn';
+import { useEndRoom } from './endRoom';
 import { sectionOf, sectionPageOf, type SectionPage } from './model';
 import { fitTabs, scrollTabFor } from './stripFit';
 
@@ -39,10 +40,12 @@ function Row({ items, open, label, cls }: { items: SectionPage[]; open: string |
   const slot = useStripSlot();
   const navigate = useNavigate();
   const row = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLDivElement>(null);
   // null: every tab shows
   const [shown, setShown] = useState<number[] | null>(null);
   const on = items.findIndex((k) => k.to === open);
   const key = items.map((k) => k.label).join('|');
+  useEndRoom(end, cards ? undefined : open);
 
   useLayoutEffect(() => {
     const el = row.current;
@@ -136,7 +139,11 @@ function Row({ items, open, label, cls }: { items: SectionPage[]; open: string |
           </span>
         )}
       </div>
-      {!cards && <div className="desk-kids-end" ref={slot?.setHost} />}
+      {!cards && (
+        <div className="desk-kids-end" ref={end}>
+          <div className="desk-kids-host" ref={slot?.setHost} />
+        </div>
+      )}
     </nav>
   );
 }

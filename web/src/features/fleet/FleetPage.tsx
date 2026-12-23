@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAction, run, refusal } from '@/actions';
-import { directoryQuery, meQuery } from '@/data';
+import { directoryQuery, meQuery, useMyId } from '@/data';
 import { faultHides } from '@/data/readFault';
 import { allPlansQuery, orgRows, isLive, isColour, latestByAuthor } from '@/features/alignment/exports';
 import { goalsTreeQuery, goalQuery } from '@/features/company/exports';
@@ -217,6 +217,7 @@ export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
       hue: a.hue,
     };
   });
+  const myId = useMyId();
   const allowed = people.filter((p, i) => me?.role === 'owner' || p.id === me?.id || rows[i]?.above.includes(me?.id ?? ''));
   const goals: Objective[] = (faultHides(read) ? [] : (read.data?.goals ?? [])).filter(isLive).map((g) => ({
     id: g.id,
@@ -256,12 +257,12 @@ export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
     <>
       <Board
         people={people}
-        viewer={me?.id}
+        viewer={myId}
         goals={goals}
         chat={chat}
         search={search}
         onSearchChange={updateSearch}
-        mobile={phone ? { message, goal: (a) => setAdding({ owner: a.id }), allowed: new Set(allowed.map((a) => a.id)) } : undefined}
+        mobile={phone ? { message, goal: (a) => setAdding({ owner: a.id }), allowed: new Set(allowed.map((a) => a.id)), waits: !me } : undefined}
         addBot={add.disabled ? undefined : () => void add.run()}
         addGoal={allowed.length || me?.role === 'owner' ? () => setAdding({}) : undefined}
         assign={pipeline ? (a) => assign(a.id) : undefined}

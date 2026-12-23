@@ -316,7 +316,14 @@ export function SettingsPage({
       className="set-page"
       open={!list || searching}
       nav={<Nav current={section} />}
-      actions={!searching && !forbidden && !failed && !loading && headAction && <Suspense fallback={null}>{headAction}</Suspense>}
+      actions={
+        !searching && !forbidden && !failed && headAction && (
+          // while the section is read its button keeps its place, unseen, so the search beside it stays put
+          <span className={loading ? 'set-act is-waiting' : 'set-act'} inert={loading}>
+            <Suspense fallback={null}>{headAction}</Suspense>
+          </span>
+        )
+      }
       search={
         <div onKeyDown={keys}>
           <Search

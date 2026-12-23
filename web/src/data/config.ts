@@ -61,13 +61,14 @@ export const supportOn = (config: unknown): boolean => (config as { support_on?:
 
 const SUPPORT = 'support-on.v1';
 
-/** Whether the menu shows Help. Until the config is read, as this device read it here last, so it does not show and go. */
+/** Whether the menu shows Help. Until the config is read, as this device read it here last, else not: it is the menu's
+    last row, so it comes without moving another. */
 export function useSupportOn(): boolean {
   const { data: on } = useQuery({ ...configQuery, select: supportOn });
   useEffect(() => {
-    if (on !== undefined && on !== readPref(SUPPORT, true)) writePref(SUPPORT, on);
+    if (on !== undefined && on !== readPref(SUPPORT, false)) writePref(SUPPORT, on);
   }, [on]);
-  return on ?? readPref(SUPPORT, true);
+  return on ?? readPref(SUPPORT, false);
 }
 
 /** Whether the menu, search and Recent views show a page ('company/finance', or one under it): every page, except a

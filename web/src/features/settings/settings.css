@@ -446,3 +446,5 @@ html[data-layout="cards"] .provider-more{grid-area:more}
 .hl-rule-if{color:var(--muted);overflow-wrap:anywhere}
 .hl-rule-edit{display:grid;gap:var(--s-2);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
 .hl-rule-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}
+.set-act{display:contents}
+.set-act.is-waiting{visibility:hidden}

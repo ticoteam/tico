@@ -491,7 +491,7 @@ describe('Alignment', () => {
     // While plans and directory are pending: never show "+ Company plan" or "No teammates yet".
     expect(within(coStrip).getByRole('status', { name: 'Loading company plan' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
-    expect(screen.getByText('Loading teammates')).toBeTruthy();
+    expect(await screen.findByText('Loading teammates')).toBeTruthy();
     expect(screen.queryByText('No teammates yet')).toBeNull();
 
     // Once directory resolves while plans & updates are still pending: teammate rows show plan & update loading states, never "+".

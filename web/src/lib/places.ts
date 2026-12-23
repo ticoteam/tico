@@ -118,8 +118,8 @@ export function noteList(list: { pipeline: string; open: string; rows: ListRow[]
   heard.forEach((on) => on());
 }
 
-/** How many rows the list beside the open task draws besides it (a phone's "N more"). */
-export const othersListed = (): number => (listed ? listed.rows.filter((r) => r.n !== listed!.open && r.id !== listed!.open).length : 0);
+/** How many rows the list beside the open task draws besides it (a phone's "N more"); undefined until it is read. */
+export const othersListed = (): number | undefined => (listed ? listed.rows.filter((r) => r.n !== listed!.open && r.id !== listed!.open).length : undefined);
 
 /** An answer is being given on the open task: the row below it is the one below it now, wherever the answer moves it. */
 export const holdList = (): void => void (listed && (listed.held = listed.rows));

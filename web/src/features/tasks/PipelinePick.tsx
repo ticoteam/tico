@@ -10,7 +10,8 @@ import { ALL_TASKS } from './search';
 export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; current: string }) {
   const open = useAction('tasks.open');
   const navigate = useNavigate();
-  const name = current === ALL_TASKS ? 'All tasks' : (pipelines.find((x) => x.id === current)?.name ?? 'Tasks');
+  // blank, not another name, until the pipelines are read
+  const name = current === ALL_TASKS ? 'All tasks' : (pipelines.find((x) => x.id === current)?.name ?? (pipelines.length ? 'Tasks' : '\u00a0'));
   return (
     <Menu
       align="start"

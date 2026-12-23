@@ -771,11 +771,11 @@ function PipelineEditorPanel({
           <Button variant="quiet" onClick={() => guard(onClose)} disabled={busy}>
             Cancel
           </Button>
-          {mayEdit && (
+          {(mayEdit || rec.isPending) && (
             <Button
               variant="primary"
               onClick={() => void send()}
-              disabled={!ready || busy}
+              disabled={!mayEdit || !ready || busy}
               busy={busy}
               data-target="pipeline:save"
             >
@@ -2074,11 +2074,11 @@ function StageEditorPanel({
             <Button variant="quiet" onClick={handleClose} disabled={busy}>
               Cancel
             </Button>
-            {mayEdit && (
+            {(mayEdit || rec.isPending) && (
               <Button
                 variant="primary"
                 onClick={() => void send()}
-                disabled={!ready || busy}
+                disabled={!mayEdit || !ready || busy}
                 busy={busy}
                 data-target="stage:save"
               >

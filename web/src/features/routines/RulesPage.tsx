@@ -97,7 +97,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
   const [readingLaw, setReadingLaw] = useState(false);
   const [whoFor, setWhoFor] = useState<OrgRule | null>(null);
   const navigate = useNavigate();
-  const law = useQuery(constitutionQuery).data;
+  const { data: law, isPending: lawPending } = useQuery(constitutionQuery);
 
   const invQuery = useInfiniteQuery({
     ...monitorsInventoryInfiniteQuery({ scope, action, q, who }),
@@ -160,8 +160,8 @@ export function RulesPage({ search }: { search: RulesSearch }) {
       className="rr"
       actions={
         <>
-          {law && (
-            <Button variant="quiet" icon="lock" aria-haspopup="dialog" onClick={() => setReadingLaw(true)}>
+          {(law || lawPending) && (
+            <Button variant="quiet" icon="lock" aria-haspopup="dialog" disabled={!law} onClick={() => setReadingLaw(true)}>
               Constitution
             </Button>
           )}
