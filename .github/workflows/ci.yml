@@ -1,6 +1,7 @@
 # One release check for one candidate, split across isolated native VMs that run side by side.
-# The VMs are GitHub-hosted runners, free for this public repository. TICO_CI_HOSTED=false moves them to RunsOn instances
-# in Tico's own AWS account (dispatched runs only, never fork code; docs/releasing.md#tests-on-a-pr).
+# The VMs are GitHub-hosted runners, free for this public repository. When GitHub is slow to start the first job, or with
+# TICO_CI_HOSTED=false, they are machines in Tico's own AWS account (dispatched runs only, never fork code;
+# docs/releasing.md#tests-on-a-pr).
 # No PR/push tests, schedule or publication: the release train (train.yml), a hotfix (hotfix.yml) or a person dispatches
 # it for an exact commit and version, and release.yml and the release train find the run by its title.
 # It builds the release once: the Linux runner and relay binaries and the three images for both architectures, pushed by
@@ -65,7 +66,19 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+    outputs:
+      github_full: ${{ steps.wait.outputs.github_full }}
     steps:
+      # This job waited for a GitHub runner like every job after it will. More than two minutes sends those to our own.
+      - name: Time this job's wait for a GitHub runner
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          waited=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "ceiling") | (.started_at | fromdate) - (.created_at | fromdate)') || waited=
+          echo "waited ${waited:-an unknown number of} seconds"
+          if [[ "$waited" =~ ^[0-9]+$ ]] && [ "$waited" -gt 120 ]; then echo "github_full=true" >> "$GITHUB_OUTPUT"; fi
       # `shell: bash` adds pipefail: under the default `bash -e`, a failed lookup counted 0 runs and the run went ahead.
       # A count that cannot be read fails this job without the ceiling's message: an error, not a hold.
       - name: Count today's full validations
@@ -86,8 +99,9 @@ jobs:
   # What to validate: the requested candidate against the requested published release.
   candidate:
     needs: ceiling
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-2cpu-x64' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.ceiling.outputs.github_full != 'true' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-2cpu-x64' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     outputs:
+      github_full: ${{ needs.ceiling.outputs.github_full }}
       sha: ${{ steps.pick.outputs.sha }}
       previous: ${{ steps.pick.outputs.previous }}
       version: ${{ steps.pick.outputs.version }}
@@ -172,7 +186,7 @@ jobs:
         include:
           - {arch: x64, name: linux-x86_64, target: x86_64-unknown-linux-musl}
           - {arch: arm64, name: linux-arm64, target: aarch64-unknown-linux-musl}
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-{0}cpu-{1}', matrix.arch == 'x64' && '8' || '4', matrix.arch) || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.candidate.outputs.github_full != 'true' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-{0}cpu-{1}', matrix.arch == 'x64' && '8' || '4', matrix.arch) || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 20
     steps:
       - name: Free disk on a GitHub-hosted runner that has less than 30 GB
@@ -253,7 +267,7 @@ jobs:
         image: [tico, tico-runner, tico-updater]
         platform: [amd64, arm64]
     # Each architecture builds natively: emulating npm and pip installs is slow and flaky.
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && (matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-4cpu-{0}', matrix.platform == 'arm64' && 'arm64' || 'x64') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}/extras=s3-cache', github.run_id, matrix.platform == 'arm64' && 'arm64' || 'x64', matrix.platform != 'arm64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.candidate.outputs.github_full != 'true' && (matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-4cpu-{0}', matrix.platform == 'arm64' && 'arm64' || 'x64') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}/extras=s3-cache', github.run_id, matrix.platform == 'arm64' && 'arm64' || 'x64', matrix.platform != 'arm64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 30
     permissions:
       actions: read   # watches this run's native-linux build
@@ -428,8 +442,9 @@ jobs:
       fail-fast: ${{ inputs.anchor != '' }}
       # The VMs: the full validation's (release_increment.full_matrix), or an incremental plan's (--plan).
       matrix: ${{ fromJSON(needs.candidate.outputs.matrix) }}
-    # With TICO_CI_HOSTED=false an incremental validation's python and browser VMs still run on hosted runners.
-    runs-on: ${{ (vars.TICO_CI_HOSTED != 'false' || (inputs.anchor != '' && matrix.part != 'product')) && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner={1}/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, matrix.runner) }}
+    # With TICO_CI_HOSTED=false an incremental validation's python and browser VMs still run on hosted runners. When
+    # GitHub is full they move with the rest.
+    runs-on: ${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' || (inputs.anchor != '' && matrix.part != 'product')) && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner={1}/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, matrix.runner) }}
     env:
       CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
       PREVIOUS_RELEASE: ${{ needs.candidate.outputs.previous }}
@@ -822,7 +837,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.candidate.outputs.github_full != 'true' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
     timeout-minutes: 25
     env:
       TICO_BROWSER_CHANNEL: ''
