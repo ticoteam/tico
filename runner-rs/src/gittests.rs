@@ -2124,6 +2124,8 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
         ("cloned", String::new())
     );
     assert!(path.join("AGENT.md").is_file());
+    let beside = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(beside(), 1, "nothing is left beside it");
     let (state, detail) = fetchrepo::clone_repository(&path, "org/bot-ops", &env, Some(&url)).await;
     assert_eq!(
         (state, detail.as_str()),
@@ -2132,6 +2134,15 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
             "bot-ops already exists here and is not an empty folder; left as it is"
         )
     );
+
+    // A download the runner's restart cut off is started again.
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::create_dir_all(path.with_file_name(".bot-ops.part").join(".git")).unwrap();
+    assert_eq!(
+        fetchrepo::clone_repository(&path, "org/bot-ops", &env, Some(&url)).await,
+        ("cloned", String::new())
+    );
+    assert_eq!(beside(), 1);
 
     // GitHub's repository is still empty: nothing is left behind to block the next try.
     let empty = tmp.0.join("empty.git");
@@ -2612,6 +2623,47 @@ async fn a_missing_agent_file_inside_the_retry_window_answers_from_the_cache_wit
     // retry window the recorded answer comes back, and those checks (which run git) are never reached.
     std::os::unix::fs::symlink(crate::env::root(), &path).unwrap();
     assert_eq!(runner.fetch_repository(&bot, &entry, &path).await, first);
+}
+
+#[tokio::test]
+async fn a_slow_repository_download_goes_on_beside_the_heartbeat() {
+    let tmp = Tmp::new();
+    let projects = tmp.0.join("workspace");
+    std::fs::create_dir_all(&projects).unwrap();
+    let bot = format!("slow-{}", uuid::Uuid::new_v4().simple());
+    let config_path = tmp.0.join("runner.json");
+    std::fs::write(
+        &config_path,
+        json!({"projects_dir": projects, "repos": {}, "runner_id": "r1"}).to_string(),
+    )
+    .unwrap();
+    let config = crate::config::Config::load(&config_path).unwrap();
+    let mine = config.runner_id();
+    let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+    let runner = std::sync::Arc::new(crate::runner::Runner::new(
+        config,
+        client,
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    ));
+    let entry = json!({"bot": bot, "repository": "org/slow-bot", "config": {}, "generation": 1, "runner_id": mine});
+
+    // No time to wait: the heartbeat goes on while the download is still to do, and the next one starts no second.
+    runner
+        .fetch_missing(&[entry.clone()], std::time::Duration::ZERO)
+        .await;
+    assert!(runner.fetching.try_lock().is_err());
+    runner
+        .fetch_missing(&[entry], std::time::Duration::ZERO)
+        .await;
+    assert!(fetchrepo::problem(&bot).is_none());
+
+    // It ends by itself, and its answer (no GitHub access here) is the bot's readiness problem.
+    drop(runner.fetching.lock().await);
+    let problem = fetchrepo::problem(&bot).unwrap();
+    assert!(
+        problem.starts_with("Cannot fetch org/slow-bot"),
+        "{problem}"
+    );
 }
 
 #[tokio::test]

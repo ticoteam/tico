@@ -1949,19 +1949,12 @@ pub async fn clone_shared(path: &Path, config: &Value, turn: &Env) -> String {
         return "The original repository's address is unknown".into();
     }
     let env = crate::safegit::environment(turn);
-    let fresh = !path.exists()
-        || std::fs::read_dir(path)
-            .map(|mut d| d.next().is_none())
-            .unwrap_or(false);
-    let p = path.display().to_string();
-    let problem = match gitrun::bare_as_bot(&env, &["clone", "--quiet", &url, &p], 120).await {
-        Ok(o) if o.ok() => return String::new(),
+    match crate::fetchrepo::clone_whole(path, &url, &env).await {
+        Ok(o) if o.ok() => String::new(),
         Ok(o) => Some(crate::redact::git_failure(&o.stderr, &crate::redact::env_secrets(&env), 240)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("exit {}", o.code)),
-        Err(Fault::Timeout(_)) => "git clone timed out after 120 seconds; a large repository or a slow network needs longer".into(),
+        Err(Fault::Timeout(t)) => format!("git clone timed out after {t} seconds; a large repository or a slow network needs longer"),
         Err(f) => fault_name(&f),
-    };
-    crate::fetchrepo::discard_partial(path, fresh);
-    problem
+    }
 }
 
 /// The `reads:` list of a bot's bot.yaml: block items under a top-level `reads:` key, or an inline `[a, b]`.
