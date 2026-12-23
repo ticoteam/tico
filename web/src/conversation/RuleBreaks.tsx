@@ -31,7 +31,7 @@ const by = (b: RuleBreak) => [b.answered_by_name, b.answered_at ? fmtDate(b.answ
 
 export function answerLine(b: RuleBreak): string {
   const who = by(b);
-  if (b.answer === 'block') return `Blocked by your rule “${b.rule_text}”${who ? ` · ${who}` : ''}${b.bot_told ? ' · the bot was asked to rewrite it' : ''}`;
+  if (b.answer === 'block') return `Blocked by your rule “${b.rule_text}”${who ? ` · ${who}` : ''}${b.bot_told ? ' · the agent was asked to rewrite it' : ''}`;
   if (b.answer === 'pass') return `You said this doesn't break “${b.rule_text}”${who ? ` · ${who}` : ''}`;
   return `Your rule “${b.rule_text}” would block this`;
 }

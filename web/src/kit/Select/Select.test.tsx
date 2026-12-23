@@ -61,6 +61,7 @@ describe('Select on a phone', () => {
     fireEvent.click(screen.getByRole('combobox', { name: /Team/ }));
     const list = await screen.findByRole('listbox');
     expect(list.closest('.menu.is-sheet')).not.toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Team' })).toBeTruthy();
     const scrim = document.querySelector<HTMLElement>('.scrim');
     expect(scrim).not.toBeNull();
     fireEvent.pointerDown(scrim!);

@@ -1016,7 +1016,7 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
     ):
         problems.append(f"Another pipeline uses the prefix {prefix}.")
     if record["manager_id"] and not _actor_exists(conn, record["manager_id"]):
-        problems.append(f"The Manager must be a bot or a person here, not {record['manager_id']}.")
+        problems.append(f"The Manager must be an agent or a person here, not {record['manager_id']}.")
     stages: list[Row] = record["stages"]
     if not stages:
         problems.append("A pipeline needs at least one stage.")
@@ -1046,7 +1046,7 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
         elif owner == stage_pick.PICK:
             _check_pick(conn, stage, label, problems)
         elif owner and owner != ASSIGNEE and not _actor_exists(conn, owner):
-            problems.append(f"The owner of {label} must be a bot, a person or the task's assignee, not {owner}.")
+            problems.append(f"The owner of {label} must be an agent, a person or the task's assignee, not {owner}.")
         else:
             stage["pick"] = None
         if stage["side"]:

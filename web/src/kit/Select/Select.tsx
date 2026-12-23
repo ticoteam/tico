@@ -86,7 +86,7 @@ export function Select<V extends string>({
       <BaseCombobox.Portal container={container}>
         {at.sheet && <BaseCombobox.Backdrop className={sheetScrim} />}
         <BaseCombobox.Positioner className={at.layer} style={at.style} align="start" sideOffset={6}>
-          <BaseCombobox.Popup ref={sheetRef} className={`menu is-select has-search ${at.look}`}>
+          <BaseCombobox.Popup ref={sheetRef} className={`menu is-select has-search ${at.look}`} aria-label={label}>
             <label className="search menu-search">
               <Icon name="search" />
               <BaseCombobox.Input ref={measureMenu} aria-label={`Search ${label}`} placeholder="Search" />
