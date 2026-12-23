@@ -785,6 +785,7 @@ describe('the root', () => {
     // Team's own page, visited directly, still draws the chart across the stage
     await act(() => router.navigate({ href: '/team' }));
     expect((await screen.findByRole('complementary', { name: 'Team' })).closest('.desk-ws')).toBeTruthy();
+    await waitFor(() => expect(document.title).toBe('Team - Tico'));
     expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
   });
 

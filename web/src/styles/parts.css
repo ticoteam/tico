@@ -157,7 +157,6 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 
 /* rows: a title, an avatar, an age; state is a mark in the margin */
 .row{height:var(--row);display:grid;align-items:center;border-radius:var(--r-row);padding:0 8px;position:relative;transition:background var(--dur-fast) var(--ease)}
-.row:hover{--surface:var(--hover);background:var(--hover)}
 .row.is-selected{--surface:var(--selected);background:var(--selected)}
 .row-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
@@ -254,7 +253,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .tl-slot{display:flex;justify-content:flex-end;align-items:center}
 .conv{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 .conv-head{height:var(--bar);display:flex;align-items:center;gap:4px;padding:0 12px 0 24px;border-bottom:1px solid var(--line);flex:none}
-.conv-head h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.conv-head :is(h1,h2){font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);letter-spacing:var(--track-text);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .conv-head .back{display:none}
 /* stylelint-disable-next-line color-no-hex -- mask */
 .conv-body{flex:1;min-height:0;overflow:auto;scrollbar-width:none;padding:0 24px 12px;-webkit-mask-image:linear-gradient(transparent,#000 24px);mask-image:linear-gradient(transparent,#000 24px)}
@@ -368,7 +367,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .tl{display:none}
   .conv-head{padding:0 4px;gap:0}
   .conv-head .back{display:inline-grid}
-  .conv-head h2{margin-left:2px}
+  .conv-head :is(h1,h2){margin-left:2px}
   .conv-body{padding:0 16px 8px}
   .conv-foot{padding:6px 12px 14px}
   .conv .mine-col{max-width:86%}
@@ -414,7 +413,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .check:focus-visible .check-box,.radio:focus-visible .radio-box{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline-offset:var(--focus-gap-in)}
 .doc-tab:focus-visible{border-radius:var(--r-chip)}
-.row:hover{--surface:var(--hover);background:var(--hover)}
+/* a row lights up when there is something in it to press */
+.row:hover:where(:not(div),:has(a,button,input)){--surface:var(--hover);background:var(--hover)}
 .tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
 .assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
 .tree-row.is-active{background:var(--selected)}

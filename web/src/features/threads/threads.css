@@ -92,7 +92,7 @@
   .conv-about{display:none}
   .tl-row{padding:0 var(--s-2) 0 var(--s-3)}
   .conv-head .av{margin:0 var(--s-2) 0 var(--s-1)}
-  .conv-head>:is(h2,.av):first-child{margin-left:var(--s-3)}      /* no Back: it starts where the messages do */
+  .conv-head>:is(h1,h2,.av):first-child{margin-left:var(--s-3)}      /* no Back: it starts where the messages do */
   .to{min-height:48px}
   .to-chip{height:32px}
   .to-chip button::before{content:"";position:absolute;inset:-11px}

@@ -61,7 +61,7 @@ export function useThreadPings(): ReadonlyMap<string, Ping> {
   // one line per owner, by the id the directory knows them by (an agent's slug or its uuid), so the same pings are the
   // same text and nothing draws again
   const text = useDirectory((d) =>
-    [...pingsOf(tasks ?? [], needs)]
+    [...pingsOf(tasks ?? [], needs, me)]
       .map(([owner, ping]) => `${d.byId[owner]?.id ?? owner}\t${ping}`)
       .sort()
       .join('\n'),

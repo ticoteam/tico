@@ -66,7 +66,8 @@ function GatewayDialog({ v, onClose }: { v: GatewayView; onClose: () => void }) 
   const { dialog } = useDestination();
   // The key lives in this field only, and leaves it as soon as it is sent.
   const [key, setKey] = useState('');
-  const [url, setUrl] = useState(v.url && v.url !== v.default_url ? v.url : '');
+  const [from] = useState(v.url && v.url !== v.default_url ? v.url : '');
+  const [url, setUrl] = useState(from);
   const [busy, setBusy] = useState(false);
   const save = async () => {
     const typed = key.trim();
@@ -89,7 +90,7 @@ function GatewayDialog({ v, onClose }: { v: GatewayView; onClose: () => void }) 
             <Button onClick={onClose}>
               Cancel
             </Button>
-            <Button variant="primary" busy={busy} onClick={() => save()}>
+            <Button variant="primary" busy={busy} disabled={!key.trim() && url.trim() === from} onClick={() => save()}>
               Save
             </Button>
           </>

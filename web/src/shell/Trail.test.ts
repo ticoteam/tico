@@ -55,9 +55,9 @@ describe('the trail over every page', () => {
     expect(show(trailOf(path, names(page)))).toEqual(want);
   });
 
-  it('names a teammate from the directory; Team has no page of its own', () => {
-    expect(show(trailOf('/team/maya', names('Maya Okafor', { who: 'Maya Okafor' })))).toEqual(['TIDY → /', 'Team', 'Maya Okafor']);
-    expect(show(trailOf('/team/qa', names('Ubuntu laptop', { who: 'QA Owner' })))).toEqual(['TIDY → /', 'Team', 'QA Owner → /team/qa', 'Ubuntu laptop']);
+  it('names a teammate from the directory, under Team’s own page', () => {
+    expect(show(trailOf('/team/maya', names('Maya Okafor', { who: 'Maya Okafor' })))).toEqual(['TIDY → /', 'Team → /team', 'Maya Okafor']);
+    expect(show(trailOf('/team/qa', names('Ubuntu laptop', { who: 'QA Owner' })))).toEqual(['TIDY → /', 'Team → /team', 'QA Owner → /team/qa', 'Ubuntu laptop']);
   });
 
   it('leaves out what it cannot name yet: the company, a pipeline, a page still loading', () => {
@@ -114,6 +114,7 @@ describe('trailWaits', () => {
   it('waits for the names an address cannot say', () => {
     expect(trailWaits('/tasks', { ...n, company: '' })).toBe(true);
     expect(trailWaits('/tasks', n)).toBe(false);
+    expect(trailWaits('/team', n)).toBe(false);
     expect(trailWaits('/tasks/eng', { ...n, page: 'Engineering' })).toBe(true);
     expect(trailWaits('/tasks/eng', { ...n, page: 'Engineering', pipelines: [] })).toBe(false);
     expect(trailWaits('/team/qa', { ...n, page: 'QA' })).toBe(true);

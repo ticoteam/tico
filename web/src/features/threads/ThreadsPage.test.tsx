@@ -542,7 +542,8 @@ describe('Opening a thread', () => {
     expect(await screen.findByRole('status', { name: 'Loading messages' })).toBeTruthy();
     await waitFor(() => expect(asked()).toEqual(expect.arrayContaining([view, timeline])));
     openHeader(ok(row('t1', 'Launch plan', 0)));
-    expect(await screen.findByRole('heading', { name: 'Launch plan' })).toBeTruthy();
+    // the page's h1: what the tab, the trail and Recent views call it (tico/pageName)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Launch plan' })).toBeTruthy();
     expect(queryClient.getQueryState(threadKeys.list)?.fetchStatus).toBe('fetching');
 
     const read = queryClient.ensureInfiniteQueryData(timelineQuery('t1'));

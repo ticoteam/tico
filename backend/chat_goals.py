@@ -20,12 +20,12 @@ TICO_COMMANDS = [
     {
         "name": "goal",
         "args": "<objective>",
-        "help": "Pin a goal the bot works toward",
+        "help": "Pin a goal the agent works toward",
         "kind": "tico",
         "sub": ["pause", "resume", "clear", "edit"],
     },
     {"name": "new", "args": "", "help": "New chat", "kind": "tico"},
-    {"name": "task", "args": "<title>", "help": "Make a task for this bot", "kind": "tico"},
+    {"name": "task", "args": "<title>", "help": "Make a task for this agent", "kind": "tico"},
     {"name": "branch", "args": "", "help": "Make my branch", "kind": "tico"},
     {"name": "help", "args": "", "help": "Show commands", "kind": "tico"},
 ]

@@ -82,6 +82,7 @@ describe('who the thread pings', () => {
     ];
     expect(Object.fromEntries(pingsOf(tasks, new Set(['t3'])))).toEqual({ 'bot:em': 'work', 'bot:fo': 'ask', 'bot:ro': 'done' });
     expect(pingsOf(tasks, undefined).get('bot:fo')).toBe('work');
+    expect(pingsOf(tasks, undefined, 'bot:em').has('bot:em')).toBe(false); // your own task: no chat with yourself
   });
 
   it('puts the faces that wait on you first, then who works, then who is done, each in the thread’s own order', () => {

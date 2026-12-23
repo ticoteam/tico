@@ -4,9 +4,11 @@ import { run } from '@/actions/run';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { Link } from '@/kit/Link';
 import { Segmented } from '@/kit/Segmented';
 import { VirtualList } from '@/kit/VirtualList';
 import { fmtDate } from '@/lib';
+import { newAddressFor } from '@/oldAddress/map';
 import { RowFace, useFaces } from './parts';
 import { historyPage, type HistoryItem } from './queries';
 
@@ -25,6 +27,10 @@ const KIND: Record<string, string> = {
   decision: 'Decision',
   change: 'Change',
 };
+
+/** What a row opens: its task, else the page it is about; null when it names neither. */
+const opens = (it: HistoryItem) =>
+  it.task ? `/task/${encodeURIComponent(it.task.id)}` : it.link?.startsWith('#/') ? newAddressFor(it.link) : null;
 
 const WHO = [
   { value: 'everyone', label: 'Everyone' },
@@ -51,13 +57,24 @@ export function History({ who }: { who?: HistoryWho }) {
   const row = (it: HistoryItem) => {
     const name = faces[it.actor]?.name ?? names[it.actor] ?? it.actor;
     const title = [it.subject, it.result].filter(Boolean).join(': ') || (KIND[it.kind] ?? it.kind);
-    return (
-      <div className="row g-chg" title={`${name}, ${title}`}>
+    const href = opens(it);
+    const face = (
+      <>
         <RowFace actor={it.actor} name={name} />
         <span className="row-title">
           <b>{name}</b> {title}
         </span>
         <Ago at={it.at} className="row-age" />
+      </>
+    );
+    const tip = `${name}, ${title}`;
+    return href ? (
+      <Link className="row g-chg" href={href} title={tip}>
+        {face}
+      </Link>
+    ) : (
+      <div className="row g-chg" title={tip}>
+        {face}
       </div>
     );
   };

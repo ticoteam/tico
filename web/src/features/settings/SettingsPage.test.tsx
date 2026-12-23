@@ -300,6 +300,29 @@ describe('Settings', () => {
     expect(await screen.findByText('Nothing yet')).toBeTruthy();
   });
 
+  it('opens the task, rule or agent a History row is about, and draws no link on one about nothing', async () => {
+    const row = (id: string, kind: string, rest: object) => ({ id, at: '2026-09-01T10:00:00.000Z', actor: 'human:p1', kind, result: 'done', ...rest });
+    serve((url) =>
+      url.startsWith('/api/v2/history')
+        ? ok({
+            items: [
+              row('1', 'run', { subject: 'Count the boxes', link: '/api/runs/a1/log', task: { id: 't1', title: 'Count the boxes' } }),
+              row('2', 'run', { subject: 'No task', link: '/api/runs/a2/log' }),
+              row('3', 'change', { subject: 'Rule: Ask first', link: '#/rules' }),
+              row('4', 'permission.changed', { subject: 'Ops', link: '#/bot/ops' }),
+              row('5', 'change', { subject: 'Change', link: '' }),
+            ],
+            names: {},
+            next: null,
+          })
+        : undefined,
+    );
+    show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history', () => loadSection(queryClient, 'status', 'history'));
+    const list = await screen.findByRole('list', { name: 'History' });
+    expect(within(list).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/task/t1', '/rules', '/team/ops']);
+    expect(within(list).getAllByTitle(/^human:p1, /)).toHaveLength(5);
+  });
+
   it('loads a slow section in place without blocking the Settings nav or fetching access until searching', async () => {
     let finish!: (reply: Reply) => void;
     serve((url) => {

@@ -400,6 +400,9 @@ export interface HistoryItem {
   kind: string;
   subject?: string;
   result: string;
+  /** What it was about, as an old-app address (backend/history_log.py); a run's is its raw log. */
+  link?: string;
+  task?: { id: string; title: string };
 }
 
 type HistoryPage = { items: HistoryItem[]; names: Record<string, string>; next?: string | null };

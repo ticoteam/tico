@@ -6,8 +6,10 @@ import { useEffect, useSyncExternalStore } from 'react';
    Read when a route has drawn, and when a page's head says its name changed (`showPageName`): never by watching the
    page, whose chats change on every streamed word. */
 const H1 = '.pane.page h1';
+// Team's own page is a list, not a sheet of its kind; behind a teammate's view (inert) it names nothing
+const TEAM = '.desk-ws:not([inert]) .desk-team h1';
 
-export const pageName = (): string => document.querySelector(H1)?.textContent?.trim() ?? '';
+export const pageName = (): string => (document.querySelector(H1) ?? document.querySelector(TEAM))?.textContent?.trim() ?? '';
 
 let name = '';
 const heard = new Set<() => void>();
