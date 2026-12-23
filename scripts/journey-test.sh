@@ -222,7 +222,7 @@ last_seen() {  # the computers' last contact: runner_states (migration 0062) onc
   fi
 }
 seen_since() { [[ "$(last_seen)" > "$1" ]]; }
-agent_ops_ready() { get operations | json 'sys.exit(0 if d["machines"][0]["readiness"]["bots"]["botops"]["ready"] else 1)'; }
+agent_ops_ready() { get operations | json 'sys.exit(0 if d["computers"][0]["readiness"]["bots"]["botops"]["ready"] else 1)'; }
 agent_ops_ready_since() {  # a readiness report newer than $1 that finds Agent Ops ready
   [[ "$(sql "SELECT coalesce(max(readiness_at),'') FROM runner_states")" > "$1" ]] && agent_ops_ready
 }
