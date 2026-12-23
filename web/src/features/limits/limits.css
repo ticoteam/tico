@@ -39,22 +39,22 @@
   overflow: hidden;
 }
 
+/* a line between a card's rows, whatever each is drawn in */
+.lim-card > * + * {
+  border-top: 1px solid var(--line);
+}
+
 .lim-row {
   display: grid;
   grid-template-columns: minmax(180px, 1.35fr) minmax(160px, 1.25fr) minmax(110px, 0.7fr) minmax(110px, 0.7fr) 72px;
   gap: var(--s-3);
   align-items: center;
   padding: var(--s-3) var(--s-4);
-  border-bottom: 1px solid var(--line);
 }
 
 /* one width for every row's button, so the columns line up down the card */
 .lim-row > .lim-col-act {
   justify-self: end;
-}
-
-.lim-row:last-child {
-  border-bottom: none;
 }
 
 .lim-active-row {
@@ -63,11 +63,6 @@
   justify-content: space-between;
   gap: var(--s-3h);
   padding: var(--s-3) var(--s-4);
-  border-bottom: 1px solid var(--line);
-}
-
-.lim-active-row:last-child {
-  border-bottom: none;
 }
 
 .lim-active-left {
@@ -258,45 +253,8 @@
   line-height: var(--lh);
 }
 
-@container (max-width: 680px) {
-  .lim-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'name act'
-      'val val'
-      'win beh';
-    gap: var(--s-1h) var(--s-3);
-    align-items: start;
-  }
-
-  .lim-col-name {
-    grid-area: name;
-  }
-
-  .lim-col-act {
-    grid-area: act;
-  }
-
-  .lim-col-val {
-    grid-area: val;
-  }
-
-  .lim-col-win {
-    grid-area: win;
-  }
-
-  .lim-col-beh {
-    grid-area: beh;
-    text-align: right;
-  }
-
-  .lim-active-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}
-
-@media (max-width: 760px) {
+/* below this the five columns and the card's margins do not fit */
+@container (max-width: 780px) {
   .lim-row {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
