@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"sync"
@@ -20,10 +22,8 @@ type Pool struct {
 	Shape Shape
 	http  *http.Client
 
-	// Starting and giving back machines is slow for the service, so each goes one at a time. Ready and Renew hold a
-	// running job's place and wait for neither.
-	asking, ending sync.Mutex
-	renewed        sync.Map // name to the time of its last renewal
+	renewed sync.Map // name to the time of its last renewal
+	asked   sync.Map // name to the time its starting machine was last asked about
 }
 
 // Shape is the machine a job gets.
@@ -35,6 +35,10 @@ type Shape struct {
 }
 
 const renewEvery = 30 * time.Second
+
+// checkEvery is how often to ask about a machine that is starting. The service may read the whole inventory to answer,
+// and it takes no new request meanwhile.
+const checkEvery = 10 * time.Second
 
 func newPool(id, socket string, shape Shape) *Pool {
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -55,11 +59,33 @@ type refusal struct {
 
 func (r refusal) Error() string { return "the compute service refused: " + r.Reason }
 
+// The service answers a busy moment with 503. Every runner asks at the same tick, so one that only came back at the next
+// tick could find it busy each time. It tries again within the tick instead.
+const (
+	busyEvery = 200 * time.Millisecond
+	busyFor   = 4 * time.Second
+)
+
+var errBusy = errors.New("the compute service is busy")
+
 func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
+	for start := time.Now(); ; {
+		err := p.postOnce(ctx, path, data, answer)
+		if !errors.Is(err, errBusy) || time.Since(start) > busyFor {
+			return err
+		}
+		sleep(ctx, busyEvery/2+rand.N(busyEvery))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Pool) postOnce(ctx context.Context, path string, data []byte, answer any) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://compute"+path, bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -73,6 +99,9 @@ func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 	if err != nil {
 		return fmt.Errorf("read the compute service's answer: %w", err)
 	}
+	if response.StatusCode == http.StatusServiceUnavailable {
+		return errBusy
+	}
 	if response.StatusCode == http.StatusConflict {
 		var no refusal
 		_ = json.Unmarshal(data, &no)
@@ -85,12 +114,16 @@ func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 }
 
 func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
+	if runner.Request != "" {
+		if last, ok := p.asked.Load(runner.Name); ok && time.Since(last.(time.Time)) < checkEvery {
+			return Place{Request: runner.Request}, nil
+		}
+		p.asked.Store(runner.Name, time.Now())
+	}
 	boot, err := bootScript(runner.Config)
 	if err != nil {
 		return Place{}, err
 	}
-	p.asking.Lock()
-	defer p.asking.Unlock()
 	var answer struct {
 		Status    string `json:"status"`
 		RequestID string `json:"request_id"`
@@ -106,6 +139,7 @@ func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
 	case err != nil:
 		return Place{}, err
 	case answer.Status == "starting" && answer.RequestID != "":
+		p.asked.Store(runner.Name, time.Now())
 		return Place{Request: answer.RequestID}, nil
 	case answer.Status == "waiting", answer.Status == "blocked" && answer.RetryAt != nil:
 		return Place{Why: answer.Reason}, nil
@@ -130,7 +164,7 @@ func (p *Pool) Ready(ctx context.Context, runner Runner) (string, error) {
 func (p *Pool) operate(ctx context.Context, path string, runner Runner) error {
 	var answer struct{}
 	return p.post(ctx, path, map[string]any{
-		"reservation_id": runner.Reservation, "machine_epoch": runner.Name, "operation_id": rand.Text(),
+		"reservation_id": runner.Reservation, "machine_epoch": runner.Name, "operation_id": crand.Text(),
 	}, &answer)
 }
 
@@ -148,14 +182,16 @@ func (p *Pool) Renew(ctx context.Context, runner Runner) error {
 }
 
 func (p *Pool) End(ctx context.Context, runner Runner) (bool, error) {
-	p.ending.Lock()
-	defer p.ending.Unlock()
 	if runner.Reservation == "" {
 		var answer struct{ Status string }
 		err := p.post(ctx, "/v1/cancel", map[string]any{"kind": "ci", "work_id": runner.Name, "generation": 0}, &answer)
 		no, refused := err.(refusal)
 		if !refused {
-			return err == nil && answer.Status == "released", err
+			if err == nil && answer.Status == "released" {
+				p.asked.Delete(runner.Name)
+				return true, nil
+			}
+			return false, err
 		}
 		// Its job started and the answer to Ready was lost.
 		if no.Reason != "release_required" || no.Reservation == "" || no.Epoch != runner.Name {
@@ -167,5 +203,6 @@ func (p *Pool) End(ctx context.Context, runner Runner) (bool, error) {
 		return false, err
 	}
 	p.renewed.Delete(runner.Name)
+	p.asked.Delete(runner.Name)
 	return true, nil
 }
