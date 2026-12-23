@@ -863,7 +863,7 @@ message in that chat, as a task action does (its route checks who may change it)
 "Assistant acts without asking" is off, it is a card too. A card or a cited write from the Assistant is exactly one
 entry's body: two settings at once, or a person-only one, is refused.
 
-Someone without the rights is refused with who can change it ("Only the owner or an admin changes Release times").
+Someone without the rights is refused with who can change it (`Only the owner or an admin can change "Release times"`).
 "Whose it is" is read from the thing itself: a trigger's or an outgoing webhook's maker (a bot that made an incoming
 trigger manages it too, as its route allows), a computer's operator, and the people who manage a wake rule's scope (the
 owner or an admin for a team rule); a person's role is the owner's alone.
