@@ -1493,7 +1493,12 @@ def _empty_poll(c, idle: dict) -> bool:
     person it works for (privacy.require_payload), whose lost access ends the turn."""
     if idle.get("messages") or idle.get("call_voice") not in (None, {"closed": True}):
         return False
-    row = c.execute("SELECT bot_id FROM attempts WHERE id=?", (idle.get("attempt_id"),)).fetchone()
+    aid = idle.get("attempt_id")
+    if not aid:
+        return True
+    from .execution import Execution
+
+    row = Execution._attempt_row(c, aid, reading=True)
     return row is None or "bot:" + row["bot_id"] != H.assistant_actor(c)
 
 

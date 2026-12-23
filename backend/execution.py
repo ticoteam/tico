@@ -2452,26 +2452,34 @@ class Execution:
             bot, exc = failed.new_bots.pop(0)
             bot_stops.check_failed(c, bot, exc, failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)))
 
-    def attempt(self, c, who, aid, active=True, final=False, arrived=None, voice_control=False, reading=False):
+    _ATTEMPT_SQL = (
+        "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation,"
+        "j.message_id AS job_message_id,j.slot AS job_slot,b.state AS bot_state "
+        "FROM attempts a JOIN assignments x ON x.bot=a.bot_id LEFT JOIN jobs j ON j.id=a.job_id "
+        "LEFT JOIN bots b ON b.id=a.bot_id WHERE a.id=?"
+    )
+
+    @staticmethod
+    def _attempt_row(c, aid, *, reading=False):
+        if reading:
+            from . import read_cache
+
+            return read_cache.one(c, Execution._ATTEMPT_SQL, (aid,))
+        return c.execute(Execution._ATTEMPT_SQL, (aid,)).fetchone()
+
+    def attempt(
+        self, c, who, aid, active=True, final=False, arrived=None, voice_control=False, reading=False, prefetched=None
+    ):
         """`final` is a runner handing in the result of a turn it has finished. That result
         exists nowhere else, so a lapsed lease must not be grounds for refusing it: ownership
         still decides, the clock does not. `arrived` is when a renewal reached the server: a
         lease that was live then lapsed only while the renewal waited for the lock. `reading` is a caller on a read
         connection: a quarantine's Stop, or a lapsed lease's return, is on the row it gets and is not recorded. The
         next call that writes records it."""
-        self.require_runner(who)
-        self.record_contact(H.now())
-
-        def read():
-            return c.execute(
-                "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation,"
-                "j.message_id AS job_message_id,j.slot AS job_slot,b.state AS bot_state "
-                "FROM attempts a JOIN assignments x ON x.bot=a.bot_id LEFT JOIN jobs j ON j.id=a.job_id "
-                "LEFT JOIN bots b ON b.id=a.bot_id WHERE a.id=?",
-                (aid,),
-            ).fetchone()
-
-        row = read()
+        if prefetched is None:
+            self.require_runner(who)
+            self.record_contact(H.now())
+        row = self._attempt_row(c, aid, reading=reading) if prefetched is None else prefetched
         if not row or row["runner_id"] != who.runner_id:
             raise Problem("forbidden", "This execution attempt is not yours", 403)
         if voice_control and row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
@@ -2486,7 +2494,7 @@ class Execution:
             # its result is settled or filed below like any late one rather than refused with the lease. A turn that
             # never started has no result worth that: the sweep requeues or fails it as before.
             self.expire(c, attempt_ids=[aid], completing=True)
-            row = read()
+            row = self._attempt_row(c, aid, reading=reading)
         origin = H.message(c, row["job_message_id"])
         principal = self._attempt_read_principal(c, row["bot_id"], origin, aid)
         if not privacy.attempt_readable(c, principal, aid):
@@ -2645,14 +2653,11 @@ class Execution:
         cancel_for_attempt(c, row["id"], benched or f"Stopped by {stopper(c, person)}")
 
     def renew(self, c, who, aid, *, if_fresh=False, arrived=None):
+        prefetched = None
         if if_fresh:
             self.require_runner(who)
             self.record_contact(H.now())
-            lease = c.execute(
-                "SELECT a.state,a.runner_id,a.lease_until,a.stop_requested_at FROM attempts a "
-                "JOIN assignments x ON x.bot=a.bot_id WHERE a.id=?",
-                (aid,),
-            ).fetchone()
+            lease = self._attempt_row(c, aid, reading=True)
             # What `attempt` refuses for good is refused here, from the read: nothing brings back a finished turn or
             # gives it to another runner, so its renewal never waits for the write lock. An expired one may come back.
             if not lease or lease["runner_id"] != who.runner_id:
@@ -2664,8 +2669,18 @@ class Execution:
                 raise Problem("stale_lease", "Execution ownership expired; stop this attempt", 409)
             if lease["state"] == "expired" or lease["lease_until"] < H.shift(H.now(), seconds=max(20, seconds * 2 / 3)):
                 return None
-        row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True, reading=if_fresh)
-        if if_fresh and row["stop_requested_at"] != lease["stop_requested_at"]:
+            prefetched = lease
+        row = self.attempt(
+            c,
+            who,
+            aid,
+            active=not if_fresh,
+            arrived=arrived,
+            voice_control=True,
+            reading=if_fresh,
+            prefetched=prefetched,
+        )
+        if prefetched is not None and row["stop_requested_at"] != prefetched["stop_requested_at"]:
             return None  # a quarantine's Stop that is not recorded yet: the renewal that writes records it
         now = H.now()
         seconds = self.store.settings.lease_seconds
