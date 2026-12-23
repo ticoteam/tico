@@ -341,7 +341,7 @@ def test_a_hung_docker_updater_that_keeps_heartbeating_is_one_finding(api):
         finding["severity"] == "bad"
         and finding["title"] == "Test Mac's update has made no progress for at least 15 min"
     )
-    assert "1 queued job(s) are assigned to this computer (ops)." in finding["detail"]
+    assert "1 queued job is assigned to this computer (ops)." in finding["detail"]
     assert "`docker compose -f runner.compose.yaml logs updater`" in finding["fix"]
     assert "end the hold by hand as docs/updates.md says (A Docker runner)" in finding["fix"]
     report(api, r, "0.2.6", kind="docker", update={"state": "updating", "target": "0.3.0", "error": ""})
@@ -393,7 +393,7 @@ def test_a_drain_behind_a_turn_that_stopped_moving_points_at_the_turn(api):
     ago(api, "runner_versions", "update_since", 16, r["runner_id"])
     ago(api, "runner_versions", "update_changed_at", 16, r["runner_id"])
     _, stored = check_health(api)  # the runner says none runs: its 0 stands over the server's live count
-    assert "turn(s) still run" not in stored["update_stuck:" + r["runner_id"]]["fix"]
+    assert "still run there" not in stored["update_stuck:" + r["runner_id"]]["fix"]
 
 
 def test_a_stuck_updates_way_out_changing_wakes_its_task_once(api):

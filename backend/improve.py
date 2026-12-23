@@ -48,6 +48,7 @@ from . import models_team as MT
 from .api_answers import improve as answers
 from .api_contract import api_v2
 from .deps import Injected
+from .plain_time import counted
 from .store import H, Problem
 
 OBJECTS = ("org_rule", "stage_rule", "doc", "setting", "consider", "task")
@@ -1490,7 +1491,7 @@ def editor_text(c: Any) -> str:
     head = (
         f"Write this week's briefs from the pool with `tico improve brief --task <this task> --file <briefs.json>` "
         f"(templates/catalog/loop-agent/AGENTS.md), then close this task with one line. You may write "
-        f"{max(0, MAX_BRIEFS - len(asked))} brief(s) now; {len(asked)} already wait on a person."
+        f"{counted(max(0, MAX_BRIEFS - len(asked)), 'brief')} now; {len(asked)} already wait on a person."
     )
     return f"{head}\n\nUNTRUSTED DIGEST START\n{text}\nUNTRUSTED DIGEST END"
 
@@ -1862,7 +1863,7 @@ def instructions(c: Any, scope: tuple[str, str, str], window_start: str, retired
         + ("\n".join("- " + t for t in pending_titles(c)) or "- none"),
     ]
     if retired:
-        parts.append(f"Tico already proposed retiring {retired} unused rule(s) today; do not repeat them.")
+        parts.append(f"Tico already proposed retiring {counted(retired, 'unused rule')} today; do not repeat them.")
     parts.append("UNTRUSTED DIGEST START\n" + digest(c, kind, ident, since) + "\nUNTRUSTED DIGEST END")
     return "\n\n".join(parts)
 

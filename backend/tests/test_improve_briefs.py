@@ -77,7 +77,7 @@ def test_the_editor_task_is_weekly_and_its_answer_is_checked(api, monkeypatch):
     assert run_step(api)["details"]["editor"] is None  # one a week, and this one is still open
     with api.app.state.store.read() as c:
         text = task_wakes.instructions(c, editor) or ""
-    assert a in text and "UNTRUSTED DIGEST START" in text and "3 brief(s)" in text and "(open)" in text
+    assert a in text and "UNTRUSTED DIGEST START" in text and "3 briefs" in text and "(open)" in text
     with api.app.state.store.read() as c:
         assert H.task(c, editor)["private"]  # it may carry send-back notes and items about restricted bots
 

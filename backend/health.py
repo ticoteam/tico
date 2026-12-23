@@ -54,6 +54,7 @@ def _harness_name(runtime):
     return HARNESS_NAMES.get(runtime) or str(runtime).title()
 
 
+from .plain_time import counted as _plural
 from .plain_time import day_time, minutes_words
 from .store import H, Problem
 from .views import ops_health_reader, roster, team_services
@@ -231,10 +232,6 @@ DIAGNOSTIC_LIMIT = 50
 def _diagnostic_summary(summary, items):
     lines = "; ".join(item["text"] for item in items[:5])
     return summary + (" " + lines if lines else "") + (f"; and {len(items) - 5} more." if len(items) > 5 else "")
-
-
-def _plural(n, one, many=None):
-    return f"{n} {one if n == 1 else many or one + 's'}"
 
 
 # Each active, placed bot's computer and configuration: the login and gateway checks both read it, once a snapshot.
@@ -1730,7 +1727,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         )
         more = (
             f"Tico stopped {_listing(stopped_names)} because the "
-            f"company is out of credit. {_plural(len(credit_bots), 'bot')} waiting. Add credit and they start again; "
+            f"company is out of credit. {_plural(len(credit_bots), 'agent')} waiting. Add credit and they start again; "
             "restarting them does not help."
         )
         computer_fixes = [_fix("Open Computers", "#/settings", "devices")] if full and down else []
@@ -2083,7 +2080,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "computer_plan_held",
                 "Computer plans at their limit",
                 "bad",
-                f"{len(held)} computer(s) wait for a model plan at its usage limit. "
+                f"{_plural(len(held), 'computer waits', 'computers wait')} for a model plan at its usage limit. "
                 "Ask an owner or admin to check Settings > Providers.",
                 [_fix("Open Providers", "#/settings/providers")],
             )
@@ -2145,7 +2142,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             )
             + (f"; and {len(logins) - 5} more." if len(logins) > 5 else "")
             if full
-            else f"{len(logins)} computer login(s) used by agents need attention. Ask a computer operator to check an agent’s Computer tab."
+            else f"{_plural(len(logins), 'computer login')} used by agents {'needs' if len(logins) == 1 else 'need'} attention. Ask a computer operator to check an agent’s Computer tab."
         )
         checks.append(
             _check(
@@ -2216,7 +2213,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     waiting_status, waiting_reasons = "ok", []
     if credit_bots:
         waiting_status = "bad"
-        waiting_reasons.append(f"{_plural(len(credit_bots), 'bot')} waiting: out of credit.")
+        waiting_reasons.append(f"{_plural(len(credit_bots), 'agent')} waiting: out of credit.")
     if waiting_here:
         names = ", ".join(w["name"] for w in waiting_here[:5])
         # Work piling up behind a computer that stopped checking in is an outage even while another computer is up.
@@ -2227,9 +2224,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         )
         waiting_status = "bad" if silent_here or not online or credit_bots else "warn"
         waiting_reasons.append(
-            f"{_plural(len(waiting_here), 'bot')} cannot run because their computer is offline"
-            + (f": {names}." if full else ".")
-            + stopped
+            f"{_plural(len(waiting_here), 'agent')} cannot run because {'its' if len(waiting_here) == 1 else 'their'} "
+            "computer is offline" + (f": {names}." if full else ".") + stopped
         )
     if cloud:
         waiting_status = "bad" if "bad" in (waiting_status, cloud["status"]) else cloud["status"]
@@ -2285,7 +2281,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "queue",
                 "Stuck agents",
                 "bad" if bad else "warn",
-                _diagnostic_summary(f"{_plural(len(blocking), 'bot')} with work that is not starting.", items),
+                _diagnostic_summary(f"{_plural(len(blocking), 'agent')} with work that is not starting.", items),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],
                 items=items,
             )
@@ -2320,7 +2316,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "queue",
                 "Work queueing",
                 "warn",
-                f"{_plural(len(slow), 'bot')} with work waiting more than {QUEUE_MINUTES} minutes"
+                f"{_plural(len(slow), 'agent')} with work waiting more than {QUEUE_MINUTES} minutes"
                 + (": " + ", ".join(s["name"] for s in slow[:5]) + "." if full else "."),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],
             )
@@ -2335,7 +2331,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "Quarantined agents",
                 "bad",
                 _diagnostic_summary(
-                    f"{_plural(len(quarantined), 'bot')} quarantined; queued work waits until the quarantine clears.",
+                    f"{_plural(len(quarantined), 'agent')} quarantined; queued work waits until the quarantine clears.",
                     items,
                 ),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],

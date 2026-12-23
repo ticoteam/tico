@@ -259,7 +259,7 @@ FIXES = {
     "limit": ("Open Finance", "/company/finance?tab=budgets"),
     "runaway": ("Open Access & Budgets", "/permissions?tab=caps&scope=bot:ops"),
     "draining": ("Fix", "/team/ops?tab=settings"),
-    "scoped": ("Open bot settings", "/team/ops?tab=settings"),
+    "scoped": ("Open agent settings", "/team/ops?tab=settings"),
     "uncertain": ("Open Runs", "/settings/history"),
 }
 

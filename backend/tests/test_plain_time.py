@@ -1,4 +1,4 @@
-from backend.plain_time import day_time, minutes_words
+from backend.plain_time import counted, day_time, minutes_words
 
 
 def test_a_stored_time_reads_with_its_day_and_never_as_a_stamp():
@@ -16,3 +16,8 @@ def test_a_length_of_time_reads_in_its_largest_whole_unit():
         "2 days",
         "18 days",
     ]
+
+
+def test_a_count_reads_with_its_noun_and_never_with_an_s_in_brackets():
+    assert [counted(n, "job") for n in (0, 1, 2)] == ["0 jobs", "1 job", "2 jobs"]
+    assert [counted(n, "job waits", "jobs wait") for n in (1, 3)] == ["1 job waits", "3 jobs wait"]
