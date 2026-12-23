@@ -1,5 +1,6 @@
 /* Load order: tokens, the app's token additions, the mock's parts, the parts moved to their own files, the shell, and
-   the type steps after them so a step class wins over a part's own size; paper last. */
+   the type steps after them so a step class wins over a part's own size; what paper and Windows' high
+   contrast need last. */
 @import "./tokens.css";
 @import "./tokens-app.css";
 @import "./parts.css";
@@ -8,3 +9,4 @@
 @import "./shell.css";
 @import "./type.css";
 @import "./print.css";
+@import "./contrast.css";
