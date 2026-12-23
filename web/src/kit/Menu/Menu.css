@@ -21,7 +21,7 @@
 }
 
 /* A submenu can open near either edge. Keep its search visible and scroll only the options. */
-.menu.kit-pop{max-height:min(70dvh,var(--available-height,70dvh));overflow-y:auto;overscroll-behavior:contain}
+.menu.kit-pop{max-height:min(70dvh,var(--available-height,70dvh))}
 .menu.has-search{display:flex;flex-direction:column;overflow:hidden}
 .menu .menu-search{width:100%;flex:none;margin-bottom:var(--s-1h)}
 .menu-options{min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
