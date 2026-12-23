@@ -91,34 +91,85 @@ def test_a_busy_disk_takes_no_agent_back_from_a_running_machine_only_from_a_slee
     assert where(api) == byo["runner_id"]
 
 
+def worked(cloud, *bots):
+    """Two hours of turns for each, so there is turn time to even out."""
+    with cloud.store.transaction() as c:
+        c.executemany(
+            "INSERT INTO attempts(id,bot_id,state,created_at,started_at,finished_at) VALUES(?1,?1,'completed',?2,?2,?3)",
+            [(b, CM.stamp(cloud.at[0] - 7200), CM.stamp(cloud.at[0] - 60)) for b in bots],
+        )
+
+
+def gentle(cloud, *bots):
+    """Where these agents are after one look that may move one gently."""
+    with cloud.store.transaction() as c:
+        scheduler.balance(c, cloud.execution, cloud.at[0], {"gentle"}, True)
+    return [where(cloud.api, bot) for bot in bots]
+
+
 def test_work_spreads_onto_a_rented_computer_that_never_pauses_and_stays_there(cloud):
     api = cloud.api
     pid = pool(api)
     own = add(api, pid)
-    rented = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    rented = add(api, pid, 95, base_computer(cloud, CM.SHARED, 95))
+    a, b = own["runner_id"], rented["runner_id"]
     host(api, pid, own, "ops", "finance")
-    report(api, own, 70, "ops", "finance")
-    with cloud.store.transaction() as c:
-        c.execute(
-            "INSERT INTO attempts(id,bot_id,state,created_at,started_at,finished_at) "
-            "SELECT 'turn-'||value,value,'completed',?1,?1,?2 FROM json_each('[\"ops\",\"finance\"]')",
-            (CM.stamp(cloud.at[0] - 7200), CM.stamp(cloud.at[0] - 60)),
-        )
+    worked(cloud, "ops", "finance")
 
-    def look():
-        with cloud.store.transaction() as c:
-            scheduler.balance(c, cloud.execution, cloud.at[0], {"gentle"}, True)
-        return {bot: where(api, bot) for bot in ("ops", "finance")}
+    def both_report():
+        report(api, own, 70, "ops", "finance")
+        report(api, rented, 95, "ops", "finance")
 
-    assert set(look().values()) == {own["runner_id"]}, "One that pauses costs more when it is used"
+    def first_choice():
+        with cloud.store.read() as c:
+            return scheduler.options(c, pid, "cpo")[0]["id"]
+
+    both_report()
+    assert first_choice() == a and gentle(cloud, "ops", "finance") == [a, a], "One that can pause costs more when used"
     with cloud.store.transaction() as c:
         CM.save(c, CM.SHARED, always_on=1)
-    spread = look()
-    assert set(spread.values()) == {own["runner_id"], rented["runner_id"]}
-    cloud.at[0] += bases.SETTLED_FOR
-    for computer in (own, rented):
-        report(api, computer, 70, "ops", "finance")
-    assert look() == spread, "Nothing calls an agent back from a computer that costs the same idle"
+        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (b,))
+    assert gentle(cloud, "ops", "finance") == [a, a], "A full computer takes no one"
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=NULL WHERE id=?", (b,))
+    assert first_choice() == b
+    spread = gentle(cloud, "ops", "finance")
+    assert sorted(spread) == sorted([a, b])
+    with cloud.store.transaction() as c:  # the moved agent's week of rest is over
+        c.execute("DELETE FROM registry_metadata WHERE key GLOB ?", (bases.SETTLED_KEY + "*",))
+    both_report()
+    assert gentle(cloud, "ops", "finance") == spread, "Nothing calls an agent back from a computer that costs the same"
+    away(api, rented, 130)
+    assert gentle(cloud, "ops", "finance") == spread, "A restart is no reason to leave"
+
+
+def test_an_agent_the_pool_keeper_moved_is_not_sent_back_to_even_the_load(cloud):
+    api = cloud.api
+    pid = pool(api)
+    own = add(api, pid)
+    rented = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    host(api, pid, own, "ops")
+    host(api, pid, own, "finance")
+    report(api, own, 70, "ops")
+    worked(cloud, "ops", "finance")
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, always_on=1)
+        CM.put_meta(c, scheduler.GUIDED_KEY + "ops", str(cloud.at[0] - scheduler.GUIDED_REST))
+    assert gentle(cloud, "ops") == [own["runner_id"]]
+    with cloud.store.transaction() as c:
+        CM.put_meta(c, scheduler.GUIDED_KEY + "ops", str(cloud.at[0] - bases.SETTLED_FOR))
+    assert gentle(cloud, "ops") == [rented["runner_id"]]
+
+
+def test_owned_computers_are_evened_only_after_turns_waited(cloud):
+    api = cloud.api
+    pid = pool(api)
+    own = add(api, pid)
+    add(api, pid)
+    host(api, pid, own, "ops", "finance")
+    report(api, own, 70, "ops", "finance")
+    worked(cloud, "ops", "finance")
+    assert gentle(cloud, "ops", "finance") == [own["runner_id"]] * 2
 
 
 def test_reclaim_paces_clones_and_skips_recent_moves(cloud):

@@ -82,10 +82,14 @@ def compatible(member, bot, config):
     )
 
 
-def steady(m):
-    """Whether work here costs nothing more: the Pool's own computer, or a rented one that is running and never pauses.
-    Work spreads over these alike, so an idle one is used before another is overloaded."""
-    return not m["tier"] or bool(m["online"] and m["cloud"]["always_on"])
+def steady(m, at):
+    """Whether one more agent here costs nothing more: the Pool's own computer, or a rented one that is running and
+    Always on, which runs as long as any agent lives there. Work spreads over these alike. One that has only just gone
+    quiet, as a restart does, still counts."""
+    if not m["tier"]:
+        return True
+    seen = m["id"] and CM.epoch(m["last_seen_at"])
+    return bool(m["cloud"]["always_on"] and seen and at - seen < OFFLINE_EVICT_DELAY)
 
 
 def available(c, m):
@@ -131,7 +135,7 @@ def ranked(c, bot, members, at):
         # A busy home can still queue work. Prefer an open place on an already
         # running machine, without waking a paid machine for a transient spike.
         busy = m["id"] in loads and not has_capacity(c, m, loads[m["id"]])
-        return not m["online"], busy, not steady(m)
+        return not m["online"], busy, not steady(m, at)
 
     # A placement runs inside a write transaction. Only tied candidates need the
     # expensive turn history, and each bot contributes to just one computer.
@@ -220,7 +224,8 @@ def movable(c, m, reason, at):
         if bot_readiness(m["doc"], r["bot"]).get("published") is True
         and (reason != "disk_hold" or source_idle(c, m["id"], r["bot"]))
         and (reason not in ("reclaim", "gentle") or not bases.settled(c, r["bot"], at))
-        and (reason not in ("reclaim", "gentle", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
+        and (reason not in ("reclaim", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
+        and (reason != "gentle" or elapsed(c, GUIDED_KEY + r["bot"], at, bases.SETTLED_FOR))
         and (reason != "guided" or elapsed(c, bases.SETTLED_KEY + r["bot"], at, GUIDED_REST))
         and (
             not evacuate
@@ -257,7 +262,7 @@ def transfer(c, execution, source, targets, reason, at, only=None):
             finally:
                 c.execute("RELEASE pool_move")
             if reason == "guided":
-                # Not `settle`: a paid home gives the bot back once this rest is over and a computer has room.
+                # Not `settle`: a paid home that can pause gives the bot back once this rest is over and a computer has room.
                 c.execute("DELETE FROM registry_metadata WHERE key=?", (bases.SETTLED_KEY + bot,))
                 CM.put_meta(c, GUIDED_KEY + bot, str(at))
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
@@ -388,7 +393,7 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                     changed = True
                     if execution:
                         CM.put_meta(c, bases.MOVED_KEY + key, str(at))
-            elif not steady(m) and not guided:
+            elif not steady(m, at) and not guided:
                 # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
                 byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
                 if byo:
@@ -408,7 +413,7 @@ def gentle(c, execution, members, targets, pid, at):
     ) or any(m["draining"] or not m["id"] for m in members.values()):
         return False
     for even in (True, False):
-        keys = [m["key"] for m in targets if steady(m) == even]
+        keys = [m["key"] for m in targets if steady(m, at) == even]
         if len(keys) < 2:
             continue
         moves = bases.spread(
@@ -419,10 +424,12 @@ def gentle(c, execution, members, targets, pid, at):
             lambda k: [r["bot"] for r in movable(c, members[k], "gentle", at)],
             lambda k: sum(bases.turn_minutes(c, hosted(c, members[k]), at).values()),
             pid,
-            even,
+            even and any(members[k]["tier"] for k in keys),
         )
         for bot, source, target, _ in moves:
-            if transfer(c, execution, members[source], [members[target]], "gentle", at, bot):
+            if (not even or has_capacity(c, members[target])) and transfer(
+                c, execution, members[source], [members[target]], "gentle", at, bot
+            ):
                 if execution:
                     CM.put_meta(c, bases.GENTLE_KEY + source, str(at))
                 return True

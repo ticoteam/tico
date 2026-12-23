@@ -370,7 +370,7 @@ def gentle_moves(c: Any, at: Any):
 
 def spread(c, at, made, disks, candidates, load, pid, always=False):
     """The gentle moves among computers `made`. Turn time is evened only when turns waited for a place in the last day,
-    or `always`: a computer can be slowed by its disk long before a turn waits."""
+    or `always`: a disk slows everyone on a computer long before a turn waits."""
     from . import cloud_machines_pressure as pressure
 
     CM = _CM()

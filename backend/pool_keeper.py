@@ -114,6 +114,7 @@ def computer(c, m, sample, full):
     return {
         "name": m["label"],
         "owned": not m["tier"],
+        "always_on": bool(m["tier"] and m["cloud"]["always_on"]),
         "asleep": not m["online"],
         "full": full,
         "cpu_pct": sample.get("cpu_pct"),
