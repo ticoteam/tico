@@ -1310,12 +1310,7 @@ def candidates(conn: "sqlite3.Connection", person: str, shots: bool = False) -> 
             ).fetchall()
         }
         found |= set(paged)
-        found |= {
-            str(row[0])
-            for row in conn.execute(
-                "SELECT task_id FROM task_links WHERE kind='pr' AND state IN ('open', 'draft') AND mergeable='conflict'"
-            ).fetchall()
-        }
+        found |= set(pr_conflicts.all_conflicts(conn))
         managed = {
             str(row[0])
             for row in conn.execute(

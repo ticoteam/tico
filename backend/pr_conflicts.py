@@ -44,10 +44,11 @@ KIND = "conflict"  # the kind of the standing; no requirement row has it
 LINE = "No merge conflict"
 # Said in a person's Needs you on an ask the conflict is held for (`held`), after the ask's own line.
 ASK_LINE = "The PR has a merge conflict: {builder} fixes it after your OK."
-# The task's open PRs GitHub says conflict with their base branch, oldest link first.
-_LINKS = (
-    "SELECT task_id, id, url, title, repo, number, detail FROM task_links WHERE task_id IN (%s) AND kind='pr' "
-    "AND state IN ('open', 'draft') AND mergeable='conflict' ORDER BY created_at, id"
+# Every open PR GitHub says conflicts with its base branch, oldest link first: few in a whole company, and the partial
+# index holds only them.
+_ALL_CONFLICTS = (
+    "SELECT task_id, id, url, title, repo, number, detail FROM task_links INDEXED BY task_links_pr_conflict "
+    "WHERE kind='pr' AND state IN ('open', 'draft') AND mergeable='conflict' ORDER BY created_at, id"
 )
 
 
@@ -57,34 +58,34 @@ def _h() -> Any:
     return hubdb
 
 
-def _links_of(conn: "sqlite3.Connection", task_ids: list[str]) -> dict[str, list[Row]]:
-    out: dict[str, list[Row]] = {task_id: [] for task_id in task_ids}
-    if task_ids:  # one statement however many (the ids go in as one JSON list)
-        cursor = conn.execute(_LINKS % "SELECT value FROM json_each(?)", (json.dumps(task_ids),))
-        names = [d[0] for d in cursor.description]
-        for found in cursor.fetchall():
-            row = dict(zip(names, found, strict=True))
-            out[str(row["task_id"])].append(row)
+def _read_conflicts(conn: "sqlite3.Connection") -> dict[str, list[Row]]:
+    cursor = conn.execute(_ALL_CONFLICTS)
+    names = [d[0] for d in cursor.description]
+    out: dict[str, list[Row]] = {}
+    for found in cursor.fetchall():
+        row = dict(zip(names, found, strict=True))
+        out.setdefault(str(row["task_id"]), []).append(row)
     return out
 
 
+def all_conflicts(conn: "sqlite3.Connection") -> dict[str, list[Row]]:
+    """{task id: its links to conflicting open PRs}, of every task that has one, read once in a snapshot and shared: a
+    caller must not change it. Its key starts as `applies`'s does: events._NEUTRAL_VALUES keeps both between streams."""
+    return read_cache.value(conn, ("pr_conflicts",), lambda: _read_conflicts(conn), shared=True)
+
+
 def links(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
-    """The task's conflicting open PRs (one row each, however many links name it), read once in a snapshot."""
-    found = read_cache.value(conn, ("pr_conflicts", task_id), lambda: _links_of(conn, [task_id])[task_id], shared=True)
+    """The task's conflicting open PRs (one row each, however many links name it), the caller's own copies."""
     out: dict[str, Row] = {}
-    for link in found:
+    for link in all_conflicts(conn).get(str(task_id), ()):
         out.setdefault(ref(link), link)
-    return list(out.values())
+    return [dict(link) for link in out.values()]
 
 
 def prime(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
-    """Read the conflicting PRs of many tasks together, for the `links` reads that follow in this snapshot."""
-    values = read_cache.cache(conn)
-    if values is None:
-        return
-    unread = sorted({str(t) for t in task_ids if t and ("pr_conflicts", str(t)) not in values})
-    for task_id, rows in _links_of(conn, unread).items():
-        values.setdefault(("pr_conflicts", task_id), rows)
+    """Read the conflicting PRs for the `links` reads of these tasks that follow in this snapshot."""
+    if read_cache.cache(conn) is not None and any(task_ids):
+        all_conflicts(conn)
 
 
 def ref(link: Row) -> str:
@@ -105,9 +106,14 @@ def applies(conn: "sqlite3.Connection", row: Row) -> bool:
     stage: Row = row.get("stage") or {}
     if row.get("status") != "open" or stage.get("kind") != "work" or stage.get("by_hand"):
         return False
-    work = E.main_work(E.stages(conn, str(row["pipeline_id"])))
-    at = next((i for i, s in enumerate(work) if s["id"] == stage.get("id")), None)
-    return at is not None and any(GS.queues_prs(s) for s in work[at + 1 :])
+    pipeline_id, stage_id = str(row["pipeline_id"]), str(stage.get("id") or "")
+
+    def before_merge() -> bool:
+        work = E.main_work(E.stages(conn, pipeline_id))
+        at = next((i for i, s in enumerate(work) if s["id"] == stage_id), None)
+        return at is not None and any(GS.queues_prs(s) for s in work[at + 1 :])
+
+    return read_cache.value(conn, ("pr_conflicts", "applies", pipeline_id, stage_id), before_merge, shared=True)
 
 
 def builder(conn: "sqlite3.Connection", row: Row) -> str | None:
@@ -153,8 +159,10 @@ def standing(conn: "sqlite3.Connection", row: Row, others: "Iterable[R.Standing]
 
     if not row.get("visit") or not row.get("pipeline_id"):
         return None
+    if not applies(conn, row):
+        return None
     found = links(conn, str(row["id"]))
-    if not found or not applies(conn, row):
+    if not found:
         return None
     who = builder(conn, row) or row.get("owner_id")
     name = str(_h().actor_name(conn, who)) if who else "its owner"
