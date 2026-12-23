@@ -87,6 +87,7 @@ from .events_triggers import (
     _ASKED as _ASKED,
     _task_parties as _task_parties,
     _ANY_COLUMN as _ANY_COLUMN,
+    _NEWS as _NEWS,
     FAN_CAP as FAN_CAP,
     _NOT_CARRIER as _NOT_CARRIER,
     _fan as _fan,
@@ -333,8 +334,9 @@ def ensure(c):
         if table not in tables or not all(has(need) for need in NEEDS.get(name, ())):
             continue
         wanted.add(name)
-        if when and _ANY_COLUMN in when:
-            when = when.replace(_ANY_COLUMN, _changed(*sorted(table_columns(table))))
+        for marker, unsaid in ((_ANY_COLUMN, set()), (_NEWS, {"updated_at"})):
+            if when and marker in when:
+                when = when.replace(marker, _changed(*sorted(table_columns(table) - unsaid)))
         sql = _trigger_sql(name, event, table, when, body)
         if installed.get(name) == sql:
             continue

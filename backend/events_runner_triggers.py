@@ -7,7 +7,7 @@ events.py re-exports every name here as the same object and keeps the writers th
 """
 
 from . import bot_settings as BS
-from .events_triggers import _ANY_COLUMN, _NOW, Trigger, _changed
+from .events_triggers import _NEWS, _NOW, Trigger, _changed
 
 # What events re-exports: the private ones too, which events itself and its tests use.
 __all__ = [
@@ -378,7 +378,7 @@ RUNNER_TRIGGERS: list[Trigger] = [
         "changes_runner_task_links_update",
         "UPDATE",
         "task_links",
-        f"({_WORKTREE_LINK.format(row='NEW')} OR {_WORKTREE_LINK.format(row='OLD')}) AND {_ANY_COLUMN}",
+        f"({_WORKTREE_LINK.format(row='NEW')} OR {_WORKTREE_LINK.format(row='OLD')}) AND ({_NEWS})",
         _tell("worktrees", _TASK_COMPUTERS.format(task="NEW.task_id") + " UNION SELECT OLD.computer_id"),
     ),
     (
