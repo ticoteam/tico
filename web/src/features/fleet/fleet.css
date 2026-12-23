@@ -150,7 +150,7 @@
  .mc-card .mc-card-bottom+.mc-shortcuts{margin-top:0}
  .mc .mc-tr{padding-bottom:var(--s-1)}
  .mc .mc-tr .mc-shortcuts{grid-row:4}
- .mc{--fold:40px}
+ .mc-table{--fold:40px} /* not on .mc: a container cannot answer its own query */
  .mc .mc-tr .mc-square{width:40px;height:40px}
 }
 html[data-layout=cards] .mc-controls button{position:relative}
