@@ -435,6 +435,29 @@ def test_an_availability_key_reaches_its_endpoints_and_nothing_else(site, api):
     assert post(api, "availability", body, expected=422)["error"]["code"] == "host_not_connected"
 
 
+def test_a_bookings_key_lists_the_bookings_of_its_endpoints_and_does_nothing_else(site, api):
+    made = site.book(at(10))["booking"]
+    key = post(api, "service-keys", {"label": "Reporting", "scope": "bookings"})
+    secret = key["key"]
+    # Not listed yet, it finds no endpoint; a site's own key is refused even where it is listed.
+    site.call("GET", "demo/bookings", expected=404, token=secret)
+    site.change(callers=[site.ref, "service:" + key["id"]])
+    site.endpoint("other", callers=[site.ref])
+    [row] = site.call("GET", "demo/bookings", token=secret)["bookings"]
+    assert (row["id"], row["booker"]["email"]) == (made["id"], "sam@shop.example")
+    site.call("GET", "other/bookings", expected=404, token=secret)
+    site.call("GET", "demo/bookings", expected=403)
+    own = f"demo/bookings/{made['id']}"
+    token = {"manage_token": made["manage_token"]}
+    site.slots(token=secret, expected=403)
+    site.book(at(11), email="kim@shop.example", token=secret, expected=403)
+    site.call("PATCH", own, {"start": z(at(12)), **token}, expected=403, token=secret)
+    site.call("DELETE", own, token, expected=403, token=secret)
+    for method, path in (("POST", own + "/approve"), ("PATCH", "demo"), ("GET", "links"), ("GET", "../tasks")):
+        site.call(method, path, {}, expected=403, token=secret)
+    assert site.row(made["id"])["status"] == "confirmed"
+
+
 def test_a_booking_is_refused_before_anything_is_held(site):
     questions = [
         {"id": "properties", "label": "How many properties?", "required": True, "choices": ["1", "2-5", "21+"]},

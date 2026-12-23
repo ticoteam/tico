@@ -58,7 +58,9 @@ browser. `--caller` is the whole list, so name every caller you want to keep.
 
 The key can only read `/slots`, post to `/book`, and change `/bookings/{id}`, and only on endpoints that list it. It
 reaches nothing else in Tico: no tasks, no calendars, no list of endpoints, no list of bookings. An endpoint that does not
-list it answers `404`. To stop it, take it off the list or revoke it (`tico service-key revoke <key id>`).
+list it answers `404`. For a system that reads the bookings, make a separate
+[bookings key](service-keys.md#bookings-keys). To stop a key, take it off the list or revoke it
+(`tico service-key revoke <key id>`).
 
 ### 3. Read, book, move and cancel
 
@@ -220,7 +222,7 @@ against the address or the IP.
 
 ```sh
 tico availability list
-tico availability bookings acme-demo --status held
+tico availability bookings acme-demo --status held   # over HTTP: GET /api/v2/availability/acme-demo/bookings
 tico availability approve acme-demo <booking id>
 tico availability decline acme-demo <booking id> --reason "Not a fit"
 tico availability update acme-demo --archive     # --restore brings it back

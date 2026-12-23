@@ -1599,16 +1599,17 @@ def _general_manager_to_history(sub, off):
     cli_spec.add(sub, computers.MAINTENANCE)  # tico maintenance: clients/commands/computers.py
     keys = sub.add_parser(
         "service-key",
-        help="keys another system uses to file tasks, book times or update this install (owner and admins)",
+        help="keys another system uses to file tasks, book times, read bookings or update this install (owner and admins)",
     ).add_subparsers(dest="sub")
     s = keys.add_parser("create", help="make a key; it is shown this once")
     s.add_argument("--label", required=True, help="the system that holds it; every task it files says so")
     s.add_argument(
         "--scope",
-        choices=["tasks", "update", "availability"],
+        choices=["tasks", "update", "availability", "bookings"],
         default="tasks",
         help="tasks (default): files tasks; update (owner only): checks for, starts and follows an update of this "
-        "install; availability: reads slots and books on the availability endpoints that list it",
+        "install; availability: reads slots and books on the availability endpoints that list it; "
+        "bookings: only lists the bookings of the availability endpoints that list it",
     )
     s.set_defaults(fn="service-key create")
     keys.add_parser("list", help="every service key, never its secret").set_defaults(fn="service-key list")

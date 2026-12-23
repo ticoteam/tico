@@ -2040,10 +2040,11 @@ class SetupHandoff(Contract):
 class ServiceKeyCreate(Contract):
     """A service key (backend/service_keys.py): the label names the system that holds it, on every
     task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install;
-    `availability` reads slots and books on the availability endpoints that list it."""
+    `availability` reads slots and books on the availability endpoints that list it; `bookings` only lists the
+    bookings of those that list it."""
 
     label: str = Field(min_length=1, max_length=80)
-    scope: Literal["tasks", "update", "availability"] = "tasks"
+    scope: Literal["tasks", "update", "availability", "bookings"] = "tasks"
 
 
 class InboundTask(Contract):
