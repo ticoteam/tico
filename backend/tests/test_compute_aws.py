@@ -305,12 +305,12 @@ def test_a_list_or_a_stop_that_aws_did_not_answer_is_an_error_and_never_an_empty
 
 def test_the_quote_covers_the_dearest_type_for_the_longest_life_and_is_none_without_a_price(cloud):
     provider, calls, price_calls = cloud
-    types = aws.types_for(NEED)
+    types = aws.types_for(NEED)[: aws.MOST_TYPES]
     spot_prices(calls, dict.fromkeys(types, "0.03") | {types[0]: "0.05"})
     quote = provider.price(aws.SPOT, ASKED)
     assert quote and quote.hourly_microusd == 50_000 + EXTRAS
     assert quote.max_charge_microusd >= quote.hourly_microusd * provider.setup.most_minutes / 60
-    for _ in types:
+    for _ in aws.types_for(NEED):
         terms = {"OnDemand": {"a": {"priceDimensions": {"b": {"pricePerUnit": {"USD": "0.1008000000"}}}}}}
         price_calls.add_response("get_products", {"PriceList": [json.dumps({"terms": terms})]})
     quote = provider.price(aws.ON_DEMAND, ASKED)
@@ -321,9 +321,16 @@ def test_the_quote_covers_the_dearest_type_for_the_longest_life_and_is_none_with
 
 
 def test_types_fit_the_job():
-    assert set(aws.types_for(NEED)) == {"m7i.large", "m7a.large", "m6i.large", "m6a.large", "r7i.large", "r6i.large"}
+    families = {"m8i", "m8i-flex", "m7i", "m7i-flex", "m7a", "m6i", "m6a", "r7i", "r6i"}
+    assert set(aws.types_for(NEED)) == {f"{family}.large" for family in families}
     assert aws.types_for(aws.Need("arm64", 3, 8, 30))[0] in {"c8g.xlarge", "c7g.xlarge", "c6g.xlarge"}
     assert aws.types_for(aws.Need("x64", 64, 8, 30)) == []
+
+
+def test_a_faster_machine_comes_first_when_it_costs_a_little_more(cloud):
+    provider, calls, _ = cloud
+    spot_prices(calls, {"m6a.large": "0.040", "m7i-flex.large": "0.044", "m8i.large": "0.060"})
+    assert provider._cheapest(aws.SPOT, NEED)[0] == ["m7i-flex.large", "m6a.large", "m8i.large"]
 
 
 def test_what_can_never_start_is_refused_before_aws_is_asked(cloud):

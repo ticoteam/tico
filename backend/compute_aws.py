@@ -1,7 +1,7 @@
 """AWS as a compute provider: Spot and on-demand machines in the owner's own account.
 
 A machine here does one job and is gone. An entry's `profile` is the market, "spot" or "on-demand", with ":arm64" added
-for Arm. A start goes through the cheapest types that fit while AWS says it has none.
+for Arm. A start goes through the best-value types that fit while AWS says it has none.
 
 A machine ends itself: shutting down terminates it, and it shuts down after `Setup.most_minutes`. A job with root can
 cancel that, so listing the machines also ends one that is still there after its time.
@@ -47,9 +47,15 @@ IMAGE_NAMES = {arch: f"runs-on-v2.2-ubuntu24-full-{arch}-*" for arch in ("x64", 
 
 # A family's memory for each CPU, in GiB. Sizes double from `large` (2 CPUs).
 FAMILIES = {
-    "x64": {"m7i": 4, "m7a": 4, "m6i": 4, "m6a": 4, "c7i": 2, "c7a": 2, "c6i": 2, "c6a": 2, "r7i": 8, "r6i": 8},
+    "x64": {
+        **{"m8i": 4, "m8i-flex": 4, "m7i": 4, "m7i-flex": 4, "m7a": 4, "m6i": 4, "m6a": 4},
+        **{"c7i": 2, "c7i-flex": 2, "c7a": 2, "c6i": 2, "c6a": 2, "r7i": 8, "r6i": 8},
+    },
     "arm64": {"m8g": 4, "m7g": 4, "m6g": 4, "c8g": 2, "c7g": 2, "c6g": 2, "r8g": 8, "r7g": 8},
 }
+# How much a CPU of each generation gets done, so a newer one may cost more by the hour. A test suite that took 59 s on
+# m6a took 50 s on m7i-flex.
+SPEED = {"6": 1.0, "7": 1.2, "8": 1.4}
 SIZES = {2: "large", 4: "xlarge", 8: "2xlarge", 16: "4xlarge"}
 
 # Another type or zone may still work after these.
@@ -371,10 +377,10 @@ class Aws:
         return (self.setup.most_minutes + STOP_MIN) * 60
 
     def _cheapest(self, market: str, need: Need) -> tuple[list[str], dict[str, int]]:
-        """The types a start tries. One with no price is not sold in this region, unless AWS gave no prices at all."""
+        """The types a start tries, the least money for the work first. One with no price is not sold in this region, unless AWS gave no prices at all."""
         types = types_for(need)
         prices = self._priced(market, types)
-        ranked = sorted((name for name in types if name in prices), key=prices.__getitem__)
+        ranked = sorted((name for name in types if name in prices), key=lambda name: prices[name] / SPEED[name[1]])
         return (ranked or types)[:MOST_TYPES], prices
 
     def _image(self, arch: str) -> str | None:
