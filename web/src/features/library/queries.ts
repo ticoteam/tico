@@ -1294,10 +1294,12 @@ export interface Service {
   bots?: string[];
   connections?: { bot: string; status?: string; write?: 'never' | 'approval' | 'allowed'; problem?: string; env?: string }[];
 }
-export const servicesQuery = queryOptions({
-  queryKey: ['tools', 'services'],
-  queryFn: () => api.get<{ integrations?: Service[] }>('/api/v2/tools').then((r) => r.integrations ?? []),
-});
+/** One declared tool, with who has it; null when no agent declares it now. */
+export const serviceQuery = (service: string) =>
+  queryOptions({
+    queryKey: ['tools', 'services', service],
+    queryFn: () => api.get<{ integrations?: Service[] }>(`/api/v2/tools?service=${enc(service)}`).then((r) => r.integrations?.find((x) => x.service === service) ?? null),
+  });
 /** What its page says (`body`, markdown). */
 export const servicePageQuery = (service: string) =>
   queryOptions({ queryKey: ['tools', 'service', service], queryFn: () => api.get<{ body?: string }>(`/api/v2/tools/${enc(service)}`) });

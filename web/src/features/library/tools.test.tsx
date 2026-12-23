@@ -37,7 +37,7 @@ import {
   setKeyExpiry,
   sendingQuery,
   servicePageQuery,
-  servicesQuery,
+  serviceQuery,
   teamsQuery,
   toolsQuery,
   vaultQuery,
@@ -374,18 +374,16 @@ describe('a declared tool', () => {
   it('shows its keys, who has it at what level, and its page @s787', async () => {
     serve();
     queryClient.setQueryData(toolsQuery.queryKey, { rows: [indexRow({ id: 'declared:samplecrm', kind: 'declared', name: 'Sample CRM', service: 'samplecrm' })] } as never);
-    queryClient.setQueryData(servicesQuery.queryKey, [
-      {
-        service: 'samplecrm',
-        title: 'Sample CRM',
-        kind: 'api',
-        summary: 'Customer records',
-        credentials: ['SAMPLECRM_API_KEY', 'SAMPLECRM_SECRET'],
-        writes: 'approval',
-        bots: ['helper'],
-        connections: [{ bot: 'helper', status: 'ready', write: 'allowed', env: 'SAMPLECRM_API_KEY' }],
-      },
-    ]);
+    queryClient.setQueryData(serviceQuery('samplecrm').queryKey, {
+      service: 'samplecrm',
+      title: 'Sample CRM',
+      kind: 'api',
+      summary: 'Customer records',
+      credentials: ['SAMPLECRM_API_KEY', 'SAMPLECRM_SECRET'],
+      writes: 'approval',
+      bots: ['helper'],
+      connections: [{ bot: 'helper', status: 'ready', write: 'allowed', env: 'SAMPLECRM_API_KEY' }],
+    });
     queryClient.setQueryData(servicePageQuery('samplecrm').queryKey, { body: 'Finds a customer by email.' });
     queryClient.setQueryData(vaultQuery.queryKey, vault([storedKey({ id: 'c2', name: 'Sample CRM key', env: 'SAMPLECRM_API_KEY', tool_id: 'samplecrm' })]) as never);
     at('/library/tools?tool=declared%3Asamplecrm', <ToolsPage search={{ tool: 'declared:samplecrm' }} />);
