@@ -55,30 +55,37 @@ fn pass(workspace: &Path, before: &HashSet<Process>) -> HashSet<Process> {
     found
 }
 
-/// Whether something this runner started started it. The runner's own searches are its own business.
+/// Whether a turn or a job this runner started is running it. The runner's own searches are its own business; a job
+/// leads a session of its own (hosts::new_group) and can be the search itself.
 fn by_a_turn(p: &Proc, procs: &HashMap<u32, Proc>) -> bool {
     let me = std::process::id();
+    if p.ppid == me {
+        return p.sid == Some(p.id.pid);
+    }
     let mut parent = p.ppid;
     for _ in 0..64 {
         match procs.get(&parent) {
             Some(next) if next.ppid == me => return true,
-            Some(next) if parent != me => parent = next.ppid,
-            _ => return false,
+            Some(next) => parent = next.ppid,
+            None => return false,
         }
     }
     false
 }
 
 fn words(pid: u32) -> Vec<String> {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .unwrap_or_default()
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    // Every word ends in a NUL, the last one too.
+    line.strip_suffix(&[0])
+        .unwrap_or(&line)
         .split(|b| *b == 0)
         .map(|w| String::from_utf8_lossy(w).into_owned())
         .collect()
 }
 
 /// Whether this command searches a folder that holds every agent's work: the workspace or one above it. Claude Code
-/// runs `find` as `bfs` and `grep` as `ugrep`.
+/// runs `find` as `bfs` and `grep` as `ugrep`. Where a word could be a pattern or an option's value, it is taken for
+/// one: a missed search costs less than a turn's own one ended.
 fn over_everything(words: &[String], workspace: &Path) -> bool {
     let Some((program, args)) = words.split_first() else {
         return false;
@@ -90,21 +97,37 @@ fn over_everything(words: &[String], workspace: &Path) -> bool {
                 || (a.starts_with('-') && !a.starts_with("--") && a.contains(short))
         })
     };
-    let plain = || args.iter().filter(|a| !a.starts_with('-'));
+    // The last plain word is where these look, when a pattern comes before it.
+    let last = |named: usize| {
+        let mut plain = args.iter().filter(|a| !a.starts_with('-'));
+        let last = plain.next_back();
+        plain.count() >= named && last.is_some_and(everything)
+    };
     match program.rsplit('/').next().unwrap_or_default() {
-        "find" | "bfs" => args.iter().enumerate().any(|(at, arg)| {
-            // The word after a test such as `-path` is what it compares with, not where it looks.
-            let tested = at > 0 && args[at - 1].starts_with('-') && args[at - 1].len() > 2;
-            everything(arg) && !tested
-        }),
+        "find" | "bfs" => {
+            // The folders come before the first test (`-name`, `-type`, `(`); only options stand before them.
+            let mut before = args.iter();
+            let mut found = false;
+            while let Some(arg) = before.next() {
+                match arg.as_str() {
+                    "-S" | "-D" | "-regextype" => {
+                        before.next();
+                    }
+                    "-H" | "-L" | "-P" | "-E" | "-X" | "-x" => {}
+                    a if a.starts_with("-O") || a.starts_with("-j") => {}
+                    a if a.starts_with(['-', '(', '!']) => break,
+                    _ => found |= everything(arg),
+                }
+            }
+            let shallow = args
+                .windows(2)
+                .any(|two| two[0] == "-maxdepth" && two[1].parse().is_ok_and(|n: u32| n <= 2));
+            found && !shallow
+        }
         "grep" | "ugrep" => {
-            flag(&['r', 'R'], &["--recursive", "--dereference-recursive"])
-                && plain().skip(1).any(everything)
+            flag(&['r', 'R'], &["--recursive", "--dereference-recursive"]) && last(1)
         }
-        "rg" => {
-            let named = usize::from(!flag(&[], &["--files"]));
-            plain().skip(named).any(everything)
-        }
+        "rg" => last(usize::from(!flag(&[], &["--files"]))),
         _ => false,
     }
 }
@@ -124,6 +147,7 @@ mod tests {
             "/usr/bin/find /home/runner -name *review*",
             "bfs -S dfs -regextype findutils-default / -type f -path *lib/values.rb",
             "find -L /home/runner/workspace/ -name AGENTS.md",
+            "find / -maxdepth 8 -name AGENTS.md",
             "grep -rn total /home",
             "ugrep --recursive total /",
             "rg -l total /home/runner",
@@ -135,6 +159,10 @@ mod tests {
             "find . -name new.txt",
             "find /home/runner/workspace/bot-ops -name new.txt",
             "find /usr/lib/ruby -path / -name x",
+            "find . -name *.py -exec grep -l /home/runner/workspace {} +",
+            "find /home/runner/workspace -maxdepth 1 -name bot-*",
+            "rg -g *.rs /home/runner/workspace src",
+            "grep -rn -m 1 /home/runner .",
             "find . -not -path /home/runner -name x",
             "grep -n / notes.txt",
             "grep total /",
@@ -149,16 +177,19 @@ mod tests {
     #[test]
     fn a_turns_search_is_ended_on_the_second_look_and_the_runners_own_is_left() {
         use std::os::unix::process::CommandExt;
-        // Both are shells named `find` that wait: one started by a shell, as a turn's is, and one by this process.
-        let mut turn = std::process::Command::new("bash")
-            .args(["-c", "bash -c 'exec -a find sh -c \"sleep 60; :\" /'; :"])
-            .process_group(0)
+        use std::process::{Command, Stdio};
+        // Both are shells named `find` that wait on their input and start nothing: one started by a shell, as a turn's
+        // is, and one by this process.
+        let mut turn = Command::new("bash")
+            .args(["-c", "bash -c 'exec -a find sh -c \"read x\" /'; :"])
+            .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut own = std::process::Command::new("sh")
+        let _open = turn.stdin.take(); // waiting for it would close this, which ends it too
+        let mut own = Command::new("sh")
             .arg0("find")
-            .args(["-c", "sleep 60; :", "/"])
-            .process_group(0)
+            .args(["-c", "read x", "/"])
+            .stdin(Stdio::piped())
             .spawn()
             .unwrap();
         let workspace = Path::new("/home/runner/workspace");
@@ -176,9 +207,7 @@ mod tests {
         pass(workspace, &first);
         turn.wait().unwrap(); // the shell goes on once its search has ended
         assert!(own.try_wait().unwrap().is_none());
-        for group in [turn.id(), own.id()] {
-            unsafe { libc::killpg(group as i32, libc::SIGKILL) };
-        }
+        own.kill().unwrap();
         own.wait().unwrap();
     }
 }

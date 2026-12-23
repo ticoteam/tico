@@ -59,7 +59,7 @@ pub(crate) struct Proc {
     pub id: Process,
     pub ppid: u32,
     pgid: u32,
-    sid: Option<u32>,
+    pub sid: Option<u32>,
     pub zombie: bool,
     #[cfg(target_os = "macos")]
     parent_id: u64,
