@@ -1,6 +1,6 @@
 // Every server call the calendar, meetings and calls make, and every query they read.
 import { hashKey, keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
-import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
+import { api, ApiError, operation, saved, type OperationAnswer } from '@/api/client';
 import type {
   CalendarEvents,
   CalendarOccurrence,
@@ -908,6 +908,6 @@ export function keepItem(id: string, key: string, value: string): void {
 
 /** A task from an action item, tied to the call's meeting (POST /v2/tasks, as the old call window did). */
 export async function makeItemTask(meeting: string | null, title: string, owner: string): Promise<{ id: string; title: string }> {
-  const r = await operation('POST /api/v2/tasks', { body: { title, owner, ...(meeting ? { live_meeting_id: meeting } : {}) } });
+  const r = saved(await operation('POST /api/v2/tasks', { body: { title, owner, ...(meeting ? { live_meeting_id: meeting } : {}) } }));
   return r.task;
 }

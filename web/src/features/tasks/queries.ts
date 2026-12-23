@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type Query, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { ApiError, operation, type OperationInput } from '@/api/client';
+import { ApiError, operation, saved, type OperationInput } from '@/api/client';
 import type { NeedsYouItem, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
   PipelineSettings,
@@ -662,14 +662,6 @@ export interface Created {
   notMoved?: unknown;
 }
 
-/** A create's answer with its task, else a company rule held it (`held`, no task) and nothing was filed: thrown, so the
-    pending row goes and the hold's reason is said as the refusal (`held: <reason>`). */
-function filed<T extends { task?: unknown }>(made: T): T {
-  if (made.task) return made;
-  const reason = (made as { held?: { reason?: string } }).held?.reason || 'Held for review';
-  throw Object.assign(new Error(reason), { code: `held: ${reason}` });
-}
-
 /** File a task: a pending row shows in its stage at once in the lists it fits, and becomes the real one when it lands;
     the pipeline's other lists (a tag's) are read again then. `key`: the Idempotency-Key, the same for a resend
     of the same task. */
@@ -699,7 +691,7 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
     idempotencyKey: key,
     optimistic: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: [row, ...cur.tasks] },
     send: async (idempotencyKey) => {
-      const made = filed(
+      const made = saved(
         await operation(
           'POST /api/v2/tasks',
           { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}), ...(input.message ? { message: input.message } : {}) } },
@@ -771,7 +763,7 @@ async function many<T extends { skipped: readonly { id: string; reason: string }
     key: shown.length ? shown : [['tasks', 'list']],
     optimistic: (cur: TaskPage | undefined) =>
       cur?.tasks && { ...cur, tasks: cur.tasks.flatMap((t) => (set.has(t.id) ? [change(t)].filter((x) => x !== null) : [t])) },
-    send,
+    send: async (k) => saved(await send(k)),
   });
   if (out.skipped.length) for (const k of shown) void queryClient.invalidateQueries({ queryKey: k });
   return out;
@@ -1598,7 +1590,7 @@ export async function createTaggedTask(id: string, key: string, input: NewTask, 
     idempotencyKey,
     optimistic: (d: TagDetail | undefined) => d && { ...d, tasks: [row, ...d.tasks] },
     send: async (sendKey) =>
-      filed(
+      saved(
         await operation(
           'POST /api/v2/tasks',
           {

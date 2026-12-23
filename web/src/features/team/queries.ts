@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { api, ApiError, operation, type OperationInput } from '@/api/client';
+import { api, ApiError, operation, saved, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
   BotToolGuideList,
@@ -1124,7 +1124,7 @@ export async function giveTask(actor: string, title: string, message?: string) {
   return write<{ task?: OwnTask }>({
     key: openTasksQuery(actor).queryKey,
     optimistic: (cur: OwnTasks | undefined) => (cur ? { ...cur, tasks: [row, ...cur.tasks] } : cur),
-    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey }),
+    send: async (idempotencyKey) => saved(await operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey })),
   });
 }
 
