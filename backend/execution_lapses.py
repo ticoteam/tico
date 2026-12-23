@@ -468,7 +468,10 @@ def settle_unstarted(
     return state
 
 
-def return_payer_claim(self: "Execution", c: Any, runner_id: Any, aid: Any, *, cancel_stopped: Any = False):
+def return_payer_claim(
+    self: "Execution", c: Any, runner_id: Any, aid: Any, *, cancel_stopped: Any = False, why: Any = None
+):
+    """A claim that cannot be handed out goes back unstarted: its payer's credential is not there, or `why`."""
     from . import execution as E
 
     row = c.execute(
@@ -483,7 +486,7 @@ def return_payer_claim(self: "Execution", c: Any, runner_id: Any, aid: Any, *, c
         self.expire(c, attempt_ids=[row["id"]], forced=True)
         E.compute_pool.settle(c, row)
         return True
-    self.hand_back(c, row, SimpleNamespace(undelivered=[], outcome="interrupted"), payer=True)
+    self.hand_back(c, row, SimpleNamespace(undelivered=[], outcome="interrupted"), payer=True, why=why)
     # Nothing ran: the probes its claim took go back. A login's probe job back in the queue would hold the login's other
     # jobs for PROBE_STALE, and a held bot's try would wait out the next gap having tried nothing.
     now = E.H.now()
@@ -509,6 +512,7 @@ def hand_back(
     planned: Any = False,
     payer: Any = False,
     burst_return: Any = False,
+    why: Any = None,
 ):
     """A run its computer gave up on before starting it (it could not set the run up or reach Tico, or a person
     stopped it first) comes back now, not 90 seconds later when its lease lapses: on Oct 22 Agent Ops's runner lost
@@ -518,6 +522,7 @@ def hand_back(
 
     self.release_undelivered(c, row["id"], body.undelivered)
     now = E.H.now()
+    said = why or E.model_subscriptions.PAYER_UNAVAILABLE
     c.execute(
         "UPDATE attempts SET state='expired',finished_at=?,lease_until=?,final_text=?,"
         "result=CASE WHEN ? THEN json_set(coalesce(result,'{}'),'$.planned_hand_back',?) ELSE result END "
@@ -525,7 +530,7 @@ def hand_back(
         (
             now,
             now,
-            E.model_subscriptions.PAYER_UNAVAILABLE if payer else E.HANDED_BACK + ".",
+            said if payer else E.HANDED_BACK + ".",
             planned or burst_return,
             int(burst_return),
             row["id"],
@@ -548,8 +553,8 @@ def hand_back(
     state = self.settle_unstarted(
         c,
         row,
-        E.model_subscriptions.PAYER_UNAVAILABLE if payer else E.HANDED_BACK,
-        event="attempt.payer_unavailable" if payer else "attempt.returned",
+        said if payer else E.HANDED_BACK,
+        event="attempt.refused" if why else "attempt.payer_unavailable" if payer else "attempt.returned",
         excused=payer or burst_return,
     )
     E.finance_run_ended(c, row["job_id"], row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped execution.finance_run_ended

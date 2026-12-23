@@ -30,6 +30,7 @@ from backend import (
     wake_presets,
 )
 from backend import runner_online
+from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner, setup_attempt
 from backend.tests.helpers.held_runs import task_held
@@ -586,12 +587,41 @@ def test_a_held_run_is_retried_after_each_wait_and_a_failure_doubles_the_next_on
         assert len([note for note in H.task_comments(c, task_id) if "could not start this run" in note["body"]]) == 1
 
 
+@pytest.mark.parametrize("asker", ["bot:cpo", H.TICO_ACTOR])
+def test_a_task_whose_words_link_something_its_agent_cannot_open_still_starts(api, asker):
+    """An agent's own task was opened with a link to another agent's private task, by that agent or by a routine (whose
+    words its first wake carries). The run is handed out without those words, and says so; refused whole, the task would
+    never start."""
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    with api.app.state.store.transaction() as c:
+        hidden = H.task_create(c, "bot:cpo", "Send an email", "To the landlord.", "bot:cpo", private=True, lint=False)
+        words = f"Share the export, as in [Send an email](#/task/{hidden['id']})."
+        task_id = H.task_create(c, asker, "Share the export", words, "bot:ops", private=True, lint=False)["id"]
+    run = claim(api, machine)
+    assert (run["task"]["id"], run["task"]["title"]) == (task_id, "Share the export")
+    assert execution.ASK_LEFT_OUT in json.dumps([run["task"], run["message"]])
+    assert hidden["id"] not in json.dumps(run)
+    # A later run is handed a routine's words with its task, not in its wake: the same.
+    later = {"id": run["id"], "task": {"instructions": words}}
+    with api.app.state.store.read() as c:
+        execution.leave_out_unreadable_ask(
+            c, Identity("bot:ops", "bot", attempt_id=run["id"]), {"attempt": later}, None
+        )
+    assert later["task"]["instructions"] == execution.ASK_LEFT_OUT
+
+
 def test_a_held_run_that_starts_clears_its_hold_its_needs_you_item_and_its_health_finding(api, monkeypatch):
     machine, task_id = held_refresh(api, monkeypatch)
     [job] = task_jobs(api, task_id)
     monkeypatch.undo()  # the job's checks work again
     wait_ends(api, monkeypatch, job["id"])
-    assert claim(api, machine)["job_id"] == job["id"]
+    run = claim(api, machine)
+    assert run["job_id"] == job["id"]
+    # Handed out is not started: until it is, the hold keeps its count (its claim may still be refused).
+    assert hold_of(api, job["id"])["hold_streak"] == 1
+    post(api, f"attempts/{run['id']}/started", {"thread_id": "thread"}, machine["token"])
     held = hold_of(api, job["id"])
     assert (held["held"], held["hold_reason"], held["hold_task_id"], held["hold_streak"]) == (0, None, None, 0)
     assert item_status(api, job["hold_task_id"]) not in H.ACTIVE_STATUSES

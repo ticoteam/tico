@@ -631,7 +631,7 @@ def test_a_patch_of_the_class_reaches_the_payer_return(monkeypatch):
             return SimpleNamespace(fetchone=lambda: {"id": "a-1", "stop_requested_at": None, "job_id": "j-1"})
 
     assert Execution.return_payer_claim(object.__new__(Execution), Leased(), "runner-1", "a-1") is True
-    assert handed == [("a-1", {"payer": True})] and expired == []
+    assert handed == [("a-1", {"payer": True, "why": None})] and expired == []
 
 
 def test_complete_imports_the_org_rule_check_only_when_the_run_has_one():

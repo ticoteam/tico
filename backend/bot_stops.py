@@ -144,15 +144,22 @@ def hold_job(c, settings, job_id, error):
     if tries == 1:
         task_id = H.message_task_id(H.message(c, job["message_id"]), H.conversation(c, job["conversation_id"]))
         if task_id:
+            # A refusal names what stopped it; only an error left a traceback.
+            refused = error.startswith("privacy: ")
+            cause = (
+                "it would show the agent something it cannot open"
+                if refused
+                else "an error happened while its claim prepared it"
+            )
+            trace = "" if refused else f" The server log has the traceback for job {job_id}."
             try:
                 H.task_comment(
                     c,
                     H.TICO_ACTOR,
                     task_id,
-                    "Tico could not start this run: an error happened while its claim prepared it, so the run is "
+                    f"Tico could not start this run: {cause}, so the run is "
                     "held. Tico retries it on its own after a wait that doubles with each failed try, up to an "
-                    f"hour. To retry it now, release {name_of(c, bot)} (tico bot release {bot}). The server log has "
-                    f"the traceback for job {job_id}.",
+                    f"hour. To retry it now, release {name_of(c, bot)} (tico bot release {bot}).{trace}",
                     wake=False,
                 )
             except H.Refused:
