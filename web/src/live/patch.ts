@@ -14,8 +14,9 @@ import type { Topic, LiveEvent } from './stream';
 //   (HEAVY_GAP_MS for slow reads) and after any read already out. Which rows a list holds, their order and its counts
 //   are the server's (filters, ranks, pages, unread, @ marks): a list reads again and is never spliced here;
 // - `onTopic`, patching rows in place by id and version, only where waiting for a read would show: a chat's messages
-//   as they are posted, edited and deleted (patchMessages), a task's status line (patchTasks), an agent's status line
-//   (patchDirectory), an email send's state (patchSends), and a row the reader lost, taken out at once;
+//   as they are posted, edited and deleted (patchMessages), a task's status line and the edits that move it
+//   in no list (patchTasks), an agent's status line (patchDirectory), an email send's state (patchSends), and a row the
+//   reader lost, taken out at once;
 // - an area with no topic (goals, budgets, finance, records): `quietRoot` in data/optimistic.ts.
 // The person's own writes invalidate directly (data/optimistic.ts), so they never wait on a gap here.
 
@@ -274,6 +275,12 @@ export interface TaskRow {
   parent_id?: string | null;
   lane?: string;
   snoozed?: boolean;
+  title?: string;
+  /** Its place in its stage's shared queue; none sorts after every ranked task. */
+  rank?: number | null;
+  created_at?: string | null;
+  done_at?: string | null;
+  closed_at?: string | null;
 }
 /** GET /api/v2/tasks: `cursor` starts with the change number (backend/task_reads.py). */
 export interface TaskList<T extends TaskRow = TaskRow> {
@@ -281,6 +288,8 @@ export interface TaskList<T extends TaskRow = TaskRow> {
   cursor?: string;
   /** More rows past this page (a keyset start). */
   next_after?: string | null;
+  /** How many tasks the list's filters select in each stage, past the rows read too (`counts=stage`). */
+  counts?: { stage?: Record<string, number> | null } | null;
 }
 /** backend/api_schemas/live_events.py TaskEvent; a followed task's access loss is `{task_id, gone}` with no seq.
     Newer servers also include `was.assignee` and `was.requester`; callers fail safe when absent. */
@@ -334,26 +343,20 @@ function same(a: unknown, b: unknown): boolean {
 const older = (incoming: { version?: number }, held: { version?: number }) =>
   incoming.version != null && held.version != null && incoming.version < held.version;
 
-/** One read's rows with a frame's status lines put in place and its gone tasks taken out, by id and never by a filter:
-    a change the read was made after (its cursor), or a line older than the row held, changes nothing. The same object
-    when nothing changed, and every row that did not change kept, so only changed rows redraw. A list row holds no links
+/** One read with one change put in place: its task's row as sent, or its gone task taken out, by id and never by a
+    filter. A change the read was made after (its cursor), or a row older than the one held, changes nothing. The same
+    object when nothing changed, and every other row kept, so only the changed row redraws. A list row holds no links
     (the web's list reads leave them out), so a change to a link alone redraws no list. */
-function placeRows<L extends TaskList>(list: L, batch: readonly TaskEvent[]): L {
-  const at = listSeq(list);
-  let tasks: TaskRow[] = list.tasks;
-  for (const e of batch) {
-    if (e.seq != null && e.seq <= at) continue;
-    const id = e.id ?? e.task_id;
-    const i = tasks.findIndex((t) => t.id === id);
-    const held = tasks[i];
-    if (!held) continue;
-    if (e.gone) tasks = tasks.toSpliced(i, 1);
-    else if (e.task && !older(e.task, held)) {
-      const { links: _links, ...row } = e.task as TaskRow & { links?: unknown };
-      if (!same(held, row)) tasks = tasks.with(i, row);
-    }
-  }
-  return tasks === list.tasks ? list : { ...list, tasks };
+function placeRow<L extends TaskList>(list: L, e: TaskEvent): L {
+  if (e.seq != null && e.seq <= listSeq(list)) return list;
+  const id = e.id ?? e.task_id;
+  const i = list.tasks.findIndex((t) => t.id === id);
+  const held = list.tasks[i];
+  if (!held) return list;
+  if (e.gone) return { ...list, tasks: list.tasks.toSpliced(i, 1) };
+  if (!e.task || older(e.task, held)) return list;
+  const { links: _links, ...row } = e.task as TaskRow & { links?: unknown };
+  return same(held, row) ? list : { ...list, tasks: list.tasks.with(i, row) };
 }
 
 /** A read's patched copy into the cache: never over a read that was refused (a task event cannot restore access), and a
@@ -375,6 +378,7 @@ type TaskQueryParams = {
   owner?: unknown;
   assignee?: unknown;
   requester?: unknown;
+  sort?: unknown;
 };
 
 /** Resolve an actor filter param (`human:<id>` or `bot:<id|slug>`) to its canonical id when known; null for non-actor
@@ -463,36 +467,80 @@ function holdsTask(data: unknown, e: TaskEvent): boolean {
   return Array.isArray(rows) && rows.some((t) => (t as { id?: unknown } | null)?.id === id);
 }
 
-/** Any change but a status line reads again each list, Flow shelf and shelf count it may move, after any read of it
-    already out; a bulk change, every task read. */
-function readListsAgain(batch: readonly TaskEvent[]): void {
-  const moving = batch.filter((e) => !lineOnly(e));
-  if (!moving.length) return;
-  if (moving.some((e) => e.bulk)) {
-    for (const kind of [...LISTS, 'detail']) refetchSoon(['tasks', kind], true);
-    return;
-  }
+/** An edit of the task alone (its note, dates, tags, files, an answer): its pushed row says all of it. A new task, a
+    relation (which also moves the task at its other end), a snooze or a role is not one. */
+const EDIT_KINDS = new Set([...ROW_KINDS, 'update', 'files', 'visit', 'tags', 'answer']);
+/** The params of a list whose rows and order the columns in `PLACES` alone decide: no words, tag, date or turn. */
+const PLAIN = new Set(['pipeline', 'status', 'owner', 'assignee', 'requester', 'snoozed', 'exact', 'brief', 'limit', 'per_stage_limit', 'counts', 'sort']);
+/** What decides whether a plain list holds a task, where, and in which count; and its title, which other rows name. */
+const PLACES = ['status', 'pipeline_id', 'stage_id', 'owner_id', 'assignee_id', 'requester_id', 'snoozed', 'rank', 'created_at', 'done_at', 'closed_at', 'title'] as const;
+
+/** Whether `row` sorts after `held` in a list's order (backend/hubdb_reads.py TASK_ORDERS); no for one not told here. */
+function sortsAfter(row: TaskRow, held: TaskRow, sort: unknown): boolean {
+  const made = (t: TaskRow) => [t.created_at ?? '', t.id];
+  const queued = (t: TaskRow) => [t.rank == null ? 1 : 0, t.rank ?? 0, ...made(t)];
+  const by = sort == null || sort === 'queue' ? queued : sort === 'newest' || sort === 'oldest' ? made : null;
+  if (!by) return false;
+  const a = by(row);
+  const b = by(held);
+  const i = a.findIndex((v, n) => v !== b[n]);
+  return i >= 0 && (sort === 'newest' ? a[i]! < b[i]! : a[i]! > b[i]!);
+}
+
+/** Whether a change leaves a list as it is but for the row itself, so the server is not asked for the whole list again:
+    one the list was read after; an edit of a row it holds that moves nothing (`PLACES`); or of one it does not hold
+    that it leaves out: snoozed, or past the end of a list (or a stage) cut short. Anything else, or unsure, is no. */
+function staysPut(list: TaskList, e: TaskEvent, params: TaskQueryParams | undefined): boolean {
+  if (e.bulk || e.gone || !e.task) return false;
+  if (e.seq != null && e.seq <= listSeq(list)) return true;
+  const kinds = e.kinds?.length ? e.kinds : [e.kind ?? ''];
+  if (e.was || !kinds.every((k) => EDIT_KINDS.has(k)) || !Object.keys(params ?? {}).every((k) => PLAIN.has(k))) return false;
+  const row = e.task;
+  const held = list.tasks.find((t) => t.id === row.id);
+  if (held) return !older(row, held) && PLACES.every((k) => (row[k] ?? null) === (held[k] ?? null));
+  // A visit may be a move out of a stage whose count the list holds.
+  if (kinds.includes('visit')) return false;
+  if (row.snoozed && params?.status === 'open' && params.snoozed == null) return true;
+  const total = row.stage_id ? list.counts?.stage?.[row.stage_id] : undefined;
+  const peers = list.tasks.filter((t) => !t.id.startsWith('tmp:') && (!list.counts || t.stage_id === row.stage_id));
+  const cut = list.counts ? total != null && total > peers.length : !!list.next_after;
+  return cut && peers.length > 0 && peers.every((t) => sortsAfter(row, t, params?.sort));
+}
+
+/** One frame's changes on every list, Flow shelf and shelf count. A status line, a gone task and an edit that moves
+    nothing (`staysPut`) go in place on the rows held; any other change reads again each list it may move, after any
+    read of it already out. A bulk change reads every task read again. */
+function patchLists(batch: readonly TaskEvent[]): void {
+  const bulk = batch.some((e) => e.bulk);
   for (const q of queryClient.getQueryCache().findAll({ queryKey: ['tasks'] })) {
     const [, kind, params] = q.queryKey as [unknown, unknown, TaskQueryParams | undefined];
     if (typeof kind !== 'string' || !LISTS.has(kind)) continue;
-    if (moving.some((e) => touches(e, params) && (touchesShelf(e, params) || (!e.was && holdsTask(q.state.data, e)))))
-      refetchSoon(q.queryKey, true, true);
+    const data = q.state.data as TaskList | undefined;
+    const held = kind === 'list' && Array.isArray(data?.tasks) ? data : undefined;
+    let next = held;
+    let inRow = false;
+    let moved = false;
+    for (const e of batch) {
+      const stays = lineOnly(e) || (!!next && staysPut(next, e, params));
+      if (stays || e.gone) {
+        inRow = true;
+        next &&= placeRow(next, e);
+      }
+      if (!stays && !e.bulk && touches(e, params) && (touchesShelf(e, params) || (!e.was && holdsTask(next ?? data, e)))) moved = true;
+    }
+    if (held) placeIn(q.queryKey, held, next);
+    // A first read still out holds nothing to put the change in, and may answer from before it: it reads again after.
+    else if (kind === 'list' && inRow && q.state.fetchStatus === 'fetching') moved = true;
+    if (moved && !bulk) refetchSoon(q.queryKey, true, true);
   }
+  if (bulk) for (const kind of [...LISTS, 'detail']) refetchSoon(['tasks', kind], true);
 }
 
-/** One frame of the `tasks` topic, in place: status lines and gone rows on every held list (placeRows),
-    the row on its open task. The open task, and the task above a sub-task, read again on any other change: its
-    relations, waits, dates and children are not in the row. Lists and shelves read again through `taskReads`. */
+/** One frame of the `tasks` topic: every list (`patchLists`), then the row on its open task. The open task, and the
+    task above a sub-task, read again on any change but a status line: its relations, waits, dates and children are not
+    in the row. */
 function patchTasks(batch: TaskEvent[]): void {
-  const edits = batch.filter((e) => e.gone || lineOnly(e));
-  if (edits.length) {
-    // A first read still out holds nothing to put the change in, and may answer from before it: it reads again after.
-    const firstRead = (key: QueryKey) => queryClient.getQueryState(key)?.fetchStatus === 'fetching' && refetchSoon(key, true, true);
-    for (const [key, data] of queryClient.getQueriesData<TaskList>({ queryKey: ['tasks', 'list'] }))
-      if (Array.isArray(data?.tasks)) placeIn(key, data, placeRows(data, edits));
-      else firstRead(key);
-  }
-  readListsAgain(batch);
+  patchLists(batch);
   // Per task, its last event, and whether any event of the frame said more than its status line (a later update of the
   // same task in the frame never hides a relation or a file before it).
   const last = new Map<string, TaskEvent>();
