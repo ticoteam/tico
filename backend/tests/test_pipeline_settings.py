@@ -411,7 +411,10 @@ def test_a_pipelines_manager_and_stage_owner_are_people_who_can_act(c):
     for change, words in (
         (lambda r: r.update(manager_id=BEN), f"The Manager must be an agent or a person here, not {BEN}"),
         (lambda r: r.update(manager_id=CARA), f"The Manager must be an agent or a person here, not {CARA}"),
-        (lambda r: _stage(r).update(owner=CARA), "The owner of Intake must be an agent, a person or the task's assignee"),
+        (
+            lambda r: _stage(r).update(owner=CARA),
+            "The owner of Intake must be an agent, a person or the task's assignee",
+        ),
     ):
         record = _ops()
         _req(record, 1).update(person_id=ANA)  # Sign off names Ben, who left
