@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barFolded, fromPage, pageAt } from './pageOwner';
+import { fromPage, pageAt } from './pageOwner';
 
 /* Every route reaches the page map (master plan P5): one address per route file, and who answers there. A new route
    file fails here until it is mapped. backend/tests/test_page_owners.py checks each company page's key is a PAGES key. */
@@ -124,11 +124,5 @@ describe('the page map', () => {
     expect(fromPage(pageAt('/library/d%201'))).toEqual({ page: 'docs', label: 'Docs', item: { kind: 'doc', id: 'd 1' } });
     expect(fromPage(pageAt('/tasks/eng'))).toEqual({ page: 'tasks', label: 'Tasks', item: { kind: 'pipeline', id: 'eng' } });
     expect(fromPage(pageAt('/alignment'))).toEqual({ page: 'goals', label: 'Alignment' });
-  });
-
-  it('opens the bar on a wide window, folds it under, keeps a hand choice, and an ask opens it', () => {
-    expect([barFolded(undefined, false, true), barFolded(undefined, false, false)]).toEqual([false, true]);
-    expect([barFolded(true, false, true), barFolded(false, false, false)]).toEqual([true, false]);
-    expect(barFolded(true, true, false)).toBe(false);
   });
 });

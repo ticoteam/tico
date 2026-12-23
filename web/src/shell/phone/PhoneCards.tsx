@@ -47,18 +47,18 @@ export interface PhoneCardsProps {
   tico: ReactNode;
   /** The menu's card. */
   menu: ReactNode;
-  /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
+  /** An open chat: the task's agent, a teammate's DM, or a side thread. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
   /** The Inbox count, the current chat, a full-page thread and the open Tico conversation. */
   faces?: { count?: ReactNode; chat?: ReactNode; thread?: ReactNode; tico?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
-  /** The chat belongs to the page (an agent's own, the page owner's): it waits behind its icon unless the address names
+  /** The chat belongs to the page (an agent's own): it waits behind its icon unless the address names
       a chat (`chat=`) or the person raises it. */
   tucked?: boolean;
-  /** Whose chat it is (the Agent bar's page key): when it changes, the chat card is set again from `tucked` and the
+  /** Whose chat it is (an agent's page address): when it changes, the chat card is set again from `tucked` and the
       address, even when they are the same as before. A card put down by hand stays down until then. Set only for the
-      page's own chat (its owner's, an agent's own page), so it is also what turns the Agent icon on: a chat opened on
+      page's own chat (an agent's own page), so it is also what turns the Agent icon on: a chat opened on
       its own (support, a DM by `chat=`) comes up as its card but leaves Agent dimmed, reached again by its own control. */
   chatKey?: string;
   /** Search, from the top of ≡. */
@@ -67,7 +67,6 @@ export interface PhoneCardsProps {
   inbox?: boolean;
   /** Close the chat the address names (`?chat=`): the × or a tap outside a chat lying over Tico's card. */
   onCloseChat?: () => void;
-  onCardChange?: (card: PhoneCard) => void;
   /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
       A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
   front?: string;
@@ -129,7 +128,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front, split }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, front, split }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -208,7 +207,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     giveBack.current = false;
     if (prev === card) return;
     was.current = card;
-    onCardChange?.(card);
     const el = root.current;
     if (!el) return;
     const up = card === 'none' ? null : el.querySelector<HTMLElement>(`:scope > .ly-${card}`);
@@ -229,7 +227,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       delete el.dataset.typing;
       tab.focus({ preventScroll: true });
     }
-  }, [card, onCardChange]);
+  }, [card]);
 
   /* A face's chat (tico/ThreadFaces) as a sheet over Tico's card: at once when a chat is drawn already (the page
      owner's, one named before, this face's again; the address then names the face's), else as it arrives (a chat that

@@ -13,7 +13,6 @@ import {
   modulesOff,
   noteView,
   pageKey,
-  pageOwnersQuery,
   pageShown,
   recordVisit,
   setRecentHere,
@@ -39,7 +38,7 @@ import { PlanLock, UpdateNotice } from '@/features/notices/exports';
 import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routing';
 import { SUPPORT_CHAT, setSupportOpen, supportUnreadQuery, useSupportOpen } from '@/features/support/routing';
 import { TaskModal } from '@/features/task/exports';
-import { flowCountQuery, flowQuery, pipelinesQuery, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
+import { pipelinesQuery, useFlowCountRefresh } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MessagePick } from '@/features/threads/exports';
 import { isDm, othersOf, threadListQuery, threadQuery } from '@/features/threads/routing';
@@ -72,12 +71,6 @@ import {
   arrangementFor,
   desktop,
   foldSheet,
-  fromPage,
-  pageAt,
-  useBarFold,
-  useSheet,
-  type AgentBar,
-  type PageAt,
   isCallWindow,
   isTeammate,
   reportToDesktop,
@@ -105,7 +98,7 @@ import { PageIntro, TicoDock, TicoSheet, useThreadPings, useTicoPower } from '@/
 import { LiveBar } from '@/conversation/voice/LiveVoice';
 import { Dot, dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
-import { chatAddress, closeTask, decodePart, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, pageSearch, watchKeyboard } from '@/lib';
+import { closeTask, decodePart, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, watchKeyboard } from '@/lib';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -123,7 +116,6 @@ export interface RootSearch {
 }
 type AddStep = NonNullable<ReturnType<typeof validateTeamSearch>['add']>;
 const word = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-const watchOf = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : word(v));
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   component: Root,
@@ -295,8 +287,6 @@ function App() {
   const at = {
     path: framePath,
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
-    // a watch open on Listening is named on its page (shell/pageOwner): the address parses a numeric id as a number
-    watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
   };
   const [, top, a] = at.path.split('/');
   // A teammate's own page is the `agent` arrangement; a team's old address and your own page are plain pages. Only that
@@ -400,18 +390,10 @@ function App() {
   const callNow = useCall();
   const callChat = arrangement === 'page' && !chat && isCallActive(callNow) ? (callNow.chat ?? null) : null;
   if (callChat) chat = <SecondChat chat={callChat} />;
-  // On a phone: whose face the Agent icon shows (the page owner's comes with the bar)
+  // On a phone: whose face the Agent icon shows
   const activeChat = arrangement === 'agent' ? undefined : second ?? callChat;
   const chatWho = activeChat ? bare(activeChat) : who;
   const thread = useMatch({ from: '/threads/$thread', shouldThrow: false, select: (m) => m.params.thread });
-  // Every company page's owner, in the Agent bar beside it (master plan P5): the viewer's own DM with them.
-  const place = pageAt(at.path, `?watch=${encodeURIComponent(at.watch ?? '')}`);
-  // the phone's card is set again on any change of the page's address (path and search; a task opened over it is not
-  // the page's); the fold stays per page
-  const address = useLocation({ select: (l) => `${l.pathname}${JSON.stringify(pageSearch(l.search as Record<string, unknown>))}` });
-  const bar = useOwnerBar(place, me.data?.id, address);
-  const barShown = !!bar && arrangement === 'page' && !chat;
-  if (barShown) chat = <OwnerBar bar={bar} place={place} />;
   const hideCallChat = () => void run('calls.hideChat', {}, { via: 'click' });
   const callOut = useCallWindow().open;
   const ringing = (useQuery(ringingQuery).data?.calls ?? []).some((c) => c.ring && c.state === 'live');
@@ -438,7 +420,7 @@ function App() {
         </Later>
         <TrailWaits value={waits}>
         <Frame
-          arrangement={callChat || barShown ? 'chat' : arrangement}
+          arrangement={callChat ? 'chat' : arrangement}
           tico={
             <MateLive.Provider value={useWorking}>
               <MateRecent value={useDmRecency}>
@@ -494,7 +476,6 @@ function App() {
           titleBar={<AppTitleBar />}
           onCloseChat={callChat ? hideCallChat : closeChat}
           onClosePanel={closePanel}
-          bar={barShown ? bar : undefined}
         />
         </TrailWaits>
       </div>
@@ -994,89 +975,6 @@ function SecondChat({ chat }: { chat: string }) {
       <SafeSuspense resetKey={chat}>
         <ChatSheet chat={chat} />
       </SafeSuspense>
-    </Sheet>
-  );
-}
-
-/* ---------------------------------------------------------------- the Agent bar */
-
-type OwnerBarState = AgentBar & { owner: string };
-
-/** The open page's owner for the Agent bar (shell/pageOwner.ts): a pipeline's own agent while one is shown, else the
-    page's (backend/page_owners.py, which falls back to the General Manager); none on a personal page (Tico is its chat)
-    or a page that is a chat already. Its fold is the person's for this page; an ask from the owner that waits on them
-    opens it until they fold it again. */
-function useOwnerBar(place: PageAt, me: string | undefined, address: string): OwnerBarState | null {
-  const company = place.owner === 'page';
-  const { data: owners } = useQuery({ ...pageOwnersQuery, enabled: company && !!me });
-  const { data: pipelines } = useQuery({ ...pipelinesQuery, enabled: company && !!me });
-  const pipeline = place.item?.kind === 'pipeline' ? pipelines?.find((p) => p.id === place.item!.id) : null;
-  // the pipeline's first agent that is set up and on the team (never a planned or archived one), else the page's
-  const live = (a: Actor | undefined) => a?.kind === 'agent' && a.lifecycle !== 'planned' && a.lifecycle !== 'archived';
-  const mine = useDirectory((d) => (pipeline ? [pipeline.manager, pipeline.owner].find((a) => !!a?.startsWith('bot:') && live(d.byId[a])) : undefined));
-  const bot = owners?.pages[place.page]?.bot;
-  const owner = !company ? null : (mine ?? (bot ? (bot.includes(':') ? bot : `bot:${bot}`) : null));
-  const who = useActor(owner);
-  const opened = usePageOpened();
-  // an ask from this owner that waits on you for this page (Needs you's own items, already read):
-  // one on a task opens its pipeline's page; one with no task opens the pages the agent owns itself, never those where
-  // it only stands in (the General Manager for a page with no owner)
-  // the agent owns this page itself: the pipeline's own agent while one is shown, else the page's own owner (not the
-  // General Manager standing in)
-  const ownPage = !!mine || owners?.pages[place.page]?.own === true;
-  const pipe = pipeline?.id ?? null;
-  // Needs you's whole list only once something waits on you, or while something else keeps it read: a page with
-  // nothing waiting reads the count alone (the menu's own read). Whether, not how many, so a new count draws nothing.
-  const listLive = useFlowListLive();
-  const { data: someWait } = useQuery({ ...flowCountQuery, enabled: opened && !!owner && !listLive, select: (d) => d.count > 0 });
-  const { data: asks } = useQuery({ ...flowQuery, enabled: opened && !!owner && (listLive || someWait === true), select: (f) => f.asks });
-  // the questions the person folded the bar on, by their Needs you item: a new one opens it again, that one does not
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const waitingHere = (owner ? asks?.filter((a) => (a.by === owner || a.by === who?.id) && (a.pipeline ? a.pipeline === pipe : ownPage)) : undefined) ?? [];
-  // an amber dot in the chat's head; the wait itself is answered on its task, from Needs you
-  const fresh = waitingHere.find((a) => !dismissed.has(a.id));
-  const [fold, setFold] = useBarFold(me, place.page);
-  const fromMenu = useLocation({ select: (l) => l.state.phoneBoard });
-  if (!owner) return null;
-  const name = who?.name ?? 'Agent';
-  return {
-    owner,
-    name,
-    face: <Avatar decorative kind="agent" name={name} initials={short(name)} hue={who?.hue ?? 0} size={28} live={who?.working} />,
-    page: place.page,
-    boardFirst: place.page === 'tasks' && fromMenu,
-    address,
-    fold,
-    ask: !!fresh,
-    onFold: (folded) => {
-      setFold(folded);
-      if (folded && fresh) setDismissed(new Set([...dismissed, ...waitingHere.map((a) => a.id)]));
-    },
-  };
-}
-
-/* The Agent bar's sheet: the owner's DM, never a shared thread. Opening it sends nothing: its latest messages, or words
-   to start with while it is empty. Each message carries the page it was written on. */
-function OwnerBar({ bar, place }: { bar: OwnerBarState; place: PageAt }) {
-  // drawn only while it shows: a folded bar opens no chat, so it makes no DM and marks nothing read
-  const sheet = useSheet();
-  const phone = usePhoneCards();
-  const shown = phone ? phone.card === 'chat' : sheet.state === 'open';
-  // a file open over the page (`?file=`) is what is open there; read alone, so the page's other search draws nothing here
-  const file = useLocation({ select: (l) => new URLSearchParams(l.searchStr).get('file') ?? '' });
-  const here = file ? pageAt(location.pathname, `?file=${encodeURIComponent(file)}`) : place;
-  return (
-    <Sheet kind="chat" label={`Chat with ${bar.name}`}>
-      {shown && (
-        <SafeSuspense resetKey={bar.owner}>
-          <ChatSheet
-            dm
-            chat={chatAddress(bar.owner, 'agent')}
-            from={fromPage(here)}
-            starters={[`What needs me on ${place.label}?`, `What changed on ${place.label} this week?`]}
-          />
-        </SafeSuspense>
-      )}
     </Sheet>
   );
 }
