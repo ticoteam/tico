@@ -20,7 +20,7 @@ Python files are read with tokenize, so a pattern inside a string or a comment i
 line say so). There is no inline opt-out: a line a rule should not match is fixed in the rule, with a test case.
 A rule the --base ref's copy of this script does not have yet may bring its own baseline: that is how a rule starts.
 
-Four rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
+Four rules hold the architecture rather than the tests (AGENTS.md, "Where new code goes"): Core code in backend/ imports no
 Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home; a ban, as every module there registers)
 outside backend/app.py, backend/api_routing.py and the demo command (backend/demo/__main__.py), backend/ and clients/
 import no more runner_support, and runner_support/ gets no new file. The import rules read import statements token by token (one hit per Non-Core module a

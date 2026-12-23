@@ -397,7 +397,7 @@ def schema(path):
 
 def test_the_pending_migrations_apply_in_any_order(company, tmp_path):
     """Migrations merge in any order and an install may be anywhere between two releases, so the files this company
-    has not run must give the same database whichever runs first (CLAUDE.md, Conventions)."""
+    has not run must give the same database whichever runs first (AGENTS.md, Conventions)."""
     applied = {r["version"] for r in rows(company.db, "SELECT version FROM schema_migrations")}
     pending = [m for m in migrations.files() if m.version not in applied]
     results = []

@@ -156,7 +156,7 @@ def infrastructure_red(parts):
     its failed parts (fail fast's cancellations left out, as failed_tokens reads them). The receipt is a gate part's
     run.json from its report: {} when the report has none (the gate never started), None when the report cannot be read.
     Returns [(job, cause, message)] for the parts infrastructure failed, or None when any part failed some other way,
-    or none on infrastructure: a test failure is never run again (CLAUDE.md). A gate part counts only when its receipt
+    or none on infrastructure: a test failure is never run again (AGENTS.md). A gate part counts only when its receipt
     shows the gate did not run to a failing answer, because a runner lost after a test failed says "lost" too; with
     no readable receipt it does not count. Product failing because an image build did comes back with it."""
     found, consequences = [], 0

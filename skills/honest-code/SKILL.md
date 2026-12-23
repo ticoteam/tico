@@ -35,7 +35,7 @@ of 20 ms is a sleep, and a helper that calls the test body twice is a retry. Cit
   `-n 2` at most and never `-m slow`. Skip the local run when the one-minute load is above 30.
 - Bigger: `python3 scripts/remote.py [--setup python|browser|rust|all] -- <command>` on RunsOn (it runs the pushed
   commit; exit 75 or 76 is not a pass), or mark the pull request ready and read the PR checks.
-- A Tico bot working a task follows the bot section of CLAUDE.md for where its tests run. Everything else here applies.
+- A Tico bot working a task follows the bot section of AGENTS.md for where its tests run. Everything else here applies.
 
 ## When a check fails
 

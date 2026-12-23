@@ -212,7 +212,7 @@ Mac that runs it (`~/tico-work` on Ana's Mac). The contract (`templates/employee
 
 | File | What |
 |---|---|
-| `AGENTS.md` (with `CLAUDE.md` pointing at it in the generic template) | its instructions, what it owns, how it starts and ends a run; loaded every run. A repository still on `AGENT.md` is moved to `AGENTS.md` by the runner on the bot's next turn |
+| `AGENTS.md` | its instructions, what it owns, how it starts and ends a run; loaded every run. A repository still on `AGENT.md` is moved to `AGENTS.md` by the runner on the bot's next turn |
 | `bot.yaml` | `name`, `runtime`, `model`, `reasoning_effort`, `max_run_minutes`, `tools:` (`routines:` only in a template, as the seed) |
 | `memory/learnings.md`, `memory/decisions.md` | how to do the job; dated decisions |
 | `knowledge/` | what is true in its domain, one topic per file, dated sources |
