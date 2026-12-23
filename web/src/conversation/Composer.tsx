@@ -10,6 +10,7 @@ import { useCards } from '@/kit/Popover';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { toast } from '@/kit/Toast';
 import { Viewer } from '@/kit/Viewer';
+import { fitText } from '@/lib/fitText';
 import { isComposing } from '@/lib/keyboard';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
@@ -197,6 +198,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     activeConvRef.current = convKey;
   }, [convKey]);
   const box = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => fitText(box.current), [text]);
   const inlinePaste = useRef(false);
   // The app's one offline bar stands right above the box while it is typed in (kit/OfflineBar): this box names its slot
   // when it takes the focus and clears it when it loses it, or goes.
