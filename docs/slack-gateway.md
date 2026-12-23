@@ -221,10 +221,13 @@ the task's number and title linked to the pasted URL, the start of its first mes
 status), owner and due date, and an open button. The links that get one, on the server's own host
 and any in `TICO_SLACK_UNFURL_HOSTS`:
 
-- `/task/<id>` and `/ticket/<number>`, each optionally with a readable slug after it
+- `/tasks/<board>/<task>` and `/flow/<task>`, a task open in the web app;
+- `/task/<task>` and `/ticket/<number>`, each optionally with a readable slug after it
   (`/ticket/42/fix-the-login-page`) and optionally under `/open/`; the slug is never read, so a
   renamed task keeps its old links;
-- `/#/task/<id>`, the web app's task page.
+- `/#/task/<task>`, the old web app's task page.
+
+`<task>` is the task's id or its number.
 
 The host must be in the app's `unfurl_domains` (the manifest from `tico api GET slack/manifest` lists them).
 Slack sends `link_shared` over the same socket; the gateway answers with `chat.unfurl` at once and

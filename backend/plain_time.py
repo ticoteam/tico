@@ -14,6 +14,14 @@ def day_time(ts):
     return f"{at:%b} {at.day}, {at:%H:%M} UTC"
 
 
+def day(ts):
+    """A stored day as a person reads it: "Nov 22", with its year when that is not this one."""
+    at = H.parse_ts(ts)
+    if at is None:
+        return str(ts or "")
+    return f"{at:%b} {at.day}" + ("" if str(at.year) == H.now()[:4] else f", {at.year}")
+
+
 def minutes_words(minutes):
     """A length of time as a person reads it: "45 min", "5 h", "18 days"."""
     if minutes < 120:

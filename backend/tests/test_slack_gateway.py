@@ -16,6 +16,7 @@ import pytest
 from backend import outbound_actions as OA, outbound_slack as OS
 from backend import hubdb as H
 from backend.modules.channels.slack import slack_gateway as G
+from backend.modules.channels.slack import slack_unfurl as SU
 from backend.modules.channels.slack import slack_requests as SR
 from backend.config import Settings
 from backend.store import Store, encode
@@ -1318,6 +1319,32 @@ def shared(urls, user="U1", channel=MARKETING, **event_fields):
     }
 
 
+TASK = "0b6f1c5e-1111-4222-8333-444455556666"
+
+
+@pytest.mark.parametrize(
+    ("path", "ref"),
+    [
+        ("/tasks/general/42", ("number", 42)),
+        ("/tasks/all/42/files?view=board", ("number", 42)),
+        (f"/tasks/general/{TASK}", ("id", TASK)),
+        ("/next/tasks/general/42", ("number", 42)),
+        ("/task/42", ("number", 42)),
+        ("/flow/42", ("number", 42)),
+        (f"/task/{TASK}/fix-the-login", ("id", TASK)),
+        ("/open/ticket/42/fix-the-login", ("number", 42)),
+        ("/#/task/42", ("number", 42)),
+        (f"/#/tasks/{TASK}?tab=files", ("id", TASK)),
+        ("/tasks/general", None),
+        ("/tasks/general/archived", None),
+        ("/library/files/42", None),
+        ("/", None),
+    ],
+)
+def test_a_link_from_any_task_page_names_its_task(path, ref):
+    assert SU.parse("https://tico.example.com" + path, {"tico.example.com"}) == ref
+
+
 def test_a_pasted_task_link_gets_a_preview_only_for_a_verified_reader_and_never_for_a_private_task(gateway, hub):
     hub.settings.public_url = "https://tico.example.com"
     hub.settings.slack_open_label, hub.settings.slack_open_url = "Open in Desk", "desk://task/{id}"
@@ -1348,7 +1375,7 @@ def test_a_pasted_task_link_gets_a_preview_only_for_a_verified_reader_and_never_
     assert section["text"]["text"] == f"*<{ticket}|#42 Fix the login page>*\nWhy People cannot sign in."
     # The owner's name and the due date, from the renamed columns (owner_id, due_at): the requester is not shown.
     facts = context["elements"][0]["text"]
-    assert "Owner: Cara Melo" in facts and "Due 2026-11-05" in facts and "Ana Rivera" not in facts
+    assert "Owner: Cara Melo" in facts and "Due Nov 5" in facts and "Ana Rivera" not in facts
     assert (
         actions["elements"][0]["url"] == f"desk://task/{team}"
         and actions["elements"][0]["text"]["text"] == "Open in Desk"
