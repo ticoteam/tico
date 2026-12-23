@@ -548,7 +548,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .composer.is-typing .composer-text{color:var(--ink)}
 
 /* a mark and a word. Something is wrong, said in ink and weight: no red, no amber. Fine is the same shape, quiet. */
-.word{display:inline-flex;align-items:center;gap:var(--s-1h);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
+.word{display:inline-flex;vertical-align:top;align-items:center;gap:var(--s-1h);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
 .word .ico{width:14px;height:14px;stroke-width:2;flex:none}
 .word.is-fine{font-weight:var(--w-text);color:var(--muted)}
 .word.is-fine .ico{stroke-width:1.8}
