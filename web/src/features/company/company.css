@@ -235,6 +235,9 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
   .co .rk-r,.co .rk-r.is-live{grid-template-columns:12px minmax(0,1fr) auto}
   .co .rk-what,.co .rk-fig,.co .rk-rules,.co .rk-stage,.co .rk-forum,.co .rk-basis,.co .rk-amt,.co .rk-proof{display:none}
   .co .rk-m,.co .rk-m.is-one{grid-template-columns:12px minmax(0,1fr) auto var(--av-sm) 48px}
+  /* a finger's room for the fold and the name, out of the row's height */
+  .co .rk-fold{width:36px;height:44px;margin:calc(-1 * var(--s-3))}
+  .co .rk-r.is-live .rk-name{padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
   .co .rk-d{grid-template-columns:12px minmax(0,1fr) var(--av-sm) 78px}
   .co .two-col{grid-template-columns:minmax(0,1fr)}
   .co .two-col>.stage+.stage{box-shadow:none;margin-top:var(--s-1h);padding-top:var(--s-1h);border-top:1px solid var(--line)}

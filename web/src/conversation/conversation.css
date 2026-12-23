@@ -313,8 +313,10 @@ button.head-name:focus-visible{outline-offset:var(--focus-gap-in)}
 html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 /* with a pointer, a narrow column keeps room at the row's end for Copy (and Read or Withdraw), so they never land on ↩ */
 @media (hover:hover){
-  .chat-body.is-comments .msg:not(.is-mine) .msg-meta:has(.msg-rpl){padding-right:calc(var(--ctl-sm) + var(--s-0))}
-  .chat-body.is-comments .msg:not(.is-mine):has(> .msg-acts > .ib ~ .ib) .msg-meta:has(.msg-rpl){padding-right:calc(2 * (var(--ctl-sm) + var(--s-0)))}
+  .msg:not(.is-mine) .msg-meta:has(.msg-rpl){padding-right:calc(var(--ctl-sm) - var(--s-1))}
+  .msg:not(.is-mine):has(.msg-meta .msg-rpl)>.msg-acts{right:calc(-1 * var(--s-1h))}
+  .msg:not(.is-mine) .msg-meta .msg-rpl{margin-left:calc(-1 * var(--s-2))}
+  .msg:not(.is-mine):has(> .msg-acts > .ib ~ .ib) .msg-meta:has(.msg-rpl){padding-right:calc(2 * (var(--ctl-sm) + var(--s-0)))}
 }
 .msg-meta .msg-turn{align-self:center}
 /* a long message folds at about forty lines with a soft bottom fade (overridable via --msg-fold-lines); Read all opens it full screen */
@@ -330,11 +332,9 @@ html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 .stream-ev-ico{flex:none;display:grid;place-items:center;width:22px;color:var(--faint)}
 .stream-ev-ico>.ico{width:12px;height:12px;transition:transform var(--dur) var(--ease)}
 .stream-ev[aria-expanded="true"]>.stream-ev-ico>.ico{transform:rotate(90deg)}
-/* who, what and when stand apart by the gap, never a middle dot; what happened gives way first, the time stays */
-.stream-ev-text{display:flex;align-items:baseline;gap:var(--s-1h);min-width:0;white-space:nowrap}
-.stream-ev-text>*{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.stream-ev-text>.stream-ev-what{flex:0 1 auto}
-.stream-ev-text>b{flex:0 2 auto}
+/* who, what and when stand apart by the gap, never a middle dot; in a narrow column they take a second line whole */
+.stream-ev-text{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s-1h);min-width:0}
+.stream-ev-text>*{min-width:0;overflow-wrap:break-word}
 .stream-ev-text>.stream-ev-at{flex:none;color:var(--muted)}
 .stream-ev-text>.stream-ev-via{flex:none;color:var(--muted)}
 .stream-ev-text>.stream-ev-to{flex:none;align-self:center;width:12px;height:12px;color:var(--faint)}
