@@ -686,6 +686,21 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
   });
 
+  it('a bulk close a company rule holds says why, and the tasks come back', async () => {
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/tasks/move')
+        return { status: 200, body: { batch_id: 'b', moved: [], moved_unseen: 0, skipped: [], held: { text: 'Ask Legal first' } } };
+      if (url.startsWith('/api/v2/tasks?')) return { status: 200, body: { tasks: rows(), cursor: 'c2' } };
+      return { status: 200, body: {} };
+    });
+    seed(rows());
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
+    expect(await screen.findByText('Ask Legal first')).toBeTruthy();
+    expect(screen.getByTitle('Fix the export')).toBeTruthy();
+  });
+
   it('undoes only the tasks the bulk close actually moved', async () => {
     serve((url, method) => {
       if (method === 'POST' && url === '/api/v2/tasks/move')

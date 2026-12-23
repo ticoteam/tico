@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { api, operation } from '@/api/client';
+import { api, operation, saved } from '@/api/client';
 import type {
   Automation,
   AutomationHeld,
@@ -590,7 +590,7 @@ export async function makeRule(text: string): Promise<{ task_id: string }> {
   const made = await write<{ task: { id: string } }>({
     key: [orgRulesQuery('suggested').queryKey],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body }, { idempotencyKey }),
+    send: async (idempotencyKey) => saved(await operation('POST /api/v2/tasks', { body }, { idempotencyKey })),
   });
   return { task_id: made.task.id };
 }

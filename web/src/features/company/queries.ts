@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { ApiError, api, operation } from '@/api/client';
+import { ApiError, api, operation, saved } from '@/api/client';
 import type {
   CompanyFloor,
   Goal,
@@ -446,7 +446,7 @@ export function addMatter(risk: { id: string; key: string }, title: string, kind
     key: riskQuery(risk.id).queryKey,
     optimistic: (d: RiskDetail | undefined) => d,
     send: async (idempotencyKey) => {
-      const made = await operation('POST /api/v2/tasks', { body: { title, labels: [risk.key] } }, { idempotencyKey });
+      const made = saved(await operation('POST /api/v2/tasks', { body: { title, labels: [risk.key] } }, { idempotencyKey }));
       await operation('POST /api/v2/tasks/{tid}/matter', { path: { tid: made.task.id }, body: { kind } }, { idempotencyKey: `${idempotencyKey}:matter` });
       return made;
     },
