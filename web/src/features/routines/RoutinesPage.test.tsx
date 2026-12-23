@@ -282,6 +282,7 @@ describe('One routine', () => {
     const release = within(p).queryByRole('button', { name: 'Release' });
     expect(Boolean(release)).toBe(canEndHold);
     expect(Boolean(within(p).queryByRole('button', { name: 'Drop' }))).toBe(canEndHold);
+    expect(within(p).queryByRole('button', { name: 'Run now' })).toBeNull(); // it only shows work Tico runs itself
     if (release) {
       fireEvent.click(release);
       await waitFor(() => expect(sent[0]).toMatchObject({ method: 'POST', body: { action: 'release' } }));

@@ -157,14 +157,15 @@ export function AccessDialog({ open, onOpenChange, kind, id, name, now }: Open &
   const people = useQuery(peopleQuery);
   const groups = useQuery(groupsQuery);
   const save = useAction('team.setAccess');
-  const [draft, setDraft] = useState<Levels>({ see: now.see, read: now.read, write: now.write });
+  const saved: Levels = { see: now.see, read: now.read, write: now.write };
+  const [draft, setDraft] = useState(saved);
   const set = (key: keyof Levels, a: Audience) => setDraft((d) => ({ ...d, [key]: a }));
   const toggle = (list: string[], v: string, on: boolean) => (on ? [...list, v] : list.filter((x) => x !== v));
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (o) setDraft({ see: now.see, read: now.read, write: now.write });
+        if (o) setDraft(saved);
         onOpenChange(o);
       }}
       title={`Who can reach ${name}`}
@@ -173,6 +174,7 @@ export function AccessDialog({ open, onOpenChange, kind, id, name, now }: Open &
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
+            disabled={JSON.stringify(draft) === JSON.stringify(saved)}
             onClick={() => thenClose(save.run({ kind, id, ...draft }), onOpenChange)}
           >
             Save

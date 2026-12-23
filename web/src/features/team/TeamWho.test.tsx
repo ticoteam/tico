@@ -871,13 +871,29 @@ describe("A person's page", () => {
 
   it('makes a password for someone, shown once and kept out of the cache @s751', async () => {
     const PASSWORD = 'pw-made-up-4';
-    queryClient.setQueryData(accessQuery.queryKey, { you: 'admin', people: [{ id: 'p2', role: 'member' }] } as never);
+    queryClient.setQueryData(accessQuery.queryKey, { you: 'admin', account_password: true, people: [{ id: 'p2', role: 'member' }] } as never);
     serve((url, method) => (method === 'POST' && url.endsWith('/humans/p2/password') ? ok({ person: 'p2', password: PASSWORD }) : undefined));
     show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
     fireEvent.click(await screen.findByRole('button', { name: 'Make a password' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Make it' }));
     expect(await screen.findByText(PASSWORD)).toBeTruthy();
     expect(cached()).not.toContain(PASSWORD);
+  });
+
+  it('offers no password where Tico makes no accounts, and no Save before who can reach them changes', async () => {
+    queryClient.setQueryData(accessQuery.queryKey, { you: 'admin', account_password: false, people: [{ id: 'p2', role: 'member' }] } as never);
+    serve(manages('p2'));
+    show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
+    fireEvent.click(await screen.findByRole('button', { name: /Access/ }));
+    const everyone = within(await screen.findByRole('group', { name: 'Can read' })).getByRole('checkbox', { name: 'Can read: everyone' });
+    const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled;
+    expect(save()).toBe(true);
+    fireEvent.click(everyone);
+    expect(save()).toBe(false);
+    fireEvent.click(everyone);
+    expect(save()).toBe(true);
+    expect(screen.queryByText('Make a password')).toBeNull();
+    expect(screen.getByText(/^Remove from/)).toBeTruthy();
   });
 });
 

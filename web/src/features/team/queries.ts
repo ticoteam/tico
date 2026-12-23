@@ -468,6 +468,8 @@ export interface AccessPerson {
 }
 export interface Access {
   you: 'owner' | 'admin' | 'member';
+  /** Whether this server makes Tico accounts, so a password can be made for a person. */
+  account_password?: boolean;
   people: AccessPerson[];
 }
 
