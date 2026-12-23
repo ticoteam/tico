@@ -682,6 +682,13 @@ def day_time(ts):
     return f"{at:%b} {at.day}, {at:%H:%M} UTC"
 
 
+def minutes_words(minutes):
+    """A length of time as a person reads it: "45 min", "5 h", "18 days"."""
+    if minutes < 120:
+        return f"{minutes} min"
+    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} days"
+
+
 def shift(ts, **kw):
     """`ts` moved by a timedelta, in the same format."""
     at = parse_ts(ts) or datetime.now(timezone.utc)

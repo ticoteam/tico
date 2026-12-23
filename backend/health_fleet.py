@@ -107,9 +107,9 @@ def _queue_words(row: Any, minutes: Any):
     HE = _HE()
     words: list[Any] = []
     if row["queued"]:
-        words.append(f"{HE._plural(row['queued'], 'job')} queued, oldest {minutes} min")
+        words.append(f"{HE._plural(row['queued'], 'job')} queued, oldest {HE.H.minutes_words(minutes)}")
     if row.get("dead"):
-        age = "" if row["queued"] else f", oldest {minutes} min"
+        age = "" if row["queued"] else f", oldest {HE.H.minutes_words(minutes)}"
         words.append(f"{HE._plural(row['dead'], 'job')} behind an interrupted run awaiting review{age}")
     if row.get("held"):
         words.append(f"{row['held']} held on purpose")

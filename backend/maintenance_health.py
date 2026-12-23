@@ -292,7 +292,9 @@ def _runner_checks(c, settings, stuck=None):
         )
         if rows and (since := runner_versions.holding_since(c, machine["id"])):
             minutes = max(0, int((H.parse_ts(H.now()) - H.parse_ts(since)).total_seconds() // 60))
-            holds += f" It has taken no new work since {since[11:16]} UTC ({minutes} min), waiting to update."
+            holds += (
+                f" It has taken no new work since {H.day_time(since)} ({H.minutes_words(minutes)}), waiting to update."
+            )
         if machine["online"] and (update["state"] in ("needs_update", "incompatible") or update["error"] or rows):
             out.append(
                 _finding(
@@ -355,7 +357,7 @@ def _runner_checks(c, settings, stuck=None):
                 "computer_silent:" + x["id"],
                 "computer_silent",
                 SETUP,
-                f"{x['label']} has not checked in for {x['minutes']} minutes",
+                f"{x['label']} has not checked in for {H.minutes_words(x['minutes'])}",
                 f"Computer {x['label']} was last heard from on {H.day_time(x['last_seen_at'])}; "
                 f"{x['queued'] + x['dead']} job(s) wait for {', '.join(x['bots'])}.",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "

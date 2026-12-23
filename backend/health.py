@@ -1600,7 +1600,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             def age(since):
                 now = datetime.now(timezone.utc)
                 minutes = int(max(0, (now - (H.parse_ts(since) or now)).total_seconds()) // 60)
-                return f'{minutes} min' if minutes < 120 else f'{minutes // 60} h'
+                return H.minutes_words(minutes)
 
             checks.append(
                 _check(
@@ -2220,7 +2220,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         names = ", ".join(w["name"] for w in waiting_here[:5])
         # Work piling up behind a computer that stopped checking in is an outage even while another computer is up.
         stopped = "".join(
-            f" {x['label'] if full else 'A computer'} has not checked in for {x['minutes']} minutes "
+            f" {x['label'] if full else 'A computer'} has not checked in for {H.minutes_words(x['minutes'])} "
             f"with {_silent_words(x)}."
             for x in silent_here[:3]
         )
@@ -2347,7 +2347,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "setup:" + slug,
                 "Onboarding not finished",
                 "warn",
-                f"{name} is still onboarding; {_plural(count, what)} waiting since {oldest[:10]}.",
+                f"{name} is still onboarding; {_plural(count, what)} waiting since {H.day_time(oldest)}.",
                 [_fix("Open its page", "#/bot/" + slug)],
             )
         )

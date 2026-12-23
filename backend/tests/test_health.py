@@ -126,9 +126,9 @@ def test_a_computer_silent_with_work_queued_goes_to_its_owner(environment):
     body, checks = health_of(api)
     assert (
         checks["waiting"]["status"] == "bad"
-        and "Owner Mac has not checked in for 11 minutes" in checks["waiting"]["summary"]
+        and "Owner Mac has not checked in for 11 min" in checks["waiting"]["summary"]
     )
-    assert body["stuck"][0]["why"].startswith("Owner Mac has not checked in for 11 minutes")
+    assert body["stuck"][0]["why"].startswith("Owner Mac has not checked in for 11 min")
     # Past thirty, the person who enrolled it has it in Needs you; nobody else does while they are here.
     heartbeat(api, runner, seconds_ago=1900, runtimes=SIGNED_IN)
     assert machine_issue(api, riley)["needs_person"] and machine_issue(api, riley)["action"]
@@ -1042,9 +1042,8 @@ def test_a_bot_left_in_setup_warns_once_its_held_work_is_old_is_stuck_for_a_day_
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET created_at='2026-01-02T03:04:05Z' WHERE id=?", (task["id"],))
     check = health_of(api)[1]["setup:held"]
-    assert (
-        check["status"] == "warn" and check["summary"] == "held is still onboarding; 1 task waiting since 2026-01-02."
-    )
+    assert check["status"] == "warn"
+    assert check["summary"] == "held is still onboarding; 1 task waiting since Jan 2, 03:04 UTC."
     assert check["label"] == "Onboarding not finished"
     assert check["fixes"][0]["href"] == "#/bot/held"
     assert "setup:held" not in health_of(api, as_person(api, "quinn"))[1]

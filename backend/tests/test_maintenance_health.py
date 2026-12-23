@@ -359,7 +359,7 @@ def test_a_silent_computer_with_queued_work_is_one_agent_ops_task(environment):
     assert WAITING not in titles and COMPUTERS not in titles
     (silent,) = [t for t in agent_ops_tasks(api) if t["title"] == SILENT]
     with api.app.state.store.read() as c:
-        assert f"{CANARY} has not checked in for 15 minutes" in H.task_words(c, silent["id"])
+        assert f"{CANARY} has not checked in for 15 min" in H.task_words(c, silent["id"])
 
 
 def fake_check(check_id, hits, label="Runs past their lease"):
