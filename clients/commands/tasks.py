@@ -909,9 +909,6 @@ def task_list(api, args):
         **more,
     )
     rows = page["tasks"]
-    for row in rows:  # the names of a task's files, hundreds on some, are half of a list: it says how many
-        if "attachments" in row:
-            row["files"] = len(row.pop("attachments") or [])
     bot_fields = "id,slug,display_name,state,team,stage,access"
     if paged:  # a page: its next_offset reads on (null on the last page)
         return {
