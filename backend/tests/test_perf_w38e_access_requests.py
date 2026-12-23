@@ -172,9 +172,9 @@ def test_more_open_requests_read_no_more_statements(api, kind):
         found, seen = listed(api, "ana")
         assert len(found) == numbers.stop
         assert not reads(seen, "task_tags")
-        # Only the refusal text of a tool's check (tool_access._ask) still reads every person, to name the admins.
+        # Tool checks no longer scan humans to build refusal text for allowed decisions.
         whole = {s for s in seen if "FROM humans" in s and " WHERE " not in s}
-        assert whole == ({"SELECT name,email FROM humans"} if kind == "tool" else set())
+        assert whole == set()
         assert len([s for s in seen if "FROM humans WHERE id='nobody'" in s]) == 1  # each owner resolved once
         counts.append({table: len(reads(seen, table)) for table in SHARED})
     assert counts[0] == counts[1]
