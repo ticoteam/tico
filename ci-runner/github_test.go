@@ -29,3 +29,17 @@ func TestAConfigThatCannotWorkIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestASetCanBeInItsOwnRunnerGroup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	const size = `"most":1,"cpus":8,"memory_gb":32,"disk_gb":80`
+	text := `{"github_url":"https://github.com/acme","token_file":"t","socket":"s","pool":"ci","state":"d","runner_group":"ours",
+		"sets":[{"name":"private",` + size + `},{"name":"public",` + size + `,"runner_group":"public repository"}]}`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := readConfig(path)
+	if err != nil || config.Sets[0].Group != "ours" || config.Sets[1].Group != "public repository" {
+		t.Errorf("got %+v, %v", config, err)
+	}
+}
