@@ -795,40 +795,47 @@ def _identities(c, wanted=None):
     """{identity: page file ids}: a page's own id, any version's blob, poster, thumb, digest or source digest, and the
     aliases a purge kept (page_identities). With `wanted`, only those identities, each through an index; without it,
     every page (page_graph)."""
-    if wanted is None:
-        found, arg = {}, ()
+    found = {identity: set() for identity in wanted or ()}
 
-        def where(column):
-            return f"{column} IS NOT NULL AND {column}<>''"
-    else:
-        found, arg = {identity: set() for identity in wanted}, (json.dumps(wanted),)
-
-        def where(column):
-            return f"{column} IN {ANY_OF}"
+    def where(column):
+        return f"{column} IN {ANY_OF}"
 
     try:
-        parts = [
-            f"SELECT f.id,f.id FROM bot_files f JOIN pages p ON p.file_id=f.id WHERE {where('f.id')}",
-            *(
-                f"SELECT v.{key},v.file_id FROM bot_file_versions v JOIN pages p ON p.file_id=v.file_id "
-                f"WHERE {where('v.' + key)}"
-                for key in IDENTITY_COLUMNS
-            ),
-            f"SELECT identity,file_id FROM page_identities WHERE {where('identity')}",
-        ]
-        for r in c.execute(" UNION ALL ".join(parts), arg * len(parts)):
-            found.setdefault(r[0], set()).add(r[1])
-        # A digest describes bytes, not a deleted identity. A live file in the same context wins.
         if wanted is None:
+            # CROSS JOIN keeps pages outermost: a file that is no page's, or its versions, is never read.
             rows = {
                 r["id"]: dict(r)
                 for r in c.execute(
                     "SELECT f.id,f.state,f.task_id,f.bot_id,f.scope,f.conversation_id "
-                    "FROM bot_files f JOIN pages p ON p.file_id=f.id"
+                    "FROM pages p CROSS JOIN bot_files f ON f.id=p.file_id"
                 )
             }
+            found.update((fid, {fid}) for fid in rows if fid)
+            columns = ",".join(f"v.{key}" for key in IDENTITY_COLUMNS)
+            for fid, *values in c.execute(
+                f"SELECT v.file_id,{columns} FROM pages p CROSS JOIN bot_file_versions v ON v.file_id=p.file_id"
+            ):
+                for identity in filter(None, values):
+                    found.setdefault(identity, set()).add(fid)
+            for identity, fid in c.execute(
+                "SELECT identity,file_id FROM page_identities WHERE identity IS NOT NULL AND identity<>''"
+            ):
+                found.setdefault(identity, set()).add(fid)
         else:
+            arg = (json.dumps(wanted),)
+            parts = [
+                f"SELECT f.id,f.id FROM bot_files f JOIN pages p ON p.file_id=f.id WHERE {where('f.id')}",
+                *(
+                    f"SELECT v.{key},v.file_id FROM bot_file_versions v JOIN pages p ON p.file_id=v.file_id "
+                    f"WHERE {where('v.' + key)}"
+                    for key in IDENTITY_COLUMNS
+                ),
+                f"SELECT identity,file_id FROM page_identities WHERE {where('identity')}",
+            ]
+            for r in c.execute(" UNION ALL ".join(parts), arg * len(parts)):
+                found.setdefault(r[0], set()).add(r[1])
             rows = page_rows(c, {fid for ids in found.values() for fid in ids})
+        # A digest describes bytes, not a deleted identity. A live file in the same context wins.
         digests = [
             identity
             for identity, ids in found.items()
@@ -855,6 +862,7 @@ def _identities(c, wanted=None):
                         found[identity].discard(fid)
     except sqlite3.OperationalError as exc:
         _no_table(exc)
+        return {identity: set() for identity in wanted or ()}
     return found
 
 
