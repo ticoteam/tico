@@ -867,10 +867,11 @@ class Scheduler:
                     failures.append({"computer_retirement": type(exc).__name__})
                 for sweep in HOURLY_SWEEPS:
                     sweep(self.store, stamp(at))  # a module's own: a support ticket waits in triage at most an hour
-                from . import org_rule_check
+                from . import bot_stops, org_rule_check
 
                 with self.store.transaction() as c:
                     org_rule_check.expire_unreviewed(c, H.now())  # a held write nobody decided is kept, unsent
+                    bot_stops.close_ended_items(c)  # a held run that ended another way leaves no ask behind
                 from . import screening
 
                 screening.sweep(self.store, stamp(at))  # a screened item waits at most an hour
