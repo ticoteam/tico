@@ -1171,7 +1171,7 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
             if refused is not None:
                 if not fresh_claim:
                     raise refused
-                reason = "privacy: " + refused.detail
+                refusal, reason = refused.detail, "privacy: " + refused.detail
                 waiting = {"attempt": None, "waiting": reason}
                 key = request.headers.get("idempotency-key")
                 aid = attempt["id"]
@@ -1181,7 +1181,7 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
                     from . import bot_stops
 
                     returned = request.app.state.execution.return_payer_claim(
-                        write, runner_id, aid, cancel_stopped=True
+                        write, runner_id, aid, cancel_stopped=True, why=refusal
                     )
                     if job_id:
                         write.execute("UPDATE jobs SET attempt_id=NULL WHERE id=? AND attempt_id=?", (job_id, aid))

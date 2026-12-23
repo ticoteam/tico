@@ -248,7 +248,29 @@ def refusals(c, runner_id, bots):
     return out
 
 
-def record(c, runner_id, profiles, readiness=None):
+def prepare_profiles(profiles):
+    """Validate incoming profile rows and their usage windows before acquiring WriterGate."""
+    if profiles is None:
+        return None
+    prepared = []
+    for row in profiles[:100]:
+        try:
+            profile = M.ComputerProfile.model_validate(row)
+        except ValueError:
+            continue
+        runtimes = {}
+        for runtime, state in profile.runtimes.items():
+            value = state.model_dump()
+            for window in WINDOWS:
+                value[window] = weekly_snapshot(value.get(window), window, keep_attempt=True)
+            if not value.get('account'):
+                value.pop('account', None)
+            runtimes[runtime] = value
+        prepared.append((profile.name, runtimes))
+    return prepared
+
+
+def record(c, runner_id, profiles, readiness=None, *, readiness_doc=None, prepared_profiles=None):
     # Omitted by an older computer: retain its last report until it can report again.
     from . import model_subscriptions
     from .repositories import save_metadata
@@ -258,26 +280,23 @@ def record(c, runner_id, profiles, readiness=None):
     if metadata(c, 'computer-profiles:' + runner_id) != reported:
         save_metadata(c, 'computer-profiles:' + runner_id, reported)
     if profiles is None:
-        return
+        return None
     valid, valid_runtimes = {}, {}
-    readiness_doc = readiness_document(readiness)
+    readiness_doc = readiness_document(readiness) if readiness_doc is None else readiness_doc
+    prepared = prepare_profiles(profiles) if prepared_profiles is None else prepared_profiles
     default_profile = readiness_doc.get("computer_profile") or ""
     # Read once: the rows change only at the end, so every profile below and the last comparison see the same ones.
     stored = {
         r['profile']: r['runtimes']
         for r in c.execute('SELECT profile,runtimes FROM computer_profiles WHERE runner_id=?', (runner_id,))
     }
-    for row in profiles[:100]:
-        try:
-            profile = M.ComputerProfile.model_validate(row)
-        except ValueError:
-            continue
-        previous = json.loads(stored.get(profile.name) or '{}')
+    for name, incoming in prepared:
+        previous = json.loads(stored.get(name) or '{}')
         runtimes = {}
-        for runtime, state in profile.runtimes.items():
-            value = state.model_dump()
+        for runtime, base in incoming.items():
+            value = dict(base)
             for window in WINDOWS:
-                latest = weekly_snapshot(value.get(window), window, keep_attempt=True)
+                latest = value.get(window)
                 older = weekly_snapshot(previous.get(runtime, {}).get(window), window, keep_attempt=True)
                 values = [v for v in (latest, older) if v]
                 value[window] = (
@@ -287,11 +306,9 @@ def record(c, runner_id, profiles, readiness=None):
                 )
                 # Whose login it is: the provenance the runner sent (backend/model_subscriptions.py `provenance`).
                 value[window] = model_subscriptions.provenance(value[window])
-            if not value.get('account'):
-                value.pop('account', None)
             runtimes[runtime] = value
-        valid[profile.name], valid_runtimes[profile.name] = encode(runtimes), runtimes
-        if default_profile == profile.name and valid[profile.name] != encode(previous):
+        valid[name], valid_runtimes[name] = encode(runtimes), runtimes
+        if default_profile == name and valid[name] != encode(previous):
             model_subscriptions.remember_turn_usage(c, runner_id, runtimes)
     hosted = [row['bot'] for row in c.execute('SELECT bot FROM assignments WHERE runner_id=?', (runner_id,))]
     for bot, blocked in refusals(c, runner_id, hosted).items():
@@ -306,13 +323,13 @@ def record(c, runner_id, profiles, readiness=None):
             signed_in is None and blocked['profile'] in valid and status.get('authenticated') == 'ready'
         ):
             c.execute("DELETE FROM registry_metadata WHERE key=?", (f"subscription-unavailable:{bot}",))
-    if stored == valid:
-        return
-    c.execute('DELETE FROM computer_profiles WHERE runner_id=?', (runner_id,))
-    c.executemany(
-        'INSERT INTO computer_profiles VALUES(?,?,?,?)',
-        [(runner_id, name, runtimes, H.now()) for name, runtimes in valid.items()],
-    )
+    if stored != valid:
+        c.execute('DELETE FROM computer_profiles WHERE runner_id=?', (runner_id,))
+        c.executemany(
+            'INSERT INTO computer_profiles VALUES(?,?,?,?)',
+            [(runner_id, name, runtimes, H.now()) for name, runtimes in valid.items()],
+        )
+    return hosted
 
 
 def listing(c, auth, who, computer_rows):

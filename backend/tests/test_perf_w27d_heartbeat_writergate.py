@@ -82,8 +82,8 @@ def test_a_repeated_beat_reads_each_table_once_and_a_changed_one_still_keeps_its
     _, seen = beat(api, machine, body)
     assert len(having(seen, "SELECT", "FROM computer_profiles")) == 1, seen
     assert not having(seen, "DELETE FROM computer_profiles") and not having(seen, "INSERT INTO computer_profiles")
-    # Two reads of the computer's bots, one for its refusals and one for its instructions; none for a single bot.
-    assert len(having(seen, "SELECT bot FROM assignments WHERE runner_id=")) == 2, seen
+    # One read of the computer's bots, shared between its refusals and its instructions; none for a single bot.
+    assert len(having(seen, "SELECT bot FROM assignments WHERE runner_id=")) == 1, seen
     assert not having(seen, "SELECT 1 FROM assignments"), seen
     assert not having(seen, "SELECT restart_requested_at"), seen
     assert len(remembered) == 1 and stored_profiles(api, machine) == before

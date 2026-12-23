@@ -41,7 +41,7 @@ UNSUB_WORDS = (
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"']+", re.I)
 # Where a capitalized word starts right after another word or its punctuation: "Benefits Advisor.Want to chat?"
 GLUED_RE = re.compile(r"(?<=[a-z\d.,:;!?)])(?=[A-Z][a-z])")
-UNSUB_LINE_RE = re.compile(r"(?im)^\s*unsubscribe\s*:\s*(\S+)")
+UNSUB_LINE_RE = re.compile(r"(?im)^[^\S\n]*unsubscribe\s*:\s*(\S+)")
 
 
 def b64(data: object) -> bytes:

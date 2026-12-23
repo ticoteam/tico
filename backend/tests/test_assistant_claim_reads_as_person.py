@@ -201,6 +201,9 @@ def answered(api, machine, attempt, text):
     return post(api, f"attempts/{attempt['id']}/complete", done, token=machine["token"])["message"]
 
 
+OPEN_HOLD = "kind='claim_error' AND holdable_id=? AND released_at IS NULL"
+
+
 def leased(api):
     with api.app.state.store.read() as c:
         return c.execute("SELECT count(*) FROM attempts WHERE state IN ('leased','running')").fetchone()[0]
@@ -225,12 +228,20 @@ def test_a_claim_refused_for_privacy_commits_no_lease_and_holds_its_job_with_the
             "SELECT id,state,attempt_id FROM jobs WHERE id<>? ORDER BY created_at DESC LIMIT 1", (first["job_id"],)
         ).fetchone()
         assert job["state"] == "queued" and job["attempt_id"] is None
-        hold = c.execute(
-            "SELECT details FROM holds WHERE kind='claim_error' AND holdable_id=? AND released_at IS NULL", (job["id"],)
-        ).fetchone()
+        hold = c.execute(f"SELECT details FROM holds WHERE {OPEN_HOLD}", (job["id"],)).fetchone()
         assert json.loads(hold["details"])["error"] == answer["waiting"]
+        # The run's own record says why, not that a plan's sign-in was missing.
+        said = c.execute("SELECT final_text FROM attempts WHERE job_id=?", (job["id"],)).fetchone()[0]
+        assert "privacy: " + said == answer["waiting"]
     assert post(api, "jobs/claim", {}, token=machine["token"])["attempt"] is None
     assert leased(api) == 0
+    # Its wait ends and it is refused again: the count goes on from the last try, so the waits get longer.
+    for tries in (2, 3):
+        with api.app.state.store.transaction() as c:
+            c.execute(f"UPDATE holds SET until_at=? WHERE {OPEN_HOLD}", (H.now(), job["id"]))
+        assert post(api, "jobs/claim", {}, token=machine["token"])["waiting"] == answer["waiting"]
+        with api.app.state.store.read() as c:
+            assert [r[0] for r in c.execute(f"SELECT streak FROM holds WHERE {OPEN_HOLD}", (job["id"],))] == [tries]
 
 
 def test_a_message_the_run_no_longer_reads_is_left_out_of_the_rooms_history(api):

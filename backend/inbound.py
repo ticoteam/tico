@@ -94,8 +94,7 @@ class Wait(Contract):
 def code_from(text):
     # Prefer an explicitly labelled code. Never interpret a number from a URL as a code.
     match = re.search(
-        r'(?i)(?:verification|security|sign[ -]?in|login|one[ -]?time)?\s*(?:code|otp|pin)'
-        r'\s*(?:is|:|=)?\s*([0-9](?:[0-9 -]{2,12})[0-9]|[A-Z0-9]{4,10})\b',
+        r'(?i)(?:code|otp|pin)\s*(?:is|:|=)?\s*([0-9](?:[0-9 -]{2,12})[0-9]|[A-Z0-9]{4,10})\b',
         text,
     )
     if match:

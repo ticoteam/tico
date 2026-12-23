@@ -24,8 +24,8 @@ HEAD = (
     '<link rel="icon" href="/assets/tico/tico-mark.svg" type="image/svg+xml">'
     '<link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">'
     '<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">'
-    '<meta name="theme-color" content="#131413" media="(prefers-color-scheme: dark)">'
-    '<meta name="theme-color" content="#fbfbf8" media="(prefers-color-scheme: light)">'
+    '<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">'
+    '<meta name="theme-color" content="#e9e9e9" media="(prefers-color-scheme: light)">'
 )
 
 # The two root paths, as a file of backend/assets and its media type.

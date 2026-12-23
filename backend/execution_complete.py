@@ -1091,6 +1091,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         else "uncertain"
     )
     c.execute("UPDATE jobs SET state=? WHERE id=?", (job_state, row["job_id"]))
+    if not row["started_at"] and job_state in ("canceled", "failed"):
+        E.bot_stops.clear_claim(c, row["job_id"], "Its held run ended before it started.")
     if (
         follow_up_source is not None
         and job_state != "queued"

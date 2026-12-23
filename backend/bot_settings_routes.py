@@ -715,6 +715,8 @@ def control(request: Request, bot: str, body: M.BotControl, deps: Injected):
         if not (auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)):
             raise Problem("forbidden", "You do not manage this bot", 403)
         config = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
+        if not config:
+            raise Problem("not_found", "Agent not found", 404)
         if config["revision"] != body.expected_revision:
             raise Problem("version_conflict", "Bot configuration changed; refresh before controlling it", 409)
         if body.action in ("scope", "unscope"):

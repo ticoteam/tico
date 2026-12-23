@@ -88,7 +88,8 @@ export function MayFacts({ may }: { may?: MailboxDetail['may'] }) {
 /* ---------------------------------------------------------------- Email: the Google connection */
 
 const KEY_STATE: Record<string, string> = { connected: 'Connected', pending: 'Waits for Google', failing: 'Failing' };
-const MY_STATE: Record<string, string> = { connected: 'Connected', pending: 'Connecting', failed: 'Failed', none: 'Not connected' };
+/** The person's own sign-in as the server keeps it (backend/google_connect.py `view`). */
+const MY_STATE: Record<string, string> = { connected: 'Connected', finishing: 'Connecting', signing_in: 'Sign-in not finished', failed: 'Failed', none: 'Not connected' };
 export const CLOUD_SHELL = 'https://shell.cloud.google.com/';
 /** How often the setup wizard reads the Google state while the command it showed has not sent its key yet. */
 export const KEY_POLL_MS = 3000;
@@ -108,7 +109,9 @@ export function useGoogle() {
   const key = g.pending ?? g.workspace;
   const waiting = waitingKey(g);
   const me = mine.data;
-  const meOn = !!me && me.status !== 'none' && me.status !== 'failed';
+  const meOn = me?.status === 'connected' || me?.status === 'finishing';
+  // Begun but not finished on Google's page: it can be begun again, or ended with what was connected before it.
+  const half = me?.status === 'signing_in';
   const covered = !!g.me?.covered_by_workspace;
   const admin = g.can_admin;
   // The one filled button on the line that needs it: connect, continue, or check a failing key.
@@ -131,24 +134,18 @@ export function useGoogle() {
         Check
       </Button>
     ) : null;
-  // An app saved here with no sign-in yet reads as ready, so a save is never taken for one that did not work.
-  const account = meOn
-    ? (MY_STATE[me.status] ?? me.status)
-    : covered
-      ? `${mailbox}, covered by Workspace`
-      : me?.status === 'failed'
-        ? me.message || MY_STATE.failed
-        : me?.configured
-          ? g.oauth?.source === 'settings'
-            ? 'Ready to sign in'
-            : MY_STATE.none
-          : key && ownDomain === key.domain
-            ? 'Covered once Workspace connects'
-            : oauthEditable
-              ? 'Needs Google OAuth'
-              : !admin
-                ? 'Ask an admin to connect Workspace or Google OAuth'
-                : 'Not set up';
+  const account = () => {
+    if (meOn) return MY_STATE[me.status];
+    if (covered) return `${mailbox}, covered by Workspace`;
+    if (me?.status === 'failed') return me.message || MY_STATE.failed;
+    if (half) return MY_STATE.signing_in;
+    if (me?.status === 'disconnected' && me.message) return [me.message, me.hint].filter(Boolean).join(' ');
+    // An app saved here with no sign-in yet reads as ready, so a save is never taken for one that did not work.
+    if (me?.configured) return g.oauth?.source === 'settings' ? 'Ready to sign in' : MY_STATE.none;
+    if (key && ownDomain === key.domain) return 'Covered once Workspace connects';
+    if (oauthEditable) return 'Needs Google OAuth';
+    return admin ? 'Not set up' : 'Ask an admin to connect Workspace or Google OAuth';
+  };
   const facts = (
     <Facts>
       <LabelValue label="Workspace" trail={workspaceTrail}>
@@ -169,19 +166,19 @@ export function useGoogle() {
             ) : undefined
           }
         >
-          {account}
+          {account()}
         </LabelValue>
       )}
     </Facts>
   );
-  const actions = (admin || meOn) && (
+  const actions = (admin || meOn || half) && (
     <>
       <Menu trigger={<IconButton icon="more" label="Google settings" size="sm" />}>
         {admin && key && next !== 'check' && <MenuItem label="Check" onSelect={() => void press('tools.checkGoogle', {}, 'Not checked')} />}
         {admin && key && !waiting && <MenuItem label="Setup command" onSelect={() => setDialog('setup')} />}
         {admin && <MenuItem label={key ? 'Replace key' : 'Upload key'} onSelect={() => setDialog('key')} />}
         {oauthEditable && <MenuItem label="Google OAuth app" onSelect={() => setDialog('oauth')} />}
-        {meOn && <MenuItem label="Disconnect your Google" onSelect={() => void press('tools.disconnectMyGoogle', {}, 'Not disconnected')} />}
+        {(meOn || half) && <MenuItem label="Disconnect your Google" onSelect={() => void press('tools.disconnectMyGoogle', {}, 'Not disconnected')} />}
         {admin && key && (
           <>
             <MenuRule />
@@ -500,8 +497,8 @@ const n = (v: number | undefined) => (v ?? 0).toLocaleString('en-US');
 
 /** What agents may send: the company's rules (an admin edits them), and each agent's own mode when given the agents. */
 export function useSending(agents: { id: string; name: string }[] = []) {
-  const q = useQuery(sendingQuery);
   const admin = useAdmin();
+  const q = useQuery({ ...sendingQuery, enabled: admin });
   const [editing, setEditing] = useState(false);
   const e = q.data?.effective;
   if (!e) return { facts: null, actions: null };

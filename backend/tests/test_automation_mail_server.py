@@ -232,7 +232,7 @@ def test_access_is_rechecked_after_the_lease_and_before_gmail(api, live, monkeyp
     assert run["status"] == first["state"] == "failed" and second["state"] == "skipped"
     assert first["attempts"] == 1 and second["attempts"] == 0
     detail = json.loads(first["result"])["detail"]
-    assert ("Who can use it" if revocation == "owner" else "What Tico may do") in detail
+    assert ("Who may use it" if revocation == "owner" else "Email settings") in detail
     assert live["calls"] == []
 
 

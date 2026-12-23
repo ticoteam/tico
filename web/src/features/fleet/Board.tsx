@@ -389,7 +389,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
             <input
               type="search"
               aria-label="Search"
-              placeholder={byGoal ? 'Find goals or owners' : 'Find people or agents'}
+              placeholder="Search"
               value={q}
               onChange={(e) => search(e.target.value)}
             />

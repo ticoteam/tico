@@ -229,7 +229,7 @@ def owner_link_page(request: Request, deps: Injected, signed_out: str = "", next
         return oidc._page(settings, 200, "Signed out", "You are signed out. " + ASK)
     back = oidc.safe_next(next)
     form = (
-        '<form method="post" action="'
+        '<form class="acts" method="post" action="'
         + LINK_PATH
         + '"><input type="hidden" id="owner-link-token" name="token">'
         + ('<input type="hidden" name="next" value="' + html.escape(back) + '">' if back != "/" else "")
@@ -244,8 +244,8 @@ def owner_link_page(request: Request, deps: Injected, signed_out: str = "", next
         + html.escape(settings.owner_email)
         + ". The link works once; if it was used or is a week old, "
         + ASK[0].lower()
-        + ASK[1:]
-        + form,
+        + ASK[1:],
+        form=form,
     )
     page.headers["Cache-Control"] = "no-store"
     # same-origin, not no-referrer: under no-referrer a browser sends the press with `Origin: null`, which the

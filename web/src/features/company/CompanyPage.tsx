@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { Button } from '@/kit/Button';
 import { FlowMark } from '@/kit/FlowMark';
@@ -8,6 +8,7 @@ import { MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { fmtAge, fmtCount } from '@/lib';
 import { Dashboard, PageMore, ReadFault, SidePanel } from '@/pagekinds';
+import { readPref, writePref } from '@/prefs';
 import { Face, Go, NameOf, PanelLink, usd } from './parts';
 import { floorQuery, loadMoreStageTasks, revenueQuery, spendQuery, stageTasksQuery, type Pipeline, type Stage } from './queries';
 import './company.css';
@@ -90,17 +91,30 @@ const openOf = (p: Pipeline) => p.stages.reduce((n, s) => n + s.count, 0);
 const waitsOf = (p: Pipeline) => p.stages.reduce((n, s) => n + s.needs_you, 0);
 const waitWords = (n: number) => `${n} ${n === 1 ? 'waits' : 'wait'} on you`;
 
+/** Whether a figure has its place in the line. One still reading has it unless this device was last refused it (Finance
+    off, or not theirs to read), so the others do not move when the answer is no again. */
+function useFigurePlace(name: string, read: unknown, there: boolean, reads: boolean): boolean {
+  const key = `company-figure-${name}.v1`;
+  const known = read !== undefined;
+  useEffect(() => {
+    if (known && there !== readPref(key, true)) writePref(key, there);
+  }, [key, known, there]);
+  return reads ? readPref(key, true) : there;
+}
+
 /** The figures: Revenue and Agent spend from their own areas, Open tasks and Waits on you summed from the floor. One
-    still reading holds its place with no value, so the others never move over; one refused or not there is left out. */
+    still reading holds its place with no value, so the others do not move over; one refused or not there is left out. */
 function CompanyFigures({ pipelines }: { pipelines: readonly Pipeline[] }) {
   const { data: revenue, isPending: revenueReads } = useQuery(revenueQuery);
   const { data: spend, isPending: spendReads } = useQuery(spendQuery);
+  const hasRevenue = useFigurePlace('revenue', revenue, typeof revenue?.value === 'number', revenueReads);
+  const hasSpend = useFigurePlace('spend', spend, !!spend, spendReads);
   const figures: { label: string; value: string; zero: boolean; dot?: boolean; sub: string; to: string; target: string }[] = [];
-  if (revenueReads || typeof revenue?.value === 'number') {
+  if (hasRevenue) {
     const v = typeof revenue?.value !== 'number' ? null : revenue.unit === 'minor' ? revenue.value / 100 : revenue.value;
     figures.push({ label: 'Revenue', value: v == null ? NBSP : usd(v), zero: v != null && Math.round(v) === 0, sub: 'this week', to: '/company/finance', target: 'figure:revenue' });
   }
-  if (spendReads || spend) {
+  if (hasSpend) {
     const v = spend ? (spend.totals.est_cost_usd ?? 0) : null;
     figures.push({ label: 'Agent spend', value: v == null ? NBSP : usd(v), zero: v != null && Math.round(v) === 0, sub: '30 days', to: '/company/usage', target: 'figure:spend' });
   }

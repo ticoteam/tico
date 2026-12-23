@@ -13,7 +13,7 @@ import { lineBudget, LineBudgetDialog } from './Budgets';
 import { useCaps } from './caps';
 import { FIN, useFinanceHead } from './head';
 import { budgetDay, cash, colLabel, connected, monShort, nowCol, paceOf, pnlRange, rangeLabel, statement, stepRange, valueAt, type Period, type StatementRow } from './model';
-import { ActLink, Meter, Pfig, Prow, readState, usePhone, usePress, useViewAs } from './parts';
+import { ActLink, Meter, Pfig, Prow, readState, useNarrow, usePhone, usePress, useViewAs } from './parts';
 import { budgetsQuery, lineQuery, pnlQuery, sourcesQuery, type LineDetail, type Pnl } from './queries';
 import { panelOf, type FinanceSearch } from './search';
 
@@ -146,10 +146,11 @@ function PhoneStatement({ pnl, open }: { pnl: Pnl; open: string | null }) {
 function Statement({ pnl, open }: { pnl: Pnl; open: string | null }) {
   const rows = statement(pnl);
   const cols = pnl.columns;
-  // With a line open beside it the statement keeps four columns, two before this one and one after, so the names keep
+  const { ref, narrow } = useNarrow();
+  // On a narrow page, or with a line open beside it, the statement keeps four columns, two before this one and one after, so the names keep
   // their room (finance.js: "The statement keeps four months").
   const now = nowCol(cols);
-  const shown = cols.map((_, i) => i).filter((i) => !open || cols.length <= 4 || (i >= Math.min(now - 2, cols.length - 4) && i < Math.max(now + 2, 4)));
+  const shown = cols.map((_, i) => i).filter((i) => !(open || narrow) || cols.length <= 4 || (i >= Math.min(now - 2, cols.length - 4) && i < Math.max(now + 2, 4)));
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const toggle = (name: string) => setFolded((was) => (was.has(name) ? new Set([...was].filter((x) => x !== name)) : new Set([...was, name])));
   const cell = (v: number | null, i: number, pct = false) => {
@@ -165,7 +166,7 @@ function Statement({ pnl, open }: { pnl: Pnl; open: string | null }) {
   const under: string[] = [];
   for (const r of rows) under.push(r.kind === 'group' ? r.name : (under.at(-1) ?? ''));
   return (
-    <div className="t-scroll">
+    <div className="t-scroll" ref={ref}>
       <Table label="P&L" stick>
         <colgroup>
           <col />

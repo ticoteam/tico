@@ -152,7 +152,7 @@
         "id": "<id2>",
         "message": {
           "answered_by_id": null,
-          "body": "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n- assistant (assistant): Lead\n- doc-updater (doc-updater): Doer\n- finance (finance): Doer\n- inbox (inbox): Doer\n- ops (ops): Doer\nChange one in Settings > Agents > Edit, or with `tico bot profile <bot> <name>`.",
+          "body": "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n- assistant (assistant): Lead\n- doc-updater (doc-updater): Doer\n- finance (finance): Doer\n- inbox (inbox): Doer\n- ops (ops): Doer\nChange one in the agent's Settings, or with `tico bot profile <bot> <name>`.",
           "channel": null,
           "connection_id": "",
           "conversation_id": "<id1>",

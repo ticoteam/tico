@@ -21,6 +21,7 @@ vi.mock('@/kit/Toast', async (real) => ({ ...(await real<object>()), toast: toas
 
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
+  localStorage.clear();
   queryClient.clear();
   toasts.mockClear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
@@ -209,6 +210,29 @@ describe('Company @s248 @s250', () => {
     answer({ status: 200, body: { rows: [], totals: { est_cost_usd: 1284 } } });
     await waitFor(() => expect(figs.textContent).toContain('$1,284'));
     expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']);
+  });
+
+  it('a figure refused here before takes no place while it reads again, so the others do not move', async () => {
+    const refused = { status: 403, body: { detail: 'forbidden' } };
+    let revenue: Reply | Promise<Reply> = refused;
+    serve((url) => (url.includes('/finance/metrics/revenue') ? revenue : url.includes('/api/v2/usage') ? { status: 200, body: { rows: [], totals: { est_cost_usd: 1284 } } } : nothing()));
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    const labels = () => [...document.querySelectorAll('.co-fig-l')].map((el) => el.textContent);
+    show(<CompanyPage search={{}} />, '/company');
+    await waitFor(() => expect(document.querySelector('.co-figs')?.textContent).toContain('$1,284'));
+    await waitFor(() => expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']));
+    cleanup();
+
+    queryClient.clear();
+    queryClient.setQueryData(floorQuery.queryKey, floor);
+    let answer!: (r: Reply) => void;
+    revenue = new Promise<Reply>((resolve) => (answer = resolve));
+    show(<CompanyPage search={{}} />, '/company');
+    await screen.findByRole('group', { name: 'Company figures' });
+    expect(labels()).toEqual(['Agent spend', 'Open tasks', 'Waits on you']);
+    // allowed since: it comes in, and has its place from then on
+    answer({ status: 200, body: { value: 48210, unit: 'usd' } });
+    await waitFor(() => expect(labels()).toEqual(['Revenue', 'Agent spend', 'Open tasks', 'Waits on you']));
   });
 
   it('draws a zero figure quiet', async () => {

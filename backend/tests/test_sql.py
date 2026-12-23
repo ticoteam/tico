@@ -46,6 +46,9 @@ REJECTED = (
     "ATTACH ':memory:' AS other",
     "CREATE TEMP VIEW v AS SELECT 1",
     "SELECT 1; DELETE FROM messages",
+    # A comment is read one way only: with two ways per pair of dashes this line never got its answer.
+    "--" + "-" * 200 + "\nPRAGMA table_info(messages)",
+    "-- note SELECT 1",
 )
 
 
@@ -142,6 +145,7 @@ def test_only_one_read_statement_is_accepted(api, monkeypatch):
         detail = error(api, sql)
         assert "statement" in detail, (sql, detail)
     assert query(api, "-- a comment\n/* another */ SELECT 1 AS one")["rows"] == [[1]]
+    assert query(api, "--" + "-" * 200 + "\n-- counts\n\nselect 1 as one")["rows"] == [[1]]
     assert query(api, "select 1 as one")["columns"] == ["one"]
     assert query(api, "EXPLAIN QUERY PLAN SELECT * FROM tasks")["columns"] == ["id", "parent", "notused", "detail"]
     assert "no such table: nope" in error(api, "SELECT * FROM nope")

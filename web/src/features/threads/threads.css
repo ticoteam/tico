@@ -28,6 +28,8 @@
 
 /* ---------- the list of threads ---------- */
 .tl-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto minmax(24px,auto)}      /* room for "99+" */
+/* a contact has no count: its age stands at the edge, and the number has the room */
+.tl-row.is-contact{grid-template-columns:var(--av-sm) minmax(0,1fr) auto}
 .tl-catch{margin-bottom:calc(var(--s-1) + 1px);position:relative}
 .tl-catch::after{content:"";position:absolute;left:12px;right:6px;bottom:-3px;height:1px;background:var(--line)}
 /* the rows are a virtual list: it is the scroller inside the column, under the Catch up row */
@@ -54,13 +56,16 @@
 
 /* ---------- a mail row: a face, who it is from, what it is about, the age ---------- */
 .ml-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto 12px;column-gap:var(--s-2);color:var(--ink-2)}
-.ml-main{min-width:0;display:flex;align-items:baseline;gap:var(--s-2);white-space:nowrap;margin-left:var(--s-0)}
-.ml-from{flex:0 1 auto;min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis}
-.ml-sub{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+/* two lines, as mail reads: who, then the subject. The list is narrow beside an open letter, and one line cut both. */
+.row.ml-row{height:var(--row-2)}
+.ml-main{min-width:0;display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;align-items:baseline;gap:var(--s-0) var(--s-2);white-space:nowrap;margin-left:var(--s-0)}
+.ml-from{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ml-from:not(:has(+.count)){grid-column:1/-1}
+.ml-sub{grid-column:1/3;grid-row:2;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
 .ml-row.is-unread{color:var(--ink)}
 .ml-row.is-unread .ml-from{font-weight:var(--w-strong)}
 .ml-row .row-age{font-size:var(--t-xs)}
-.ml-main .count{flex:none;align-self:center}
+.ml-main .count{justify-self:start;align-self:center}
 .av.is-out{border-radius:50%}
 
 /* ---------- an open mail: the subject in full, then each letter in full ---------- */
@@ -129,7 +134,7 @@ a.lr-row{color:inherit}
 }
 
 /* ---------- a mail row's attachment: a quiet paperclip after the subject ---------- */
-.ml-main>.ico{flex:none;align-self:center;color:var(--muted)}
+.ml-main>.ico{grid-column:3;grid-row:2;align-self:center;color:var(--muted)}
 
 /* Messaging: one contact's texts, a break at each day (the chat's own .day) */
 .mg-list{padding-bottom:var(--s-4)}

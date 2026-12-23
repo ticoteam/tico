@@ -1746,9 +1746,9 @@ def grant(request: Request, cid: str, body: CredentialGrant, deps: Injected):
                     raise Problem(
                         'forbidden',
                         f"Giving {body.subject} the stored credential {name} is the person's own tap in Tools: "
-                        'open the key and add them under Who can use it',
+                        'open the key and add them under Who may use it',
                         403,
-                        extra={'fix': 'Add them under Who can use it', 'link': '#/tools/keys?show=credentials'},
+                        extra={'fix': 'Add them under Who may use it', 'link': '#/tools/keys?show=credentials'},
                     )
                 return propose(
                     c,

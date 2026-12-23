@@ -47,3 +47,7 @@ def test_the_pause_state_one_bot_one_company_story(api):
 def test_pause_state_unknown_bot_returns_404(api):
     r = api.get('/api/v2/bots/nosuch-bot/pause-state', headers=headers('ana-test'))
     assert r.status_code == 404, r.text
+
+
+def test_an_agent_that_does_not_exist_is_not_found(api):
+    post(api, 'bots/nobody/control', {'action': 'pause', 'expected_revision': 1}, expected=404)

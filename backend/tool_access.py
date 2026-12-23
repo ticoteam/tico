@@ -256,7 +256,7 @@ def _decide(
                 False, "The Tools Owner holds none of the keys it connects: give the level to the bot that needs it"
             )
         if via:
-            return Decision(False, "An agent never gives itself access: a person adds it under Who can use it")
+            return Decision(False, "An agent never gives itself access: a person adds it under Who may use it")
     # A website login is shared only by a person's own act (`persons_own`): no unconfirmed agent shares one, with
     # anyone's rights or its own, on any route (every grant of a login reaches here: the vault's `grant` as a key, All
     # bots as an account).
@@ -290,8 +290,8 @@ def _decide(
             named = "every agent" if subject == "bots" else subject
             return Decision(
                 False,
-                f"Giving {named} access is the person's own tap in Tools: open it and add them under Who can use it",
-                extra={"fix": "Add them under Who can use it", "link": "#/tools/keys?show=credentials"},
+                f"Giving {named} access is the person's own tap in Tools: open it and add them under Who may use it",
+                extra={"fix": "Add them under Who may use it", "link": "#/tools/keys?show=credentials"},
             )
     if action == GRANT and resource.kind in (KEY, ACCOUNT) and subject.startswith(("bot:", "human:")):
         return _grant(c, who, resource, subject, is_admin, admins, auth, need_why)
