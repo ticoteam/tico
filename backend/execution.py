@@ -2876,7 +2876,9 @@ class Execution:
             and payer
             and (reason := model_subscriptions.payer_refusal(c, row["runner_id"], aid, payer["delivery"]))
         ):
-            self.return_payer_claim(c, row["runner_id"], aid)
+            # A dropped exit link is said as itself, and its return starts the run at once (the claim waits on the link).
+            dropped_link = reason if reason != model_subscriptions.PAYER_UNAVAILABLE else None
+            self.return_payer_claim(c, row["runner_id"], aid, why=dropped_link)
             return {
                 "started": False,
                 "refused": {"code": "payer_wait", "detail": reason},
