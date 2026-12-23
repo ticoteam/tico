@@ -474,12 +474,17 @@ def test_placement_refusals_are_stable_and_actionable(computers, central_only, h
             c.execute("DELETE FROM registry_metadata WHERE key=?", (B.KEY,))
         elif host == "offline":
             B.MAILBOX.polled_at[s.host["runner_id"]] = time.monotonic() - B.POLL_FRESH - 1
+            c.execute(
+                "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+                (H.shift(H.now(), seconds=-200), s.host["runner_id"]),
+            )
         else:
             c.execute("UPDATE runner_states SET capabilities='[]' WHERE runner_id=?", (s.host["runner_id"],))
         if not own:
             c.execute("UPDATE runner_states SET capabilities='[]' WHERE runner_id=?", (s.own["runner_id"],))
     response = command(s, "open")
     assert response.status_code == status and response.json()["error"]["code"] == code
+    assert response.json()["error"]["retryable"] is False
     assert poll(s, s.own) == [] and poll(s, s.host) == []
 
 
@@ -669,7 +674,7 @@ def test_http_cli_and_mcp_keep_the_same_refusal_sentence_and_code(computers, cod
 
 
 @pytest.mark.parametrize("where", ["central", "own"])
-def test_browser_placement_stays_with_the_session_until_open(computers, where):
+def test_browser_placement_stays_with_the_session_until_open(computers, where, monkeypatch):
     """A: recovering a host never moves an own sign-in, and a stale session never silently falls back."""
     s = computers
     if where == "own":
@@ -687,6 +692,7 @@ def test_browser_placement_stays_with_the_session_until_open(computers, where):
     report(s, machine, cmd)
     assert end(thread, box).json()["where"] == where
     B.MAILBOX.polled_at[machine["runner_id"]] = time.monotonic() - B.POLL_FRESH - 1
+    monkeypatch.setattr(B, "RECONNECT_WAIT", 0)
     response = command(s)
     assert response.status_code == 409 and "open the website again" in response.json()["error"]["detail"]
     assert poll(s, s.own) == [] and poll(s, s.host) == []
@@ -703,6 +709,88 @@ def person_request(s, path, token="ana-test", body=None):
     thread = threading.Thread(target=send)
     thread.start()
     return thread, box
+
+
+def test_view_reconnect_and_reset_retire_the_old_frame_without_stealing_control(computers):
+    from backend.tests.helpers.openapi_v2 import conforms, served
+    from backend.tests.helpers.wait import wait_for
+
+    s = computers
+    path = f"website-tools/{s.tid}/accounts/{s.aid}/browser"
+    rid = s.host["runner_id"]
+    B.MAILBOX.polled_at[rid] = time.monotonic() - B.POLL_FRESH - 1
+    opening = person_request(s, path, body={})
+    wait_for(lambda: rid in B.MAILBOX.arrivals, "the view waiting for a browser poll")
+    [cmd] = poll(s, s.host, wait=3)
+    report(s, s.host, cmd)
+    end(*opening)
+    facts = B.MAILBOX.facts(s.aid)
+    facts.url, facts.title = "https://" + SITE + "/old", "Old"
+    picture = person_request(s, path + "/frame")
+    [old] = poll(s, s.host, wait=3)
+    assert old["verb"] == "screenshot"
+    reset = person_request(s, path + "/reset", body={})
+    [cmd] = poll(s, s.host, wait=3)
+    assert cmd["verb"] == "reset" and cmd["args"] == {"url": "https://" + SITE + "/"}
+    assert cmd["profile"] == s.aid and "value" not in cmd
+    end(*picture, 409, "browser_reset")
+    report(s, s.host, old, expected=404)
+    assert command(s, "reset").json()["error"]["code"] == "person_in_control"
+    report(s, s.host, cmd)
+    result = end(*reset).json()
+    assert B.MAILBOX.holder(s.aid) is None and s.aid not in B.MAILBOX.frames
+    assert not facts.url and not facts.title
+    doc = served(s.api, headers())
+    template = "/api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/reset"
+    schema = doc["paths"][template]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert conforms(result, schema, doc) is None
+    assert get(s.api, "website-tools/" + s.tid)["recent"][0]["verb"] == "reset"
+
+
+def test_reset_follows_the_own_session_and_requires_a_live_grant(computers):
+    s = computers
+    path = f"website-tools/{s.tid}/accounts/{s.aid}/browser/reset"
+    post(s.api, path, {}, s.turn["token"], expected=403)
+    B.MAILBOX.polled_at[s.host["runner_id"]] = time.monotonic() - B.POLL_FRESH - 1
+    opening = begin(s)
+    [cmd] = poll(s, s.own, wait=3)
+    report(s, s.own, cmd)
+    end(*opening)
+    assert poll(s, s.host) == []
+    B.MAILBOX.frames[s.aid] = B.Frame(data=b"old")
+    reset = begin(s, "reset")
+    [cmd] = poll(s, s.own, wait=3)
+    assert cmd["verb"] == "reset" and cmd["profile"] == s.aid and cmd["bot"] == "ops"
+    report(s, s.own, cmd)
+    assert end(*reset).json()["where"] == "own" and s.aid not in B.MAILBOX.frames
+    share(s, s.aid, "bot:ops", on=False)
+    assert command(s, "reset").status_code == 403
+    assert all(c["verb"] == "close" for c in poll(s, s.own))
+
+
+def test_a_failed_frame_never_shows_a_cached_page_and_reset_preserves_manual_control(computers):
+    s = computers
+    path = f"website-tools/{s.tid}/accounts/{s.aid}/browser"
+    post(s.api, path + "/control", {"take": True})
+    held = B.MAILBOX.holder(s.aid)
+    B.MAILBOX.frames[s.aid] = B.Frame(data=b"stale", at=time.monotonic())
+    watch = person_request(s, path + "/frame")
+    [picture] = poll(s, s.host, wait=3)
+    post(
+        s.api,
+        f"runner-browser-commands/{picture['id']}/report",
+        {"ok": False, "error": "session_lost"},
+        s.host["token"],
+    )
+    end(*watch, 409, "session_lost")
+    reset = person_request(s, path + "/reset", body={})
+    [cmd] = poll(s, s.host, wait=3)
+    report(s, s.host, cmd)
+    end(*reset)
+    assert B.MAILBOX.holder(s.aid).actor == held.actor
+    assert command(s, "reset").json()["error"]["code"] == "person_in_control"
+    post(s.api, path + "/control", {"take": False})
+    assert B.MAILBOX.holder(s.aid) is None
 
 
 def test_needs_you_view_and_input_follow_an_own_computer_session(computers):

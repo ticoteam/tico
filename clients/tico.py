@@ -116,7 +116,16 @@ def http_failure(exc, key):
     detail = error.get("detail") or (
         f"HTTP {exc.code}" + (": " + str(payload["title"])[:200] if payload.get("title") else "")
     )
-    retryable = exc.code == 429 or 500 <= exc.code < 600
+    # Browser commands are sent once. A reconnect keeps the offline 409 contract but can be tried again.
+    retryable = (
+        exc.code == 429
+        or 500 <= exc.code < 600
+        or (
+            exc.code == 409
+            and error.get("code") in ("browser_host_offline", "browser_timeout")
+            and error.get("retryable") is True
+        )
+    )
     return APIError(
         error.get("code", "http_error"),
         detail,

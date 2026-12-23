@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { api, ApiError, operation, type OperationInput } from '@/api/client';
+import { answered, api, ApiError, operation, toError, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
   BotToolGuideList,
@@ -15,7 +15,6 @@ import type {
   CloudAgentAdd,
   CloudAgentAdded,
   CloudAgentRequest,
-  Problem,
   ScreenSession,
   Seat as ChartSeat,
   SeatAgent,
@@ -511,6 +510,7 @@ export interface Computer {
   screen?: string;
   performance?: string;
   may_manage?: boolean;
+  browser_host?: boolean;
   gateway_fallback?: boolean;
   cloud_machine?: { size?: string; placement?: string; shared?: boolean } | null;
   /** How its runner starts (backend/runner_versions.py STARTS): absent from a server from before it, so not reported.
@@ -1320,6 +1320,9 @@ const browser = (tool: string, account: string) => `/api/v2/website-tools/${at(t
 export const openBrowser = (tool: string, account: string) =>
   operation('POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser', { path: { tool_id: tool, account_id: account }, body: {} });
 
+export const resetBrowser = (tool: string, account: string) =>
+  operation('POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/reset', { path: { tool_id: tool, account_id: account }, body: {} });
+
 /** Take control (agents wait until it is given back, or 5 idle minutes), or give it back. */
 export const setBrowserControl = (tool: string, account: string, take: boolean) =>
   operation('POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/control', { path: { tool_id: tool, account_id: account }, body: { take } });
@@ -1338,25 +1341,11 @@ export interface BrowserFrame {
 
 /** The newest picture of the page (JPEG), or null before the first. Never cached: the caller shows it and lets it go. */
 export async function browserFrame(tool: string, account: string, signal?: AbortSignal): Promise<BrowserFrame | null> {
-  let res: Response;
-  try {
-    res = await fetch(`${browser(tool, account)}/frame`, { credentials: 'same-origin', cache: 'no-store', signal: signal ?? null });
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') throw e;
-    throw new ApiError(0, 'network', 'The server did not answer', true);
-  }
+  const res = await answered(fetch(`${browser(tool, account)}/frame`, { credentials: 'same-origin', cache: 'no-store', signal: signal ?? null }), signal);
   if (res.status === 204) return null;
-  if (!res.ok) {
-    let problem: Problem['error'] | undefined;
-    try {
-      problem = ((await res.json()) as Partial<Problem>).error;
-    } catch {
-      // not JSON
-    }
-    throw new ApiError(res.status, problem?.code ?? `http_${res.status}`, problem?.detail ?? res.statusText, res.status >= 500);
-  }
+  if (!res.ok) throw await toError(res);
   return {
-    image: await res.blob(),
+    image: await answered(res.blob(), signal),
     url: res.headers.get('X-Page-Url') ?? '',
     width: Number(res.headers.get('X-Page-Width')) || 0,
     height: Number(res.headers.get('X-Page-Height')) || 0,

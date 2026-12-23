@@ -113,16 +113,25 @@ pub struct Client {
 }
 
 pub fn http_client(timeout: Option<Duration>) -> reqwest::Client {
+    http_builder(timeout).build().expect("http client")
+}
+
+fn http_builder(timeout: Option<Duration>) -> reqwest::ClientBuilder {
+    // A silently dropped long poll must lose its connection before the next command needs it.
     let mut builder = crate::tls::http_builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
+        .tcp_keepalive(Duration::from_secs(15))
+        .http2_keep_alive_interval(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(5))
+        .http2_keep_alive_while_idle(true)
         .pool_idle_timeout(Duration::from_secs(60))
         .user_agent(format!("Tico-Client/{CLIENT_VERSION}"));
     if let Some(t) = timeout {
         // Like a socket timeout: each read may take this long, not the whole response.
         builder = builder.read_timeout(t);
     }
-    builder.build().expect("http client")
+    builder
 }
 
 /// The bearer token to send: a `tico-file:` reference is read now, so a warm process never holds an
@@ -394,6 +403,28 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn an_unanswered_http2_ping_breaks_a_silent_poll_before_its_read_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = http_builder(Some(Duration::from_secs(30)))
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let url = format!("http://{}/poll", listener.local_addr().unwrap());
+        let poll = tokio::spawn(client.get(url).send());
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut preface = [0; 24];
+        peer.read_exact(&mut preface).await.unwrap();
+        assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        // Leave the socket open without answering any frames.
+        tokio::time::pause();
+        let result = tokio::time::timeout(Duration::from_secs(17), poll)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_err());
+    }
 
     /// A one-connection-per-response HTTP server answering `replies` in order, recording each request's head.
     pub(crate) async fn serve(

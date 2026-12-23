@@ -270,7 +270,8 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .bv-stage{position:relative;display:flex;align-items:flex-start;justify-content:center;min-height:200px;overflow:hidden;border-radius:var(--r-block);background:var(--ground);box-shadow:inset 0 0 0 1px var(--line);user-select:none;-webkit-user-select:none}
 .bv-stage img{display:block;max-width:100%;max-height:calc(100dvh - 260px);height:auto;object-fit:contain}
 .bv-stage.is-control{touch-action:none;cursor:pointer}
-.bv-msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:var(--s-4);text-align:center;color:var(--muted);pointer-events:none}
+.bv-msg{align-self:center;padding:var(--s-4);text-align:center;overflow-wrap:anywhere;color:var(--muted);pointer-events:none}
+.bv-recovery{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-1h);justify-content:center}
 .bv-type{display:flex;align-items:center;gap:var(--s-1h)}
 .bv-type .f{flex:1;min-width:0}
 
@@ -374,9 +375,10 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .plan .row-pills{grid-area:pills}
   .plan-use{grid-area:use;justify-self:end}
   .plan .ib{grid-area:sw;justify-self:end}
-  .kit-modal.bv{width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;border-radius:0;--pad-t:var(--s-3);--pad-x:var(--s-3);--pad-b:calc(var(--s-3) + env(safe-area-inset-bottom));align-content:start}
+  .kit-modal.bv{width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;margin:0;border-radius:0;--pad-t:var(--s-3);--pad-x:var(--s-3);--pad-b:calc(var(--s-3) + env(safe-area-inset-bottom));align-content:start}
   .bv-stage img{max-height:none}
-  .bv-type .btn,.bv .modal-row .btn{min-height:var(--s-12)}
+  .bv-type .btn,.bv .modal-row .btn,.bv-recovery .btn{min-height:var(--s-12)}
+  .bv-recovery .btn{flex:1 0 auto}
   .bv .modal-row .btn{flex:1}
 }
 /* A task list past 100 rows (OwnRows): a scroller twelve rows high, only its rows on screen drawn. */

@@ -222,12 +222,101 @@ describe('Open browser', () => {
   beforeEach(() => {
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:made-up'), revokeObjectURL: vi.fn() }));
   });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const showBrowser = () => show(<BrowserDialog tool="w1" account="a1" title="Acme" onClose={() => {}} />, '/library/tools');
+  const takeControl = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Take control' });
+
+  it('wakes once more after a dropped connection and cancels that wake on close', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    serve((url, method, body) => {
+      if (url === base && sent.length === 1) throw new TypeError('network');
+      return browserServer(url, method, body);
+    });
+    await act(async () => { await showBrowser().load(); });
+    expect(sent).toHaveLength(1);
+    expect(takeControl().disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(sent.map((s) => s.url)).toEqual([base, base]);
+    expect(screen.getByRole('img')).toBeTruthy();
+    cleanup();
+
+    serve(() => json({ error: { code: 'starting', detail: 'Starting' } }, 503));
+    await act(async () => { await showBrowser().load(); });
+    expect(screen.getByText('Reconnecting…')).toBeTruthy();
+    cleanup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('bounds retries of a reconnecting host, then shows the reason and lets the viewer retry in place', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    serve((url, method, body) => {
+      if (url === base && sent.length <= 2) return json({ error: { code: 'browser_host_offline', detail: 'Host is reconnecting.', retryable: true } }, 409);
+      return browserServer(url, method, body);
+    });
+    await act(async () => { await showBrowser().load(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(sent).toHaveLength(2);
+    expect(screen.getByText('Host is reconnecting.')).toBeTruthy();
+    expect(takeControl().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(sent.map((s) => s.url)).toEqual([base, base, base]);
+    fireEvent.load(screen.getByRole('img'));
+    expect(takeControl().disabled).toBe(false);
+  });
+
+  it('drops the broken picture and resets the same account without replaying the open', async () => {
+    let reset = false;
+    serve((url, method, body) => {
+      if (url === `${base}/frame` && !reset) return json({ error: { code: 'session_lost', detail: 'The session was lost.' } }, 409);
+      if (url === `${base}/reset`) {
+        reset = true;
+        return json({ ok: true, where: 'central' });
+      }
+      return browserServer(url, method, body);
+    });
+    showBrowser();
+    expect(await screen.findByText('The session was lost.')).toBeTruthy();
+    expect(takeControl().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset browser' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset' }));
+    fireEvent.load(await screen.findByRole('img'));
+    expect(takeControl().disabled).toBe(false);
+    expect(sent.map((s) => s.url)).toEqual([base, `${base}/reset`]);
+  });
+
+  it('offers a restart only for a managed browser host and waits for a manual retry', async () => {
+    const computer = { ...studio, browser_host: true, may_manage: false };
+    queryClient.setQueryData(computersQuery.queryKey, [computer]);
+    serve((url, method, body) => {
+      if (url === base && sent.length === 1) return json({ error: { code: 'browser_host_offline', detail: 'Host is offline.' } }, 409);
+      if (url.endsWith('/operations')) return json({ computers: [computer] });
+      if (url.endsWith('/restart')) return json({ requested: true });
+      return browserServer(url, method, body);
+    });
+    showBrowser();
+    expect(await screen.findByText('Host is offline.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Restart host' })).toBeNull();
+    queryClient.setQueryData(computersQuery.queryKey, [studio, { ...computer, id: 'r2', may_manage: true }]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart host' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart' }));
+    expect(await screen.findByText(/Restart requested/)).toBeTruthy();
+    expect(sent.map((s) => s.url)).toEqual([base, '/api/v2/computers/r2/restart']);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('img')).toBeTruthy();
+  });
 
   it('opens the browser, takes control, types, and gives it back on Done @s930', async () => {
     serve(browserServer);
     const onClose = vi.fn();
     show(<BrowserDialog tool="w1" account="a1" title="Example" onClose={onClose} />, '/library/tools');
-    expect(await screen.findByRole('img', { name: 'The page at example.com/login' })).toBeTruthy();
+    const image = await screen.findByRole('img', { name: 'The page at example.com/login' });
+    expect(takeControl().disabled).toBe(true);
+    fireEvent.load(image);
     expect(sent[0]).toMatchObject({ url: base, method: 'POST' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Take control' }));
@@ -246,6 +335,7 @@ describe('Open browser', () => {
   it('gives control back when it closes @s930', async () => {
     serve(browserServer);
     show(<BrowserDialog tool="w1" account="a1" title="Example" onClose={() => {}} />, '/library/tools');
+    fireEvent.load(await screen.findByRole('img'));
     fireEvent.click(await screen.findByRole('button', { name: 'Take control' }));
     expect(await screen.findByText('You have control')).toBeTruthy();
     cleanup();

@@ -486,7 +486,8 @@ computer's pop-up; one per company.
   sandbox, which needs a user namespace that Docker's default seccomp profile refuses; it runs there as the runner's
   user with no capabilities, and bot code, which runs as another user, cannot read its profiles.
 - It runs no bots of its own: placing a bot there is refused while it is the browser host.
-- It is online when it asked for website commands within the last 40 seconds; a running computer asks continuously.
+- A browser poll that started or finished within the last 65 seconds counts as online. If only the computer's
+  heartbeat is current, Tico waits up to five seconds for a new browser poll before refusing a command.
   Health shows "Browser host offline" or "Chrome missing on <computer>" when it is not ready.
 - Each account's browser starts on its first command, closes after 15 minutes idle (the sign-in is kept) and at most 8
   are open at once.
@@ -500,6 +501,10 @@ Where a website runs is chosen when it is opened:
 Every later command stays on that computer. If it goes offline or is no longer allowed, the command is refused and the
 bot opens the website again, which chooses afresh. A person's view follows the session to its computer and keeps its
 page; a browser that restarted or left the site goes back to the site. With no session it opens on the browser host.
+
+If the live view fails to open, **Retry** opens it again. **Reset browser** restarts just that account's Chrome,
+keeps the saved sign-in and opens the first site. Unsaved changes on the page are lost. If the host stops answering,
+its operator or an admin can choose **Restart host**. This affects all its browsers. Retry after it reconnects.
 
 ## Let a bot view the app (read only)
 

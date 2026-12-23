@@ -1,4 +1,4 @@
-//! The command loop: `GET runner-browser-commands?wait=25` held open on a task (and a client) of its own, so a
+//! The command loop: `GET runner-browser-commands?wait=20` held open on a task (and a client) of its own, so a
 //! browser command never waits behind a claim or a heartbeat, and the reverse. Each account has a worker that runs
 //! its commands one at a time and owns its Chrome; different accounts run side by side.
 
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
+use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, Notify};
 
 use super::verbs::{failed, Answer, Done, Session};
 use super::{fill, launch};
@@ -21,6 +21,7 @@ use crate::util::{log, text_of};
 const IDLE: Duration = Duration::from_secs(15 * 60);
 /// The most Chromes open at once; the least recently used closes first.
 pub const MOST_OPEN: usize = 8;
+const POLL_SECONDS: u64 = 20;
 
 /// A command from the hub. Not `Debug`: it may carry a login value.
 pub struct Command {
@@ -75,12 +76,13 @@ impl Command {
 }
 
 enum Msg {
-    Run(Box<Command>),
+    Run(Box<Command>, watch::Receiver<()>),
     Close(oneshot::Sender<()>),
 }
 
 struct Slot {
     tx: mpsc::UnboundedSender<Msg>,
+    reset: watch::Sender<()>,
     used: Instant,
     open: bool,
 }
@@ -110,15 +112,15 @@ fn mark(profile: &str, open: bool) {
 }
 
 struct Host {
-    poll: Client,
     report: Client,
     state: PathBuf,
 }
 
 pub fn start(config: Config) {
-    let clients = Client::new(&config.url(), &config.token(), 40, 0).and_then(|poll| {
-        Client::new(&config.url(), &config.token(), 30, 2).map(|report| (poll, report))
-    });
+    let clients =
+        Client::new(&config.url(), &config.token(), POLL_SECONDS + 10, 0).and_then(|poll| {
+            Client::new(&config.url(), &config.token(), 30, 2).map(|report| (poll, report))
+        });
     let (poll, report) = match clients {
         Ok(c) => c,
         Err(e) => {
@@ -127,11 +129,10 @@ pub fn start(config: Config) {
         }
     };
     let host = Arc::new(Host {
-        poll,
         report,
         state: config.state_dir().join("browsers"),
     });
-    tokio::spawn(poll_loop(host));
+    tokio::spawn(poll_loop(host, poll));
 }
 
 pub async fn shutdown() {
@@ -162,7 +163,7 @@ async fn shutdown_in(
     .await;
 }
 
-async fn poll_loop(host: Arc<Host>) {
+async fn poll_loop(host: Arc<Host>, mut poll: Client) {
     let mut backoff = 1u64;
     while !STOPPING.load(Ordering::SeqCst) {
         if launch::chrome().is_none() {
@@ -170,11 +171,10 @@ async fn poll_loop(host: Arc<Host>) {
             continue;
         }
         let began = Instant::now();
-        let query = [("wait", "25".to_string())];
+        let query = [("wait", POLL_SECONDS.to_string())];
 
-        let asked = host.poll.get_query("runner-browser-commands", &query);
         let answer = tokio::select! {
-            a = asked => a,
+            a = poll.get_query("runner-browser-commands", &query) => a,
             _ = stop().notified() => break,
         };
         let wait = match answer {
@@ -202,7 +202,13 @@ async fn poll_loop(host: Arc<Host>) {
                         e.status
                     ));
                 }
-                let w = Duration::from_secs(backoff);
+                // Discard a dead pool immediately. Repeated failures still back off.
+                let w = if e.status == 0 && backoff == 1 {
+                    poll = poll.detached();
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(backoff)
+                };
                 backoff = (backoff * 2).min(60);
                 w
             }
@@ -243,12 +249,20 @@ fn dispatch(host: &Arc<Host>, v: &Value) {
         tokio::spawn(worker(host.clone(), cmd.profile.clone(), rx));
         Slot {
             tx,
+            reset: watch::Sender::new(()),
             used: Instant::now(),
             open: false,
         }
     });
     slot.used = Instant::now();
-    let _ = slot.tx.send(Msg::Run(Box::new(cmd)));
+    // The hub retires this profile's older commands on reset. Don't strand the reset behind
+    // an unresponsive DevTools call or report, and skip any old inputs still in the queue.
+    if cmd.verb == "reset" {
+        slot.reset.send_replace(());
+    }
+    let _ = slot
+        .tx
+        .send(Msg::Run(Box::new(cmd), slot.reset.subscribe()));
 }
 
 fn drain_close(rx: &mut mpsc::UnboundedReceiver<Msg>) {
@@ -285,79 +299,22 @@ async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceive
             }
         };
         match msg {
-            Some(Msg::Run(cmd)) => {
+            Some(Msg::Run(cmd, mut reset)) => {
                 if STOPPING.load(Ordering::SeqCst) {
                     close(&mut session, &profile).await;
                     drain_close(&mut rx);
                     return;
                 }
-                let left = cmd.deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    report(
-                        &host,
-                        &cmd,
-                        Err(failed(
-                            "browser_timeout",
-                            "This browser command expired; read the page before trying again.",
-                        )),
-                        None,
-                    )
-                    .await;
-                    continue;
-                }
-
-                let stopped = stop().notified();
-                tokio::pin!(stopped);
-                stopped.as_mut().enable();
-                if STOPPING.load(Ordering::SeqCst) {
-                    close(&mut session, &profile).await;
-                    drain_close(&mut rx);
-                    return;
-                }
-                let done = tokio::select! {
-                    res = tokio::time::timeout(left, run(&host, &mut session, &cmd)) => match res {
-                        Ok(done) => Some(done),
-                        Err(_) => {
-                            close(&mut session, &profile).await;
-                            Some(Err(failed(
-                                "browser_timeout",
-                                "This browser command expired; read the page before trying again.",
-                            )))
-                        }
-                    },
-                    _ = &mut stopped => {
-                        close(&mut session, &profile).await;
-                        None
-                    }
-                };
-                let Some(done) = done else {
-                    drain_close(&mut rx);
-                    return;
-                };
-
-                let stopped = stop().notified();
-                tokio::pin!(stopped);
-                stopped.as_mut().enable();
-                if STOPPING.load(Ordering::SeqCst) {
-                    close(&mut session, &profile).await;
-                    drain_close(&mut rx);
-                    return;
-                }
-                // Both wait on Chrome or the hub, so a stop cuts either short.
                 tokio::select! {
-                    _ = async {
-                        if let Some(s) = &session {
-                            s.release().await;
-                        }
-                        report(&host, &cmd, done, session.as_mut()).await
-                    } => {}
+                    biased;
                     _ = &mut stopped => {
                         close(&mut session, &profile).await;
                         drain_close(&mut rx);
                         return;
                     }
+                    _ = reset.changed() => {}
+                    _ = run_and_report(&host, &mut session, &cmd) => {}
                 }
-
                 mark(&profile, session.is_some());
             }
             Some(Msg::Close(done)) => {
@@ -374,6 +331,31 @@ async fn worker(host: Arc<Host>, profile: String, mut rx: mpsc::UnboundedReceive
             }
         }
     }
+}
+
+async fn run_and_report(host: &Host, session: &mut Option<Session>, cmd: &Command) {
+    let left = cmd.deadline.saturating_duration_since(Instant::now());
+    let expired = || {
+        failed(
+            "browser_timeout",
+            "This browser command expired; read the page before trying again.",
+        )
+    };
+    if left.is_zero() {
+        report(host, cmd, Err(expired()), None).await;
+        return;
+    }
+    let done = match tokio::time::timeout(left, run(host, session, cmd)).await {
+        Ok(done) => done,
+        Err(_) => {
+            close(session, &cmd.profile).await;
+            Err(expired())
+        }
+    };
+    if let Some(s) = session.as_ref() {
+        s.release().await;
+    }
+    report(host, cmd, done, session.as_mut()).await;
 }
 
 async fn close(session: &mut Option<Session>, profile: &str) {
@@ -484,7 +466,7 @@ async fn ready<'a>(
     };
     let stale = session
         .as_ref()
-        .is_some_and(|s| !s.alive() || s.proxy != proxy);
+        .is_some_and(|s| cmd.verb == "reset" || !s.alive() || s.proxy != proxy);
     // The login values typed before a restart stay hidden in what the new Chrome reports.
     let mut typed = None;
     if stale {
@@ -497,6 +479,8 @@ async fn ready<'a>(
                 ));
             }
             s.close().await;
+            // Release this slot before reserving again, even when all slots were in use.
+            mark(&cmd.profile, false);
         }
     }
     if session.is_none() {
@@ -513,6 +497,7 @@ async fn ready<'a>(
         }
 
         let dir = host.state.join(&cmd.profile);
+        // launch clears any orphan lock and reuses the same on-disk profile, including on reset.
         let mut launched = match launch::launch(&exe, &dir.join("profile"), proxy.as_deref()).await
         {
             Ok(launched) => launched,
@@ -580,16 +565,20 @@ async fn run(host: &Host, session: &mut Option<Session>, cmd: &Command) -> Done<
     }
     let s = ready(host, session, cmd).await?;
 
-    if verb != "open" && !s.opened {
+    if !matches!(verb, "open" | "reset") && !s.opened {
         return Err(failed(
             "session_lost",
             "This browser session was lost; open the website again.",
         ));
     }
     match verb {
-        "open" => {
-            s.open(&cmd.arg("url"), &cmd.sites, cmd.args["keep"] == true)
-                .await
+        "open" | "reset" => {
+            s.open(
+                &cmd.arg("url"),
+                &cmd.sites,
+                verb == "open" && cmd.args["keep"] == true,
+            )
+            .await
         }
         "read" => s.read().await,
         "click" => s.click(&cmd.arg("ref")).await,
@@ -725,6 +714,92 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn reset_interrupts_a_stalled_report_and_discards_the_old_queue() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let host = Arc::new(Host {
+            report: Client::new(&url, "test", 30, 0).unwrap(),
+            // A file instead of a state directory prevents a real Chrome launch.
+            state: std::env::temp_dir().join(format!("tico-reset-{profile}")),
+        });
+        std::fs::write(&host.state, []).unwrap();
+        let send = |id, verb| dispatch(&host, &json!({"id": id, "verb": verb, "profile": profile}));
+        let next_report = || async {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut peer)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            (peer, line)
+        };
+        send("first", "close");
+        let (_stalled, first) = next_report().await;
+        assert!(first.contains("/first/report"));
+        send("stale", "read");
+        send("fresh", "reset");
+        let (_peer, next) = tokio::time::timeout(Duration::from_secs(3), next_report())
+            .await
+            .unwrap();
+        assert!(next.contains("/fresh/report"), "{next}");
+        slots().lock().unwrap().remove(&profile);
+        std::fs::remove_file(&host.state).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a local Chrome installation"]
+    async fn reset_replaces_live_chrome_and_keeps_the_profile() {
+        let profile = uuid::Uuid::new_v4().simple().to_string();
+        let site = format!("http://127.0.0.1:{}", super::super::live::serve());
+        let host = Host {
+            report: Client::new(&site, "test", 30, 0).unwrap(),
+            state: std::env::temp_dir().join(format!("tico-reset-{profile}")),
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        slots().lock().unwrap().insert(
+            profile.clone(),
+            Slot {
+                tx,
+                reset: watch::Sender::new(()),
+                used: Instant::now(),
+                open: false,
+            },
+        );
+        let mut cmd = Command::from(&json!({
+            "id": "open", "profile": profile, "verb": "open",
+            "sites": [site], "args": {"url": format!("{site}/login")}
+        }))
+        .unwrap();
+        let mut session = None;
+        run(&host, &mut session, &cmd).await.unwrap();
+        let first = session.as_mut().unwrap();
+        let child = first.launched.child.id().unwrap();
+        first
+            .eval("localStorage.setItem('remember', 'saved')", true)
+            .await
+            .unwrap();
+        cmd.verb = "reset".into();
+        cmd.args = json!({"url": format!("{site}/")});
+        run(&host, &mut session, &cmd).await.unwrap();
+        let next = session.as_mut().unwrap();
+        assert_ne!(next.launched.child.id().unwrap(), child);
+        assert!(next.opened && slots().lock().unwrap()[&profile].open);
+        assert_eq!(next.url().await, format!("{site}/"));
+        assert_eq!(
+            next.eval("localStorage.getItem('remember')", true)
+                .await
+                .unwrap()["value"],
+            "saved"
+        );
+        close(&mut session, &profile).await;
+        assert!(!slots().lock().unwrap().remove(&profile).unwrap().open);
+        std::fs::remove_dir_all(&host.state).unwrap();
+    }
+
+    #[tokio::test]
     async fn two_starts_at_the_limit_each_reserve_a_different_place() {
         let pool = Arc::new(Mutex::new(HashMap::<String, Slot>::new()));
         let closed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -736,6 +811,7 @@ mod tests {
                 name.clone(),
                 Slot {
                     tx,
+                    reset: watch::Sender::new(()),
                     used: Instant::now() - Duration::from_secs(10),
                     open: true,
                 },
@@ -758,6 +834,7 @@ mod tests {
                 name.into(),
                 Slot {
                     tx,
+                    reset: watch::Sender::new(()),
                     used: Instant::now(),
                     open: false,
                 },
@@ -847,6 +924,7 @@ mod tests {
                 name.into(),
                 Slot {
                     tx,
+                    reset: watch::Sender::new(()),
                     used: Instant::now(),
                     open,
                 },

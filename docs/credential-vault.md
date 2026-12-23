@@ -272,7 +272,7 @@ What leaves the vault, and to whom:
   never go to `credential-runtime` or a computer's secrets.
 - A person who can use the account sees the current code (**Show code**) and may reveal the password (**Reveal
   password**, logged). A bot, an agent token, Agent Ops and the Assistant cannot reveal it.
-- Every open, fill, copy, code, download, upload and ask is a row on the tool's Activity: who, the page (no query
+- Every open, reset, fill, copy, code, download, upload and ask is a row on the tool's Activity: who, the page (no query
   string), own or central. Never a value.
 
 How a bot uses one is [integrations/website.md](../integrations/website.md); the commands are in

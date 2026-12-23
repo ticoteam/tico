@@ -135,7 +135,8 @@ export async function thenClose(work: Promise<Result>, onOpenChange: (open: fals
 export function refused(e: unknown): Result {
   const why = whyOf(e);
   const told = (e as { told?: unknown } | null)?.told === true;
-  return { ok: false, error: problem(e), ...(why && { why }), ...(told && { told }) };
+  const transient = e instanceof ApiError && (e.retryable || (e.code !== 'stopped' && [502, 503, 504].includes(e.status)));
+  return { ok: false, error: problem(e), ...(why && { why }), ...(told && { told }), ...(transient && { transient }) };
 }
 
 /** Mark a refusal the action has said itself (its toast), so the button that ran it does not say it again. */

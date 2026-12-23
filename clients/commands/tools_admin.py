@@ -835,6 +835,10 @@ UI_ONLY = {
     "POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser": "A person's live view of a sign-in in Tico",
     "POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/control": "A person's live sign-in view",
     "POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/input": "A person's live sign-in view",
+    "POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/reset": (
+        "A person resets the browser from the live view. Agents use tico browser reset or tico_browser_reset "
+        "through POST /api/v2/browser/commands"
+    ),
 }
 
 
