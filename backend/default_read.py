@@ -20,6 +20,7 @@ by default: the bot's Tools tab lists it as several to choose from, and a person
 key, so it reads nothing by default.
 """
 
+from collections.abc import Set as AbstractSet
 import importlib
 import sqlite3
 from typing import Any
@@ -107,9 +108,18 @@ def enforceable_keys(c: Any) -> dict[str, list[Row]]:
     return found
 
 
+STORED_KEYS_SQL = "SELECT id, tool_id, env FROM credentials WHERE ciphertext IS NOT NULL"
+
+
 def candidates(c: Any) -> dict[str, list[Row]]:
     """`enforceable_keys` of the tools whose "Everyone can read" switch is on."""
-    return {t: k for t, k in enforceable_keys(c).items() if k[0]["everyone_reads"]}
+    values: Any = read_cache.cache(c)
+    if values is not None and ("default_read_candidates",) in values:
+        return values[("default_read_candidates",)]
+    found = {t: k for t, k in enforceable_keys(c).items() if k[0]["everyone_reads"]}
+    if values is not None:
+        values[("default_read_candidates",)] = found
+    return found
 
 
 def enforceable(c: Any, tool_id: str) -> bool:
@@ -117,20 +127,46 @@ def enforceable(c: Any, tool_id: str) -> bool:
     return tool_id in enforceable_keys(c)
 
 
-def _shared(found: dict[str, list[Row]]) -> dict[str, list[str]]:
+def _shared(found: dict[str, list[Row]], c: Any = None) -> dict[str, list[str]]:
     """{variable: tool ids} for each variable more than one default-read tool would deliver."""
+    values: Any = read_cache.cache(c) if c is not None else None
+    if values is not None and ("default_read_shared",) in values:
+        return values[("default_read_shared",)]
     by_env: dict[str, list[str]] = {}
     for tool_id, keys in found.items():
         for key in keys:
             if key["env"]:
                 by_env.setdefault(str(key["env"]), []).append(tool_id)
-    return {env: tools for env, tools in by_env.items() if len(tools) > 1}
+    shared = {env: tools for env, tools in by_env.items() if len(tools) > 1}
+    if values is not None:
+        values[("default_read_shared",)] = shared
+    return shared
 
 
-def _explicit(c: Any, explicit: frozenset[str]) -> tuple[set[str], set[str]]:
+def _explicit(c: Any, explicit: AbstractSet[str]) -> tuple[set[str], set[str]]:
     """(tool ids, variables) the explicitly granted credential ids bring."""
     held_tools: set[str] = set()
     held_envs: set[str] = set()
+    if not explicit:
+        return held_tools, held_envs
+    values: Any = read_cache.cache(c)
+    if values is not None:
+        stored: dict[str, tuple[str, str]] | None = values.get(("default_read_stored",))
+        if stored is None:
+            stored = {
+                str(row["id"]): (str(row["tool_id"] or ""), str(row["env"] or ""))
+                for row in read_cache.rows(c, STORED_KEYS_SQL)
+            }
+            values[("default_read_stored",)] = stored
+        for cid in explicit:
+            hit = stored.get(cid)
+            if hit is None:
+                continue
+            if hit[0]:
+                held_tools.add(hit[0])
+            if hit[1]:
+                held_envs.add(hit[1])
+        return held_tools, held_envs
     for part in H.chunks(sorted(explicit)):
         marks = ",".join("?" * len(part))
         for row in c.execute(
@@ -166,44 +202,59 @@ def _reader(c: Any, subject: str) -> bool:
     live = read_cache.one(c, LIVE_BOT_SQL, (H.actor_id(subject),))
     if live is None:
         return False
+    values: Any = read_cache.cache(c)
+    if values is not None and ("default_read_tools_owner",) in values:
+        return values[("default_read_tools_owner",)] != subject
     page_owners: Any = importlib.import_module(".page_owners", __package__)
-    return page_owners.owner(c, "tools", fallback=False) != subject
+    owner = page_owners.owner(c, "tools", fallback=False)
+    if values is not None:
+        values[("default_read_tools_owner",)] = owner
+    return owner != subject
 
 
-def reads(c: Any, subject: str, explicit: frozenset[str]) -> dict[str, str]:
+def reads(c: Any, subject: str, explicit: AbstractSet[str]) -> dict[str, str]:
     """{credential id: tool id} `subject` reads by default, given the credential ids it holds explicitly. A variable
     several default-read tools would deliver (two PostHog projects, say) is given by none of them: which account a bot
     needs is a question for a person (`choices`), never the first found."""
+    values: Any = read_cache.cache(c)
+    cache_key = ("default_read_reads", subject, explicit if isinstance(explicit, frozenset) else frozenset(explicit))
+    if values is not None and cache_key in values:
+        return dict(values[cache_key])
     if not _reader(c, subject):
-        return {}
-    found = candidates(c)
-    if not found:
-        return {}
-    held_tools, held_envs = _explicit(c, explicit)
-    shared = _shared(found)
-    out: dict[str, str] = {}
-    for tool_id, keys in found.items():
-        if tool_id in held_tools:
-            continue  # an explicit grant wins: the tool through it
-        for key in keys:
-            env = str(key["env"] or "")
-            if env and env in held_envs:
-                continue  # the variable from the explicit grant
-            if env in shared:
-                continue  # several to choose from: asked, not guessed
-            out[str(key["id"])] = tool_id
+        out: dict[str, str] = {}
+    else:
+        found = candidates(c)
+        if not found:
+            out = {}
+        else:
+            held_tools, held_envs = _explicit(c, explicit)
+            shared = _shared(found, c)
+            out = {}
+            for tool_id, keys in found.items():
+                if tool_id in held_tools:
+                    continue  # an explicit grant wins: the tool through it
+                for key in keys:
+                    env = str(key["env"] or "")
+                    if env and env in held_envs:
+                        continue  # the variable from the explicit grant
+                    if env in shared:
+                        continue  # several to choose from: asked, not guessed
+                    out[str(key["id"])] = tool_id
+    if values is not None:
+        values[cache_key] = out
+        return dict(out)
     return out
 
 
-def choices(c: Any, subject: str, explicit: frozenset[str]) -> dict[str, list[str]]:
+def choices(c: Any, subject: str, explicit: AbstractSet[str]) -> dict[str, list[str]]:
     """{variable: tool ids} `subject` gets no default read for because several tools would deliver it, leaving out a
     variable it holds through an explicit grant: the bot's Tools tab says there are several to choose from."""
     if not _reader(c, subject):
         return {}
     held_tools, held_envs = _explicit(c, explicit)
     return {
-        env: tools
-        for env, tools in _shared(candidates(c)).items()
+        env: list(tools)
+        for env, tools in _shared(candidates(c), c).items()
         if env not in held_envs and not held_tools & set(tools)
     }
 
