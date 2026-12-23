@@ -167,16 +167,15 @@ def walked(c):
 
 def stop_after(monkeypatch, keys):
     """A stop signal that is set once `keys` rows were settled, and the keys settled."""
-    stop, settled, original = threading.Event(), [], read_deps.settle
+    stop, settled, original = threading.Event(), [], read_deps._flush
 
-    def settle(conn, part, walk=None):
-        found = original(conn, part, walk)
-        settled.extend(part)
+    def flush(conn, want, ok):
+        original(conn, want, ok)
+        settled.extend(want)
         if len(settled) >= keys:
             stop.set()
-        return found
 
-    monkeypatch.setattr(read_deps, "settle", settle)
+    monkeypatch.setattr(read_deps, "_flush", flush)
     return stop, settled
 
 
