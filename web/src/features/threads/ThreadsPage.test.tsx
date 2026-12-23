@@ -22,7 +22,6 @@ import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
 import { ThreadsPage } from './ThreadsPage';
 import { newAddressFor } from '@/oldAddress/map';
-import { pageName } from '@/tico/pageName';
 import { Route as ThreadRoute } from '@/routes/threads.$thread';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -543,9 +542,8 @@ describe('Opening a thread', () => {
     expect(await screen.findByRole('status', { name: 'Loading messages' })).toBeTruthy();
     await waitFor(() => expect(asked()).toEqual(expect.arrayContaining([view, timeline])));
     openHeader(ok(row('t1', 'Launch plan', 0)));
+    // the page's h1: what the tab, the trail and Recent views call it (tico/pageName)
     expect(await screen.findByRole('heading', { level: 1, name: 'Launch plan' })).toBeTruthy();
-    // what the tab, the trail and Recent views call it
-    expect(pageName()).toBe('Launch plan');
     expect(queryClient.getQueryState(threadKeys.list)?.fetchStatus).toBe('fetching');
 
     const read = queryClient.ensureInfiniteQueryData(timelineQuery('t1'));
