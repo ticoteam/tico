@@ -920,13 +920,12 @@ pub fn manifest_path(folder: &Path) -> PathBuf {
 
 /// Read-only git in a bot's checkout, as runner git always runs (crate::safegit): no hooks or fsmonitor, no secrets.
 async fn git(path: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let mut cmd = crate::isolation::command("git");
+    let env = crate::safegit::clean_environment(&crate::env::process_environment());
+    let mut cmd = crate::isolation::reader(crate::safegit::program(&env));
     cmd.args(crate::safegit::args(path))
         .args(args)
         .env_clear()
-        .envs(crate::safegit::clean_environment(
-            &crate::env::process_environment(),
-        ))
+        .envs(env)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(5), cmd.output())
@@ -1175,11 +1174,18 @@ pub async fn preflight(
         if repository_present && path.join(".git").exists() {
             // A report can be compared to an independently approved commit. An upstream
             // alone (published below) does not establish that HEAD has been pushed.
-            if let Some((true, out)) = git(&path, &["rev-parse", "--verify", "HEAD"]).await {
-                revision = out.trim().chars().take(100).collect();
-            }
-            if let Some((ok, _)) = git(&path, &["rev-parse", "--abbrev-ref", "@{u}"]).await {
+            // Both in one start, as every heartbeat asks for every bot: HEAD's commit is on the first line whether or
+            // not the branch has an upstream, and only an upstream makes it succeed.
+            if let Some((ok, out)) =
+                git(&path, &["rev-parse", "HEAD", "--abbrev-ref", "@{u}"]).await
+            {
                 published = json!(ok);
+                revision = out
+                    .lines()
+                    .next()
+                    .filter(|head| head.chars().all(|c| c.is_ascii_hexdigit()))
+                    .unwrap_or_default()
+                    .into();
             }
         }
         let mut row = Map::new();
@@ -1855,6 +1861,62 @@ mod tests {
         );
         assert_eq!(beta["ready"], json!(true), "{:?}", beta["problems"]);
         let _ = std::fs::remove_dir_all(config.str("projects_dir"));
+    }
+
+    #[tokio::test]
+    async fn a_row_says_the_commit_its_checkout_is_on_and_whether_its_branch_has_an_upstream() {
+        let bots = ["git-empty", "git-local", "git-tracking", "git-detached"];
+        let config = checkouts(&bots);
+        let projects = PathBuf::from(config.str("projects_dir"));
+        let sh = |bot: &str, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(projects.join(format!("bot-{bot}")))
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@acme.example",
+                ])
+                .args(args)
+                .env_clear()
+                .envs(crate::safegit::clean_environment(
+                    &crate::env::process_environment(),
+                ))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{bot} {args:?}: {said}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        for bot in bots {
+            sh(bot, &["init", "-q", "-b", "main"]);
+        }
+        for bot in &bots[1..] {
+            sh(bot, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        }
+        for bot in &bots[2..] {
+            sh(bot, &["remote", "add", "origin", "."]);
+            sh(bot, &["fetch", "-q", "origin"]);
+            sh(bot, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        }
+        sh("git-detached", &["checkout", "-q", "--detach"]);
+        let assignments: Vec<Value> = bots
+            .iter()
+            .map(|bot| json!({"bot": bot, "config": {"runtime": "claude"}}))
+            .collect();
+        let sign = SignIn::new(&projects);
+        let rows = preflight(&config, &sign, &assignments, &Map::new(), false).await;
+        for (bot, published) in bots.iter().zip([false, false, true, false]) {
+            let head = match *bot {
+                "git-empty" => String::new(),
+                _ => sh(bot, &["rev-parse", "HEAD"]),
+            };
+            let row = row_of(&rows, bot);
+            assert_eq!(row["repository_revision"], json!(head), "{bot}");
+            assert_eq!(row["published"], json!(published), "{bot}");
+        }
+        let _ = std::fs::remove_dir_all(projects);
     }
 
     /// A projects folder with an AGENTS.md of `bytes` bytes for each of `count` bots hosted on runner r1.

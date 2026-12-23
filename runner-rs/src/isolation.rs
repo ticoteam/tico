@@ -77,6 +77,17 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command 
     command_as(identity(), program)
 }
 
+/// `command` for a program that writes no file, so needs no umask: that step makes the system copy this process for
+/// each start, milliseconds once it holds much memory. Without it a start costs the same whatever this process holds.
+pub fn reader(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let Some(p) = prefix() else {
+        return tokio::process::Command::new(program);
+    };
+    let mut cmd = tokio::process::Command::new(&p[0]);
+    cmd.args(&p[1..]).arg(program);
+    cmd
+}
+
 /// An explicitly leased identity; None preserves the ordinary bot identity.
 pub fn command_as(
     id: Option<(u32, u32)>,

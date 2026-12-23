@@ -27,6 +27,14 @@ pub fn hooks_dir() -> &'static Path {
     hooks()
 }
 
+/// Git by its whole path, as `env`'s PATH finds it: a bare name with a PATH set makes the system copy this process for
+/// each start (as isolation::reader says).
+pub fn program(env: &Env) -> PathBuf {
+    env.get("PATH")
+        .and_then(|path| crate::env::which("git", path))
+        .unwrap_or_else(|| "git".into())
+}
+
 /// What every runner git command starts with (safe_git.PREFIX), for git outside a checkout.
 pub fn prefix() -> Vec<String> {
     vec![
@@ -99,7 +107,7 @@ pub fn machine_environment(source: &Env) -> Env {
     let mut entries: Vec<(String, String)> = vec![];
     for scope in ["--system", "--global"] {
         let hooks = format!("core.hooksPath={}", hooks().display());
-        let out = std::process::Command::new("git")
+        let out = std::process::Command::new(program(&trusted))
             .args([
                 "--no-optional-locks",
                 "-c",
