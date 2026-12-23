@@ -936,6 +936,41 @@ _CLAIM_PROMPT_CTX: contextvars.ContextVar[dict[str, object] | None] = contextvar
 )
 
 
+ASK_LEFT_OUT = (
+    "[Tico left these words out: they link something you cannot open. Ask whoever wrote them to say it without the "
+    "link, or to share what it links.]"
+)
+
+
+def leave_out_unreadable_ask(c, who, answer, reader):
+    """A task whose opening message or standing instructions link something its agent cannot open still starts: those
+    words alone are left out, and the agent is told so. Refused whole, the task's every claim would be refused for good.
+    The rest of the answer is still checked whole (privacy.require_payload)."""
+    from .task_wakes import INSTRUCTIONS_HEAD
+
+    attempt = answer["attempt"]
+
+    def readable(words):
+        try:
+            privacy.require_payload(c, who, {"attempt_id": attempt["id"], "words": words}, reader)
+        except Problem:
+            return False
+        return True
+
+    task, message = attempt.get("task") or {}, attempt.get("message") or {}
+    if (asked := task.get("request")) and not readable(asked):
+        task["request"] = {**asked, "text": ASK_LEFT_OUT}
+    if (told := task.get("instructions")) and not readable(told):
+        task["instructions"] = ASK_LEFT_OUT
+    # A task's first wake carries its instructions itself. Only they go: a claim may have put more after them (what was
+    # queued behind this run, a note on what a stopped run already did), so they are found as they were sent.
+    if INSTRUCTIONS_HEAD in str(message.get("body") or ""):
+        sent = H.message(c, message["id"], include_deleted=True) or {}
+        _, head, told = str(sent.get("body") or "").partition(INSTRUCTIONS_HEAD + "\n")
+        if told and not readable(told):
+            message["body"] = message["body"].replace(head + told, head + ASK_LEFT_OUT, 1)
+
+
 class Execution:
     def __init__(self, store, auth):
         self.store, self.auth = store, auth
@@ -1408,11 +1443,10 @@ class Execution:
                     return answer
                 continue
             if answer.get("attempt"):
-                # The run is handed out: a retry that starts clears its hold, and its bot's check back-off and Health
-                # finding, from what the claim read (no statement when there are none).
+                # The run is handed out: its bot's check back-off and Health finding are cleared from what the claim read
+                # (no statement when there are none). The job's own hold waits for its start (`started`): the prompt is
+                # still to be built and read, and a refusal there counts on from it.
                 bot = row["bot_id"]
-                if hold := failed.open_holds.get((holds.CLAIM_ERROR, "job", row["id"], bot)):
-                    bot_stops.clear_job(c, hold, "Its held run started.", how="probe_passed")
                 if failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)):
                     holds.release(c, holds.CLAIM_ERROR, "bot", bot, actor=H.TICO_ACTOR, how="probe_passed")
                 if finance_for is not None and finance_reader and not (payer_wait or burst_wait or finance_refused):
@@ -2340,9 +2374,9 @@ class Execution:
             try:
                 privacy.require_payload(c, check_who, answer, reader)
             except Problem:
-                privacy.require_payload(
-                    c, check_who, privacy.drop_unreadable_history(c, check_who, answer, reader), reader
-                )
+                privacy.drop_unreadable_history(c, check_who, answer, reader)
+                leave_out_unreadable_ask(c, check_who, answer, reader)
+                privacy.require_payload(c, check_who, answer, reader)
         except Problem as refused:
             return answer, refused
         if replaying:
@@ -2894,6 +2928,8 @@ class Execution:
             "THEN json_remove(release,'$.burst_fresh_session') ELSE release END WHERE id=?",
             (row["job_id"],),
         )
+        if held := c.execute(holds.OPEN_SQL, (holds.CLAIM_ERROR, "job", row["job_id"], row["bot_id"])).fetchone():
+            bot_stops.clear_job(c, held, "Its held run started.", how="probe_passed")
         msg = self.record_thread(c, who, row, body.thread_id)
         H.mark_delivered(c, H.TICO_ACTOR, msg)
         settle_status(
