@@ -140,9 +140,10 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     gate(who, what)
     # A retry matches its receipt as the release that saved it hashed the body: the receipt leaves out the Wave 3b
     # fields when unset, as releases before Wave 3b hashed it (Should-fix 7); the Wave 3b release itself hashed every
-    # field, those too, so a retry it saved matches that (`retry_body`).
-    if body.personal_token_approvals is None:
-        dumped.pop(team_rules.PERSONAL_TOKEN_APPROVALS)
+    # field, those too, so a retry it saved matches that (`retry_body`). A rule added since was in neither.
+    for name in (team_rules.PERSONAL_TOKEN_APPROVALS, "bot_owners_give_access", "repository_write_when_asked"):
+        if dumped[name] is None:
+            dumped.pop(name)
     wave_3b_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
     fingerprint = {k: v for k, v in dumped.items() if k not in wave_3b_fields or v is not None}
 

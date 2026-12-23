@@ -42,6 +42,8 @@ _RULE_NAMES = {
         "person",
         "Allow people to use their own API credentials to approve outbound actions and give OKs",
     ),
+    "bot_owners_give_access": ("Agent owners give access", "confirm", ""),
+    "repository_write_when_asked": ("Repository write when asked", "confirm", ""),
     "health_monitor_reports": ("Health Monitor sends reports to Tico support without asking", "confirm", ""),
     "bot_reports_direct": ("Agents send reports to Tico support without asking", "confirm", ""),
     "topic_fresh": ("Keep topics fresh", "direct", ""),

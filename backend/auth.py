@@ -1238,6 +1238,22 @@ class Auth:
             return True
         return self.manages(c, who, "bot", slug)
 
+    def gives_access(self, c, who, slug):
+        """The team rule `bot_owners_give_access`: whether this person may give the bot access, and take it away, because
+        they manage it (`bot_manager`). What they may give is the callers' to check: repositories in use
+        (repositories.owner_gives), tools they can see (tool_access). Never for a built-in bot, and never for the bot
+        itself acting with their rights."""
+        from . import tool_access
+
+        return (
+            who.role == "human"
+            and not who.support
+            and not self.system_bot(slug)
+            and team_rules.load(c)["bot_owners_give_access"]
+            and tool_access.acting_agent(who, c) != "bot:" + slug
+            and self.bot_manager(c, who, slug)
+        )
+
     def bot_above(self, c, who, slug):
         """Whether the caller is a bot's own run that sits above this bot in the `reports_to` chain: a manager bot,
         or one above its manager. It already has full access to the bot (`bot_accesses`); this is for the few reads
@@ -1561,6 +1577,19 @@ class Auth:
         archived = H.archived_bots(c)
         roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
         return P.manages(H.actor_id(who.actor), kind, ident, roster, entries, archived, True)
+
+    def people_above(self, c, slug):
+        """The people above this bot on the org chart, nearest first, as actors: whom `manages` says yes to."""
+        from . import org_chain, views
+
+        above = org_chain.ancestors(
+            "bot:" + slug,
+            views.roster(c, shared=True),
+            views.entries(c, shared=True),
+            H.archived_bots(c),
+            bare_people=True,
+        )
+        return [actor for actor in above if actor.startswith("human:")]
 
     def bot_admin(self, who):
         """Whether a person may administer bots assigned to their own operator identity. Tico support with app access

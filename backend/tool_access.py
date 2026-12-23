@@ -14,6 +14,8 @@ The rule, in order:
 - Changing a tool, its keys, settings or sign-in, a level, a group's or every bot's or every computer's access: a
   credential administrator. Who can see a tool: the owner, or an administrator who can see it.
 - Giving a bot a key: an administrator, or the member who added that key for a bot they manage (or a bot for itself).
+- With the team rule `bot_owners_give_access` on, whoever manages a bot also gives it a level on an API tool they can
+  see, and takes it away (`_bot_owner_gives`): never an ads, payments or CRM tool, nor a website login.
 - Taking a grant back: an administrator, or whoever stored the key or made the grant, from a bot they manage.
 - Storing a value for a bot (its key card, `tico credential set --for-bot`): an administrator, or a member who manages
   the bot while the team rule "Members store credentials" is on, for a new key or one they stored.
@@ -208,6 +210,23 @@ def persons_own(who: Who) -> bool:
     return getattr(who, "confirmed", False) or not (acting_agent(who) or getattr(who, "via", ""))
 
 
+def _bot_owner_gives(c: Any, who: Who, resource: Resource, subject: str, admins: Any, auth: Any) -> bool:
+    """The team rule `bot_owners_give_access` (`Auth.gives_access`): `who` manages the bot `subject`, and `resource` is an
+    API tool they can see, or a key of one, that is no ads, payments or CRM tool and no website login."""
+    if auth is None or not subject.startswith("bot:") or not auth.gives_access(c, who, H.actor_id(subject)):
+        return False
+    api_tools: Any = importlib.import_module(".api_tools", __package__)
+    of_tool = "id=?" if resource.kind == TOOL else "id=(SELECT tool_id FROM credentials WHERE id=?)"
+    found = c.execute(f"SELECT * FROM tools WHERE {of_tool}", (resource.id,)).fetchone()
+    return (
+        found is not None
+        and api_tools.kind_of(found) == "api"
+        and bool(api_tools.visible(c, who, found, admins, auth))
+        and not _protected(c, resource)
+        and not _login(c, resource)
+    )
+
+
 def _tools_owner(c: Any) -> str:
     """The Tools page's owner bot (backend/page_owners.py), "" when it has none."""
     page_owners: Any = importlib.import_module(".page_owners", __package__)
@@ -295,7 +314,9 @@ def _decide(
             )
     if action == GRANT and resource.kind in (KEY, ACCOUNT) and subject.startswith(("bot:", "human:")):
         return _grant(c, who, resource, subject, is_admin, admins, auth, need_why)
-    if is_admin:
+    # A bot's level on the tool: given (GRANT), or changed or taken away (EDIT naming the bot).
+    level = resource.kind == TOOL and action in (GRANT, EDIT)
+    if is_admin or (level and _bot_owner_gives(c, who, resource, subject, admins, auth)):
         return Decision(True)
     return Decision(False, _ask(c, admins, "authorize this change") if need_why else "")
 
@@ -317,7 +338,7 @@ def _itself(c: Any, who: Who, subject: str) -> bool:
 def _grant(
     c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, admins: Any, auth: Any, need_why: bool
 ) -> Decision:
-    if is_admin:
+    if is_admin or (resource.kind == KEY and _bot_owner_gives(c, who, resource, subject, admins, auth)):
         return Decision(True)
     cid = resource.id
     if _creator(c, who, cid):
@@ -348,6 +369,8 @@ def _revoke(c: Any, who: Who, resource: Resource, is_admin: bool, admins: Any, a
     grant: Any = resource.grant or {}
     mine = bool(grant) and (_creator(c, who, resource.id) or grant["granted_by"] == who.actor)
     if mine and manages(c, who, str(grant["subject"]), auth):
+        return Decision(True)
+    if grant and resource.kind == KEY and _bot_owner_gives(c, who, resource, str(grant["subject"]), admins, auth):
         return Decision(True)
     if not need_why:
         return Decision(False)

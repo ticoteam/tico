@@ -29,6 +29,8 @@ def test_company_rules_and_strictest_and_migration(api):
         "members_add_bots_and_keys",
         "support_access",
         "personal_token_approvals",
+        "bot_owners_give_access",
+        "repository_write_when_asked",
     )
     mig = importlib.import_module("backend.migrations.20261204235000_permissions_w3b_rules_and_delegation_origin")
 
@@ -509,6 +511,8 @@ def test_blocker2_legacy_and_own_power_rule_names_cannot_bypass_assistant_gate(a
         "managers_manage_reports",
         "support_access",
         "personal_token_approvals",
+        "bot_owners_give_access",
+        "repository_write_when_asked",
     ):
         assert assistant.allowed("PUT", "/api/v2/access/rules", {key: False}) == "person", key
 
@@ -522,6 +526,8 @@ def test_blocker2_legacy_and_own_power_rule_names_cannot_bypass_assistant_gate(a
         "delegated_bots_direct",
         "support_access",
         "personal_token_approvals",
+        "bot_owners_give_access",
+        "repository_write_when_asked",
     ):
         resp = api.put(
             "/api/v2/access/rules",

@@ -59,6 +59,8 @@ const RULES = {
     agent_ops_manages_bots: true,
     support_access: true,
     personal_token_approvals: true,
+    bot_owners_give_access: false,
+    repository_write_when_asked: false,
     topic_fresh: false,
     delegated_bots_direct: true,
     members_add_bots_and_keys: true,
@@ -345,6 +347,10 @@ describe('PermissionsPage', () => {
     await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { members_add_bots_and_keys: false } }));
     fireEvent.click(await screen.findByRole('switch', { name: 'Personal API approvals' }));
     await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { personal_token_approvals: false } }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Agent owners give access' }));
+    await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { bot_owners_give_access: true } }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Repository write when asked' }));
+    await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { repository_write_when_asked: true } }));
     expect(screen.queryByText('Direct Tico writes')).toBeNull();
     expect(screen.queryByText('Admins manage credentials')).toBeNull();
     expect(screen.queryByText('Personal API tokens')).toBeNull();

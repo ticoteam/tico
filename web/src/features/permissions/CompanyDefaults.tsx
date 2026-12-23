@@ -15,6 +15,16 @@ const RULE_LABELS: readonly { key: string; label: string; detail: string }[] = [
   { key: 'managers_manage_reports', label: 'Managers manage reports', detail: 'Allow manager agents to update their direct reports' },
   { key: 'members_add_bots_and_keys', label: 'Members add agents and keys', detail: 'Allow members to add agents and store keys for agents they manage' },
   {
+    key: 'bot_owners_give_access',
+    label: 'Agent owners give access',
+    detail: 'Allow whoever manages an agent to give it repositories in use and tools they can see',
+  },
+  {
+    key: 'repository_write_when_asked',
+    label: 'Repository write when asked',
+    detail: 'Give an agent write on a repository in use as soon as it asks, with a card to take it back',
+  },
+  {
     key: 'personal_token_approvals',
     label: 'Personal API approvals',
     detail: 'Allow people to use their own API credentials to approve outbound actions and give OKs',

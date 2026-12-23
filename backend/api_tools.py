@@ -2242,10 +2242,7 @@ def _revoke(c, who, key_id, subject):
         H.event(c, who.actor, "credential.revoked", key_id, {"grant": grant["id"], "subject": subject})
 
 
-def set_level(c, who, vault, tool_id, subject, level):
-    """Give `subject` Read, Read and write or no access: grant the one key that level uses, at that level, and take the
-    subject's grants on the tool's other keys away first (one value per variable per run). One rule
-    (backend/tool_access.py): an administrator's, and through the Tools Owner never a person's own access."""
+def _may_set_level(c, who, vault, tool_id, subject, level):
     TA.require(
         c,
         who,
@@ -2255,6 +2252,14 @@ def set_level(c, who, vault, tool_id, subject, level):
         admins=vault.admins,
         auth=vault.auth,
     )
+
+
+def set_level(c, who, vault, tool_id, subject, level):
+    """Give `subject` Read, Read and write or no access: grant the one key that level uses, at that level, and take the
+    subject's grants on the tool's other keys away first (one value per variable per run). One rule
+    (backend/tool_access.py): an administrator's, or whoever manages the bot while the team lets them give access, and
+    through the Tools Owner never a person's own access."""
+    _may_set_level(c, who, vault, tool_id, subject, level)
     tool = _readable(c, who, tool_id, vault.admins)
     subject = subject_of(c, subject)
     if not subject.startswith(("bot:", "human:")):
@@ -2879,11 +2884,10 @@ def delete_api_tool_key(request: Request, tool_id: str, key_id: str, deps: Injec
 
 @router.put("/api/v2/api-tools/{tool_id}/access/{subject}")
 def set_api_tool_access(request: Request, tool_id: str, subject: str, body: AccessSet, deps: Injected):
-    auth = deps.auth
     return _change(
         request,
         _Receipt(body, subject=subject),
-        lambda c, w: _manager(request, auth, c, w),
+        lambda c, w: _may_set_level(c, w, _vault(request), tool_id, subject, body.level),
         lambda c: set_level(c, request.state.identity, _vault(request), tool_id, subject, body.level),
     )
 
