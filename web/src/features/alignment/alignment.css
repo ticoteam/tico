@@ -169,6 +169,9 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 :root[data-layout="cards"] .al .al-row .al-add:has(>.al-add-quiet){padding:0}
 /* a finger: the title fills its line, and the dot, + and Add answer around what they draw */
 :root[data-layout="cards"] .al .al-co .al-add{min-height:36px}
+/* the goals have the card's whole width, with Company plan under them */
+:root[data-layout="cards"] .al .al-co-top:has(.al-goal){row-gap:0}
+:root[data-layout="cards"] .al .al-co-top:has(.al-goal) .al-goals{flex-basis:100%}
 /* no company goal yet: Add company goal stands on Company plan's line */
 :root[data-layout="cards"] .al .al-co .al-goals>.al-add:first-child{min-height:var(--tap)}
 /* a phone has no column names over the two +, so each says what it adds */

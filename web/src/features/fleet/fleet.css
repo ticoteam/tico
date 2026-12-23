@@ -1,4 +1,4 @@
-.mc{display:flex;flex-direction:column;min-height:0;min-width:0;flex:1;container:mc / inline-size;position:relative;overflow:hidden;color:var(--ink);background:var(--sheet);--grid:minmax(210px,1.1fr) minmax(100px,.6fr) minmax(170px,1.1fr) minmax(130px,1fr) 94px;--pad-mc:var(--page-x)}
+.mc{display:flex;flex-direction:column;min-height:0;min-width:0;flex:1;container:mc / inline-size;position:relative;overflow:hidden;color:var(--ink);background:var(--sheet);--grid:minmax(210px,1.5fr) minmax(100px,.5fr) minmax(170px,1.2fr) minmax(130px,1fr) 94px;--fold:27px;--pad-mc:var(--page-x)}
 .mc button{cursor:pointer;background:none;border:0;color:inherit;font:inherit;padding:0;text-align:left}
 .mc a{color:inherit;text-decoration:none}
 .mc :disabled{opacity:.6;cursor:default}
@@ -44,6 +44,8 @@
 .mc-copy>small,.mc-no,.mc-contributors{font-size:var(--t-xs);color:var(--muted)}
 .mc a.mc-person:hover b,.mc-objective:hover span,.mc-more:enabled:hover{text-decoration:underline;text-underline-offset:3px}
 .mc-square,.mc-indent{width:27px;height:30px;flex:none}
+.mc .mc-fold,.mc-indent{width:var(--fold)}
+.mc-tr .mc-person>.ico{margin-inline:calc((32px - 17px)/2)} /* as wide as a face, so Company's word stands with the names */
 .mc .mc-square{display:grid;place-items:center;border-radius:var(--r-row);color:var(--muted)}
 .mc-fold .ico{width:14px;height:14px;transition:transform var(--dur-fast)}
 .mc-fold[aria-expanded=true] .ico{transform:rotate(90deg)}
@@ -90,7 +92,7 @@
 @keyframes mc-rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 @container mc (min-width:1080px){.mc-branches:has(>:nth-child(5)){--cols:5}}
 @container mc (max-width:950px){.mc-table{--grid:minmax(190px,1.1fr) minmax(90px,.55fr) minmax(150px,1fr) 90px}.mc-update,.mc-th>span:nth-child(4){display:none}.mc-graph{--cols:3}}
-@container mc (max-width:760px){.mc-graph{--pad-mc:var(--s-3)}.mc-controls{gap:var(--s-1h)}.mc-filters .mc-space{display:none}.mc-search{flex:1;min-width:135px}.mc-seg button{padding:0 var(--s-2)}.mc-graph{--cols:2}.mc-branches:has(>:nth-child(3):last-child){--cols:2}.mc-table{--grid:minmax(0,1fr) auto}.mc-th{display:none}.mc-tr{gap:var(--s-2)}.mc-tr>.mc-goals{grid-row:2;grid-column:1/-1;padding-left:var(--s-8)}.mc-name{padding-left:calc(var(--level)*var(--s-2))}.mc-tr .mc-contributors{grid-row:3;grid-column:1/-1;padding-left:var(--s-8)}.mc-contributors:empty{display:none}.mc-tools{grid-column:2;grid-row:1}}
+@container mc (max-width:760px){.mc-graph{--pad-mc:var(--s-3)}.mc-controls{gap:var(--s-1h)}.mc-filters .mc-space{display:none}.mc-search{flex:1;min-width:135px}.mc-seg button{padding:0 var(--s-2)}.mc-graph{--cols:2}.mc-branches:has(>:nth-child(3):last-child){--cols:2}.mc-table{--grid:minmax(0,1fr) auto}.mc-th{display:none}.mc-tr{gap:var(--s-2)}.mc-tr>:is(.mc-goals,.mc-contributors){grid-column:1/-1;padding-left:calc(var(--fold) + var(--s-1) + var(--level)*var(--s-2))}.mc-tr>.mc-goals{grid-row:2}.mc-name{padding-left:calc(var(--level)*var(--s-2))}.mc-tr .mc-contributors{grid-row:3}.mc-contributors:empty{display:none}.mc-tools{grid-column:2;grid-row:1}}
 @container mc (max-width:540px){.mc-controls{flex-wrap:wrap}.mc-filters .mc-seg{flex:1 1 42%}.mc-seg button{flex:1;justify-content:center;padding:0 var(--s-1)}.mc-card{padding:var(--s-3);gap:var(--s-2)}.mc-card:not(.mc-primary) .mc-person{flex-direction:column;text-align:center}.mc-branches{gap:var(--s-5) var(--s-2)}.mc-graph{background-size:cover}.mc-tr{font-size:var(--t-sm)}}
 [data-motion=off] .mc-card{animation:none}
 /* The connecting rail describes one row of siblings. A wrapped grid has a single parent stem. */
@@ -137,6 +139,9 @@
 .mc-reports>span{display:grid;place-items:center;width:13px;height:14px}
 @container mc (max-width:540px){
  .mc .mc-card .mc-person{justify-content:center}
+ /* a goal's card leads with the goal, so who holds it stands under its words, not in the middle */
+ .mc .mc-card>.mc-objective~.mc-person{flex-direction:row;justify-content:flex-start;text-align:left}
+ .mc .mc-card>.mc-objective~.mc-person .mc-face{width:28px;height:28px;font-size:var(--t-xs)}
  .mc-graph .mc-breadcrumb:empty{display:none}
  .mc-tree-top{margin-top:var(--s-3)}
  .mc .mc-primary .mc-person{justify-content:flex-start}
@@ -145,6 +150,7 @@
  .mc-card .mc-card-bottom+.mc-shortcuts{margin-top:0}
  .mc .mc-tr{padding-bottom:var(--s-1)}
  .mc .mc-tr .mc-shortcuts{grid-row:4}
+ .mc{--fold:40px}
  .mc .mc-tr .mc-square{width:40px;height:40px}
 }
 html[data-layout=cards] .mc-controls button{position:relative}
