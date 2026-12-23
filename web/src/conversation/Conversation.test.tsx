@@ -255,6 +255,32 @@ describe('Conversation', () => {
     expect(keyOf.get(sends()[1]!)).toBe(keyOf.get(sends()[0]!));
   });
 
+  it("keeps a failed send's words for this box until it is sent, for a page loaded again, and a stuck send's once it has had no answer for long", async () => {
+    localStorage.clear();
+    const kept = () => (JSON.parse(localStorage.getItem(`tico-next:unsent.v1:${ME}`) ?? '{}') as Record<string, { text: string }>)[T]?.text;
+    let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
+    serve(() => reply);
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    expect(kept()).toBe('Ship it');
+    // a second one, on its way for long: both
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let answer!: (r: { status: number; body: unknown }) => void;
+    reply = new Promise((res) => (answer = res));
+    type('Then tell Ana');
+    expect(kept()).toBe('Ship it');
+    act(() => void vi.advanceTimersByTime(15_000));
+    expect(kept()).toBe('Ship it\n\nThen tell Ana');
+    vi.useRealTimers();
+    await act(async () => answer({ status: 200, body: msg(3, ME, 'Then tell Ana') }));
+    await waitFor(() => expect(kept()).toBe('Ship it'));
+    reply = { status: 200, body: msg(4, ME, 'Ship it') };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
+    expect(localStorage.getItem(`tico-next:unsent.v1:${ME}`)).toBeNull();
+  });
+
   it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
     let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
     serve(() => reply);
