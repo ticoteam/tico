@@ -316,8 +316,9 @@ fn pick_image(listed: &str, wanted: Option<&str>) -> Option<String> {
     best.or(images.first()).map(|(_, i)| i.clone())
 }
 
-/// Whether a throwaway container starts here from a local image, never pulling (container_probe.probe). None when
-/// there is no `docker`, no daemon running (not a stall) or no local image.
+/// Whether a throwaway container starts here from a local image, never pulling (container_probe.probe). With no local
+/// image a daemon that answers is enough: `tico compute run --docker` asks this. None when there is no `docker` or no
+/// daemon running (not a stall).
 async fn container() -> Option<Value> {
     let exe = crate::env::which("docker", &std::env::var("PATH").unwrap_or_default())?;
     let started = Instant::now();
@@ -345,10 +346,12 @@ async fn container() -> Option<Value> {
         Docker::Late(d) => return Some(result(false, started, &late(d))),
         Docker::Failed(e) => return Some(result(false, started, &e)),
     };
-    let image = pick_image(
+    let Some(image) = pick_image(
         &listed,
         std::env::var("TICO_RUNNER_PROBE_IMAGE").ok().as_deref(),
-    )?;
+    ) else {
+        return Some(result(true, started, ""));
+    };
     // A wedged daemon leaves earlier probes in Created; clear them before adding another.
     match docker(
         &exe,

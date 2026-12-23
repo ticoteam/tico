@@ -21,6 +21,10 @@ RUN = {
     "memory_gb": {"type": "number", "description": "Memory it needs, in GB (2)"},
     "disk_gb": {"type": "number", "description": "Free disk it needs, in GB (5)"},
     "hours": {"type": "number", "description": "Hours it may run (1, at most 24)"},
+    "docker": {
+        "type": "boolean",
+        "description": "It needs Docker: only a computer where Docker works takes it. Run containers as your own user (--user) so the files they leave can be deleted",
+    },
     "pool": _s("For an owner or admin: the Pool. An agent uses its own"),
 }
 
@@ -82,7 +86,8 @@ def packed(folder):
 def run_here(client, args, words=(), files=None):
     """One word is a shell line as written; several are a command and its arguments, each kept as one."""
     words = words[1:] if words[:1] == ["--"] else words
-    body = {k: args[k] for k in RUN if args.get(k) is not None}
+    # An unset flag is False, and a server from before one refuses the word itself.
+    body = {k: args[k] for k in RUN if args.get(k) not in (None, False)}
     body["command"] = words[0] if len(words) == 1 else shlex.join(words)
     if files:
         body["files_base64"] = packed(files)

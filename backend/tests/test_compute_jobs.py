@@ -106,6 +106,23 @@ def test_a_job_waits_with_its_reason_until_a_computer_has_room(api):
     assert [j["state"] for j in get(api, "compute/jobs")["jobs"]] == ["queued", "running", "failed"]
 
 
+def test_a_job_that_needs_docker_goes_only_where_docker_works(api):
+    plain, docker = pool(api, "plain", "docker")
+    sample(api, docker, turns=12, cpu=60)
+    waiting = ask(api, docker=True)
+    assert (waiting["docker"], waiting["state"], waiting["reason"]) == (
+        True,
+        "queued",
+        "Waiting for Docker on a computer",
+    )
+    for r, ok in ((plain, False), (docker, True)):
+        exec_ = {"ok": ok, "seconds": 0.1, "error": "", "checked_at": H.now()}
+        beat(api, r, readiness={"schema_version": 1, "container_exec": exec_})
+    look(api)
+    assert get(api, "compute/jobs/" + waiting["id"])["computer"] == "docker"
+    assert ask(api)["computer"] == "plain"
+
+
 def test_a_low_or_old_computer_gets_none(api):
     low, old = pool(api, "low", "old")
     sample(api, low, free_disk=20)

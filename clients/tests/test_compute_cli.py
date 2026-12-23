@@ -41,6 +41,8 @@ def test_run_sends_the_command_as_typed_with_its_folder(tmp_path):
         assert [m.name for m in tar.getmembers() if m.isfile()] == ["./count.py"]
     call(client, "run", "a | b > $OUT/c")
     assert client.sent[-1][1] == {"command": "a | b > $OUT/c"}
+    call(client, "run", "--docker", "docker ps")
+    assert client.sent[-1][1] == {"command": "docker ps", "docker": True}
 
 
 def test_get_saves_the_files_and_refuses_a_path_outside_the_folder(tmp_path):

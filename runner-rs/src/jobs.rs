@@ -369,7 +369,8 @@ fn command(folder: &Path, job: &ComputeJob) -> tokio::process::Command {
         .kill_on_drop(true);
     // A session of its own: what the sweep finds by session is then the job's, never the runner's other processes.
     crate::hosts::new_group(&mut cmd);
-    for name in ["PATH", "LANG", "TZ"] {
+    // DOCKER_HOST: the Docker the runner says works here (readiness_extra.rs) is then the one the job reaches.
+    for name in ["PATH", "LANG", "TZ", "DOCKER_HOST"] {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
         }
