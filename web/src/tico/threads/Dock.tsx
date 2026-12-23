@@ -1,9 +1,11 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useEffectEvent, useState, type DragEvent, type ReactNode } from 'react';
+import { isMac } from '@/actions';
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
+import { hasOpenModal } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { archive, restore, useBusy } from './act';
 import { dockRows, dragRows, iconOf, moveId, NEW, type AsstThread, type IconPicks, type Open } from './model';
@@ -42,9 +44,9 @@ export function ThreadDock({ list: read, shown, onOpen, parked = false, inbox: i
     if (count !== undefined && count !== last) setLast(count);
   }, [count, last, setLast]);
 
-  // ⌘⇧S archives the open thread, wherever the focus is
+  // ⌘⇧S archives the open thread, wherever the focus is; never one behind an open dialog
   const onKey = useEffectEvent((e: KeyboardEvent) => {
-    if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.key.toLowerCase() !== 's') return;
+    if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.key.toLowerCase() !== 's' || hasOpenModal()) return;
     const t = list.find((x) => x.id === shown);
     if (!t || t.main) return;
     e.preventDefault();
@@ -190,7 +192,7 @@ function ThreadRow({ t, tile, on, parked, dragging, onOpen, onArchive, ...dnd }:
           <span className="th-lb" title={t.title}>{t.title}</span>
         </button>
         {/* shown on hover, and on the keys' focus in the row: Tab reaches it after the row */}
-        <button type="button" className="th-x" aria-label={`Archive ${t.title}`} title="Archive (⌘⇧S)" disabled={busy} onClick={onArchive}>
+        <button type="button" className="th-x" aria-label={`Archive ${t.title}`} title={`Archive (${isMac() ? '⌘⇧S' : 'Ctrl+Shift+S'})`} disabled={busy} onClick={onArchive}>
           <Icon name="close" />
         </button>
       </div>
