@@ -57,7 +57,6 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 BUDGET_SECONDS = 480
 DEFAULT_BUDGET_SECONDS = 300
-CANDIDATE = 'v9.9.9'  # what scripts/journey-test.sh calls a local build
 # Checks whose failure is reported but does not fail the gate: none by default. The upgrade journey blocks, since it
 # finds real upgrade bugs (v0.5.54: two crashes on an upgraded database). TICO_RELEASE_OPTIONAL_CHECKS=journey
 # (comma-separated) waives a check for one release.
@@ -668,6 +667,21 @@ def prebuilt_images():
     return given
 
 
+def local_candidate(previous):
+    """The version of a candidate built here: ten patch releases after the previous one, as scripts/journey-test.sh names
+    it. The candidate's server pauses a runner 16 patch releases behind it or on another minor line
+    (backend/runner_versions.py), and the journey runs the previous release's runner against it."""
+    if not previous:
+        tags = subprocess.run(
+            ['git', 'tag', '-l', 'v[0-9]*', '--sort=-v:refname'], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.split()
+        previous = next((tag for tag in tags if '-' not in tag), '')
+    match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?', previous)
+    if not match:
+        raise SystemExit(f'no previous release to upgrade from ({previous or "no release tag here"}); pass --previous')
+    return f'v{match[1]}.{match[2]}.{int(match[3]) + 10}'
+
+
 def release(args):
     part, shard = getattr(args, 'part', None), getattr(args, 'shard', None)
     runs = lambda name: part in (None, name)
@@ -684,9 +698,11 @@ def release(args):
     test_env = {**base_env, 'TICO_PYTHON': sys.executable}
     scope = '' if part is None else f'; part {part}' + (f' {shard[0]}/{shard[1]}' if shard else '')
     prebuilt = prebuilt_images() if runs('product') else {}
-    # The shipped images carry their real version; a local build is the journey's v9.9.9.
-    candidate = os.environ['TICO_RELEASE_VERSION'] if prebuilt else CANDIDATE
-    print(f'Release check: candidate {candidate} from {commit[:7]}{scope}; logs in {logs}', flush=True)
+    # The shipped images carry their real version. Only the product part builds or names a candidate.
+    candidate = (
+        os.environ['TICO_RELEASE_VERSION'] if prebuilt else local_candidate(args.previous) if runs('product') else ''
+    )
+    print(f'Release check: candidate {candidate or "tests"} from {commit[:7]}{scope}; logs in {logs}', flush=True)
 
     builds, checks, built, not_run = [], [], True, ()
     if runs('product'):
@@ -738,13 +754,13 @@ def release(args):
                         '--target',
                         target,
                         '--build-arg',
-                        f'TICO_VERSION={CANDIDATE}',
+                        f'TICO_VERSION={candidate}',
                         '--build-arg',
                         f'TICO_COMMIT={commit}',
                         '--build-arg',
                         f'TICO_REPOSITORY={os.environ.get("TICO_JOURNEY_REPOSITORY", "ticoteam/tico")}',
                         '-t',
-                        f'{published}:{CANDIDATE}',
+                        f'{published}:{candidate}',
                         '-t',
                         f'{local}:local',
                         '.',

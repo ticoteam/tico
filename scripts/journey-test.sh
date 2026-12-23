@@ -2,7 +2,7 @@
 # The install-to-rollback journey, on demand: a maintainer runs this before a deploy, on a laptop with Docker.
 # It is not part of CI. It takes about ten minutes and prints a pass/fail table.
 #
-#   scripts/journey-test.sh                     # build this checkout as the candidate (v9.9.9), start from the newest release
+#   scripts/journey-test.sh                     # build this checkout as the candidate, start from the newest release
 #   scripts/journey-test.sh --tag v0.6.264      # a published candidate release (its images and bundle must exist)
 #   scripts/journey-test.sh --tag v0.6.264 --previous v0.6.263
 #   scripts/journey-test.sh --keep              # leave the stack running afterwards
@@ -15,7 +15,9 @@
 # --release keeps the stages nothing else covers and drops the ones docker/smoke.sh already proves (server restart)
 # or that run on demand (replica restore, runner restart, backup). With TICO_JOURNEY_IMAGES_READY=<file> the candidate
 # images are built by the caller: the upgrade waits for that file to say "ok" instead of building them.
-# TICO_JOURNEY_CANDIDATE=vX.Y.Z names a local candidate built (or pulled and tagged) as that version instead of v9.9.9.
+# A local candidate is ten patch releases after the previous one: later than what is published, and close enough that its
+# server still gives work to the previous release's runner (backend/runner_versions.py pauses one 16 behind, or on
+# another minor line). TICO_JOURNEY_CANDIDATE=vX.Y.Z names one built (or pulled and tagged) as that version instead.
 # --release skips the rollback and replica stages (7, 8) when no file in ROLLBACK_PATHS changed since the previous tag;
 # TICO_JOURNEY_ROLLBACK=always runs them anyway, never skips them. Local runs always run them unless told otherwise.
 #
@@ -69,14 +71,14 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-[ "$LOCAL" = 1 ] && CAND="${TICO_JOURNEY_CANDIDATE:-v9.9.9}"
 supported() {  # backend/release_floor.py's check: vX.Y.Z[-pre] at v0.6.450 or later by semver (v0.6.450-rc.1 is below it)
   [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]] || return 1
   local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) patch=$((10#${BASH_REMATCH[3]}))
   (( major > 0 || minor > 6 || (minor == 6 && (patch > 450 || (patch == 450 && ${#BASH_REMATCH[4]} == 0))) ))
 }
-if ! supported "$CAND"; then
-  echo "journey: the candidate must be a release v0.6.450 or later (like v0.6.451), not $CAND" >&2; exit 2
+[ "$LOCAL" = 1 ] && CAND="${TICO_JOURNEY_CANDIDATE:-}"   # empty: named below, once the previous release is known
+if [ -n "$CAND" ] || [ "$LOCAL" = 0 ]; then
+  supported "$CAND" || { echo "journey: the candidate must be a release v0.6.450 or later (like v0.6.451), not $CAND" >&2; exit 2; }
 fi
 if [ -n "$PREV" ] && ! supported "$PREV"; then
   echo "journey: the previous release must be a release v0.6.450 or later (like v0.6.451), not $PREV" >&2; exit 2
@@ -118,6 +120,10 @@ if [ -z "$PREV" ]; then
   [ -n "$PREV" ] || { echo "journey: no previous release tag found; pass --previous" >&2; exit 2; }
 fi
 supported "$PREV" || { echo "journey: the newest release tag, $PREV, is not v0.6.450 or later; pass --previous" >&2; exit 2; }
+if [ -z "$CAND" ]; then
+  patch="${PREV##*.}"; [[ "$PREV" == *-* ]] && { patch="${PREV%%-*}"; patch="${patch##*.}"; }
+  CAND="$(printf '%s' "${PREV%%-*}" | cut -d. -f1,2).$((10#$patch + 10))"
+fi
 
 rollback_changed() {  # 0: run the rollback steps. Their code changed since $PREV, or the diff cannot be computed.
   export GIT_TERMINAL_PROMPT=0

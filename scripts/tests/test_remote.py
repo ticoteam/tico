@@ -429,6 +429,47 @@ def test_a_4_cpu_run_github_does_not_start_in_two_minutes_moves_to_the_pool(monk
     assert (sent, cancelled) == ((['4', '8'], ['99']) if moves else (['4'], []))
 
 
+@pytest.mark.parametrize(
+    'cpus, stuck, pool, sent',
+    [
+        ('8', {'8'}, 'true', [('8', '40'), ('4', '60')]),  # the pool stopped, or its daily limit is reached
+        (
+            '8',
+            {'8', '4'},
+            'true',
+            [('8', '40'), ('4', '60')],
+        ),  # GitHub is full too: it waits there, and never goes round
+        ('4', {'8', '4'}, 'true', [('4', '40'), ('8', '40'), ('4', '60')]),
+        ('8', {'8'}, 'false', [('8', '40')]),  # RunsOn's run, which keeps waiting
+    ],
+)
+def test_a_run_the_pool_does_not_start_goes_to_github_once(monkeypatch, tmp_path, cpus, stuck, pool, sent):
+    dispatched = stub_remote(monkeypatch, tmp_path, artifact='0')
+    stubbed, seen, cancelled, began = remote.subprocess.run, [], [], []
+
+    def run(argv, **kwargs):
+        if argv[:3] == ['gh', 'variable', 'get']:
+            return reply(pool + '\n')
+        if argv[:3] == ['gh', 'run', 'cancel']:
+            cancelled.append(remote._monotonic() - began[-1])
+            return reply('')
+        # A stuck machine size starts nothing for 15 minutes.
+        if argv[:3] == ['gh', 'run', 'view'] and dispatched['cpus'] in stuck and remote._monotonic() - began[-1] < 900:
+            return reply(json.dumps({'status': 'queued', 'conclusion': ''}))
+        answer = stubbed(argv, **kwargs)
+        if argv[:3] == ['gh', 'workflow', 'run']:
+            seen.append((dispatched['cpus'], dispatched['minutes']))
+            began.append(remote._monotonic())
+        return answer
+
+    monkeypatch.setattr(remote.subprocess, 'run', run)
+    assert remote.main(['--cpus', cpus, '--minutes', '40', *COMMAND]) == 0
+    assert seen == sent
+    assert len(cancelled) == len(sent) - 1  # every run it left was cancelled first, and the last one never
+    if cpus == '8' and pool == 'true':
+        assert 300 <= cancelled[0] < 360
+
+
 def test_a_run_still_going_after_two_hours_exits_76(monkeypatch, tmp_path, capsys):
     stub_remote(monkeypatch, tmp_path, status='in_progress')
     with pytest.raises(SystemExit) as exit:

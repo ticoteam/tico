@@ -63,7 +63,7 @@ def test_isolation_uses_the_candidate_image_only_after_successful_builds(tmp_pat
                 return ['FAILED runner_support/tests/test_build.py::test_image - synthetic']
 
         monkeypatch.setattr(release_checks, 'Check', Check)
-        assert release_checks.release(SimpleNamespace(previous=None)) == (0 if builds_ok else 1)
+        assert release_checks.release(SimpleNamespace(previous='v0.6.589')) == (0 if builds_ok else 1)
         output = capsys.readouterr().out
         wrapper = calls['all-python'][0]
         assert wrapper == [
@@ -97,6 +97,9 @@ def test_isolation_uses_the_candidate_image_only_after_successful_builds(tmp_pat
             assert calls['journey'][1]['TICO_JOURNEY_EDGE'] == release_checks.EDGE['journey']
             assert calls['journey'][1]['TICO_BACKUP_EDGE'] == release_checks.EDGE['backup-test']
             assert (tmp_path / 'images-ready').read_text() == 'ok'
+            assert calls['journey'][1]['TICO_JOURNEY_CANDIDATE'] == 'v0.6.599'
+            assert 'TICO_VERSION=v0.6.599' in runner_build
+            assert 'ghcr.io/ticoteam/tico-runner:v0.6.599' in runner_build
         else:
             assert 'isolation' not in calls
             assert 'isolation: not run' in output
@@ -107,6 +110,17 @@ def test_isolation_uses_the_candidate_image_only_after_successful_builds(tmp_pat
             assert '| isolation | - | - | not run |' in output
             assert (tmp_path / 'images-ready').read_text() == 'failed'
     assert release_checks.BUDGET_SECONDS == 480 and release_checks.DEFAULT_BUDGET_SECONDS == 300
+
+
+@pytest.mark.parametrize('previous', ['v0.6.458', 'v0.6.589', 'v0.6.590-rc.1', 'v0.7.0', 'v1.0.3'])
+def test_a_local_candidates_server_gives_work_to_the_previous_releases_runner(previous):
+    # Built as v9.9.9, the candidate paused that runner, so the journey's old-runner step could never pass.
+    from backend import runner_versions
+
+    candidate = release_checks.local_candidate(previous)
+    assert not runner_versions.incompatible(previous, candidate)
+    assert runner_versions.outdated(previous, candidate)  # the update to it is an upgrade
+    assert runner_versions.incompatible(previous, 'v9.9.9')
 
 
 def test_a_test_step_that_passes_nothing_fails(tmp_path):
@@ -254,7 +268,14 @@ def test_each_part_runs_only_its_own_slice_of_the_gate(tmp_path, monkeypatch):
         release_checks, 'os', SimpleNamespace(environ={}, getloadavg=lambda: (0, 0, 0), cpu_count=lambda: 4)
     )
     monkeypatch.setattr(
-        release_checks, 'subprocess', SimpleNamespace(run=lambda *args, **kwargs: SimpleNamespace(stdout='a' * 40))
+        release_checks,
+        'subprocess',
+        # The newest tag is a prerelease, which the journey never upgrades from.
+        SimpleNamespace(
+            run=lambda command, **kwargs: SimpleNamespace(
+                stdout='v0.6.590-rc.1\nv0.6.589\nv0.6.588\n' if 'tag' in command else 'a' * 40
+            )
+        ),
     )
     monkeypatch.setattr(release_checks, 'tempfile', SimpleNamespace(mkdtemp=lambda **kwargs: str(tmp_path)))
     monkeypatch.setattr(release_checks, 'free_port', lambda: 12345)
