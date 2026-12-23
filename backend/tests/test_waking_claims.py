@@ -55,7 +55,7 @@ def test_work_its_release_policy_holds_is_a_wait_on_the_computer_not_queued_work
         # One of the two waits for its release, as a batched notice or a routine run before its Due does.
         first = c.execute("SELECT id FROM jobs WHERE bot_id='finance' AND state='queued' ORDER BY created_at LIMIT 1")
         c.execute("UPDATE jobs SET held=1 WHERE id=?", (first.fetchone()["id"],))
-    machine = next(m for m in get(api, "operations")["machines"] if m["id"] == computer["runner_id"])
+    machine = next(m for m in get(api, "operations")["computers"] if m["id"] == computer["runner_id"])
     counts = machine["turn_counts"]
     assert (counts["queued"], counts["waiting"]) == (1, 1), machine["turn_summary"]
     assert [w["reason"] for w in counts["waits"]] == [start_places.HELD_WAIT]

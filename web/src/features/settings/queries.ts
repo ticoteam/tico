@@ -783,7 +783,7 @@ export function pooledIds(pools: PoolDetail[], cloud?: CloudPool | null) {
 
 async function changePool<T>(request: Promise<T>) {
   const answer = await request;
-  await Promise.all([poolsQuery.queryKey, cloudMachinesQuery.queryKey, burstAutoscaleQuery.queryKey, ['team', 'computers']].map(
+  await Promise.all([poolsQuery.queryKey, cloudMachinesQuery.queryKey, burstAutoscaleQuery.queryKey, COMPUTERS].map(
     (queryKey) => queryClient.invalidateQueries({ queryKey }),
   ));
   return answer;
@@ -825,46 +825,29 @@ export const setCloudCluster = (change: CloudClusterChange) =>
     settle: (v: CloudMachines | undefined, answer) => v && { ...v, cluster: answer.cluster },
   });
 
-/** One computer as GET /api/v2/operations draws it (ui/app/settings.ts SettingsMachine). */
-export interface Computer {
-  id: string;
-  label?: string;
-  owner_id?: string;
-  revoked_at?: string | null;
-  gateway_fallback?: boolean;
-  online?: boolean;
-  cloud_machine?: { shared?: boolean; bot?: string; mode?: string } | null;
-  readiness?: { bots?: Record<string, { ready?: boolean }> } | null;
-}
-
-export const computersQuery = queryOptions({
-  queryKey: ['settings', 'computers'],
-  queryFn: async ({ signal }) => (await api.get<{ machines?: Computer[] }>('/api/v2/operations', { signal })).machines ?? [],
-});
-
-const patchComputer = (rid: string, change: Partial<Computer>) => <C extends { id: string }>(v: C[] | undefined) =>
+const patchComputer = (rid: string, change: { label?: string; revoked_at?: string; gateway_fallback?: boolean }) => <C extends { id: string }>(v: C[] | undefined) =>
   v?.map((c) => (c.id === rid ? { ...c, ...change } : c));
-/** Settings and the teammate pages read the computers apart: a change shows in both at once. The team key is written out:
-    importing the team's queries here would load the action registry before this file is done. */
-const computerKeys = [computersQuery.queryKey, ['team', 'computers']];
+/** The team's computersQuery, written out: importing the team's queries here would load the action registry before this
+    file is done. */
+const COMPUTERS = ['team', 'computers'];
 
 export const labelComputer = (rid: string, label: string) =>
   write({
-    key: computerKeys,
+    key: COMPUTERS,
     optimistic: patchComputer(rid, { label }),
     send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/label', { path: { rid }, body: { label } }, { idempotencyKey }),
   });
 
 export const removeComputer = (rid: string) =>
   write({
-    key: computerKeys,
+    key: COMPUTERS,
     optimistic: patchComputer(rid, { revoked_at: new Date().toISOString() }),
     send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/revoke`, {}, { idempotencyKey }),
   });
 
 export const setGatewayFallback = (rid: string, on: boolean) =>
   write({
-    key: computerKeys,
+    key: COMPUTERS,
     optimistic: patchComputer(rid, { gateway_fallback: on }),
     send: (idempotencyKey) => api.post(`/api/v2/computers/${enc(rid)}/gateway-fallback`, { on }, { idempotencyKey }),
   });

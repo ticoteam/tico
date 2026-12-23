@@ -154,7 +154,7 @@ def test_only_a_heartbeat_moves_readiness_at_so_the_page_can_tell_a_report_from_
     rid = r["runner_id"]
 
     def machine():
-        return next(m for m in get(api, "operations")["machines"] if m["id"] == rid)
+        return next(m for m in get(api, "operations")["computers"] if m["id"] == rid)
 
     first = machine()["readiness_at"]
     assert first

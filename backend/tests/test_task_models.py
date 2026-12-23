@@ -45,7 +45,7 @@ def test_a_cross_runtime_task_model_is_required_until_cleared_and_runs_after_syn
     set_task_model(api, antigravity)
     assigned = next(a for a in get(api, "runners/assignments", machine["token"]) if a["bot"] == "ops")
     assert assigned["config"]["task_model"]["runtime"] == "antigravity"
-    shown = lambda: next(m for m in get(api, "operations")["machines"] if m["id"] == machine["runner_id"])
+    shown = lambda: next(m for m in get(api, "operations")["computers"] if m["id"] == machine["runner_id"])
     assert "antigravity" in shown()["bot_runtimes"]
     # Just like the bot's primary and fallback, the task runtime cannot be switched off while required.
     post(

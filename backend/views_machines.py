@@ -188,14 +188,15 @@ def machine(c: Any, bot: Any) -> dict[str, Any]:
     # Online is contact; awake is contact that has lasted. A machine waking for a few seconds
     # is online and takes no work, so say which of the two a queued request is waiting for.
     awake = online and Execution.awake(row["awake_since"], now, row["platform"])
-    # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py). A missing
+    # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py), and its slash
+    # commands are the chat's (backend/chat_goals.py). A missing
     # subscription sign-in the Gateway covers meanwhile is no problem (backend/models_preset.py as_served).
     from .models_preset import as_served  # pyright: ignore[reportUnknownVariableType] - models_preset is partly untyped: as_served
 
     # /api/employees and Health check each bot against the same report for its computer.
     document = read_cache.readiness(c, row["runner_id"], row["readiness"])
     detail: dict[str, Any] = {
-        k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k != "tools"
+        k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k not in ("tools", "commands")
     }
     detail = cast("dict[str, Any]", as_served(c, bot, document, V._lapsed_plan(c, bot, row, document, detail)))  # pyright: ignore[reportPrivateUsage] - views' own _lapsed_plan, read through V so a patch of views reaches it
     return {

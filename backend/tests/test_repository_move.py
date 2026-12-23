@@ -107,7 +107,7 @@ def test_a_published_bot_moves_and_the_old_computer_stops_claiming_it(api):
     # Its next heartbeat still lists the bot (it could host it, and an old checkout is there), but that is not
     # this computer running it: the computers view does not show it as ready here.
     report(api, old, present=True, published=True)
-    machines = {m["id"]: m for m in get(api, "operations")["machines"]}
+    machines = {m["id"]: m for m in get(api, "operations")["computers"]}
     assert "ops" not in machines[old["runner_id"]]["readiness"]["bots"]
     assert "ops" not in machines[old["runner_id"]]["bots"]
 

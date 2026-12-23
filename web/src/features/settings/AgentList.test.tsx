@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import { run } from '@/actions/run';
 import { keys, queryClient } from '@/data';
-import { agentsQuery, computersQuery as teamComputers, PaidBy } from '@/features/team/exports';
+import { agentsQuery, computersQuery, PaidBy } from '@/features/team/exports';
 import { Toasts } from '@/kit/Toast';
 import { dragTo } from '@/test/drag';
 import { nearEnd, watchNear } from '@/test/near';
@@ -15,7 +15,6 @@ import {
   botAccessQuery,
   botMailQuery,
   botsQuery,
-  computersQuery,
   hostedQuery,
   limitsQuery,
   modelsQuery,
@@ -250,7 +249,7 @@ describe('Settings › Agents', () => {
   });
 
   it('by computer, every computer is a group; checked agents move to one at once', async () => {
-    queryClient.setQueryData(teamComputers.queryKey, [
+    queryClient.setQueryData(computersQuery.queryKey, [
       { id: 'r1', label: 'Shared One', online: true },
       { id: 'r2', label: 'Spare Two', online: false },
     ]);
@@ -916,7 +915,7 @@ describe('Settings › Agents and Computers', () => {
   it('refreshes the computer assignments once after a partially successful bulk move settles', async () => {
     const agents = [...ROWS, { id: 'c3', slug: 'gamma', machine: { runner_id: 'r1' } }];
     queryClient.setQueryData(agentsQuery.queryKey, agents);
-    queryClient.setQueryData(teamComputers.queryKey, MACHINES);
+    queryClient.setQueryData(computersQuery.queryKey, MACHINES);
     let reads = 0;
     let refuse!: (reply: Reply) => void;
     const last = new Promise<Reply>((resolve) => { refuse = resolve; });
@@ -956,13 +955,12 @@ const MACHINES = [
 const byComputer = () => {
   const machines = MACHINES.map((m) => ({ ...m }));
   const agents = [{ ...ROWS[0], machine: { runner_id: 'r1', label: 'Shared One', generation: 7 } }, ROWS[1]];
-  queryClient.setQueryData(teamComputers.queryKey, machines);
-  queryClient.setQueryData(computersQuery.queryKey, [{ id: 'r1', label: 'Shared One', online: true, gateway_fallback: false }]);
+  queryClient.setQueryData(computersQuery.queryKey, machines);
   queryClient.setQueryData(agentsQuery.queryKey, agents as never);
   serve((url, method) => {
     const label = /^\/api\/v2\/computers\/r1\/label$/.test(url) && method === 'POST';
     if (label) machines[0]!.label = (sent.at(-1)?.body as { label: string }).label;
-    if (url === '/api/v2/operations') return { status: 200, body: { computers: machines, machines } };
+    if (url === '/api/v2/operations') return { status: 200, body: { computers: machines } };
     if (url === '/api/employees') return { status: 200, body: agents };
     if (url === '/api/v2/sleep') return ok({ sleep: { hosted: false } });
     return { status: 200, body: {} };
@@ -993,7 +991,7 @@ describe('Settings › Agents › a computer', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 
-  it('rename and remove change both lists at once', async () => {
+  it('rename and remove change the list at once', async () => {
     byComputer();
     show(<SettingsPage section="agents" open="computer:r1" />, '/settings/agents?open=computer%3Ar1');
     const panel = await screen.findByRole('complementary', { name: 'Shared One' });
@@ -1001,8 +999,7 @@ describe('Settings › Agents › a computer', () => {
     fireEvent.change(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Shared Three' } });
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Rename computer' })).getByRole('button', { name: 'Rename' }));
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/computers/r1/label', body: { label: 'Shared Three' } }));
-    for (const key of [teamComputers.queryKey, computersQuery.queryKey])
-      await waitFor(() => expect(queryClient.getQueryData<{ id: string; label: string }[]>(key)?.[0]?.label).toBe('Shared Three'));
+    await waitFor(() => expect(queryClient.getQueryData<{ id: string; label: string }[]>(computersQuery.queryKey)?.[0]?.label).toBe('Shared Three'));
 
     fireEvent.click(within(await screen.findByRole('complementary', { name: 'Shared Three' })).getByRole('button', { name: 'Remove' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
@@ -1082,7 +1079,7 @@ describe('Settings › Computers', () => {
     let moved = false;
     let reads = 0;
     const agents = [{ ...ROWS[0]!, machine: { runner_id: 'r1', generation: 7 } }, ROWS[1]!];
-    queryClient.setQueryData(teamComputers.queryKey, [
+    queryClient.setQueryData(computersQuery.queryKey, [
       { ...MACHINES[0]!, bots: ['a1', 'b2'] },
       { ...MACHINES[1]!, bots: [] },
     ]);
@@ -1117,7 +1114,7 @@ describe('Settings › Computers', () => {
 
   it('counts only the assigned agents the operator can see in the roster', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'person' });
-    queryClient.setQueryData(teamComputers.queryKey, [
+    queryClient.setQueryData(computersQuery.queryKey, [
       { ...MACHINES[0]!, owner_id: 'p1', may_manage: true, bots: ['a1', 'hidden'] },
     ]);
     // A see-only agent has no machine in the roster.
@@ -1132,7 +1129,7 @@ describe('Settings › Computers', () => {
 
   it('an operator can restart or remove their empty computer but cannot rename it or change Gateway fallback', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'person' });
-    queryClient.setQueryData(teamComputers.queryKey, [{ ...MACHINES[1]!, owner_id: 'p1', may_manage: true, bots: [] }]);
+    queryClient.setQueryData(computersQuery.queryKey, [{ ...MACHINES[1]!, owner_id: 'p1', may_manage: true, bots: [] }]);
     serve((url) => url === '/api/v2/access' ? { status: 403, body: { detail: 'Admins only' } } : undefined);
     show(<SettingsPage section="computers" open="r2" />, '/settings/computers?open=r2');
     const panel = within(await screen.findByRole('complementary', { name: 'Spare Two' }));
@@ -1145,7 +1142,7 @@ describe('Settings › Computers', () => {
   it('hides the last computer and its panel while removal is pending, and restores both if refused', async () => {
     let finish!: (reply: Reply) => void;
     const removal = new Promise<Reply>((resolve) => { finish = resolve; });
-    queryClient.setQueryData(teamComputers.queryKey, [MACHINES[1]!]);
+    queryClient.setQueryData(computersQuery.queryKey, [MACHINES[1]!]);
     serve((url, method) => url === '/api/v2/computers/r2/revoke' && method === 'POST' ? removal : undefined);
     show(<SettingsPage section="computers" open="r2" />, '/settings/computers?open=r2');
     const panel = await screen.findByRole('complementary', { name: 'Spare Two' });
@@ -1170,7 +1167,7 @@ describe('Settings › Computers', () => {
 
     let finish!: (reply: Reply) => void;
     const removal = new Promise<Reply>((resolve) => { finish = resolve; });
-    queryClient.setQueryData(teamComputers.queryKey, MACHINES);
+    queryClient.setQueryData(computersQuery.queryKey, MACHINES);
     serve((url) => url === '/api/v2/computers/r1/revoke' ? removal : undefined);
     const router = show(<Page />, '/settings/computers?open=r1');
     const panel = await screen.findByRole('complementary', { name: 'Shared One' });
@@ -1193,7 +1190,7 @@ describe('Settings › Computers', () => {
     serve((url) =>
       url === '/api/v2/hosted-servers/h1/start' ? ok({ state: 'paused', message: 'Out of credit', credit_url: 'https://help.example.test/credit' }) : undefined,
     );
-    queryClient.setQueryData(teamComputers.queryKey, []);
+    queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(hostedQuery.queryKey, { state: 'ok', servers: [{ server_id: 'h1', kind: 'tico', power: 'stopped' }] });
     show(<Computers />, '/settings/computers');
     const line = (await screen.findByText('Tico server')).closest('.row') as HTMLElement;

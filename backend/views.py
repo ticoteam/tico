@@ -921,8 +921,9 @@ def _employee_rows(c, store, auth, who):
             )
             continue
         config = configs.get(slug, {})
-        # Configuration contains connector requirements, never connector credentials.
-        config = {k: v for k, v in config.items() if k not in ("cwd", "env", "token", "secrets")}
+        # Configuration contains connector requirements, never connector credentials. Its instructions are read on
+        # their own (GET /api/v2/bots/{bot}/instructions): every bot's together were half of this answer.
+        config = {k: v for k, v in config.items() if k not in ("cwd", "env", "token", "secrets", "instructions")}
         location = machine(c, slug)
         # Read-only, for the quiet runtime label beside a bot's name; empty when nothing resolves.
         try:
@@ -1305,6 +1306,7 @@ def operations(request: Request, deps: Injected):
             }
             for report in value["readiness"].get("bots", {}).values():
                 report.pop("tools", None)
+                report.pop("commands", None)
             # A computer installs only what its bots run on, so only those are its business; with no bot yet,
             # the company's one default, which it installs for its first sign-in (config_view default_runtime).
             # `bot_runtimes` adds the bots' fallbacks: what it installs for them, so their on/off stays locked.
@@ -1391,10 +1393,10 @@ def operations(request: Request, deps: Injected):
         ]
         from .agents import listing as agent_listing
 
-        # `machines` is the older name of `computers`, kept for older clients.
         return {
             "computers": machines,
-            "machines": machines,
+            # What `python3 -m setup doctor` reads (setup/contract.py COMPUTERS_PATH), not every computer a second time.
+            "machines": [{k: m[k] for k in ("id", "label", "last_seen_at", "revoked_at")} for m in machines],
             # Cloud machines not enrolled yet (being made, starting, failed): listed before they are computers.
             "cloud_coming": [
                 row
