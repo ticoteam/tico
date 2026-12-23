@@ -189,7 +189,7 @@ def test_a_ring_reaches_only_the_rung_peoples_live_browsers_and_a_410_retires_on
         return answers[endpoint]
 
     monkeypatch.setattr(W, "transmit", transmit)
-    payload = {"title": "Ana", "body": "# Launch", "url": "/#/threads/t1?call=c1", "tag": "call-c1"}
+    payload = {"title": "Ana", "body": "# Launch", "url": "/call/c1", "tag": "call-c1"}
     assert W.ring_hook in call_ring.HOOKS
     # Ana is rung too, but her Browser notifications are off; a bot is never sent to.
     call_ring.ring(api.app, "c1", ["human:ben", "human:cara", "human:ana", "bot:ops"], payload)
