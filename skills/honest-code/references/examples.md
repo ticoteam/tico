@@ -12,7 +12,7 @@ Counts are from 20 flaky-test incidents between 2026-10-14 and 2026-11-18.
 |---|---|---|
 | The browser reads state before it lands (4) | Wait for the drawn or written state, and read it in the same call | `until`, `drawn` (`ui/tests/support/e2e.cts`); `page.waitForFunction` that returns the value (`ui/tests/stage-column-menu.cts:178`); `pick()` (`ui/tests/finance-campaigns.cts:84`); `page.waitForResponse` registered before the action (`ui/tests/changelog.cts:110`) |
 | A fixed sleep, drain or poll where a signal exists (3) | The fake emits an event and the test waits on it | `threading.Event` set by the fake (`backend/tests/test_topic_change.py:31`, awaited at `:408`); `Stream.until` (`backend/tests/helpers/events.py:79`); `Notify` (`hold_first`, `runner-rs/src/upload_pace/streamed.rs`) |
-| The wall clock (6) | Pin or move the clock; measure from the record's own timestamp; count instead of timing | `monkeypatch.setattr(H, "now", lambda: at)` (`backend/tests/test_gateway_connection.py:766`); `time_machine.travel(..., tick=False)` in isolated tests; `window.__draws` (`ui/tests/thread-redraw.cts:89`) |
+| The wall clock (6) | Pin or move the clock; measure from the record's own timestamp; count instead of timing | `monkeypatch.setattr(H, "now", lambda: at)` (`backend/tests/test_gateway_connection.py:766`); `time_machine.travel(..., tick=False)` in isolated tests without concurrent clock readers; `window.__draws` (`ui/tests/thread-redraw.cts:89`) |
 | State left by another test or thread (2) | Reset process-wide caches around every test; count only what the measured thread runs | `no_cached_google_tokens` (`conftest.py:223`); `recorder(seen)` (`backend/tests/helpers/statement_scope.py`) |
 | A race in the product that the test exposed (2) | Fix the product; the test holds one side until the other lands | `BEGIN IMMEDIATE` around the baseline load (`backend/hubdb.py`, #3891); `HL_NEWEST` (`ui/health.ts`, #3894) |
 | A background worker writes after the test (seen in #809, #1212) | Hold the worker until the test releases it, or wait until nothing is pending | `refresh_after_grant` (`backend/tests/test_bot_product_repos.py:79`); `media_settled(api)` (`backend/tests/helpers/visuals.py:58`) |
@@ -62,9 +62,13 @@ concurrent clock readers can use `time_machine.travel(..., tick=False)` for the 
 
 **Keep the event loop on real time (L68)**
 
-Bad: freeze process-wide time around a threaded `TestClient` request. In time-machine 2.19.0, entering or leaving
-the travel context can race with the event loop reading the patched monotonic clock. The storage test lost its
-event loop and reported `RunFinishedError` on the request and during teardown.
+Bad: freeze process-wide time with the `time_machine` fixture or `travel()` while a threaded client is live.
+In time-machine 2.19.0, the first travel start installs the clock hooks before adding the fake time coordinates.
+The last travel stop removes the final coordinates before restoring the clocks. If the event loop calls the
+patched monotonic clock in either window, `time()` reads an empty coordinates stack and raises `IndexError`.
+[Clock read](https://github.com/adamchainz/time-machine/blob/2.19.0/src/time_machine/__init__.py#L381-L382)
+The storage and routing tests reported AnyIO's `RunFinishedError` during requests and teardown.
+[Routing fix](https://github.com/ticoteam/tico/pull/7082) · [Routing queue failure](https://github.com/ticoteam/tico/actions/runs/51116379503/job/157852852540) · [time-machine 2.19.0 setup and teardown](https://github.com/adamchainz/time-machine/blob/2.19.0/src/time_machine/__init__.py#L211-L233)
 
 ```python
 with time_machine.travel(signed_at, tick=False):
@@ -110,6 +114,11 @@ assert names() == {vendor: "Acme Vendor"}
 at = until
 assert names() == {}
 ```
+
+Good: use one test time when the behavior reads more than one application clock. For routing, return an
+aware UTC datetime from `routing.now()` and derive the UTC timestamp string returned by `H.now()` from it.
+Advance that shared value between real requests to check availability and task age. A test that only needs
+a fixed quarantine timestamp patches `H.now()` alone. [Routing fixture](../../../backend/tests/test_routing.py) · [Quarantine fixture](../../../backend/tests/test_quarantine_stops.py)
 
 Good: wait for N arrivals, not for half a second. `backend/tests/test_needs_lane.py`. Count where every request
 passes (the lane), not inside the held build: only two builds run at once, so a count there never reaches 45.
