@@ -127,6 +127,7 @@ def add(c, pid, rid, actor):
 
 
 def remove(c, pid, rid):
+    from . import compute_jobs
     from .cloud_machines_bases import unsaved
 
     busy = c.execute(
@@ -134,7 +135,8 @@ def remove(c, pid, rid):
         LEFT JOIN burst_guests g ON g.bot=a.bot
         WHERE (a.runner_id=? OR g.base_runner=?) AND b.pool_id=?""",
         (rid, rid, pid),
-    ).fetchone() or unsaved(c, rid)
+    ).fetchone()
+    busy = busy or unsaved(c, rid) or compute_jobs.busy(c, rid)
     action = "UPDATE compute_pool_members SET draining=1" if busy else "DELETE FROM compute_pool_members"
     if not c.execute(action + " WHERE pool_id=? AND runner_id=?", (pid, rid)).rowcount:
         raise Problem("not_found", "Computer is not in this Pool", 404)

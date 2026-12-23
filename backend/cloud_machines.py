@@ -2442,12 +2442,14 @@ def reserve(c, settings, key, action, machine_id):
     found = facts(c, settings, current, at)
     if decide(current, found, at, pause_after(current))[0] != action:
         return None
-    if (
-        current["runner_id"]
-        and c.execute(
+    from . import compute_jobs
+
+    if current["runner_id"] and (
+        c.execute(
             "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') LIMIT 1",
             (current["runner_id"],),
         ).fetchone()
+        or compute_jobs.busy(c, current["runner_id"])
     ):
         return None
     save(c, key, stop_until=at + STOP_HOLD, start_asked_at=None)

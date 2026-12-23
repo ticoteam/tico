@@ -322,7 +322,7 @@ WAVE_2 = ["file_library", "letters", "postal_mail", "read_deps", "thread_retenti
 WAVE_3 = ["granola", "inbound", "media", "timing"]
 # Finance's own (backend/modules/finance/finance/lifespan.py), started through its module's lifespan registration.
 MODULES = ["finance_upkeep"]
-LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3 + MODULES)
+LOOPS = sorted(WAVE_1 + WAVE_2 + WAVE_3 + MODULES + ["compute_jobs"])
 
 
 def test_each_run_of_the_lifespan_starts_its_loops_in_its_own_registry_and_the_way_out_ends_them(tmp_path):

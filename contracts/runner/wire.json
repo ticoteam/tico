@@ -39,9 +39,10 @@
     "heartbeat.request.capabilities[]=\"burst_lease_v1\"": "Sent only after the hub reports a Burst lease, and dropped if refused after a hub rollback.",
     "complete.request.burst_checkout": "Sent only when the claim includes burst_repository, which advertises support for this completion field.",
     "heartbeat.request.capabilities[]=\"antigravity_acp_v1\"": "runner-rs/src/lanes.rs refused_field drops this on an older server's 422; without it no Antigravity plan Connect, install or turn goes to that computer",
-    "heartbeat.request.capabilities[]=\"inbox_rewrites_v2\"": "runner-rs/src/lanes.rs refused_field drops this first on an older server's 422 for ten minutes; without it no Codex or Antigravity inbox rewrite job goes to that computer (backend/inbox_plans.py)",
+    "heartbeat.request.capabilities[]=\"compute_jobs_v1\"": "runner-rs/src/lanes.rs refused_field drops this first on an older server's 422 for ten minutes; without it no Pool command goes to that computer (backend/compute_jobs.py)",
+    "heartbeat.request.capabilities[]=\"inbox_rewrites_v2\"": "runner-rs/src/lanes.rs refused_field drops this after compute_jobs_v1 on an older server's 422 for ten minutes; without it no Codex or Antigravity inbox rewrite job goes to that computer (backend/inbox_plans.py)",
     "heartbeat.request.capabilities[]=\"inbox_rewrites_v1\"": "runner-rs/src/lanes.rs refused_field drops this after inbox_rewrites_v2 on an older server's 422 for ten minutes; without it no inbox rewrite job goes to that computer (backend/inbox_plans.py)",
-    "heartbeat.request.capabilities: the reader's maxItems": "runner-rs/src/lanes.rs refused_field: when an older server refuses the capability count, the runner drops burst_lease_v1 if sent, then inbox_rewrites_v2, then inbox_rewrites_v1, then antigravity_acp_v1, then burst_preparation_v1, then model_exit_codex_v1, then model_exit_claude_v1, then antigravity_plan_v1, then model_exit_v1, then attempt_credentials_v1 if needed",
+    "heartbeat.request.capabilities: the reader's maxItems": "runner-rs/src/lanes.rs refused_field: when an older server refuses the capability count, the runner drops burst_lease_v1 if sent, then compute_jobs_v1, then inbox_rewrites_v2, then inbox_rewrites_v1, then antigravity_acp_v1, then burst_preparation_v1, then model_exit_codex_v1, then model_exit_claude_v1, then antigravity_plan_v1, then model_exit_v1, then attempt_credentials_v1 if needed",
     "heartbeat.request.capabilities[]=\"browser_exit_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
     "heartbeat.request.capabilities[]=\"model_subscription_activation_v1\"": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422; only a claim with activate metadata triggers hop-time fetch, and that fetch requires subscription_activated acknowledgement after rollback",
     "heartbeat.request.capabilities[]=\"model_connect_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
@@ -136,6 +137,7 @@
         "browser_exit": {"type": "boolean", "x-note": "This computer's owner shares its internet with bots: the runner holds its exit link open (backend/browser_exit.py)."},
         "browser_exit_bots": {"type": "array", "items": {"type": "string"}, "x-note": "The bots on this computer with a browser exit set (backend/browser_exit.py bots_on): the runner stops every other bot's proxy. Absent from older servers: the runner then keeps its proxies."},
         "turns_at_once": {"type": ["integer", "null"], "minimum": 1},
+        "compute_jobs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "stop"], "properties": {"id": {"type": "string"}, "stop": {"type": "boolean"}}}, "x-note": "Every command of the Pool this computer should be running (backend/compute_jobs.py): the runner starts what it does not run yet and stops the rest. Sent only to a runner advertising compute_jobs_v1."},
         "restart": {"const": true}
       }
     },

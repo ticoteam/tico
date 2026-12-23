@@ -1,0 +1,507 @@
+"""Commands an agent runs on its Pool: it says what the command needs, and the server gives it a computer.
+
+- A job is one shell command with the memory, disk and hours it asks for. It goes to the least busy computer of the
+  Pool with room, so machines already paid for are used first; it never starts or rents one. With no room it waits,
+  `reason` says why, and the loop (`Upkeep`) looks again every LOOK seconds, as does the end of another job.
+- The computer hears its jobs' ids in the heartbeat answer (`for_runner`), reads each one, runs it as the bot user with
+  no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
+- A job is no way around access: an agent uses only its own Pool, and one whose turns run as a user of their own (or on
+  the Tico Gateway) is refused, since a job as the shared bot user would reach more than its turns do.
+- A computer that restarts runs the command again in the same folder; one gone for GONE_SECONDS gives the job back to
+  the queue. MAX_STARTS starts in all.
+"""
+
+import base64
+import binascii
+import json
+import logging
+import time
+from types import SimpleNamespace
+
+from fastapi import Query, Request
+from pydantic import Field
+
+from . import api_routing, blobs as B, cloud_machines as CM, hubdb_pools as pools, performance, pool_scheduler
+from . import runner_online
+from . import task_privacy as privacy
+from .api_answers.compute_jobs import ComputeJob, ComputeJobList, ComputeOutput
+from .api_contract import api_v2
+from .deps import Injected
+from .models import Contract, Empty
+from .store import H, Problem
+
+CAPABILITY = "compute_jobs_v1"
+FILES_MAX = 10_000_000  # one tar.gz in or out; larger data moves by the command's own links
+BODY = api_routing.BodyLimit(14_000_000, roles=("bot", "human", "owner"))
+REPORT = api_routing.BodyLimit(14_000_000, roles=("runner",))
+OPEN_PER_ACTOR = 20
+QUEUE_HOURS = 24
+# Longer than a runner goes on with a job while it cannot reach the server (CUT_OFF in runner-rs/src/jobs.rs), so one job
+# never runs on two computers.
+GONE_SECONDS = 30 * 60
+LOOK = 30
+MAX_STARTS = 5
+KEEP_DAYS = 7
+SPARE_MEMORY = 1024**3
+BUSY_CPU = 85
+GB = 1024**3
+
+log = logging.getLogger("hub")
+router = api_routing.router()
+
+
+class ComputeRun(Contract):
+    command: str = Field(min_length=1, max_length=8000, pattern=r"\S")
+    about: str = Field("", max_length=500)
+    name: str = Field("", max_length=80)
+    memory_gb: float = Field(2, ge=0.25, le=512)
+    disk_gb: float = Field(5, ge=0, le=2000)
+    hours: float = Field(1, gt=0, le=24)
+    pool: str | None = Field(None, max_length=100)
+    files_base64: str = Field("", max_length=13_400_000)
+
+
+class ComputeReport(Contract):
+    state: str = Field(pattern="^(running|done|failed|stopped)$")
+    starting: bool = False
+    exit_code: int | None = None
+    reason: str = Field("", max_length=300)
+    log: str = Field("", max_length=16_384)
+    output_base64: str = Field("", max_length=13_400_000)
+
+
+def view(row, *, log=True):
+    out = {k: row[k] for k in ("id", "name", "about", "command", "state", "reason", "memory_gb", "disk_gb", "hours")}
+    out |= {k: row[k] for k in ("starts", "exit_code", "created_at", "started_at", "ended_at")}
+    return {
+        **out,
+        "computer": row["label"],
+        "log": row["log"] if log else "",
+        "has_output": bool(row["output_blob"]),
+    }
+
+
+SELECT = "SELECT j.*,r.label FROM compute_jobs j LEFT JOIN runners r ON r.id=j.runner_id"
+
+
+def mine(deps, who):
+    if who.role == "bot" or deps.auth.bot_admin(who):
+        return
+    raise Problem("forbidden", "Only agents, owners and admins can run commands on a Pool", 403)
+
+
+def readable(c, deps, who, row):
+    """Its maker, or an admin; and only while they may read the run that asked, whose words the command can carry
+    (the rules of a run's steps, backend/turns.py)."""
+    if row["actor"] != who.actor and not deps.auth.bot_admin(who):
+        return False
+    if not row["attempt_id"]:
+        return True
+    ran = c.execute(
+        "SELECT a.bot_id,j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (row["attempt_id"],)
+    ).fetchone()
+    message = ran and H.message(c, ran["message_id"])
+    if not message:
+        return False
+    try:
+        deps.auth.run_conversation(c, who, ran["bot_id"], message)
+        privacy.require_attempt(c, who, row["attempt_id"])
+    except Problem:
+        return False
+    return True
+
+
+def find(c, deps, who, job_id):
+    row = c.execute(SELECT + " WHERE j.id=?", (job_id,)).fetchone()
+    if not row or not readable(c, deps, who, row):
+        raise Problem("not_found", "No such job", 404)
+    return row
+
+
+def unpacked(text):
+    try:
+        data = base64.b64decode(text, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise Problem("validation", "Files are not valid base64", 422) from exc
+    if len(data) > FILES_MAX:
+        raise Problem("too_large", "Files are at most 10 MB; move larger data with the command's own links", 413)
+    return data
+
+
+def pool_for(c, deps, who, asked):
+    """The Pool a job may use: an agent's own, or for an admin the one they name."""
+    if who.role != "bot":
+        return pools.find(c, asked or "default")
+    from clients import harness_manifests
+
+    from . import bot_settings, gateway_connection
+
+    bot = who.actor.removeprefix("bot:")
+    config = bot_settings.read(c, bot)
+    if harness_manifests.of(config).get("isolated_user") or gateway_connection.is_tico(config.get("model")):
+        raise Problem("forbidden", "This agent's runs are kept apart from the others, so it cannot run jobs", 403)
+    own = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
+    if not own:
+        raise Problem("conflict", "This agent is not in a Pool; an admin can place it in one", 409)
+    found = pools.find(c, own["pool_id"])
+    if asked and asked not in (found["id"], found["slug"]):
+        raise Problem("forbidden", "An agent runs jobs only on its own Pool", 403)
+    return found
+
+
+def room(c, pid, at):
+    """The Pool's computers that can take a job, each with what is left of it and how busy it is."""
+    members = [
+        m
+        for m in pool_scheduler.fleet(c, pid, at).values()
+        if m["id"] and m["online"] and CAPABILITY in json.loads(m["capabilities"] or "[]")
+        if pool_scheduler.available(c, m)
+    ]
+    load = performance.load_statuses(c, [m["id"] for m in members], at)
+    held = {
+        r["runner_id"]: r
+        for r in c.execute(
+            """SELECT runner_id,sum(memory_gb) AS memory,sum(disk_gb) AS disk FROM compute_jobs
+            WHERE pool_id=? AND state='running' GROUP BY runner_id""",
+            (pid,),
+        )
+    }
+    out = []
+    for m in members:
+        sample = load[m["id"]]["latest_sample"] or {}
+        # A busy computer reports late, so a reading counts for as long as one of its disk does.
+        if sample and at - sample["at"] > performance.DISK_FRESH_S:
+            sample = {}
+        jobs = held.get(m["id"])
+        out.append(
+            {
+                "id": m["id"],
+                "disk": m["disk"],
+                "cpu": sample.get("cpu_pct") or 0,
+                "turns": sample.get("running_turns") or 0,
+                "total": sample.get("mem_total") or 0,
+                "free": (sample.get("mem_total") or 0) - (sample.get("mem_used") or 0),
+                "jobs_memory": (jobs["memory"] if jobs else 0) * GB,
+                "jobs_disk": (jobs["disk"] if jobs else 0) * GB,
+            }
+        )
+    return out
+
+
+def refusal(m, memory, disk):
+    """Why this computer cannot take a job now, or "". Half its memory at most goes to jobs: the rest is for turns."""
+    if not m["disk"] or not m["total"]:
+        return "Performance readings"
+    if CM.low_disk(m["disk"]) or m["disk"]["free_bytes"] - m["jobs_disk"] < disk:
+        return "disk space"
+    if m["jobs_memory"] + memory > m["total"] / 2 or m["free"] < memory + SPARE_MEMORY:
+        return "memory"
+    return "CPU" if m["cpu"] >= BUSY_CPU else ""
+
+
+def end(c, row, state, reason, **more):
+    """End a job and tell the agent that asked for it, unless it stopped the job itself."""
+    values = {"state": state, "reason": reason, "ended_at": H.now(), **more}
+    c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
+    if state != "stopped" or row["stopped_by"] != row["actor"]:
+        tell(c, row, state, reason)
+
+
+def give_back(c):
+    """Queue again the jobs of every computer that is gone, or that no longer runs jobs."""
+    now = H.now()
+    for row in c.execute(
+        """SELECT * FROM compute_jobs WHERE state='running' AND runner_id NOT IN
+        (SELECT id FROM runners_with_state WHERE last_seen_at>=? AND instr(capabilities,?))""",
+        (H.shift(now, seconds=-GONE_SECONDS), f'"{CAPABILITY}"'),
+    ).fetchall():
+        if row["stopped_by"]:
+            end(c, row, "stopped", "Stopped")
+        elif row["starts"] >= MAX_STARTS:
+            end(c, row, "failed", "Its computer went away")
+        else:
+            c.execute(
+                """UPDATE compute_jobs SET state='queued',runner_id=NULL,assigned_at=NULL,queued_at=?,
+                reason='Its computer went away' WHERE id=?""",
+                (now, row["id"]),
+            )
+
+
+def place(c, pid):
+    """Give the Pool's waiting jobs a computer, oldest first; a small one may pass a large one that finds no room."""
+    now = H.now()
+    for row in c.execute(
+        "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
+        (pid, H.shift(now, seconds=-QUEUE_HOURS * 3600)),
+    ).fetchall():
+        end(c, row, "failed", f"No computer had room within a day. {row['reason']}".strip())
+    waiting = c.execute(
+        "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
+    ).fetchall()
+    if not waiting:
+        return
+    from . import events
+
+    computers = room(c, pid, CM.now())
+    for job in waiting:
+        memory, disk = job["memory_gb"] * GB, job["disk_gb"] * GB
+        short = {m["id"]: refusal(m, memory, disk) for m in computers}
+        fits = [m for m in computers if not short[m["id"]]]
+        if not fits:
+            lacking = " or ".join(sorted(set(short.values())))
+            why = f"Waiting for {lacking} on a computer" if short else "Waiting for a computer that can run jobs"
+            if why != job["reason"]:
+                c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
+            continue
+        best = min(fits, key=lambda m: (m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
+        c.execute(
+            "UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,reason='' WHERE id=?",
+            (best["id"], now, job["id"]),
+        )
+        best["jobs_memory"] += memory
+        best["jobs_disk"] += disk
+        best["free"] -= memory
+        events.tell_runners(c, "capacity", "SELECT ? AS rid", (best["id"],))
+
+
+class Upkeep:
+    """The loop that gives waiting jobs a computer, takes them back from one that is gone, and drops old ones."""
+
+    def __init__(self, store):
+        self.store = store
+        self.since = self.last = time.time()
+
+    def periodic(self):
+        from . import loops
+
+        return loops.Periodic("compute_jobs", self.one_pass, every=LOOK, on_error=self._failed)
+
+    def _failed(self, exc):
+        log.error("Compute jobs look failed", exc_info=exc)
+
+    def one_pass(self, at=None):
+        at = time.time() if at is None else at
+        if at - self.last > 4 * LOOK:  # this server slept: no computer could check in meanwhile
+            self.since = at
+        self.last = at
+        with self.store.read() as c:
+            if not c.execute(
+                "SELECT 1 FROM compute_jobs WHERE ended_at IS NULL OR ended_at<? LIMIT 1", (kept_from(),)
+            ).fetchone():
+                return
+        with self.store.transaction() as c:
+            # A computer counts as gone only once this server has been there to hear it for as long.
+            if at - self.since >= GONE_SECONDS:
+                give_back(c)
+            for row in c.execute("SELECT DISTINCT pool_id FROM compute_jobs WHERE state='queued'").fetchall():
+                place(c, row["pool_id"])
+            forget(c)
+
+
+def for_runner(c, runner_id):
+    """The heartbeat's part: every job this computer should be running. Placing them is the loop's (`Upkeep`)."""
+    return [
+        {"id": r["id"], "stop": bool(r["stopped_by"])}
+        for r in c.execute("SELECT id,stopped_by FROM compute_jobs WHERE state='running' AND runner_id=?", (runner_id,))
+    ]
+
+
+def busy(c, runner_id):
+    """Whether a job is running there, so the computer is not paused, stopped or removed under it."""
+    return bool(
+        c.execute("SELECT 1 FROM compute_jobs WHERE state='running' AND runner_id=? LIMIT 1", (runner_id,)).fetchone()
+    )
+
+
+def kept_from():
+    return H.shift(H.now(), seconds=-KEEP_DAYS * 86400)
+
+
+def forget(c):
+    """Drop jobs that ended KEEP_DAYS ago, with their files."""
+    from . import file_library
+
+    old = c.execute(
+        "SELECT id,input_blob,output_blob FROM compute_jobs WHERE ended_at<? LIMIT 50",
+        (kept_from(),),
+    ).fetchall()
+    file_library.release_blobs(c, {b for r in old for b in (r["input_blob"], r["output_blob"]) if b}, H.now())
+    c.executemany("DELETE FROM compute_jobs WHERE id=?", [(r["id"],) for r in old])
+
+
+def tell(c, job, state, reason):
+    """Wake the agent on the task the job was started from; a job from anywhere else is read with `tico compute show`."""
+    if not job["bot"] or not job["task_id"]:
+        return
+    from . import watchers
+
+    task = H.task(c, job["task_id"])
+    if not watchers.live(task):
+        return
+    words = f"Your job {job['name']} ({job['id']}) ended: {state}." + (f" {reason}." if reason else "")
+    watchers.tell(c, job["bot"], task, words + f" Read it with `tico compute show {job['id']}`.", "watcher")
+
+
+def keep(request, data, name):
+    digest = request.app.state.blobs.put(data, "application/gzip")
+    return SimpleNamespace(digest=digest, size=len(data), name=name)
+
+
+def registered(c, actor, kept):
+    if not kept:
+        return None
+    return B.register(c, SimpleNamespace(actor=actor), kept.digest, kept.size, kept.name, "application/gzip")["id"]
+
+
+@router.post(
+    "/api/v2/compute/jobs",
+    **api_v2("Computers", "runComputeJob", "Run a command on a computer of the Pool", ComputeJob),
+)
+@api_routing.guarded(body_limit=BODY)
+def run_job(request: Request, body: ComputeRun, deps: Injected):
+    who = request.state.identity
+    mine(deps, who)
+    files = keep(request, unpacked(body.files_base64), "input.tar.gz") if body.files_base64 else None
+    # The files' digest stands for them in the retry receipt, so a retry is matched without hashing the bytes again.
+    said = body.model_copy(update={"files_base64": files.digest if files else ""})
+
+    def run(c):
+        pool = pool_for(c, deps, who, body.pool)
+        count = c.execute(
+            "SELECT count(*) FROM compute_jobs WHERE actor=? AND ended_at IS NULL", (who.actor,)
+        ).fetchone()[0]
+        if count >= OPEN_PER_ACTOR:
+            raise Problem("conflict", f"{OPEN_PER_ACTOR} of your jobs are still open; wait for one or stop it", 409)
+        attempt, now = who.attempt_id or None, H.now()
+        task = c.execute("SELECT task_id FROM attempts WHERE id=?", (attempt,)).fetchone() if attempt else None
+        row = {
+            "id": H.new_id(),
+            "pool_id": pool["id"],
+            "actor": who.actor,
+            "bot": who.actor.removeprefix("bot:") if who.role == "bot" else None,
+            "attempt_id": attempt,
+            "task_id": task["task_id"] if task else None,
+            "name": body.name.strip() or body.command.split()[0].rsplit("/", 1)[-1][:80],
+            "about": body.about.strip(),
+            "command": body.command,
+            "memory_gb": body.memory_gb,
+            "disk_gb": body.disk_gb,
+            "hours": body.hours,
+            "state": "queued",
+            "input_blob": registered(c, who.actor, files),
+            "created_at": now,
+            "queued_at": now,
+        }
+        c.execute(f"INSERT INTO compute_jobs({','.join(row)}) VALUES({','.join('?' * len(row))})", (*row.values(),))
+        place(c, pool["id"])
+        return view(c.execute(SELECT + " WHERE j.id=?", (row["id"],)).fetchone())
+
+    return deps.mutate(request, said, run)
+
+
+@router.get("/api/v2/compute/jobs", **api_v2("Computers", "listComputeJobs", "List your jobs", ComputeJobList))
+def list_jobs(request: Request, deps: Injected, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)):
+    who = request.state.identity
+    mine(deps, who)
+    every = deps.auth.bot_admin(who)
+    with deps.store.read_transaction() as c:
+        rows = c.execute(
+            SELECT + ("" if every else " WHERE j.actor=?") + " ORDER BY j.created_at DESC,j.id LIMIT ? OFFSET ?",
+            (*(() if every else (who.actor,)), limit + 1, offset),
+        ).fetchall()
+        return {
+            "jobs": [view(r, log=False) for r in rows[:limit] if readable(c, deps, who, r)],
+            "next_offset": offset + limit if len(rows) > limit else None,
+        }
+
+
+@router.get("/api/v2/compute/jobs/{job}", **api_v2("Computers", "showComputeJob", "Show a job and its log", ComputeJob))
+def show_job(request: Request, job: str, deps: Injected):
+    with deps.store.read_transaction() as c:
+        return view(find(c, deps, request.state.identity, job))
+
+
+def content(request, c, blob):
+    row = c.execute("SELECT digest FROM blobs WHERE id=?", (blob,)).fetchone() if blob else None
+    return base64.b64encode(request.app.state.blobs.get(row["digest"])).decode() if row else ""
+
+
+@router.get(
+    "/api/v2/compute/jobs/{job}/output",
+    **api_v2("Computers", "getComputeOutput", "The files a job left in $OUT, as a tar.gz", ComputeOutput),
+)
+def job_output(request: Request, job: str, deps: Injected):
+    with deps.store.read_transaction() as c:
+        row = find(c, deps, request.state.identity, job)
+        if not row["output_blob"]:
+            raise Problem("not_found", "This job left no files in $OUT", 404)
+        return {"id": row["id"], "output_base64": content(request, c, row["output_blob"])}
+
+
+@router.post("/api/v2/compute/jobs/{job}/stop", **api_v2("Computers", "stopComputeJob", "Stop a job", ComputeJob))
+def stop_job(request: Request, job: str, body: Empty, deps: Injected):
+    from . import events
+
+    def run(c):
+        who = request.state.identity
+        row = find(c, deps, who, job)
+        if row["ended_at"]:
+            return view(row)
+        c.execute("UPDATE compute_jobs SET stopped_by=? WHERE id=?", (who.actor, row["id"]))
+        row = find(c, deps, who, job)
+        seen = c.execute("SELECT last_seen_at FROM runner_states WHERE runner_id=?", (row["runner_id"],)).fetchone()
+        if not row["starts"] or not (seen and runner_online.is_online(seen["last_seen_at"])):
+            # Nothing runs yet, or its computer cannot be asked. One that has the job finds it gone from its list.
+            end(c, row, "stopped", "Stopped")
+        else:
+            events.tell_runners(c, "capacity", "SELECT ? AS rid", (row["runner_id"],))
+        return view(find(c, deps, request.state.identity, job))
+
+    return deps.mutate(request, body, run)
+
+
+def assigned(c, who, job_id):
+    row = c.execute(
+        "SELECT * FROM compute_jobs WHERE id=? AND runner_id=? AND state='running'", (job_id, who.runner_id)
+    ).fetchone()
+    if not row:
+        raise Problem("not_found", "This job is not this computer's", 404)
+    return row
+
+
+@router.get("/api/v2/runners/compute/{job}")
+def runner_job(request: Request, job: str, deps: Injected):
+    with deps.store.read_transaction() as c:
+        request.app.state.execution.runner(c, request.state.identity)
+        row = assigned(c, request.state.identity, job)
+        return {
+            **{k: row[k] for k in ("id", "command", "memory_gb", "hours")},
+            "files_base64": content(request, c, row["input_blob"]),
+        }
+
+
+@router.post("/api/v2/runners/compute/{job}")
+@api_routing.guarded(body_limit=REPORT)
+def runner_report(request: Request, job: str, body: ComputeReport, deps: Injected):
+    who = request.state.identity
+    files = keep(request, unpacked(body.output_base64), "output.tar.gz") if body.output_base64 else None
+    said = body.model_copy(update={"output_base64": files.digest if files else ""})
+
+    def run(c):
+        request.app.state.execution.runner(c, who)
+        row = assigned(c, who, job)
+        now, state, reason = H.now(), body.state, body.reason
+        starts = row["starts"] + body.starting
+        if state == "running" and body.starting and starts > MAX_STARTS:
+            state, reason = "failed", "Its computer restarted too many times"
+        ended = state != "running"
+        c.execute(
+            "UPDATE compute_jobs SET starts=?,started_at=coalesce(started_at,?),log=? WHERE id=?",
+            (starts, now, body.log or row["log"], row["id"]),
+        )
+        if ended:
+            end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
+            place(c, row["pool_id"])
+        return {"stop": ended or bool(row["stopped_by"])}
+
+    return deps.mutate(request, said, run)

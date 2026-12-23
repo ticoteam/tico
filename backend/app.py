@@ -787,6 +787,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
             retention = thread_retention.Retention(store)
             loops.start(retention.periodic())
+            # Commands agents run on their Pool (backend/compute_jobs.py): placed, taken back and dropped.
+            from . import compute_jobs
+
+            loops.start(compute_jobs.Upkeep(store).periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             loops.start(app.state.granola.periodic())
@@ -2019,9 +2023,10 @@ def _configure_features(
     api_routing.include(app, pools.router)
     cloud_machines.wire(app, settings, store, execution)
     api_routing.include(app, cloud_machines.router)
-    from . import compute_pool
+    from . import compute_jobs, compute_pool
 
     api_routing.include(app, compute_pool.router)
+    api_routing.include(app, compute_jobs.router)
     api_routing.include(app, company_server.router)
     from .modules.support import support_access
 

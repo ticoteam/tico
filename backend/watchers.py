@@ -219,7 +219,7 @@ def _turn_wake(c, bot, task_id, text, why):
     return _note(c, H.task(c, task_id), text)
 
 
-def _tell(c, bot, task, text, why):
+def tell(c, bot, task, text, why):
     """Tell whoever has the turn on the open task, after ending its bot's own snooze; a note while anyone else's
     snooze holds it."""
     if _resume(c, bot, task) == "kept":
@@ -274,14 +274,14 @@ def _apply(c, auth, bot, event, item, task, pending, triage, *, help_event, help
         task = _screened(c, auth, bot, event, triage, help_key)
     elif event.op == "comment":
         if live(task):
-            return _tell(c, bot, task, event.text, "watcher")
+            return tell(c, bot, task, event.text, "watcher")
         if task and task["status"] == "done":
             reopened = _reopened(c, bot, task, event.text, help_key)
             if reopened:
                 return reopened
         task = _screened(c, auth, bot, event.model_copy(update={"body": event.body or event.text}), triage, help_key)
     else:
-        return _tell(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
+        return tell(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
     if task is None:
         return None
     remember(c, bot, event.key, task["id"], help_event=help_event)
