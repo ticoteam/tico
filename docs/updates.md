@@ -79,8 +79,8 @@ health check and automatic rollback described below.
   A quieter computer can update first. The busy computer keeps claiming while it waits. The wait ends
   at the one-hour notice threshold for that server release. A requested restart skips this extra wait
   while it drains, even if another computer had the update slot when the request arrived.
-  Required compatibility updates still proceed immediately. An update already underway still waits for
-  its running turns to finish.
+  Required compatibility updates still proceed immediately. An update already underway gives its running turns
+  a few minutes to finish ([below](#a-mac-or-linux-checkout)), so one long turn never holds the computer's other work.
 - Every heartbeat carries the computer's release, the commit it runs (an image's `release-manifest.json`, else the
   checkout's HEAD), its kind (`mac`, `linux` or `docker`) and how its update stands.
   **Settings > Status > Health > Details** and **Settings > Computers** show one state per computer:
@@ -155,12 +155,14 @@ The runner is a git checkout. When the server's release is newer, the runner:
    Preparation already in progress (a pull, product-file refresh, sign-in or harness start) finishes before handback;
    the start boundary prevents that turn from starting during the drain. A Git operation keeps its checkout lock
    until it finishes so the next runner does not inherit a lock. The runner resolves any start acknowledgement
-   already in flight. An accepted turn runs to completion. While claims are closed, the runner retries any
+   already in flight. An accepted turn gets five minutes to finish. One still running then is paused: its work and
+   session are saved, and it is queued to continue once the runner is back. A turn on a fallback model or in a side
+   session cannot continue that way and is held for review, so it gets twenty minutes. While claims are closed, the runner retries any
    unanswered claim and hands back the lease it recovers. The first three planned hand-backs of a job return
    it immediately without counting against retry limits. Further hand-backs follow the usual pre-start retry policy.
-   A requested Restart and updates negotiated with an older server can use `drain_timeout_seconds` in
-   `runner.json`. At that time a running turn saves its work and session and queues to continue. A turn
-   with no session to continue is held for review.
+   `drain_timeout_seconds` in `runner.json` replaces both limits. A requested Restart waits the same way.
+   **Restart** in the app, and `tico computer restart --interrupt`, stop the running turns at once instead: their work
+   goes back in the queue, except a run that may already have merged, sent or paid something, which is held for review.
    Each handback appears in run history. The limit does not cancel preparation in progress. Health still warns after 34 minutes without a completed restart;
    choosing a long drain does not extend that warning.
    Queued work says **Waiting for the computer to update: N running, M handed back** in chat and on its task;

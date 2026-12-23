@@ -651,7 +651,9 @@ COMPUTER = (
     ),
     Command(
         "computer restart",
-        "restart a computer's runner on the latest code once no turn runs (the Owner, an admin or its person)",
+        "restart a computer's runner on the latest code once no turn runs, or now with --interrupt (the Owner, an "
+        "admin or its person)",
+        args=(Arg("interrupt", action="store_true", default=None),),
         example="tico computer restart 'Shared cloud machine'",
     ),
     Command(

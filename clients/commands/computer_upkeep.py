@@ -57,20 +57,29 @@ def _computer(rows, wanted):
 @tool(
     "tico_computer_restart",
     "Restart a computer's runner on the latest code (the Owner, an admin, or the person whose computer it is): it "
-    "restarts once no turn is running there, so nothing is cut off. Example: tico computer restart 'Shared cloud machine'",
-    {"computer": _s("The computer's label or id (tico computer list)")},
+    "restarts once no turn is running there, and gives running turns a few minutes to finish before they are paused and "
+    "queued to continue. `interrupt` stops them now: their work goes back in the queue, except a run that may already "
+    "have merged, sent or paid something, which is held for review. Use it when a stuck turn holds the computer. "
+    "Example: tico computer restart 'Shared cloud machine'",
+    {
+        "computer": _s("The computer's label or id (tico computer list)"),
+        "interrupt": {"type": "boolean", "description": "Stop the running turns now instead of waiting for them"},
+    },
     required=("computer",),
     writes=True,
 )
 def computer_restart(api, args):
     person = _as_person(api)
     row = _computer(_computers(person), args["computer"])
-    done = person.post(f"computers/{_path(row['id'])}/restart", {}, key=_key(args))
+    body = {"interrupt": True} if args.get("interrupt") else {}
+    done = person.post(f"computers/{_path(row['id'])}/restart", body, key=_key(args))
     return {
         "computer": row.get("label"),
         "id": row["id"],
         **done,
-        "detail": "Its runner restarts on the latest code once no turn is running"
+        "detail": "Its running turns stop and its runner restarts on the latest code"
+        if body
+        else "Its runner restarts on the latest code once no turn is running"
         + (" (a turn is running now)" if done.get("running") else ""),
     }
 

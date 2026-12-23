@@ -1097,7 +1097,8 @@ describe('A computer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
     const ask = await screen.findByRole('alertdialog', { name: 'Restart Studio?' });
     fireEvent.click(within(ask).getByRole('button', { name: 'Restart' }));
-    await waitFor(() => expect(sent.some((s) => s.method === 'POST' && s.url.endsWith('/api/v2/computers/r1/restart'))).toBe(true));
+    // The dialog says the agents stop their turns, so the restart does not wait for them.
+    await waitFor(() => expect(sent.find((s) => s.method === 'POST' && s.url.endsWith('/api/v2/computers/r1/restart'))?.body).toEqual({ interrupt: true }));
   });
 
   it('marks each agent stopped while it is offline, and the All agents row sets one model for every agent @s729', async () => {

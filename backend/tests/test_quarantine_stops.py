@@ -525,3 +525,21 @@ def test_all_running_turns_stop_each_judged_on_its_own_with_folded_inputs_follow
                 (first['id'],),
             )
         ] == []
+
+
+def test_a_restart_that_interrupts_stops_the_computers_turns_and_requeues_them_and_a_plain_one_stops_none(api):
+    machine, message, attempt = working(api)
+    runner = machine['runner_id']
+    assert post(api, f'computers/{runner}/restart', {})['interrupted'] == 0
+    assert not post(api, f"attempts/{attempt['id']}/renew", {}, machine['token']).get('stop')
+
+    done = post(api, f'computers/{runner}/restart', {'interrupt': True})
+    assert done['requested'] is True and done['interrupted'] == 1
+    renewed = post(api, f"attempts/{attempt['id']}/renew", {}, machine['token'])
+    assert renewed['stop'] is True and renewed['stop_reason'] == 'The computer was restarted'
+    post(api, f"attempts/{attempt['id']}/complete", {'outcome': 'interrupted', 'last_seq': 3}, machine['token'])
+    assert job_state(api, attempt['job_id']) == 'queued'
+    assert 'goes back in the queue and starts again' in told(api, message['conversation_id'])['body']
+    ready(api, machine, ['ops'])
+    resumed = claim(api, machine)
+    assert resumed['job_id'] == attempt['job_id'] and 'a restart' in resumed['message']['body']

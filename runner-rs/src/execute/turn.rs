@@ -135,6 +135,9 @@ impl Runner {
         let mut selected: Option<Profile> = None;
         let mut subscription_unavailable: Option<Value> = None;
         let mut fallback: Option<String> = source_resume.as_ref().map(|s| s.harness.clone());
+        if fallback.is_some() {
+            self.drain.cannot_resume(&aid);
+        }
         let mut source_saved = source_resume.clone();
         // How this turn's session began: resumed, or new and why (crate::continuity). Sent with the result.
         let mut session: Option<crate::continuity::Session> = None;
@@ -480,6 +483,9 @@ impl Runner {
             // task-model fallback runs in a side session of its own, started from the task's checkpoint (prompt()
             // supplies it), and never touches the thread this runtime saved: the turns that use that thread resume it.
             side_run = key.starts_with("task:") && truthy(config.get("task_model_fallback"));
+            if side_run {
+                self.drain.cannot_resume(&aid);
+            }
             // The side session is kept apart from the conversation's own, one per model: the task's next fallback turn
             // on the same model resumes it, so its prompt cache is read again instead of written anew.
             let side_conv = crate::continuity::side_session(&conv, model.as_deref().unwrap_or_default());
@@ -1286,6 +1292,7 @@ impl Runner {
                     .await;
             }
             fallback = Some(hop.harness.clone());
+            self.drain.cannot_resume(&aid);
             // What the turn came to before this hop: it stands again when the hop never started (below).
             let before_hop = std::mem::replace(&mut drove, Drove::interrupted());
             hop_refused = None;

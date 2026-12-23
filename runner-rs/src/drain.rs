@@ -1,10 +1,10 @@
-//! A graceful drain owns only turns that already started. Unstarted claims return immediately; running turns finish,
-//! however long they take (an update waits for them). Only a drain with a deadline, a container stop (a fixed five
-//! minutes) or an update under the computer's own `drain_timeout_seconds`, stops a running turn at it: a yielded completion
-//! preserves the session and queues a continuation, unless the harness cannot resume the interrupted turn: execute.rs
-//! then settles it held for review.
+//! A graceful drain owns only turns that already started. Unstarted claims return immediately; running turns get a
+//! few minutes to finish (UPDATE_LIMIT_S for an update or a restart, STOP_LIMIT_S for a container stop), because every
+//! other bot on the computer waits for them. A turn still running then is stopped: a yielded completion preserves the
+//! session and queues a continuation, unless the turn cannot be resumed: execute.rs then settles it held for review,
+//! so an update gives such a turn longer (UNRESUMABLE_LIMIT_S).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,11 @@ use serde_json::{json, Value};
 /// A container stop's own deadline for running turns: Docker kills the container 15 minutes after SIGTERM, so turns
 /// still running are saved and queued to continue well before that.
 pub const STOP_LIMIT_S: u64 = 5 * 60;
+/// How long an update or a restart waits for a running turn, unless the computer sets `drain_timeout_seconds`.
+pub const UPDATE_LIMIT_S: u64 = 5 * 60;
+/// The same for a turn that would be held for review instead of continued (`cannot_resume`): a person has to look at
+/// each one stopped, so most get to finish.
+pub const UNRESUMABLE_LIMIT_S: u64 = 20 * 60;
 pub const WAITING: &str =
     "Handed back before starting because the computer is draining; queued to continue";
 pub const CAPPED: &str =
@@ -29,8 +34,9 @@ enum Turn {
 #[derive(Default)]
 struct Inner {
     since: Option<Instant>,
-    capped_update: bool,
     turns: HashMap<String, Turn>,
+    /// Turns a stop would leave held for review (`cannot_resume`).
+    unresumable: HashSet<String>,
     handed_back: usize,
     /// When a container stop began (`stop`): a drain of its own with a fixed STOP_LIMIT_S, that no update's end clears.
     /// `drain_timeout_seconds` (`limit`) is an update drain's alone.
@@ -46,7 +52,7 @@ struct Burst {
 
 pub struct Drain {
     inner: Mutex<Inner>,
-    /// The computer's `drain_timeout_seconds`, if it set one; otherwise running turns finish.
+    /// The computer's `drain_timeout_seconds`, if it set one: every running turn's limit, resumable or not.
     limit: Option<Duration>,
 }
 
@@ -67,16 +73,14 @@ impl Drain {
             .or_insert(Turn::Waiting);
     }
 
+    /// An update or a restart waits for the running turns. Asked again on every tick; the first call sets the clock.
     pub fn begin(&self, now: Instant) {
-        self.begin_update(now, true);
+        self.inner.lock().unwrap().since.get_or_insert(now);
     }
 
-    pub fn begin_update(&self, now: Instant, capped: bool) {
-        let mut s = self.inner.lock().unwrap();
-        if s.since.is_none() || (capped && !s.capped_update) {
-            s.since = Some(now);
-        }
-        s.capped_update = capped;
+    /// The turn moved to a fallback or a side session: stopped now, it could not continue where it was.
+    pub fn cannot_resume(&self, aid: &str) {
+        self.inner.lock().unwrap().unresumable.insert(aid.into());
     }
 
     pub fn claims_closed(&self) -> bool {
@@ -162,7 +166,9 @@ impl Drain {
     }
 
     pub fn finish(&self, aid: &str) {
-        self.inner.lock().unwrap().turns.remove(aid);
+        let mut s = self.inner.lock().unwrap();
+        s.turns.remove(aid);
+        s.unresumable.remove(aid);
     }
 
     pub fn returning(&self, aid: &str) -> bool {
@@ -188,15 +194,21 @@ impl Drain {
         if !s.active(now) {
             return None;
         }
-        let past = |from: Option<Instant>, limit: Option<Duration>| {
-            from.zip(limit)
-                .is_some_and(|(f, l)| now.saturating_duration_since(f) >= l)
+        let past = |from: Option<Instant>, limit: Duration| {
+            from.is_some_and(|f| now.saturating_duration_since(f) >= limit)
         };
+        let update = self
+            .limit
+            .unwrap_or(Duration::from_secs(if s.unresumable.contains(aid) {
+                UNRESUMABLE_LIMIT_S
+            } else {
+                UPDATE_LIMIT_S
+            }));
         let line = match turn {
             Turn::Waiting => WAITING,
             Turn::Running
-                if (s.capped_update && past(s.since, self.limit))
-                    || past(s.stopping, Some(Duration::from_secs(STOP_LIMIT_S)))
+                if past(s.since, update)
+                    || past(s.stopping, Duration::from_secs(STOP_LIMIT_S))
                     || s.burst.as_ref().is_some_and(|lease| now >= lease.cutoff) =>
             {
                 CAPPED
@@ -288,38 +300,36 @@ mod tests {
     }
 
     #[test]
-    fn running_turns_finish_unless_the_drain_has_a_deadline() {
+    fn an_update_stops_a_running_turn_after_five_minutes_and_one_it_cannot_resume_after_twenty() {
         let drain = Drain::new(None);
-        drain.register("running");
-        assert!(drain.start("running"));
+        for aid in ["resumes", "fallback"] {
+            drain.register(aid);
+            assert!(drain.start(aid));
+        }
+        drain.cannot_resume("fallback");
         let now = Instant::now();
         drain.begin(now);
-        let hours = now + Duration::from_secs(6 * 3600);
-        assert_eq!(drain.due("running", hours), None); // an update waits for it, however long
-        drain.finish("running");
-        drain.end();
-        drain.register("next");
-        assert!(drain.start("next"));
-        drain.begin(now);
-        assert_eq!(drain.due("next", hours), None);
+        let at = |s| now + Duration::from_secs(s);
+        assert_eq!(drain.due("resumes", at(UPDATE_LIMIT_S - 1)), None);
+        assert_eq!(drain.due("resumes", at(UPDATE_LIMIT_S)), Some(CAPPED));
+        assert_eq!(drain.due("fallback", at(UNRESUMABLE_LIMIT_S - 1)), None);
+        assert_eq!(drain.due("fallback", at(UNRESUMABLE_LIMIT_S)), Some(CAPPED));
     }
 
     #[test]
-    fn a_planned_update_lets_a_running_turn_finish_with_a_configured_limit() {
+    fn a_computers_own_limit_covers_every_running_turn() {
         let drain = Drain::new(Some(Duration::from_secs(60)));
-        drain.register("running");
-        assert!(drain.start("running"));
+        for aid in ["resumes", "fallback"] {
+            drain.register(aid);
+            assert!(drain.start(aid));
+        }
+        drain.cannot_resume("fallback");
         let now = Instant::now();
-        drain.begin_update(now, false);
-        assert_eq!(drain.due("running", now + Duration::from_secs(600)), None);
-        assert!(!drain.start("waiting"));
-        let restart = now + Duration::from_secs(601);
-        drain.begin(restart);
-        assert_eq!(drain.due("running", restart), None);
-        assert_eq!(
-            drain.due("running", restart + Duration::from_secs(60)),
-            Some(CAPPED)
-        );
+        drain.begin(now);
+        for aid in ["resumes", "fallback"] {
+            assert_eq!(drain.due(aid, now + Duration::from_secs(59)), None);
+            assert_eq!(drain.due(aid, now + Duration::from_secs(60)), Some(CAPPED));
+        }
     }
 
     #[test]

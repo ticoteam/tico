@@ -1612,6 +1612,10 @@ class Empty(Contract):
     pass
 
 
+class ComputerRestart(Contract):
+    interrupt: StrictBool = False
+
+
 class SystemRoutineUpdate(Contract):
     """One system routine's switch, schedule preset or daily time (backend/system_routines.py); only what is sent
     changes."""

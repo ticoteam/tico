@@ -98,6 +98,8 @@ def test_computer_restart_finds_the_computer_by_name_and_versions_says_who_runs_
     )
     code, got = cli(monkeypatch, api, "computer", "restart", "ana's mac")
     assert code == 0 and got["id"] == "r2" and got["requested"] and "a turn is running now" in got["detail"]
+    code, got = cli(monkeypatch, api, "computer", "restart", "ana's mac", "--interrupt")
+    assert code == 0 and got["detail"] == "Its running turns stop and its runner restarts on the latest code"
     with pytest.raises(APIError, match="tico computer list"):
         tool("tico_computer_restart", api, computer="nowhere")
 

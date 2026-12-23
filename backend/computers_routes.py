@@ -15,6 +15,7 @@ from . import (
     model_login,
     models as M,
     providers as Providers,
+    quarantine_stops,
     runner_versions,
     views,
 )
@@ -231,9 +232,10 @@ def adopt(request: Request, deps: Injected, body: M.Adopt):
 
 
 @router.post("/api/v2/computers/{rid}/restart")
-def restart_runner(request: Request, deps: Injected, rid: str, body: M.Empty):
-    """Restart a computer's runner on the latest code. The runner pulls
-    main when that is safe and restarts once no turn is running, so nothing is cut off."""
+def restart_runner(request: Request, deps: Injected, rid: str, body: M.ComputerRestart):
+    """Restart a computer's runner on the latest code. The runner pulls main when that is safe and restarts once no
+    turn is running; it gives running turns a few minutes. `interrupt` stops them now, and their work goes back in the
+    queue (quarantine_stops.restart)."""
     auth = deps.auth
     mutate = deps.mutate
     who = request.state.identity
@@ -245,8 +247,15 @@ def restart_runner(request: Request, deps: Injected, rid: str, body: M.Empty):
         ):
             raise Problem("forbidden", "You cannot restart this runner", 403)
         c.execute("UPDATE runners SET restart_requested_at=? WHERE id=?", (H.now(), rid))
-        H.event(c, who.actor, "runner.restart", rid)
-        return {"requested": True, "running": views.runner_busy(c, rid)}
+        interrupted = 0
+        if body.interrupt:
+            live = c.execute(
+                "SELECT * FROM attempts WHERE runner_id=? AND state IN ('leased','running') AND lease_until>?",
+                (rid, H.now()),
+            ).fetchall()
+            interrupted = sum(quarantine_stops.restart(c, row, "The computer was restarted") for row in live)
+        H.event(c, who.actor, "runner.restart", rid, {"interrupted": interrupted} if body.interrupt else None)
+        return {"requested": True, "running": views.runner_busy(c, rid), "interrupted": interrupted}
 
     return mutate(request, body, work)
 

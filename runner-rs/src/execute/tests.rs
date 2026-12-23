@@ -717,7 +717,7 @@ async fn planned_drain_resolves_the_in_flight_start_before_deciding_to_hand_back
             std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx))).await;
         assert!(first.is_pending());
         let now = Instant::now();
-        runner.drain.begin_update(now, false);
+        runner.drain.begin(now);
         let result = request.await;
         let events = runner.state.pending(aid).unwrap();
         if status == 200 {
