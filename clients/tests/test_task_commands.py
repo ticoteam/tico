@@ -648,6 +648,37 @@ def test_the_old_engines_tools_are_gone_and_a_call_by_one_is_an_unknown_tool():
     assert {"bot", "agent"} <= set(hubtools.offered_to(hubtools.BY_NAME["tico_task_unsnooze"]))
 
 
+def _call(name, arguments):
+    """The answer to one MCP call, and what it asked the API."""
+    api = Recorder()
+    reply = hubtools.Protocol(api, kind="member").handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    )
+    return reply["result"]["structuredContent"], api.calls
+
+
+def test_an_argument_a_tool_does_not_have_is_answered_with_the_ones_it_takes():
+    wrong, calls = _call("tico_thread_show", {"thread": "t1", "mailbox": "ana@acme.com"})
+    takes = ", ".join(hubtools.BY_NAME["tico_thread_show"]["inputSchema"]["properties"])
+    assert wrong["detail"] == f"tico_thread_show has no mailbox. It takes {takes}" and calls == []
+    # The right one missing and a wrong one sent, at once: both are said.
+    both, _ = _call("tico_email_search", {"mailbox": "ana@acme.com", "query": "invoice"})
+    assert both["detail"].startswith("tico_email_search needs q (") and both["detail"].endswith(". It has no query")
+
+
+@pytest.mark.parametrize("sent", [["open"], "open", '["open"]'])
+def test_a_list_sent_as_text_is_read_as_the_list_it_is(sent):
+    assert _call("tico_task_list", {"status": sent}) == _call("tico_task_list", {"status": ["open"]})
+    assert _call("tico_task_list", {"status": sent})[1]
+
+
+def test_text_that_is_not_the_list_or_object_asked_for_is_still_refused():
+    refused, calls = _call("tico_task_list", {"status": "opened"})
+    assert refused["detail"].startswith("arguments.status[0]: use one of open") and calls == []
+    refused, calls = _call("tico_api", {"method": "POST", "path": "tasks", "body": "not json"})
+    assert refused["detail"] == "arguments.body: expected object" and calls == []
+
+
 def test_task_show_text_names_people_and_bots_and_a_filed_task_by_its_title():
     """`tico task show` names the owner, whose turn it is and who a requirement waits on from the answer's `actors`
     (backend/names.py), never as `human:morgan`; a wait on a filed task reads as its title, with its id last."""

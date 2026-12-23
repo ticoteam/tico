@@ -77,6 +77,25 @@ def as_json_integers(value, schema):
     return value
 
 
+def as_lists_and_objects(args, schema):
+    """`args` with a list or an object that arrived as text read as what its argument is: assistants often send one as
+    JSON text, or a lone word where a list of words goes. Text that is neither is left for `argument_error` to refuse."""
+    out = dict(args)
+    for key, prop in schema.get("properties", {}).items():
+        value, kinds = args.get(key), _kinds(prop)
+        if not isinstance(value, str) or not value.strip() or "string" in kinds:
+            continue
+        try:
+            read = json.loads(value)
+        except (ValueError, RecursionError):
+            read = value
+        if (isinstance(read, dict) and "object" in kinds) or (isinstance(read, list) and "array" in kinds):
+            out[key] = read
+        elif "array" in kinds and "string" in _kinds(prop.get("items", {})):
+            out[key] = [value]
+    return out
+
+
 def json_equal(a, b):
     """JSON's equality, which Python's == is not: true is not 1, and 1.0 is 1."""
     if isinstance(a, bool) or isinstance(b, bool):
@@ -288,6 +307,8 @@ class Protocol:
                 },
             )
         properties = entry["inputSchema"].get("properties", {})
+        args = as_lists_and_objects(args, entry["inputSchema"])
+        unknown = [k for k in args if k not in properties]
         missing = [
             k
             for k in entry["inputSchema"].get("required", [])
@@ -296,10 +317,13 @@ class Protocol:
             or (args[k] == "" and properties.get(k, {}).get("minLength") != 0)
         ]
         if missing:
-            return self._tool_error(
-                rid, {"error": "usage", "detail": f"{name} needs {_described(missing, properties)}", "retryable": False}
-            )
+            detail = f"{name} needs {_described(missing, properties)}"
+            if unknown:  # `query` sent for `q`: say both, or the next call only drops the wrong name
+                detail += f". It has no {', '.join(unknown)}"
+            return self._tool_error(rid, {"error": "usage", "detail": detail, "retryable": False})
         if error := argument_error(args, entry["inputSchema"]):
+            if unknown:
+                error = f"{name} has no {', '.join(unknown)}. It takes {', '.join(properties) or 'no arguments'}"
             return self._tool_error(rid, {"error": "validation", "detail": error, "retryable": False})
         args = as_json_integers(args, entry["inputSchema"])
         if name == "tico_call":
