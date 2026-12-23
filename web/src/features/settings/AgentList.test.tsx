@@ -861,6 +861,8 @@ describe('Settings › Providers', () => {
       : undefined);
     show(<SettingsPage section="providers" />, '/settings/providers');
     expect(await screen.findByText('Gateway key')).toBeTruthy();
+    // the value has a box of its own, so Change stands clear of it
+    expect(screen.getByText('None').nextElementSibling?.textContent).toBe('Change');
     expect(screen.queryByText('Gateway limit')).toBeNull();
     connected = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['settings', 'gateway'] }));

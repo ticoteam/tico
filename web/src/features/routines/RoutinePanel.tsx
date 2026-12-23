@@ -142,7 +142,7 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
         <section className="rail-sec">
           <h3>Instruction</h3>
           <div className="inst t-read">
-            <Markdown text={step.prompt} compact />
+            <Markdown text={step.prompt} compact flow />
           </div>
         </section>
       )}

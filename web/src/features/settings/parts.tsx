@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useSyncExternalStore, type ReactNode } from 'react';
+import { Children, useSyncExternalStore, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
 import { meQuery, useDirectory, type Actor, type Directory } from '@/data';
 import { Icon, type IconName } from '@/kit/Icon';
@@ -75,10 +75,16 @@ export { isForbidden } from './main';
 
 /** A label and the control that changes it, on the facts grid. */
 export function Line({ label, target, children }: { label: string; target?: string; children: ReactNode }) {
+  // bare words before a verb get a box of their own, so the verb is spaced from them, not read as the line's first
+  const kids = Children.toArray(children);
+  const words = kids.findIndex((k) => typeof k === 'object');
   return (
     <div className="fact" data-target={target}>
       <span>{label}</span>
-      <span className="fact-v">{children}</span>
+      <span className="fact-v">
+        {words > 0 ? <span>{kids.slice(0, words)}</span> : null}
+        {words > 0 ? kids.slice(words) : children}
+      </span>
     </div>
   );
 }

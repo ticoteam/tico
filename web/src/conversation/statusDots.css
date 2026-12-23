@@ -3,7 +3,7 @@
 .sd-box{--sd-dot:8px;flex:1 1 0;min-width:0;display:flex;align-items:center}
 .sd{flex:none;display:flex;align-items:center;gap:var(--s-1h);min-width:0;min-height:var(--ctl-sm);padding:var(--s-1h);margin:0 calc(-1 * var(--s-1h));border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;cursor:pointer}
 .sd:hover{background:var(--hover)}
-.sd:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sd:focus-visible{outline-offset:var(--focus-gap-in)}
 .sd.is-fault{cursor:default}
 .sd.is-fault:not(:disabled){cursor:pointer}
 .sd-g{display:flex;align-items:center;gap:var(--s-1)}

@@ -16,7 +16,6 @@
 .pal-pill{flex:none;height:28px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-chip);background:none;box-shadow:inset 0 0 0 1px var(--line-strong);font-family:inherit;font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap;cursor:pointer}
 .pal-pill[aria-pressed="true"]{background:var(--raised-hover);color:var(--ink);box-shadow:none}
 .pal-pill i{font-style:normal;color:var(--muted)}
-.pal-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* the list and the foot scroll together, the foot held at the bottom while there is more above it: on a short
    viewport (a phone's keyboard up) it never squeezes the results */
 .pal-body{min-height:0;overflow:auto;scrollbar-width:none}
@@ -37,7 +36,6 @@
 /* "＋ New · Ask Tico": buttons of their own, out of the results Enter and the arrows move over; ↵ says what Enter does */
 .pal-foot{position:sticky;bottom:0;display:flex;align-items:center;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-top:1px solid var(--line-strong);background:var(--raised);font-size:var(--t-sm)}
 .pal-act{display:inline-flex;align-items:center;gap:var(--s-1h);padding:0;border:0;background:none;font-family:inherit;font-size:inherit;font-weight:var(--w-strong);color:var(--ink);cursor:pointer}
-.pal-act:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* a thumb gets the strip each stands in, not only the word */
 html[data-layout="cards"] :is(.pal-pill,.pal-act){position:relative}
 html[data-layout="cards"] :is(.pal-pill,.pal-act)::before{content:"";position:absolute;inset:-8px 0 -4px}

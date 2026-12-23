@@ -8,7 +8,6 @@
 html[data-layout="cards"] .al .al-risk{position:relative}
 html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inset:-12px 0}
 .al .al-risk[aria-pressed="true"]{color:var(--ink);background:var(--selected)}
-.al .al-risk:focus-visible{outline:var(--focus-ring)}
 
 /* a goal's colour: a dot that changes on a tap */
 .al .al-dot{flex:none;width:10px;height:10px;padding:0;border:0;border-radius:50%;background:var(--track);box-shadow:inset 0 0 0 1px var(--line-strong);cursor:pointer}
@@ -17,7 +16,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-dot[data-c="red"]{background:var(--goal-red);box-shadow:none}
 .al .al-dot:disabled,.al .al-dot.is-still{cursor:default}
 .al button.al-dot:not(:disabled):hover{transform:scale(1.2)}
-.al .al-dot:focus-visible{outline:var(--focus-ring);outline-offset:2px}
 
 /* the goals */
 .al .al-goals{display:flex;flex-direction:column;min-width:0;margin:0;padding:0;list-style:none}
@@ -29,18 +27,17 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-goal.is-drag{opacity:.5}
 .al .al-title{flex:1;min-width:0;padding:0;border:0;background:none;font-size:var(--t-base);color:var(--ink);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text}
 .al .al-title:disabled{cursor:default;color:var(--ink)}
-.al .al-title:focus-visible{outline:var(--focus-ring);border-radius:var(--r-chip)}
+.al .al-title:focus-visible{border-radius:var(--r-chip)}
 .al .al-edit{flex:1;min-width:0;height:26px;padding:0 var(--s-1);border:0;border-radius:var(--r-chip);background:var(--well);font-size:var(--t-field);color:var(--ink);outline:var(--focus-ring)}
 .al .al-more{opacity:0}
 .al .al-goal:hover .al-more,.al .al-goal:focus-within .al-more,.al .al-more[aria-expanded="true"]{opacity:1}
 .al .al-add{display:flex;align-items:center;min-height:28px;padding:0 var(--s-1)}
 .al .al-add-btn{padding:0;border:0;background:none;font-size:var(--t-sm);color:var(--muted);cursor:pointer}
 .al .al-add-btn:hover{color:var(--ink)}
-.al .al-add-btn:focus-visible{outline:var(--focus-ring);border-radius:var(--r-chip)}
+.al .al-add-btn:focus-visible{border-radius:var(--r-chip)}
 /* a chart row's quiet +: on its own line only while the list is empty; beside the last goal, shown on hover or focus */
 .al-add-quiet{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--muted);cursor:pointer}
 .al-add-quiet:hover{color:var(--ink);background:var(--hover)}
-.al-add-quiet:focus-visible{outline:var(--focus-ring)}
 .al-add-word{display:none}
 .al .al-goals{position:relative}
 .al .al-add.is-tucked{position:absolute;right:0;bottom:3px;min-height:0;padding:0;opacity:0}
@@ -66,7 +63,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al-plan-retry,.al-retry{display:inline-flex;align-items:center;height:26px;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);font-size:var(--t-sm);cursor:pointer}
 .al-plan-retry.is-compact{height:22px;padding:0 var(--s-1);background:none;box-shadow:none}
 .al-plan-retry:hover,.al-retry:hover{color:var(--ink);background:var(--hover)}
-.al-plan-retry:focus-visible,.al-retry:focus-visible{outline:var(--focus-ring)}
 .al-fault{display:flex;align-items:center;gap:var(--s-2)}
 .al-up-skel{display:inline-block;width:72px;height:18px;border-radius:var(--r-chip);background:var(--well)}
 
@@ -85,7 +81,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al-plan-list:empty{display:none}
 .al-plan-pick{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font-size:var(--t-sm);text-align:left;cursor:pointer}
 .al-plan-pick:hover{background:var(--hover)}
-.al-plan-pick:focus-visible{outline:var(--focus-ring)}
 .al-plan-pick .al-plan-t{flex:1}
 .al-plan-empty{margin:0;padding:var(--s-1) var(--s-2);font-size:var(--t-sm);color:var(--muted)}
 
@@ -100,7 +95,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-2))}
 .al .al-who-link{display:flex;align-items:center;gap:var(--s-2);flex:1;min-width:0;height:28px;padding:0 var(--s-1h) 0 var(--s-1);margin-left:calc(-1 * var(--s-1));border-radius:var(--r-row);color:inherit;text-decoration:none}
 .al .al-who-link:hover{background:var(--hover)}
-.al .al-who-link:focus-visible{outline:var(--focus-ring)}
 .al .al-fold{flex:none;width:20px}
 .al .al-fold.is-folded svg{transform:rotate(-90deg)}
 .al .al-name{min-width:0;font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -108,7 +102,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-latest{position:relative;display:flex;align-items:center;gap:var(--s-1);flex:1;min-width:0;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-sm);white-space:nowrap;text-align:left;cursor:pointer}
 .al .al-latest:hover{background:var(--hover);color:var(--ink)}
 .al .al-latest.is-selected{background:var(--selected)}
-.al .al-latest:focus-visible{outline:var(--focus-ring)}
 .al .al-latest .row-age{font-size:var(--t-sm)}
 .al .al-latest .al-none{font-size:var(--t-sm)}
 .al .al-up>.al-none{padding-left:var(--s-1)}
@@ -139,7 +132,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al-drawer .al-by-who b{color:var(--ink);font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al-drawer .al-by .pill{flex:none}
 .al-drawer .al-freq{display:inline-flex;align-items:center;gap:var(--s-1);border:0;cursor:pointer}
-.al-drawer .al-freq:focus-visible{outline:var(--focus-ring)}
 .al-drawer .al-empty{margin:0;white-space:normal}
 .al-drawer .al-body{line-height:var(--lh-read);color:var(--ink)}
 .al-drawer .al-body p{margin:0 0 var(--s-3)}
@@ -161,7 +153,6 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al-drawer .al-dot[data-c="red"]{background:var(--goal-red)}
 .al-drawer .al-past-row{display:flex;align-items:center;gap:var(--s-3);width:100%;min-height:34px;padding:var(--s-1) var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
 .al-drawer .al-past-row:hover{background:var(--hover)}
-.al-drawer .al-past-row:focus-visible{outline:var(--focus-ring)}
 .al-drawer .al-past-title{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al-drawer .al-past-row .row-age{flex:none;margin-left:auto;color:var(--muted);font-size:var(--t-xs)}
 .al-drawer .al-none{font-size:var(--t-sm);color:var(--muted)}

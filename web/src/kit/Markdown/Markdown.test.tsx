@@ -20,6 +20,11 @@ describe('Markdown', () => {
   it('joins a paragraph in a doc and keeps line breaks in a chat', () => {
     expect(draw('one\ntwo').querySelector('p')?.textContent).toBe('one two');
     expect(draw('one\ntwo', true).querySelectorAll('br')).toHaveLength(1);
+    // an instruction written in a file: its wrapped lines run on, and a list stays a list
+    const flow = render(<Markdown text={'one\ntwo\n- three'} compact flow />).container;
+    expect(flow.querySelectorAll('br')).toHaveLength(0);
+    expect(flow.querySelector('p')?.textContent).toBe('one\ntwo');
+    expect(flow.querySelectorAll('li')).toHaveLength(1);
   });
 
   it('draws lists with a level inside, ordered and not', () => {
