@@ -590,7 +590,7 @@ function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; sta
         <span className="row-title">{f.title}</span>
         <span className="row-tags">
           {f.task_title && (
-            <span className="tag" title={f.task_title}>
+            <span className="tag is-task" title={f.task_title}>
               <Icon name="tasks" />
               <span>{f.task_title}</span>
             </span>

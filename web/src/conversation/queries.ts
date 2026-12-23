@@ -11,6 +11,7 @@ import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
 import type { FromPage } from '@/shell/pageOwner';
+import { keepUnsentWords } from './drafts';
 import type { BotWait, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
 
 const PAGE = 50;
@@ -288,6 +289,8 @@ export interface Send {
       timeline. */
   onFailed?: (e: unknown) => void;
   me: string;
+  /** The message box it was written in (its draft's id): its words go back there if the page loads again before it is sent. */
+  box?: string;
   /** Retry: the failed row to send again in its place. */
   retry?: string;
   /** A reply: the message it answers (`in_reply_to`), and its quote shown on the pending row. Threads only: Tico's own
@@ -513,8 +516,20 @@ const failedRows = new Map<string, ChatMessage[]>();
 const unsentListeners = new Set<() => void>();
 const NONE: ChatMessage[] = [];
 
+/* The sends whose words are kept in this browser too (drafts.ts keepUnsentWords): one that failed, until it is sent,
+   and one with no answer after STUCK_MS. */
+const STUCK_MS = 15_000;
+const stuck = new Set<string>();
+
+function keepWords(timeline: string, sent: Send | undefined): void {
+  if (!sent?.box) return;
+  const rows = [...(unsent.get(timeline)?.values() ?? [])].filter((m) => stuck.has(m.id) && m.resend?.request.box === sent.box);
+  keepUnsentWords(sent.me, sent.box, rows.flatMap((m) => m.body || []).join('\n\n'));
+}
+
 function keepUnsent(timeline: string, tmp: string, row: ChatMessage | null): void {
   const rows = unsent.get(timeline) ?? new Map<string, ChatMessage>();
+  const sent = (row ?? rows.get(tmp))?.resend?.request;
   if (row) rows.set(tmp, row);
   else rows.delete(tmp);
   if (rows.size) unsent.set(timeline, rows);
@@ -522,6 +537,9 @@ function keepUnsent(timeline: string, tmp: string, row: ChatMessage | null): voi
   const failed = [...rows.values()].filter((m) => m.pending === 'failed');
   if (failed.length) failedRows.set(timeline, failed);
   else failedRows.delete(timeline);
+  if (row?.pending === 'failed') stuck.add(tmp);
+  else if (!row) stuck.delete(tmp);
+  keepWords(timeline, sent);
   for (const fn of [...unsentListeners]) fn();
 }
 
@@ -530,6 +548,7 @@ function clearUnsent(): void {
   failedRows.clear();
   sendKeys.clear();
   ambiguous.clear();
+  stuck.clear();
   for (const fn of [...unsentListeners]) fn();
 }
 
@@ -601,6 +620,11 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     ...(s.replyTo && { in_reply_to: s.replyTo, reply_to: s.quote ?? { id: s.replyTo } }),
   };
   if (!s.toDm) keepUnsent(timeline, tmp, row);
+  const waiting = setTimeout(() => {
+    if (!unsent.get(timeline)?.has(tmp)) return;
+    stuck.add(tmp);
+    keepWords(timeline, request);
+  }, STUCK_MS);
   try {
     const answer = await write<Sent>({
       key: timelineKey(s.id, s.view),
@@ -641,12 +665,17 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       s.onFailed?.(e);
       return null;
     }
-    // signed out meanwhile: nothing of it is kept for whoever signs in next
-    if (sessionEpoch() !== epoch) return null;
+    // signed out meanwhile: nothing of it is kept for whoever signs in next, its words for its own sender alone
+    if (sessionEpoch() !== epoch) {
+      if (s.box) keepUnsentWords(s.me, s.box, s.text);
+      return null;
+    }
     if (!refused) ambiguous.add(tmp);
     else if (!ambiguous.has(tmp)) sendKeys.delete(tmp);
     keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), ...failedSend(e) });
     return null;
+  } finally {
+    clearTimeout(waiting);
   }
 }
 

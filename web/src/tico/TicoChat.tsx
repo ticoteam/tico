@@ -64,7 +64,7 @@ export function NewThread({ from }: Pick<ConversationProps, 'from'>) {
   const starting = useStarting(DRAFT);
   const send = async (text: string, files: File[]) => {
     if (!me) return false;
-    const ok = await startThread(DRAFT, text, (id) => void sendMessage({ id, variant: 'tico', text, files, me, from: from ?? null }));
+    const ok = await startThread(DRAFT, text, (id) => void sendMessage({ id, variant: 'tico', text, files, me, box: id, from: from ?? null }));
     if (!ok) toast({ text: "Couldn't start a thread", kind: 'failed' });
     return ok;
   };

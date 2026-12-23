@@ -6,7 +6,8 @@ import { directoryQuery, queryClient, type Actor, type Directory } from '@/data'
 import { setOfflineSlot, useOfflineSlot } from '@/kit/OfflineBar';
 import { closeKeyboard } from '@/lib/keyboard';
 import { Toasts } from '@/kit/Toast';
-import { Composer, readDraft } from './Composer';
+import { Composer } from './Composer';
+import { readDraft } from './drafts';
 
 const ME = 'human:me';
 const actors: Actor[] = [
@@ -462,6 +463,30 @@ describe('the draft', () => {
     type('hello again');
     cleanup();
     expect(JSON.parse(stored()!).text).toBe('hello again');
+  });
+
+  it('starts with the words a page before this one could not send, ahead of what was typed there since, once', () => {
+    localStorage.clear();
+    const who = 'human:back'; // not met by this page yet
+    const day = 86_400_000;
+    localStorage.setItem(
+      `tico-next:unsent.v1:${who}`,
+      JSON.stringify({ c1: { text: 'Ship it', at: Date.now() - day }, c2: { text: 'Label fixed', at: Date.now() - day }, c3: { text: 'Long ago', at: Date.now() - 31 * day } }),
+    );
+    localStorage.setItem(`tico-next:draft.v1:${who}:c2`, JSON.stringify({ text: 'And one more', at: Date.now() }));
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={who} to="Tico" onSend={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(box().value).toBe('Ship it');
+    expect(readDraft(who, 'c2')).toBe('Label fixed\n\nAnd one more');
+    expect(readDraft(who, 'c3')).toBe('');
+    expect(localStorage.getItem(`tico-next:unsent.v1:${who}`)).toBeNull();
+    // cleared: they do not come back
+    type('');
+    cleanup();
+    expect(readDraft(who, 'c1')).toBe('');
   });
 });
 

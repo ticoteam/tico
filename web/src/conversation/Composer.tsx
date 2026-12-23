@@ -12,68 +12,13 @@ import { toast } from '@/kit/Toast';
 import { Viewer } from '@/kit/Viewer';
 import { fitText } from '@/lib/fitText';
 import { isComposing } from '@/lib/keyboard';
-import { readPref, writePref } from '@/prefs';
+import { draftKey, flushDrafts, readDraft, typeDraft, writeDraft } from './drafts';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
 
 /** A switcher can keep files for the lifetime of its sheet. Never persist them to storage. */
 export const AttachmentDrafts = createContext<Map<string, File[]> | null>(null);
 
-const DRAFT_KEEP_MS = 30 * 86_400_000;
 const PASTE_ATTACH_BYTES = 32 * 1024;
-
-interface Draft {
-  text: string;
-  at: number;
-}
-
-/** A draft per person and conversation (architecture.md 4, drafts): `tico-next:draft.v1:<person>:<conversation>`. */
-const draftKey = (who: string, id: string) => `draft.v1:${who}:${id}`;
-
-// Typed words wait here a moment before they are stored: each store is a synchronous localStorage write and wakes
-// every preference's readers, once per key press. A read sees them at once; they are stored when typing pauses, and at
-// once on a send or a clear, when the box goes, and when the page hides or leaves.
-const DRAFT_SETTLE_MS = 300;
-const typed = new Map<string, string>();
-let settle: ReturnType<typeof setTimeout> | undefined;
-
-const storeDraft = (key: string, text: string) => writePref<Draft | null>(key, text ? { text, at: Date.now() } : null);
-
-export function readDraft(who: string, id: string): string {
-  const waiting = typed.get(draftKey(who, id));
-  if (waiting !== undefined) return waiting;
-  const d = readPref<Draft | null>(draftKey(who, id), null);
-  return d && typeof d.text === 'string' && Date.now() - d.at < DRAFT_KEEP_MS ? d.text : '';
-}
-
-/** Store a draft now (a clear, a failed send's words put back). */
-export function writeDraft(who: string, id: string, text: string): void {
-  const key = draftKey(who, id);
-  typed.delete(key);
-  storeDraft(key, text);
-}
-
-/** Store a draft once typing pauses; readDraft answers it meanwhile. */
-export function typeDraft(who: string, id: string, text: string): void {
-  typed.set(draftKey(who, id), text);
-  clearTimeout(settle);
-  settle = setTimeout(flushDrafts, DRAFT_SETTLE_MS);
-}
-
-/** Store every draft still waiting. */
-export function flushDrafts(): void {
-  clearTimeout(settle);
-  settle = undefined;
-  const waiting = [...typed];
-  typed.clear();
-  for (const [key, text] of waiting) storeDraft(key, text);
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', flushDrafts);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushDrafts();
-  });
-}
 
 /** The server's caps on a message's files (backend/media.py): 25, each at most 50 MB. */
 export const MAX_FILES = 25;

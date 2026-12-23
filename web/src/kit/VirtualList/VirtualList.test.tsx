@@ -36,6 +36,17 @@ describe('VirtualList', () => {
     expect(onReachStart).toHaveBeenCalled();
   });
 
+  it('draws every row while the browser prints, and asks for no more of them', () => {
+    const onReachEnd = vi.fn();
+    render(<VirtualList items={items} getKey={(t) => t.id} estimateSize={34} label="Tasks" onReachEnd={onReachEnd} renderItem={(t) => <span>{t.title}</span>} />);
+    const rows = () => within(screen.getByRole('list', { name: 'Tasks' })).getAllByRole('listitem').length;
+    act(() => void window.dispatchEvent(new Event('beforeprint')));
+    expect(rows()).toBe(1000);
+    act(() => void window.dispatchEvent(new Event('afterprint')));
+    expect(rows()).toBeLessThan(30);
+    expect(onReachEnd).not.toHaveBeenCalled();
+  });
+
   it('names its scroller, a timeline too: a chat left scrolled does not scroll the next page\'s list', () => {
     const list = (label: string, anchor: 'start' | 'end') => (
       <VirtualList items={items} getKey={(t) => t.id} estimateSize={34} anchor={anchor} label={label} renderItem={(t) => <span>{t.title}</span>} />

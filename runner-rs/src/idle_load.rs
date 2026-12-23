@@ -131,7 +131,8 @@ pub fn clean(name: &str) -> String {
 /// One sample of the computer: its processes, and its containers when Docker is installed here. A turn's own model CLI
 /// is busy on purpose, so the harness programs are left out.
 fn take_sample() -> Sample {
-    let ps = output_within("ps", &["-axo", "pcpu=,rss=,comm="], PS_LIMIT).unwrap_or_default();
+    let ps =
+        output_within("ps", &["-axo", "pcpu=,rss=,etime=,comm="], PS_LIMIT).unwrap_or_default();
     let mut sample = parse_ps(&ps, &crate::harness_tools::turn_executables());
     if crate::env::which("docker", &std::env::var("PATH").unwrap_or_default()).is_some() {
         let format = "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}";
@@ -182,14 +183,18 @@ fn output_within(program: &str, args: &[&str], limit: Duration) -> Option<String
     }
 }
 
-/// `ps -axo pcpu=,rss=,comm=` as a sample: the busiest reading of each process name, the `turns` programs left out.
-/// The rss is in KB, as `ps` prints it.
+/// `ps -axo pcpu=,rss=,etime=,comm=` as a sample: the busiest reading of each process name, the `turns` programs and
+/// whatever started within the last minute left out. Linux gives CPU time over a process's own age, so one a few
+/// milliseconds old, this `ps` above all, reads as 100% and more. The rss is in KB, as `ps` prints it.
 pub fn parse_ps(out: &str, turns: &[String]) -> Sample {
     let mut seen = Sample::new();
     for line in out.lines() {
-        let Some((cpu, rss, comm)) = ps_fields(line) else {
+        let Some((cpu, rss, age, comm)) = ps_fields(line) else {
             continue;
         };
+        if just_started(age) {
+            continue;
+        }
         let (Ok(cpu), Ok(rss)) = (cpu.parse::<f64>(), rss.parse::<u64>()) else {
             continue;
         };
@@ -208,12 +213,18 @@ pub fn parse_ps(out: &str, turns: &[String]) -> Sample {
     seen
 }
 
-/// The first two fields of a `ps` line, then the rest of the line: a command name may hold spaces.
-fn ps_fields(line: &str) -> Option<(&str, &str, &str)> {
+/// Whether an `etime` (`[[dd-]hh:]mm:ss`) is under a minute.
+fn just_started(etime: &str) -> bool {
+    etime.len() == 5 && etime.starts_with("00:")
+}
+
+/// The first three fields of a `ps` line, then the rest of the line: a command name may hold spaces.
+fn ps_fields(line: &str) -> Option<(&str, &str, &str, &str)> {
     let (first, rest) = next_word(line)?;
     let (second, rest) = next_word(rest)?;
-    let third = rest.trim_start();
-    (!third.is_empty()).then_some((first, second, third))
+    let (third, rest) = next_word(rest)?;
+    let last = rest.trim_start();
+    (!last.is_empty()).then_some((first, second, third, last))
 }
 
 fn next_word(text: &str) -> Option<(&str, &str)> {
@@ -368,7 +379,7 @@ mod tests {
 
     #[test]
     fn ps_output_keeps_the_busiest_reading_per_name_and_skips_turns() {
-        let out = "  0.0    1024 /usr/sbin/cron\n 72.5 3145728 /Users/x/bin/python3\n 10.0 2048 /usr/bin/python3\n  1.0  100 /usr/local/bin/claude\n 80.0 2048 Google Chrome Helper\nnot a line\n  x 1 y\n";
+        let out = "  0.0    1024 12-03:04:05 /usr/sbin/cron\n 72.5 3145728 01:00 /Users/x/bin/python3\n 10.0 2048 02:03:04 /usr/bin/python3\n  1.0  100 10:00 /usr/local/bin/claude\n 80.0 2048 05:06 Google Chrome Helper\nnot a full line\n  x 1 05:06 y\n";
         let turns = vec!["claude".to_string()];
         let s = parse_ps(out, &turns);
         assert_eq!(s["process:python3"], (72.5, 3072.0));
@@ -376,6 +387,14 @@ mod tests {
         assert_eq!(s["process:cron"], (0.0, 1.0));
         assert!(!s.contains_key("process:claude"));
         assert_eq!(s.len(), 3);
+    }
+
+    #[test]
+    fn a_process_that_only_just_started_is_not_busy() {
+        // Linux: CPU time over age, so this `ps` and a script a second old read far over 100%
+        let out = "1300 4096 00:00 ps\n 166 25600 00:59 python3\n 99.0 2048 00:01:00 ruby\n";
+        let s = parse_ps(out, &[]);
+        assert_eq!(s.keys().collect::<Vec<_>>(), ["process:ruby"]);
     }
 
     #[test]

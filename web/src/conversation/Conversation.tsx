@@ -20,7 +20,8 @@ import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimCh
 import { MessageBones } from './Bones';
 import { useLanded } from './useLanded';
 import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
-import { Composer, readDraft, writeDraft } from './Composer';
+import { Composer } from './Composer';
+import { readDraft, writeDraft } from './drafts';
 import { clock, dayKey, dayLabel } from './dates';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
 import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
@@ -874,6 +875,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       // a retry is the same message: it says the page it was first written on
       from: retry ? (retry.refs?.from_page ?? null) : at,
       me: myId,
+      box: boxId,
       ...(toDm && { toDm, onMoved, onFailed }),
       ...(task && { task }),
       ...(under && { under }),

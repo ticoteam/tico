@@ -399,10 +399,10 @@ html:not([data-layout="cards"]) .rec.is-col :is(.stage-head,.read){padding-left:
 html:not([data-layout="cards"]) .rec.is-col .pk-sec>div:not(.pcard){padding-left:var(--s-3)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts{padding-left:var(--s-2)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts .fact{grid-template-columns:132px minmax(0,1fr)}
-/* a task on its owner's column: one line, no face; the title is cut, its pills and age stay (mates.css .task.is-own) */
-html:not([data-layout="cards"]) .rec.is-col .task{height:var(--row);min-height:0;grid-template-columns:16px minmax(0,1fr) auto 0 auto;grid-template-areas:none;padding:0 var(--s-2) 0 0;row-gap:0}
+/* a task on its owner's column: no face; a long title wraps, its pills and age stay (mates.css .task.is-own) */
+html:not([data-layout="cards"]) .rec.is-col .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) auto 0 auto;grid-template-areas:none;padding:var(--s-1) var(--s-2) var(--s-1) 0;row-gap:0}
 html:not([data-layout="cards"]) .rec.is-col .task>*{grid-area:auto}
-html:not([data-layout="cards"]) .rec.is-col .task .row-title{display:block;white-space:nowrap;line-height:inherit;padding-right:0}
+html:not([data-layout="cards"]) .rec.is-col .task .row-title{white-space:normal;overflow-wrap:anywhere;line-height:1.35;padding-right:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 html:not([data-layout="cards"]) .rec.is-col .task .row-mark{align-self:center;height:auto}
 /* a file's icon is the size of a task's mark, so its name keeps the same gap */
 html:not([data-layout="cards"]) .rec.is-col .task .row-mark>.ico{width:12px;height:12px;color:var(--muted)}
@@ -419,8 +419,8 @@ html:not([data-layout="cards"]) .rec.is-col .task .av-gap{width:0}
 .tool-row .row-mark .ico,.tool-row .tool-access .ico{width:14px;height:14px;color:var(--muted)}
 .tool-row .tool-access{display:inline-grid;place-items:center;flex:none}
 .tool-row .row-age{font-variant-numeric:tabular-nums}
-/* one line like a task: the name takes its width first, the note gets what is left and is cut (a wrapped note ran
-   out of the fixed-height row onto the next one, and squeezed the name to nothing); the note's own width is 0 so the
+/* the name takes its width first, wrapping like a task's when it is long; the note stays on one line, gets what is
+   left and is cut (a wrapped note squeezed the name to nothing); the note's own width is 0 so the
    pills' minimum is only the access mark, which never shrinks; Remove's column is as wide as the button, and 0 where
    there is none (.av-gap), so it never covers the uses */
 .tool-row .row-ctx{flex:1;width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
