@@ -98,10 +98,36 @@ def test_a_section_parses_and_refuses_a_line_as_the_whole_parser_does(argv):
     assert _parse(hubcli.parser_for(argv), argv) == _parse(hubcli.parser(), argv)
 
 
-def test_a_bare_command_group_prints_the_whole_cli_help(capsys):
-    hubcli.main(["task"])
-    err = capsys.readouterr().err
-    assert "whoami" in err and "message" in err
+def test_a_group_with_no_command_lists_its_own(capsys):
+    for argv, own in ((["task"], "snooze"), (["task", "worktree"], "attach")):
+        assert hubcli.main(argv) != 0
+        err = capsys.readouterr().err
+        assert err.startswith(f"usage: tico {' '.join(argv)} ") and own in err and "whoami" not in err
+    hubcli.main([])
+    assert "whoami" in capsys.readouterr().err
+
+
+def test_help_and_a_mistyped_command_name_the_commands_once(capsys):
+    """argparse writes every command in the usage line and again over the list, 115 of them at the top."""
+    for argv in (["--help"], ["task", "--help"], ["frobnicate"], ["task", "frobnicate"]):
+        hubcli.main(argv)
+        said = "".join(capsys.readouterr())
+        assert said.count("comment-withdraw" if argv[0] == "task" else "event-types") == 1, argv
+        assert "{" not in said.split("\n\n")[0], argv
+        assert "maybe you meant" not in said, argv
+
+
+def test_every_command_says_what_it_does():
+    def silent(parser, words=()):
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                said = {choice.dest.split(" ")[0]: choice.help for choice in action._choices_actions}
+                for name, sub in {id(sub): (name, sub) for name, sub in reversed(action.choices.items())}.values():
+                    if not said.get(name):
+                        yield " ".join((*words, name))
+                    yield from silent(sub, (*words, name))
+
+    assert list(silent(hubcli.parser())) == []
 
 
 def test_a_help_line_loads_no_network_stack_and_importing_the_cli_loads_no_tool_table():

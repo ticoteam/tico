@@ -695,7 +695,7 @@ UPDATE_AFTER_CREATE = (
         args=(RETIRED_KIND,),
         example="tico update list --scope direct",
     ),
-    Command("update show", example="tico update show u1"),
+    Command("update show", "read one update", example="tico update show u1"),
     Command(
         "update settings",
         "set how often a bot writes its update, in hours (0 is off)",
