@@ -159,7 +159,7 @@ html[data-layout="cards"] :is(.head-face,a.head-name)::before{content:"";positio
 html[data-layout="cards"] a.head-name::before{inset:-12px 0}
 html[data-layout="cards"] .head-who>b:only-child:has(>a.head-name){padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
-button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+button.head-name:focus-visible{outline-offset:var(--focus-gap-in)}
 
 /* Copy and Reply on the message under the pointer, at its top corner; a phone has the long press instead. On a
    same-sender message with no author row it may cover the end of the first line while shown, as Reply always has: no
@@ -196,7 +196,6 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .lchip{display:inline;margin:0 calc(var(--s-0) / 2);padding:var(--s-0) var(--s-1h);border-radius:var(--r-chip);background:var(--well);color:var(--ink);font-size:var(--t-sm);text-decoration:none;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:background var(--dur-fast) var(--ease)}
 .lchip:hover{background:var(--well-2)}
 .lchip .ico{display:inline-block;width:13px;height:13px;margin-right:var(--s-1);vertical-align:-2px;color:var(--muted)}
-.lchip:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .bubble .lchip{background:var(--well-2)}
 
 /* under the words: pictures, files, and pages small and live */
@@ -216,7 +215,6 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .pics:not(.is-1) .pic{aspect-ratio:4/3}
 .pics.is-3 .pic:first-child{grid-row:span 2;aspect-ratio:auto}
 .pic-more{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim);color:var(--on-scrim);font-size:var(--t-md);font-weight:var(--w-strong)}
-.pic:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 
 /* a page small and live: its own drawing at a quarter, in a sandbox, under a one-line foot */
 .pcard{position:relative;display:grid;grid-template-columns:minmax(0,1fr);width:min(100%,360px);border-radius:var(--r-card);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line-strong);background:var(--surface)}
@@ -232,7 +230,7 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .pcard-hit{position:absolute;inset:0;padding:0;border:0;background:none;cursor:zoom-in;border-radius:var(--r-card)}
 .pcard:hover .pcard-foot{background:var(--hover)}
 .pcard:hover .pcard-foot .ico.end{opacity:1}
-.pcard-hit:focus-visible{outline:var(--focus-ring);outline-offset:calc(var(--focus-gap) * -1)}
+.pcard-hit:focus-visible{outline-offset:var(--focus-gap-in)}
 @media (hover:none){.pcard-foot .ico.end{opacity:1}}
 /* a PDF: the top of its first page fills the card; a video: its frame letterboxed on the dim, a play mark over it, and
    the player in the same place once tapped */
@@ -243,7 +241,7 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .pcard.is-video .pcard-view{aspect-ratio:16/9;background:var(--scrim);border-bottom:0}
 .pcard.is-video .pcard-view>video,.pcard-play img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .pcard-play{position:absolute;inset:0;display:grid;place-items:center;padding:0;border:0;background:none;cursor:pointer}
-.pcard-play:focus-visible{outline:var(--focus-ring);outline-offset:calc(var(--focus-gap) * -1)}
+.pcard-play:focus-visible{outline-offset:var(--focus-gap-in)}
 .pcard-mark{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:var(--scrim);color:var(--on-scrim);transition:transform var(--dur-fast) var(--ease)}
 .pcard-mark .ico{width:22px;height:22px}
 .pcard-play:hover .pcard-mark{transform:scale(1.08)}
@@ -317,7 +315,7 @@ html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 .msg-body.is-folded{max-height:calc(var(--msg-fold-lines,40) * 1lh);overflow:hidden;-webkit-mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent);mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent)} /* stylelint-disable-line color-no-hex -- mask */
 .msg-readall{display:inline-flex;align-items:center;margin-top:var(--s-1);padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-sm);font-weight:var(--w-strong);position:relative;transition:color var(--dur-fast) var(--ease)}
 .msg-readall:hover{color:var(--ink)}
-.msg-readall:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap);border-radius:var(--r-chip)}
+.msg-readall:focus-visible{border-radius:var(--r-chip)}
 :where(html[data-layout="cards"]){
   .msg-readall::before{content:"";position:absolute;inset:-10px -8px}
 }

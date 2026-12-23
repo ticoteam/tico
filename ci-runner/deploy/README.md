@@ -45,4 +45,8 @@ job back to its old runners:
 
     runs-on: ${{ vars.TICO_CI_POOL == 'true' && 'tico-2cpu-x64' || 'ubuntu-24.04' }}
 
+GitHub gives no job of a public repository to a runner group unless the group allows it. Leave the default group as it
+is. Make another group for that one repository, allow public repositories there, and limit it to the workflow files that
+need it, on `main`: then no pull request reaches these machines. Name the group in the set's `runner_group`.
+
 GitHub keeps a job queued for a day when its runner set has no listener, so watch both services.

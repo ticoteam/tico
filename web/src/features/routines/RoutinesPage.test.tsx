@@ -152,6 +152,15 @@ describe('Routines', () => {
     expect(within(row).getByText('Every day at 7:00 AM')).toBeTruthy();
   });
 
+  it('says agents where a built-in of the server says bots; a person\'s own name stays as written', async () => {
+    const event = { trigger: { type: 'event' } } as Partial<Routine>;
+    const automations = [routine({ id: 'a1', name: 'What wakes bots', builtin: true, ...event }), routine({ id: 'a2', name: 'Count the bots', ...event })];
+    record((url) => (url.includes('/automations?') ? { status: 200, body: { automations } } : nothing()));
+    show('/company/routines');
+    expect(await screen.findByTitle('What wakes agents')).toBeTruthy();
+    expect(screen.getByTitle('Count the bots')).toBeTruthy();
+  });
+
   it('shows the fault and why; a server error is read again by itself, so no Try again', async () => {
     record((url) => (url.includes('/automations') ? failed() : nothing()));
     show('/company/routines');

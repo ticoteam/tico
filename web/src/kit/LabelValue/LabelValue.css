@@ -18,7 +18,7 @@ button.fact{width:100%;border:0;background:none;font-family:inherit;font-size:in
 .fact.is-edit{cursor:pointer;transition:background var(--dur-fast) var(--ease)}
 .fact.is-edit:hover{--surface:var(--hover);background:var(--hover)}
 .fact.is-edit:hover .fact-pick{color:var(--muted)}
-.fact.is-edit:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.fact.is-edit:focus-visible{outline-offset:var(--focus-gap-in)}
 .fact-num{justify-self:end;font-variant-numeric:tabular-nums;font-feature-settings:var(--feat-text)}
 /* a line with its ⋯ beside it: the line takes the room, the button keeps its own (a picker is a button, so the ⋯
    cannot sit inside it) */

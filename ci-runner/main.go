@@ -32,8 +32,9 @@ type Config struct {
 
 // Set is one machine size, under the name that workflows write in runs-on.
 type Set struct {
-	Name string `json:"name"`
-	Most int    `json:"most"` // jobs at once
+	Name  string `json:"name"`
+	Most  int    `json:"most"`         // jobs at once
+	Group string `json:"runner_group"` // instead of the config's
 	Shape
 }
 
@@ -60,7 +61,11 @@ func readConfig(path string) (Config, error) {
 		return config, errors.New("the config needs socket, pool, state and sets")
 	}
 	names := map[string]bool{}
-	for _, set := range config.Sets {
+	for at := range config.Sets {
+		set := &config.Sets[at]
+		if set.Group == "" {
+			set.Group = config.Group
+		}
 		if !setName.MatchString(set.Name) || names[set.Name] {
 			return config, fmt.Errorf("set name %q is not usable, or is used twice", set.Name)
 		}
@@ -107,21 +112,21 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 	}
 	var work sync.WaitGroup
 	for _, set := range config.Sets {
-		work.Go(func() { serve(ctx, client, config.Group, set, scalers[set.Name]) })
+		work.Go(func() { serve(ctx, client, set, scalers[set.Name]) })
 	}
 	work.Wait()
 	return nil
 }
 
 // serve runs one scale set until ctx ends.
-func serve(ctx context.Context, client *scaleset.Client, group string, set Set, scaler *Scaler) {
-	fleet, err := openFleet(ctx, client, group, set.Name)
+func serve(ctx context.Context, client *scaleset.Client, set Set, scaler *Scaler) {
+	fleet, err := openFleet(ctx, client, set.Group, set.Name)
 	for err != nil {
 		scaler.Log.Warn("could not open the scale set; trying again", "why", err)
 		if sleep(ctx, 30*time.Second); ctx.Err() != nil {
 			return
 		}
-		fleet, err = openFleet(ctx, client, group, set.Name)
+		fleet, err = openFleet(ctx, client, set.Group, set.Name)
 	}
 	scaler.Runners = fleet
 	var work sync.WaitGroup

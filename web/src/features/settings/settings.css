@@ -27,18 +27,6 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .row.set-link{height:30px;min-height:30px}
 .row.set-link[aria-current="page"]{background:var(--selected)}
 
-/* a mark and a word. Something is wrong, said in ink and weight: no red, no amber. Fine is the same shape, quiet. */
-.word{display:inline-flex;align-items:center;gap:var(--s-1h);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
-.word .ico{width:14px;height:14px;stroke-width:2;flex:none}
-.word.is-fine{font-weight:var(--w-text);color:var(--muted)}
-.word.is-fine .ico{stroke-width:1.8}
-
-/* a quiet verb: an action that is not a button until you point at it */
-.verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
-.verb:hover{background:var(--well-2)}
-.verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
-.fact-v .verb{margin-left:var(--s-1h)}
-.fact-v .word{margin-right:var(--s-1)}
 .fact-dim{color:var(--muted);white-space:nowrap}
 /* a sentence, not a value: it wraps */
 [data-target="setting:payg"] .facts .fact{align-items:start;padding-block:var(--s-1h)}
@@ -50,19 +38,13 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 /* rows of words alone: their two sizes share one baseline */
 .pk-settings :is(.g-hl,.row.g-computer){align-content:center;align-items:baseline}
 .g-computer>.ico{align-self:center}
-.row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
 .row-cell{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2);font-size:var(--t-sm)}
 .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
 .row-fig.is-strong{color:var(--ink);font-weight:var(--w-strong)}
 .row-state{display:flex;align-items:center}
-.row.is-off .row-title{color:var(--muted)}
-.row.is-bad .row-title{font-weight:var(--w-strong)}
-.row.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
-.row.is-total:hover{background:none}
-.row-title .pill{margin-left:var(--s-2)}
-button.row{width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-button.row:hover{background:var(--hover)}
-div.row{cursor:default}
+:is(.g-hl,.g-bots).is-bad .row-title{font-weight:var(--w-strong)}
+.g-use.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
+.g-use.is-total:hover{background:none}
 .l-of{color:var(--muted)}
 .g-hl .row-title{grid-area:name}
 .g-hl .row-sub{grid-area:sub}
@@ -137,6 +119,9 @@ div.row{cursor:default}
 .stage-head+p.set-cmd-note,.pk-sec>div>p.set-cmd-note{padding:0 var(--s-2) var(--s-2)}
 html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .set-version{display:grid;gap:var(--s-1);padding-block:var(--s-1)}
+/* the label stands by the version, the first of its lines */
+.facts .fact:has(.set-version){align-items:start}
+.facts .fact:has(.set-version)>span:first-child{padding-top:var(--s-1h)}
 .set-version-actions{display:flex;align-items:center;flex-wrap:wrap;min-height:var(--ctl);gap:var(--s-1)}
 /* alone, its words start where the values do */
 .set-version-actions>.btn-quiet:first-child{margin-left:calc(var(--s-3) * -1)}
@@ -324,7 +309,6 @@ html[data-layout="cards"] .g-cpool-base .row-fig{grid-column:2;grid-row:2}
 html[data-layout="cards"] .g-cpool-base>.ico{grid-column:3;grid-row:1 / span 2}
 /* The owner’s Change button needs this height even while access is loading. */
 html[data-layout="cards"] .facts [data-target="setting:icon"]{min-height:var(--ctl)}
-html[data-layout="cards"] .verb{min-height:var(--ctl)}
 html[data-layout="cards"] .open-foot{flex-wrap:wrap;gap:0 calc(var(--s-6) + var(--s-0))}
 html[data-layout="cards"] .g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen"}
 html[data-layout="cards"] .g-person>:first-child{grid-area:av}

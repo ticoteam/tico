@@ -218,7 +218,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
 .sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
 .sf-x:hover{background:var(--hover);color:var(--ink)}
-.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
 .sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
@@ -249,17 +249,13 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 html[data-layout="cards"] .sf-row{grid-template-columns:minmax(0,1fr)}
 html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 
-/* a row's second line sits in the row's own grid */
-.row-sub{display:contents}
-
 /* a shelf's own state line (Archived), set in from the page's edge */
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}
 
 /* The board's Log (⋯ › Log): one line per change, newest first; a save's other changes open under it. */
 .board-log-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); max-height: 60vh; overflow: auto; }
 .board-log-line { display: grid; gap: var(--s-1); }
-.board-log-more { all: unset; cursor: pointer; color: var(--ink); text-decoration: underline; }
-.board-log-more:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.board-log-more { justify-self: start; padding: 0; border: 0; border-radius: var(--r-chip); background: none; color: var(--ink); text-decoration: underline; }
 .board-log-changes { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
 .board-log-when, .board-log-why, .board-log-none { color: var(--muted); font-size: var(--t-sm); }
 

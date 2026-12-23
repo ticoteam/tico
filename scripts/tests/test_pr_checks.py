@@ -1494,6 +1494,9 @@ def test_every_linux_job_runs_on_github_first_and_on_our_own_machines_only_behin
     assert switched == {"ci.yml", "main-red.yml", "release.yml", "remote-run.yml", "self-host-ci.yml"}
     remote = yaml.safe_load((ROOT / ".github/workflows/remote-run.yml").read_text())["jobs"]["run"]["runs-on"]
     assert remote.startswith("${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || ")
+    # Then Tico's own CI pool, and RunsOn only while the pool is off.
+    pool = "|| vars.TICO_CI_POOL == 'true' && format('tico-public-{0}cpu-x64', inputs.cpus) || format('runs-on="
+    assert pool in remote
 
 
 def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_skipped_passes(tmp_path):

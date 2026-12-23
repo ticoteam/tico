@@ -2,16 +2,11 @@
    the scale. Everything sits under .rr: the page sheet and each of its panels (drawn in the shell's place) carry it. Type comes from type.css classes (t-read) in the markup. Rows here hang no mark in the
    margin, so their padding puts the title on the section name's edge (--s-8). */
 
-/* ---------- shared: a word, a quiet verb, a muted line, the setting line ---------- */
-.rr .word{display:inline-flex;align-items:center;gap:calc(var(--s-1) + 1px);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
-.rr .word .ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:2;flex:none}
-.rr .verb{height:var(--ctl-sm);display:inline-flex;align-items:center;padding:0 var(--s-2);margin:0 calc(-1 * var(--s-1));border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;text-decoration:none}
-.rr .verb:hover{background:var(--well-2)}
-.rr .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
+/* ---------- shared: a quiet verb, a mark, a figure ---------- */
+.rr .verb{min-height:0;margin:0 calc(-1 * var(--s-1))} /* a phone's taller target is its ::before */
 .rr .row-state{display:flex;justify-content:flex-end;align-items:center;color:var(--muted)}
 .rr .row-state .ico{width:var(--ico-sm);height:var(--ico-sm)}
 .rr .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
-.rr .is-off .row-title{color:var(--muted)}
 .rr .rr-none{padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 .rr .rr-more{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 
@@ -24,7 +19,6 @@
 .rr .rule-marks>span{display:grid}
 .rr .rule .ib{color:var(--faint)}
 .rr .rule:hover .ib{color:var(--muted)}
-.rr .rule.is-off .row-title{color:var(--muted)}
 /* the sentence is the link; it covers the row, the marks and "⋯" stay pressable over it */
 .rr .rule.is-link .row-title::before{content:"";position:absolute;inset:0;border-radius:inherit}
 .rr .rule.is-link .rule-marks>*,.rr .rule.is-link>.ib,.rr .rule.is-link>[aria-haspopup]{position:relative;z-index:var(--z-page)}
@@ -136,7 +130,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
 .sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
 .sf-x:hover{background:var(--hover);color:var(--ink)}
-.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
 .sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
@@ -215,6 +209,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 /* a panel's facts: the label at the left, the value at the right (rules.js routinePanel .kv) */
 .pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3);padding-left:0;padding-right:0}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}
+.pnl.rr .fact-v .verb{margin:0 calc(-1 * var(--s-2)) 0 var(--s-1h)} /* its word ends where the other values do */
 /* an Ask rule's breaks (RulePanel.tsx Breaks) */
 /* The rail is narrow: each row's column may shrink below its text, and its lines wrap rather than run past the edge. */
 .rr .rr-breaks{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);margin:var(--s-2) 0 0;padding:0;list-style:none}
@@ -232,7 +227,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-pill{height:var(--ctl-sm);display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-ctl);background:none;box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);font:inherit;font-size:var(--t-sm);white-space:nowrap;cursor:pointer}
 .rr .rr-pill:hover{color:var(--ink)}
 .rr .rr-pill.is-on{background:var(--selected);box-shadow:none;color:var(--ink);font-weight:var(--w-strong)}
-.rr .rr-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.rr .rr-pill:focus-visible{outline-offset:var(--focus-gap-in)}
 .rr .rr-pill-t{display:inline-grid;justify-items:center}   /* holds the bold width, as Segmented does, so a choice moves no other */
 .rr .rr-pill-t::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
 .rr .rr-pill-n{font-weight:var(--w-text);font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}

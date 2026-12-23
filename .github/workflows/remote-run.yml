@@ -1,7 +1,8 @@
 # Runs one test command on a fresh VM for a pushed commit, so a bot's full suite, browser tests, release
 # check or cargo build doesn't load the computer its team shares. scripts/remote.py dispatches it and reads the
 # result; scripts/heavy.sh sends a heavy command here when TICO_HEAVY_REMOTE=1. The VM holds no secrets.
-# 4 vCPUs is a GitHub-hosted runner, free for this public repository. 8 vCPUs, or TICO_CI_HOSTED=false, is a RunsOn VM
+# 4 vCPUs is a GitHub-hosted runner, free for this public repository. 8 vCPUs, or TICO_CI_HOSTED=false, is a VM
+# of Tico's own CI pool while TICO_CI_POOL is true, and a RunsOn VM otherwise
 # (docs/releasing.md#tests-on-a-pr).
 name: Remote run
 run-name: Remote run ${{ inputs.id }}
@@ -41,10 +42,10 @@ permissions:
 
 jobs:
   run:
-    # Spot, 8 vCPUs at most, no c-family: the same families as every other RunsOn job. An interruption reruns the job
-    # automatically, and a test run can always be repeated. 16-vCPU runs drew on c8i-flex/c7i-flex pools and were the
+    # Spot, 8 vCPUs at most, no c-family: the same families as every other RunsOn job. RunsOn reruns an
+    # interrupted job; on the CI pool scripts/remote.py exits 76 and its caller runs it again. 16-vCPU runs drew on c8i-flex/c7i-flex pools and were the
     # ones that fell back to on-demand (Nov 10-17: 11 of the 12 on-demand jobs), so remote-run no longer offers them.
-    runs-on: ${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || format('runs-on={0}/runner={1}cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, inputs.cpus) }}
+    runs-on: ${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && format('tico-public-{0}cpu-x64', inputs.cpus) || format('runs-on={0}/runner={1}cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, inputs.cpus) }}
     timeout-minutes: 75
     env:
       ID: ${{ inputs.id }}

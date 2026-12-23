@@ -3,8 +3,8 @@
 
 /* ---------- foot: a page's rare verbs as one quiet line, never red ---------- */
 .rec .foot{display:flex;gap:calc(var(--s-6) + var(--s-0));margin:var(--s-1h) 0 var(--s-3h);padding:var(--s-2h) var(--s-2) 0 var(--s-8);border-top:1px solid var(--line)}
-.rec .foot .verb{height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(-1 * var(--s-2));flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-weight:var(--w-text);white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
-.rec .foot .verb:hover{background:var(--well-2);color:var(--ink)}
+.rec .foot .verb{color:var(--ink-2);font-weight:var(--w-text)}
+.rec .foot .verb:hover{color:var(--ink)}
 .stage-fold button{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer}
 .stage-fold button:hover{color:var(--ink)}
 
@@ -20,8 +20,8 @@
 
 /* ---------- history row ---------- */
 .hist{grid-template-columns:24px minmax(0,1fr) auto 64px 60px 168px}
-.line{grid-template-columns:24px minmax(0,1fr) auto}
-.line .row-age{padding-left:var(--s-4)}
+.row.line{grid-template-columns:24px minmax(0,1fr) auto}
+.row.line .row-age{padding-left:var(--s-4)}
 .hist-kind{display:grid;color:var(--muted)}
 .hist-kind .ico{width:15px;height:15px;stroke-width:1.8}
 .hist.is-bad .hist-kind{color:var(--ink)}
@@ -36,7 +36,6 @@
 .rule-marks{display:flex;align-items:center;gap:var(--s-2h);padding-left:var(--s-3);color:var(--muted)}
 .rule-marks .ico{width:14px;height:14px;stroke-width:1.8}
 .rule-marks>span{display:grid}
-.rule.is-off .row-title{color:var(--muted)}
 
 /* ---------- a task's stage beside its pills ---------- */
 .row-stage{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -146,7 +145,6 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 
 /* Last run: the pill beside the name is the button that opens what happened */
 .last-stop{display:inline-flex;padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;border-radius:var(--r-chip)}
-.last-stop:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* The name keeps the head: what follows it gives way first (the title shrinks at a tenth of their rate), and on a
    narrow page the pill leaves for ⋯, which opens the same dialog. */
 .rec .pk-head>.pk-title{flex-shrink:.1}
@@ -210,7 +208,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .col-owns-label{margin-right:var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 .own{display:inline-flex;flex:none;border-radius:var(--r-bot);text-decoration:none}
 .own.is-stage{border-radius:50%}
-.own:focus-visible,.own-pill:focus-visible,.own-more:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.own:focus-visible,.own-pill:focus-visible,.own-more:focus-visible{outline-offset:var(--focus-gap-in)}
 .own:hover .av{opacity:.85}
 .av.own-stage{--bg:var(--surface,var(--sheet));box-shadow:inset 0 0 0 1.5px var(--fg)}
 .own-pill{display:inline-flex;align-items:center;gap:var(--s-1h);min-width:0;max-width:100%;padding:var(--s-0) var(--s-2) var(--s-0) var(--s-0);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2);text-decoration:none}
@@ -249,7 +247,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .ins-bar{display:flex;align-items:center;gap:var(--s-1h);height:36px;margin:0 var(--s-1) var(--s-2h);color:var(--ink)}
 .ins-bar .ib{color:var(--muted)}
 /* a person's Slack, not connected (mates.css) */
-.line.is-quiet .row-title{color:var(--muted)}
+.row.line.is-quiet .row-title{color:var(--muted)}
 .rule-from{display:block;margin-top:calc(var(--s-0) / 2);font-size:var(--t-xs);line-height:1.3;color:var(--muted)}
 .rec.is-col .read{padding:0 var(--s-2)}   /* the instructions: in line with the sections beside them */
 .rec.is-col .hist{grid-template-columns:16px minmax(0,1fr) auto;column-gap:var(--s-2h);padding-left:var(--s-1h)}
@@ -330,9 +328,9 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
     .mate-now:empty{display:none}
     .mate .row-pills{grid-area:pills;padding:0}
     .mate .count{grid-area:n}
-    .hist,.line{grid-template-columns:16px minmax(0,1fr) auto;padding-left:0}
-    .line{height:auto;min-height:var(--row);padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0}
-    .line .row-title{white-space:normal;line-height:1.35}
+    .hist,.row.line{grid-template-columns:16px minmax(0,1fr) auto;padding-left:0}
+    .row.line{height:auto;min-height:var(--row);padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0}
+    .row.line .row-title{white-space:normal;line-height:1.35}
   }
 }
 
@@ -347,6 +345,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .mate-now:empty{display:none}
   .mate .row-pills{grid-area:pills;padding:0}
   .mate .count{grid-area:n}
+  .row.line{grid-template-columns:20px minmax(0,1fr) auto}
   .hist{height:auto;min-height:var(--row);grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"kind title pills" ". meta meta";padding:calc(var(--s-2) + 1px) var(--s-2);row-gap:var(--s-1)}
   .hist-kind{grid-area:kind;align-self:start;height:19px;align-content:center}
   .hist .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -361,7 +360,6 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .upd{padding:0 var(--s-2) var(--s-2h) calc(var(--s-6) + var(--s-0))}
   .side-page,.side-made{padding:0 var(--s-2) var(--s-2h)}
   .rec .foot{flex-wrap:wrap;gap:0 calc(var(--s-6) + var(--s-0));padding:var(--s-1h) var(--s-2) 0}
-  .rec .foot .verb{height:auto;min-height:var(--ctl);display:inline-flex;align-items:center}
   .mp-list .radio{min-height:var(--ctl)}
   .modal.add{--pad-t:var(--s-5);width:auto}
   .add-pick{border-radius:var(--r-pane)}
