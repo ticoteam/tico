@@ -48,19 +48,19 @@ pub struct Stopped {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct Process {
-    pid: u32,
+pub(crate) struct Process {
+    pub pid: u32,
     start: u64,
     #[cfg(target_os = "macos")]
     unique_id: u64,
 }
 
-struct Proc {
-    id: Process,
-    ppid: u32,
+pub(crate) struct Proc {
+    pub id: Process,
+    pub ppid: u32,
     pgid: u32,
-    sid: Option<u32>,
-    zombie: bool,
+    pub sid: Option<u32>,
+    pub zombie: bool,
     #[cfg(target_os = "macos")]
     parent_id: u64,
     #[cfg(target_os = "macos")]
@@ -95,7 +95,7 @@ fn process(pid: u32) -> Option<Proc> {
 }
 
 #[cfg(target_os = "linux")]
-fn table() -> HashMap<u32, Proc> {
+pub(crate) fn table() -> HashMap<u32, Proc> {
     std::fs::read_dir("/proc")
         .into_iter()
         .flatten()
@@ -471,7 +471,7 @@ fn cgroup_pids(dir: &std::path::Path, into: &mut HashSet<u32>) {
 
 /// Read the full command line so a credential crossing the display limit is still masked.
 #[cfg(target_os = "linux")]
-fn command_of(pid: u32) -> String {
+pub(crate) fn command_of(pid: u32) -> String {
     std::fs::read(format!("/proc/{pid}/cmdline"))
         .ok()
         .map(|raw| join_args(raw.split(|b| *b == 0)))
@@ -609,7 +609,7 @@ fn leftovers(
 }
 
 #[cfg(target_os = "linux")]
-fn signal(process_id: Process, signal: i32) -> bool {
+pub(crate) fn signal(process_id: Process, signal: i32) -> bool {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     // Open first, then check the start time. If the PID changed before open the check
     // rejects it, and if it changes after the check the fd still refers to the old process.
@@ -639,7 +639,7 @@ fn signal(process_id: Process, signal: i32) -> bool {
         && unsafe { libc::kill(process_id.pid as i32, signal) == 0 }
 }
 
-fn scrub_command(command: &str, redactor: Option<&crate::redact::Redactor>) -> String {
+pub(crate) fn scrub_command(command: &str, redactor: Option<&crate::redact::Redactor>) -> String {
     let clean = redactor.map_or(std::borrow::Cow::Borrowed(command), |r| {
         r.scrub_text(command)
     });

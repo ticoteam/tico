@@ -105,6 +105,8 @@ mod runner;
 mod safegit;
 mod sandbox;
 mod screen;
+#[cfg(target_os = "linux")]
+mod searches;
 mod session_sizes;
 mod sessions;
 mod sidejobs;

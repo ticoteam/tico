@@ -147,6 +147,7 @@ hold too.
 A Linux computer whose work mostly waits for its disk (PSI `full avg300` at 50% or more, until it is below 25%) starts
 turns as usual, but counts as full in its Pool: new agents and jobs go to another computer while one has room, and
 agents from a running Tico machine are not brought back to it.
+From 20%, Tico also ends an agent's search over the whole computer (`find /`) that has run for more than 20 seconds.
 
 The Linux runner also checks current memory before starting a harness or preparing its thread, including when a
 fallback is the first harness for the turn. Its local hold uses the same 85% and 80% thresholds, even with diagnostics

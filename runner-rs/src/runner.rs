@@ -1686,6 +1686,8 @@ impl Runner {
         tokio::spawn(crate::browser_exit::model_link_loop(self.client.clone()));
         tokio::spawn(crate::perf::run_loop(self.clone()));
         tokio::spawn(crate::idle_load::run_loop(self.clone()));
+        #[cfg(target_os = "linux")]
+        tokio::spawn(crate::searches::run_loop(self.clone()));
         tokio::spawn(self.clone().probe_loop());
         tokio::spawn(crate::afterwatch::run_loop(self.clone()));
         tokio::spawn(crate::fetch_fresh::run_loop(self.clone()));
