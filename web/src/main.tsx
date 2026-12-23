@@ -64,3 +64,7 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>,
 );
+
+// after the first paint, which needs neither: what paper and Windows' high contrast change, last so they win
+void import('@/styles/print.css').catch(() => undefined);
+void import('@/styles/contrast.css').catch(() => undefined);
