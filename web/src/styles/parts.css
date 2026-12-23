@@ -253,7 +253,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .tl-slot{display:flex;justify-content:flex-end;align-items:center}
 .conv{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 .conv-head{height:var(--bar);display:flex;align-items:center;gap:4px;padding:0 12px 0 24px;border-bottom:1px solid var(--line);flex:none}
-.conv-head h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.conv-head :is(h1,h2){font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);letter-spacing:var(--track-text);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .conv-head .back{display:none}
 /* stylelint-disable-next-line color-no-hex -- mask */
 .conv-body{flex:1;min-height:0;overflow:auto;scrollbar-width:none;padding:0 24px 12px;-webkit-mask-image:linear-gradient(transparent,#000 24px);mask-image:linear-gradient(transparent,#000 24px)}
@@ -367,7 +367,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .tl{display:none}
   .conv-head{padding:0 4px;gap:0}
   .conv-head .back{display:inline-grid}
-  .conv-head h2{margin-left:2px}
+  .conv-head :is(h1,h2){margin-left:2px}
   .conv-body{padding:0 16px 8px}
   .conv-foot{padding:6px 12px 14px}
   .conv .mine-col{max-width:86%}

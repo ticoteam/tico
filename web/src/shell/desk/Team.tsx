@@ -39,7 +39,7 @@ export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, fault }: 
   return (
     <aside className="desk-team pane" aria-label="Team">
       <header className="desk-team-head">
-        <b>Team</b>
+        <h1>Team</h1>
         <span className="grow" />
         {onMessage && <IconButton icon="plus" label="Message" size="sm" quiet onClick={onMessage} />}
         {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}

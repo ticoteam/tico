@@ -47,6 +47,7 @@ export function ThreadHead({ id }: { id: string }) {
   return (
     <>
       <ItemHead
+        page
         title={title}
         target={`thread:${id}`}
         lead={other ? <Face actor={other} /> : undefined}

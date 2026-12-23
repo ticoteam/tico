@@ -11,7 +11,7 @@ import { decodePart as decode } from '@/lib/decode';
 
 export interface TrailPart {
   label: string;
-  /** Where it goes; none for the open page, and for Team, which has no page of its own. */
+  /** Where it goes; none for the open page. */
   to?: string;
 }
 
@@ -97,7 +97,7 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       else if (a) add('Files', '/library/files');
       break;
     case 'team':
-      add('Team');
+      add('Team', '/team');
       if (a) add(n.who ?? '', at('team', a));
       break;
     case 'threads':
@@ -163,7 +163,7 @@ export function trailWaits(path: string, n: TrailNames): boolean {
 }
 
 /* addresses that only pass on to another page: nothing to go back up to */
-const HOPS = new Set(['/', '/library']);
+const HOPS = new Set(['/', '/library', '/team']);
 
 /** Where a phone's Back goes: up the trail one step, unless that step is a section that only passes on, or Team. */
 export function upOf(parts: readonly TrailPart[]): Required<TrailPart> | undefined {
