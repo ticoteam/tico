@@ -201,6 +201,12 @@ function PoolLines({ pool, cloud, linked }: { pool: PoolDetail; cloud?: CloudPoo
         detail={pool.always_on ? '24/7 awake' : `Pauses after ${pool.pause_minutes ?? 30}m idle`}
         onChange={(always_on) => save({ always_on })} />
       <SwitchLine label="Burst overflow" checked={pool.burst_enabled} onChange={(burst_enabled) => save({ burst_enabled })} />
+      <Line label="Guidance">
+        {/* What Decide reads when it moves agents between the Pool's computers (backend/pool_keeper.py). */}
+        <Field key={pool.guidance} label="Guidance" labelHidden area defaultValue={pool.guidance} maxLength={1000}
+          placeholder="Keep QA agents off studio"
+          onCommit={(v) => v.trim() !== pool.guidance && save({ guidance: v.trim() })} />
+      </Line>
       {/* On a linked server the switch turns on what overflow needs; one set before that, or undone from the CLI, borrows nothing. */}
       {linked && pool.burst_enabled && burst?.enabled === false && (
         <Line label="Overflow machines">

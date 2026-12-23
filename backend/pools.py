@@ -30,6 +30,7 @@ class PoolChange(Contract):
     pause_minutes: int | None = Field(None, ge=5, le=1440)
     grow_storage: bool | None = None
     burst_enabled: bool | None = None
+    guidance: str | None = Field(None, max_length=1000)
 
 
 class PoolMember(Contract):
@@ -100,7 +101,7 @@ def update_pool(request: Request, pool: str, body: PoolChange, deps: Injected):
         if body.name:
             fields["name"] = body.name.strip()
         pools.update(c, found["id"], fields)
-        if found["is_default"] and fields.keys() - {"name", "burst_enabled"}:
+        if found["is_default"] and fields.keys() - {"name", "burst_enabled", "guidance"}:
             mode = body.tico_machines_mode or found["tico_machines_mode"]
             if body.tico_machines_count is not None and body.tico_machines_mode is None:
                 mode = "fixed"

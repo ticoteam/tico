@@ -384,6 +384,21 @@ tico pool show dev
 
 Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain or remove the computer.
 
+### Say how a Pool should be used
+
+Tico already moves agents off computers that are offline, draining or low on disk, and spreads long-term load. For
+anything else, tell it in plain English under **Settings → Computers**, in the Pool's **Guidance**, or with the CLI:
+
+```sh
+tico pool set dev --guidance "Keep QA agents off studio on weekdays"
+```
+
+- Every ten minutes [Decide](ai-gateway.md) reads the guidance beside each computer's load, its agents and its jobs, and
+  picks one agent to move, or none. A Pool without guidance is only looked at while one of its computers is full.
+- It moves only an idle agent, to an online computer with room, disk space and the agent's tools, and then leaves that
+  agent there for six hours. An agent with a task worktree or a pinned computer stays.
+- It never starts or rents a computer. If Decide is off, unavailable or unsure, nothing moves.
+
 ### Run a command on a Pool
 
 An agent can run a long or heavy command, such as a crawl or a large conversion, on its Pool instead of in its turn.

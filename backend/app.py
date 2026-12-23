@@ -791,6 +791,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import compute_jobs
 
             loops.start(compute_jobs.Upkeep(store).periodic())
+            # Decide moves an agent when a computer is full or its Pool has guidance (backend/pool_keeper.py).
+            from . import pool_keeper
+
+            loops.start(pool_keeper.Keeper(store, execution).periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             loops.start(app.state.granola.periodic())

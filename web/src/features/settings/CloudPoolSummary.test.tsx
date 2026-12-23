@@ -56,7 +56,7 @@ function serve() {
   const pool = {
     id: 'default', name: 'Default', is_default: true, bot_count: 4, bots: ['one'],
     tico_machines_mode: 'auto', tico_machines_min: 1, tico_machines_count: 2,
-    always_on: false, burst_enabled: true,
+    always_on: false, burst_enabled: true, guidance: '',
     members: POOL.bases.map((b) => ({ runner_id: b.runner_id, tier: 1, online: true })),
   };
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -259,6 +259,13 @@ describe('CloudPoolSummary', () => {
     sent = [];
     fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('switch', { name: 'Always on' }));
     await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { always_on: true } }]));
+
+    sent = [];
+    const guidance = within(screen.getByRole('group', { name: 'Settings' })).getByRole('textbox', { name: 'Guidance' });
+    fireEvent.blur(guidance);
+    fireEvent.change(guidance, { target: { value: 'Keep QA off studio ' } });
+    fireEvent.blur(guidance);
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { guidance: 'Keep QA off studio' } }]));
   });
 
   it('keeps the Boat-only card and its Settings free of provider choices', async () => {

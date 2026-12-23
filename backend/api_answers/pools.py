@@ -19,6 +19,7 @@ class PoolSummary(TypedDict):
     pause_minutes: int | None
     grow_storage: bool
     burst_enabled: bool
+    guidance: str
     created_at: str
     updated_at: str
     byo_count: int
