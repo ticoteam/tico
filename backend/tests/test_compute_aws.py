@@ -310,7 +310,7 @@ def test_the_quote_covers_the_dearest_type_for_the_longest_life_and_is_none_with
     quote = provider.price(aws.SPOT, ASKED)
     assert quote and quote.hourly_microusd == 50_000 + EXTRAS
     assert quote.max_charge_microusd >= quote.hourly_microusd * provider.setup.most_minutes / 60
-    for _ in types:
+    for _ in aws.types_for(NEED):
         terms = {"OnDemand": {"a": {"priceDimensions": {"b": {"pricePerUnit": {"USD": "0.1008000000"}}}}}}
         price_calls.add_response("get_products", {"PriceList": [json.dumps({"terms": terms})]})
     quote = provider.price(aws.ON_DEMAND, ASKED)
