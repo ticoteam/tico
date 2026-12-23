@@ -168,7 +168,7 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
       <p className="t-read">{failure}</p>
     </SidePanel>
   ) : (
-    sel && <SourcePanel row={sel.r} group={feeds(sel.g)} all={rows.map((x) => x.r)} admin={admin} onReconnect={(p) => setOpen({ kind: 'books', provider: p })} />
+    sel && <SourcePanel key={sel.r.id} row={sel.r} group={feeds(sel.g)} all={rows.map((x) => x.r)} admin={admin} onReconnect={(p) => setOpen({ kind: 'books', provider: p })} />
   );
   return (
     <List

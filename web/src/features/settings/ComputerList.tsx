@@ -66,7 +66,7 @@ export function ComputerList({ open }: { open?: string }) {
           })}
         </>
       )}
-      {opened && <ComputerPanel id={opened.id} onClose={() => void navigate({ to: '/settings/$section', params: { section: 'computers' }, search: {} })} />}
+      {opened && <ComputerPanel key={opened.id} id={opened.id} onClose={() => void navigate({ to: '/settings/$section', params: { section: 'computers' }, search: {} })} />}
     </div>
   );
 }

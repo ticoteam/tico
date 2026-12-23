@@ -471,7 +471,7 @@ function FilesList({ search }: { search: FilesSearch }) {
         state={searching ? 'ready' : primaryPending ? 'loading' : primaryFault ? 'fault' : totalRows || hasFilters ? 'ready' : 'empty'}
         reads={[...(hideFiles ? [files] : []), ...(hideDocs ? [docs] : []), ...(hideSources ? [sources] : [])]}
         empty={{ title: 'No files yet', action: addMenu }}
-        panel={search.panel && !hideSources ? <SourcePanel id={search.panel} onClose={() => list({ panel: undefined })} /> : undefined}
+        panel={search.panel && !hideSources ? <SourcePanel key={search.panel} id={search.panel} onClose={() => list({ panel: undefined })} /> : undefined}
         sections={
           searching ? (
             <Section name="Found" count={searchPending ? undefined : searchCount}>

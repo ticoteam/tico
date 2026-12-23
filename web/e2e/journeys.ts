@@ -963,6 +963,24 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
   clean(page);
 });
 
+test('a side panel opens at its top, not where the one before it was left; Back finds that one where it was', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/company/routines', { viewport: { width: 1280, height: 420 } });
+  const opened = (name: string) => page.getByRole('complementary', { name });
+  const place = (name: string) => opened(name).locator('.rail-body').evaluate((e) => e.scrollTop);
+  await page.getByText('Morning message', { exact: true }).click();
+  await expect(opened('Morning message')).toBeVisible();
+  await opened('Morning message').locator('.rail-body').hover();
+  await page.mouse.wheel(0, 150);
+  await expect.poll(() => place('Morning message')).toBe(150);
+  await page.getByText('System jobs', { exact: true }).click();
+  await expect(opened('System jobs')).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await place('System jobs')).toBe(0);
+  await page.goBack();
+  await expect.poll(() => place('Morning message')).toBe(150);
+  clean(page);
+});
+
 test('startup: parked Tico defers chat reads, and the board answers 304 to its own tag', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
   const assistant = target(page, 'nav:assistant');

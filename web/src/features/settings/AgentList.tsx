@@ -844,7 +844,7 @@ export function AgentList({ open }: { open?: string }) {
           })}
         </div>
       )}
-      {opened && <ComputerPanel id={opened} onClose={() => void navigate({ to: '/settings/$section', params: { section: 'agents' }, search: {} })} />}
+      {opened && <ComputerPanel key={opened} id={opened} onClose={() => void navigate({ to: '/settings/$section', params: { section: 'agents' }, search: {} })} />}
       {retired.length > 0 && (
         <Section name="Retired" count={retired.length} defaultOpen={false} target="setting:retired">
           {retired.map((b) => {

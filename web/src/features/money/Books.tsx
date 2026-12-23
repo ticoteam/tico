@@ -877,7 +877,7 @@ function Cards() {
         )
       }
       empty={none ? { title: 'No cards yet', action: add || undefined } : undefined}
-      panel={open && <CardPanel id={open} />}
+      panel={open && <CardPanel key={open} id={open} />}
     >
       {phone ? (
         <PhoneRows
