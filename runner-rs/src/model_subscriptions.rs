@@ -247,7 +247,8 @@ impl TurnHome {
             let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
                 continue;
             };
-            if *rel != INDEX && std::fs::symlink_metadata(&target).is_err() {
+            let makes = *rel == INDEX && target.parent().is_some_and(Path::is_dir);
+            if !makes && std::fs::symlink_metadata(&target).is_err() {
                 continue;
             }
             if let (Ok(dir), Ok(name)) = (Folder::open(root, parent, true), c_name(name)) {
