@@ -51,4 +51,21 @@ describe('DatePick', () => {
     fireEvent.click(screen.getByRole('button', { name: /Due/ }));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('says a time in another year on one line: the year, without the weekday', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23) });
+    try {
+      const said = (value: Date, withTime = true) => {
+        const { container, unmount } = render(<DatePick label="When" value={value} withTime={withTime} onValueChange={() => {}} />);
+        const words = container.querySelector('button')!.textContent.replace(/\u202f/g, ' ');
+        unmount();
+        return words;
+      };
+      expect(said(new Date(2026, 11, 24, 9))).toBe('Thu, Dec 24, 9:00 AM');
+      expect(said(new Date(2027, 0, 2, 9))).toBe('Jan 2, 2027, 9:00 AM');
+      expect(said(new Date(2027, 0, 2), false)).toBe('Sat, Jan 2, 2027');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

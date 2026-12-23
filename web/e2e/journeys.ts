@@ -1322,6 +1322,27 @@ test('phone: one Assistant call control and reachable mute and hang-up while the
   clean(page);
 });
 
+test('phone: the bar comes back from typing with its words', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/fleet', PHONE);
+  const box = page.getByRole('button', { name: 'Message Tico', exact: true });
+  const find = page.getByRole('main', { name: 'Home' }).getByRole('searchbox');
+  await expect(find).toBeVisible();
+  const clear = 'rgba(0, 0, 0, 0)';
+  await expect.poll(() => box.evaluate((el) => getComputedStyle(el).color)).not.toBe(clear);
+  await find.focus();
+  await expect(page.locator('.tab-box')).toBeHidden();
+  // read as it is first drawn again
+  const back = await page.locator('.tab-box').evaluate((el) => {
+    (document.activeElement as HTMLElement).blur();
+    return new Promise<string>((done) => {
+      const look = () => (el.getClientRects().length ? done(getComputedStyle(el).color) : requestAnimationFrame(look));
+      look();
+    });
+  });
+  expect(back).not.toBe(clear);
+  clean(page);
+});
+
 test('phone: a picked picture opens large from the composer tray and stays picked; only its 44px X removes it', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/', PHONE);
   // a phone's bar opens Tico's chat; its composer takes the files

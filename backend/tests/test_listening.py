@@ -538,10 +538,10 @@ def test_a_kept_post_unsent_for_a_week_expires_and_maintenance_deletes_old_rows(
     run(api, at(1, days=7))  # the week's one is not yet allowed again when the other turns a week old
     assert statuses(api, aid) == {"sent": 1, "expired": 1}
     with api.app.state.store.transaction() as c:
-        L.prune(c, H.shift(H.now(), days=L.KEEP_DAYS + 1))
+        L.prune(c, L._iso(at(1, days=7 + L.KEEP_DAYS + 1)))
     assert statuses(api, aid) == {"sent": 1}
     with api.app.state.store.transaction() as c:
-        L.prune(c, H.shift(H.now(), days=L.KEEP_SENT_DAYS + 1))
+        L.prune(c, L._iso(at(1, days=L.KEEP_SENT_DAYS + 1)))
     assert statuses(api, aid) == {}
 
 

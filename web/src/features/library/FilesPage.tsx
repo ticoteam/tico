@@ -18,6 +18,7 @@ import { Row } from '@/kit/Row';
 import { SectionHead } from '@/kit/SectionHead';
 import { toast } from '@/kit/Toast';
 import { VirtualList } from '@/kit/VirtualList';
+import { dayOffset } from '@/lib';
 import { tagsQuery } from '@/features/tasks/exports';
 import { Document, faultHides, FilterRow, List, ReadFault, Section } from '@/pagekinds';
 import { SourceDialog, SourcePanel } from './SourcePanel';
@@ -60,7 +61,6 @@ export const KINDS = [
   ['other', 'Other'],
 ] as const;
 
-const DAY = 86_400_000;
 const BAD_SOURCE: Partial<Record<DocSource['status'], string>> = {
   failed: 'Failed',
   access_needed: 'Needs access',
@@ -75,10 +75,8 @@ type UnifiedRow =
 type Item = { k: 'head'; name: string; n: number | undefined } | { k: 'row'; row: UnifiedRow };
 
 function bucket(at: string, now: number): 'Today' | 'This week' | 'Earlier' {
-  const t = new Date(at).getTime();
-  if (Number.isNaN(t)) return 'Earlier';
-  const age = now - t;
-  return age < DAY ? 'Today' : age < 7 * DAY ? 'This week' : 'Earlier';
+  const off = dayOffset(new Date(at), new Date(now));
+  return off >= 0 ? 'Today' : off > -7 ? 'This week' : 'Earlier';
 }
 
 const fileHref = (search: FilesSearch, id: string, v?: number) => {

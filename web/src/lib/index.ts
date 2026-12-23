@@ -2,7 +2,7 @@
 export { agentWords, isTico, TICO_NAME, unnamedWords } from './actors';
 export { besideThread, chatActor, chatAddress } from './chat';
 export { fileKind, type FileKind } from './fileKind';
-export { fmtAge, fmtCount, fmtDate, fmtHours, fmtMoney, fmtShortCount, fmtStamp, fmtWhen, type When } from './format';
+export { dayOffset, fmtAge, fmtCount, fmtDate, fmtHours, fmtMoney, fmtShortCount, fmtStamp, fmtWhen, type When } from './format';
 export { newId } from './ids';
 export { onMinute } from './minute';
 export { poll } from './poll';

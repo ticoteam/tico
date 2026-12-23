@@ -31,7 +31,7 @@ function dateOf(value: When): Date | null {
 }
 
 /** Whole calendar days from `now`'s day to `d`'s: 0 today, 1 tomorrow. Counted on the calendar, so clock changes do not matter. */
-const dayOffset = (d: Date, now: Date) =>
+export const dayOffset = (d: Date, now: Date) =>
   Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86_400_000);
 
 /** Within half a year a month and day can only be one date: in January "Dec 23" is the one just gone. */
