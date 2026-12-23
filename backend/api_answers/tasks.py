@@ -669,6 +669,7 @@ class TaskDetailEvent(TypedDict):
     """Who changed it"""
     old: str | None
     new: str | None
+    """What it was, and what it is now; both null on an edit of the note with view=detail"""
     note: str | None
     via: str | None
     """Whose hand it went through for the actor (slack, report_manager, assistant…), or null"""

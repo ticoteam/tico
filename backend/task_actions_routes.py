@@ -1188,7 +1188,8 @@ router = api_routing.router()
 def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | None = None):
     """`view=detail`: the task page's read. It leaves out what that page reads elsewhere (its comments and messages
     come from the thread's timeline, its run from /execution) or never shows (its runs, who a comment reaches, what it
-    waits for), so a click on a task reads the task alone; the answer's shape is the same, those fields empty."""
+    waits for, the words of each past note), so a click on a task reads the task alone; the answer's shape is the
+    same, those fields empty."""
     from .github import refresh_task_prs
 
     auth, settings, store = deps.auth, deps.settings, deps.store
@@ -1249,9 +1250,12 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         history = task_reads.readable_history(c, auth, who, H.task_history(c, tid, provenance=True), related_sql)
         history = task_reads.move_facts(c, history)
         lines = SRC.lookup(c, SRC.actors_of(history))
+        slim = view == "detail"
         for event in history:
             event["source"] = SRC.source_of(lines, event)  # reads `data`, which the answer leaves out
             event.pop("data", None)
+            if slim and event.get("field") == "note":
+                event["old"] = event["new"] = None
         # An ask's words come from the pages it showed (body_sources): a reader who may not open one reads none.
         from .files import readable_page_refs
 
@@ -1263,7 +1267,6 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # Whether the task's chat is its own thread (a task filed in its owner's main chat is not): the page opens
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
-        slim = view == "detail"
         parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
         shown_task = s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts, has_children=has_children)
         # The parent ticket, when there is one the reader's rule lists. Its title is given only when the reader may read

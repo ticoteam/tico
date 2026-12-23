@@ -381,8 +381,8 @@ def order_lines(task):
     required=("id",),
     pack='core',
 )
-def task_show(api, args):
-    shown = api.get("tasks/" + args["id"])
+def task_show(api, args, **query):
+    shown = api.get("tasks/" + args["id"], **query)
     if not isinstance(shown, dict):
         return shown
     task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
@@ -1266,15 +1266,16 @@ FROM_ARG = Arg(
 )
 
 
-def _show(client, fields, **_local):
+def _show(client, fields, **local):
     """`tico task show ID ...`: one task, or several in one read (tico_task_show_many). `--json` is local: it shapes
-    what prints (remotecli), so it is taken here and never sent."""
+    what prints (remotecli), so it is taken here and never sent. The printed lines say nothing of the task's comments
+    or runs, so without --json they are not read (view=detail)."""
     from clients import hubtools
 
     ids = fields["id"] if isinstance(fields["id"], list) else [fields["id"]]
     if len(ids) > 1:
         return hubtools.BY_NAME["tico_task_show_many"]["fn"](client, {"ids": ids})
-    return hubtools.task_show(client, {"id": ids[0]})
+    return hubtools.task_show(client, {"id": ids[0]}, **({} if local.get("json") else {"view": "detail"}))
 
 
 def _label(client, fields):

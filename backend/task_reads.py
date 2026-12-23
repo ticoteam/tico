@@ -233,7 +233,8 @@ def readable_history(c, auth, who, history, visible_sql):
         history = [
             e for e in history if e.get("field") != "goal_id" or not ({e.get("old"), e.get("new")} & hidden_goals)
         ]
-    named = sorted({str(e[k]) for e in history for k in ("old", "new") if e.get(k)})
+    # An id is short: a long value (a note, a page's words) names no task and is not looked up.
+    named = sorted({str(e[k]) for e in history for k in ("old", "new") if e.get(k) and len(str(e[k])) <= 200})
     if named:
         # The named tasks that exist, and of those the ones the reader may not read. Most histories name none (a status,
         # a stage), and then the reader's whole rule is not prepared.

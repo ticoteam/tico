@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from backend import bot_settings, execution, task_privacy
+from backend import bot_settings, execution, hubdb_history, task_privacy
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
@@ -556,6 +556,31 @@ def test_a_tasks_moves_say_their_kind_owners_and_stage_kinds(api):
     # every row carries the fields the contract types (TaskDetailEvent), null where the history has none
     events = get(api, "tasks/" + row["id"])["events"]
     assert all({"id", "field", "created_at", "actor", "old", "new", "note", "via", "source"} <= set(e) for e in events)
+
+
+def test_an_edited_note_is_in_the_history_once_and_the_task_page_reads_none_of_its_words(api):
+    """A note rewritten many times was sent three times over at each edit (old, new, and new again as the reason):
+    3.4 MB on one task, on every open of a page that draws no note edit."""
+    row = ticket(api)
+    for words in ("First plan.", "Second plan."):
+        with api.app.state.store.transaction() as c:
+            H.task_update(c, "human:ana", row["id"], note=words)
+        with api.app.state.store.read() as c:
+            stored = c.execute(
+                "SELECT new, note FROM history_events WHERE subject_id=? AND kind='note' ORDER BY rowid", (row["id"],)
+            ).fetchall()
+        assert tuple(stored[-1]) == (words, "")
+    with api.app.state.store.transaction() as c:  # as an edit was stored before
+        c.execute("UPDATE history_events SET note=new WHERE subject_id=? AND kind='note'", (row["id"],))
+        hubdb_history.forget_task_history(c)
+
+    def edits(view=""):
+        events = get(api, f"tasks/{row['id']}{view}")["events"]
+        return [(e["actor"], e["old"], e["new"], e["note"]) for e in events if e["field"] == "note"]
+
+    whole = edits()
+    assert [e[2:] for e in whole] == [("First plan.", ""), ("Second plan.", "")] and whole[1][1] == "First plan."
+    assert edits("?view=detail") == [("human:ana", None, None, "")] * 2
 
 
 def test_a_view_of_a_tasks_thread_filters_its_branches_too(api):
