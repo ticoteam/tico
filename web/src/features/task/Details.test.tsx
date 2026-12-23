@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { removePref, writePref } from '@/prefs';
 import { answered, answering, onAnswered, type Answered } from './answered';
 import { Details } from './Details';
 import type { TaskData } from './queries';
@@ -70,6 +71,21 @@ function show(task: TaskData) {
   );
   return router;
 }
+
+describe('Your own name', () => {
+  afterEach(() => removePref('my-id.v1'));
+
+  it('says You from the first paint, before the read of who you are lands', async () => {
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/api/v2/me') ? new Promise(() => {}) : Promise.resolve(Response.json(String(url).includes('/files') ? { files: [] } : {}))));
+    queryClient.removeQueries({ queryKey: ['me'] });
+    const ana = { id: 'human:me', name: 'Ana Rivera', kind: 'person' };
+    queryClient.setQueryData(['directory'], { actors: [ana], byId: { 'human:me': ana } });
+    writePref('my-id.v1', 'human:me');
+    show(sampleTask({ owner_id: 'bot:qa', assignee_id: 'human:me' }));
+    expect(await screen.findAllByText('You')).toHaveLength(2);
+    expect(screen.queryByText('Ana Rivera')).toBeNull();
+  });
+});
 
 describe('Details Due date editing', () => {
   it('surfaces errors via toast and keeps the editor open when task.setDue fails', async () => {
