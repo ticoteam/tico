@@ -117,14 +117,15 @@ describe('InboxList queue & bounded mail bulk archive', () => {
 
     // Enter bulk select mode: pick Invoice 1 -> locks to chris@acme.example, disables Task & help@acme.example mail
     fireEvent.click(screen.getByRole('button', { name: 'Select' }));
-    const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
-    expect(boxes[0]!.disabled).toBe(true); // task item
-    expect(boxes[1]!.disabled).toBe(false); // m1
-    expect(boxes[2]!.disabled).toBe(false); // m2
-    expect(boxes[3]!.disabled).toBe(false); // mOther before lock
+    const boxes = screen.getAllByRole('checkbox');
+    const off = (n: number) => boxes[n]!.getAttribute('aria-disabled') === 'true';
+    expect(off(0)).toBe(true); // task item
+    expect(off(1)).toBe(false); // m1
+    expect(off(2)).toBe(false); // m2
+    expect(off(3)).toBe(false); // mOther before lock
 
     fireEvent.click(boxes[1]!);
-    expect(boxes[3]!.disabled).toBe(true); // locked to chris@acme.example!
+    expect(off(3)).toBe(true); // locked to chris@acme.example!
     fireEvent.click(boxes[2]!);
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive 2' }));

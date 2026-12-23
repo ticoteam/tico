@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { ApiError, operation } from '@/api/client';
 import type { EmailSendDetail } from '@/api/schema';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
@@ -157,6 +158,7 @@ export function SendBatchCard({
 
   const readyRows = rows.filter((r) => r.ready);
   const selectedRows = readyRows.filter((r) => selected.has(r.item.item_ref));
+  const allPicked = readyRows.length > 0 && selectedRows.length === readyRows.length;
 
   const toggleExpand = (ref: string, idx: number) => {
     const opening = !expanded.has(ref);
@@ -225,22 +227,14 @@ export function SendBatchCard({
   return (
     <article className="ibx-card ibx-batch" aria-label={`Send ${batch.length} emails batch`}>
       <header className="ibx-batch-head">
-        <div>
-          <p className="ibx-batch-kicker">
-            <Icon name="mail" /> Batch approval · {batch.length} emails · {readyRows.length} previewed
-          </p>
-          <h2 className="ibx-title">Send {batch.length} emails?</h2>
-        </div>
+        <h2 className="ibx-title">Send {batch.length} emails?</h2>
         <div className="ibx-batch-tools">
           <Button
             variant="quiet"
-            onClick={() => setSelected(new Set(readyRows.map((r) => r.item.item_ref)))}
-            disabled={submitting || readyRows.length === 0 || selectedRows.length === readyRows.length}
+            onClick={() => setSelected(new Set(allPicked ? [] : readyRows.map((r) => r.item.item_ref)))}
+            disabled={submitting || readyRows.length === 0}
           >
-            Select previewed
-          </Button>
-          <Button variant="quiet" onClick={() => setSelected(new Set())} disabled={submitting || selectedRows.length === 0}>
-            None
+            {allPicked ? 'Select none' : 'Select previewed'}
           </Button>
           <Button variant="quiet" onClick={onExpand} disabled={submitting} data-testid="inbox-batch-open-individually">
             Open individually
@@ -254,12 +248,11 @@ export function SendBatchCard({
           return (
             <li key={row.item.item_ref} className="ibx-batch-row">
               <div className="ibx-batch-row-top">
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${row.subject}`}
+                <Checkbox
+                  label={<span className="sr-only">{`Select ${row.subject}`}</span>}
                   checked={checked}
                   disabled={!row.ready || submitting}
-                  onChange={() => toggleSelect(row.item.item_ref)}
+                  onCheckedChange={() => toggleSelect(row.item.item_ref)}
                 />
                 <button type="button" className="ibx-batch-toggle" onClick={() => toggleExpand(row.item.item_ref, idx)}>
                   <span className="ibx-batch-subj">{row.subject}</span>
@@ -301,7 +294,7 @@ export function SendBatchCard({
       </ul>
       <footer className="ibx-batch-foot">
         <Button variant="primary" busy={submitting} disabled={selectedRows.length === 0} onClick={() => void approveSelected()}>
-          Approve {selectedRows.length}
+          {selectedRows.length ? `Approve ${selectedRows.length}` : 'Approve'}
         </Button>
         <Button variant="quiet" disabled={submitting || !canSkip} onClick={() => onStep(1)}>
           Skip

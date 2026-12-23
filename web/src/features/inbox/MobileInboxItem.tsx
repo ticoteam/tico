@@ -366,12 +366,12 @@ function MobileApprovalDock({
                 <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
                   Changes reviewed
                 </Button>
-                <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
+                <Link className="btn btn-fill ibx-mob-primary" href={reviewLink}>
                   {primaryLabel}
                 </Link>
               </div>
             ) : (
-              <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
+              <Link className="btn btn-fill ibx-mob-primary" href={reviewLink}>
                 {primaryLabel}
               </Link>
             )
@@ -1359,7 +1359,7 @@ function MobilePausedRequest({
       Resume
     </Button>
   ) : fix ? (
-    <Link className="btn btn-primary ibx-mob-primary" href={fix}>
+    <Link className="btn btn-fill ibx-mob-primary" href={fix}>
       Open settings
     </Link>
   ) : one && actor ? (

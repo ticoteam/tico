@@ -3,6 +3,7 @@ import { useActorIdentity } from '@/data/directory';
 import { senderName } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Empty } from '@/kit/Empty';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Pill } from '@/kit/Pill';
@@ -228,22 +229,21 @@ export function InboxList({
               return (
                 <li key={item.item_ref} className="ibx-q-item">
                   {activeSelecting ? (
-                    <label className={disabledPick ? 'ibx-q-row is-pick is-disabled' : 'ibx-q-row is-pick'}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={disabledPick}
-                        onChange={() => togglePick(item)}
-                      />
-                      <span className="ibx-q-row-body">
-                        <span className="ibx-q-row-top">
-                          <Icon name={LANE_ICON[item.lane]} />
-                          <RowSender item={item} />
-                          {item.created_at && <Ago at={item.created_at} />}
+                    <Checkbox
+                      checked={checked}
+                      disabled={disabledPick}
+                      onCheckedChange={() => togglePick(item)}
+                      label={
+                        <span className="ibx-q-row-body">
+                          <span className="ibx-q-row-top">
+                            <Icon name={LANE_ICON[item.lane]} />
+                            <RowSender item={item} />
+                            {item.created_at && <Ago at={item.created_at} />}
+                          </span>
+                          <span className="ibx-q-title" title={title}>{title}</span>
                         </span>
-                        <span className="ibx-q-title" title={title}>{title}</span>
-                      </span>
-                    </label>
+                      }
+                    />
                   ) : (
                     <button
                       type="button"

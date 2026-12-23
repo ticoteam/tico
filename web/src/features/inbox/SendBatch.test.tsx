@@ -112,7 +112,7 @@ describe('SendBatch', () => {
 
     // Zero preview fetches on mount (S1/S4), all unchecked (S2), Skip disabled when last (S7).
     expect(opMock).not.toHaveBeenCalled();
-    expect((screen.getByRole('button', { name: 'Approve 0' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Skip' }) as HTMLButtonElement).disabled).toBe(true);
 
     // Expand first row to fetch both /oks and /email/sends and render full body + separate To/Cc.
@@ -125,12 +125,18 @@ describe('SendBatch', () => {
     // Second row has detail.shown_hash === null (unbound): stays unselectable even after preview (N1).
     fireEvent.click(previewBtns[1]!);
     await screen.findByText('Hello body for e2');
-    const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
-    expect(boxes[0]!.checked).toBe(false);
-    expect(boxes[0]!.disabled).toBe(false);
-    expect(boxes[1]!.disabled).toBe(true);
+    const box = (n: number) => screen.getByRole('checkbox', { name: `Select Subject e${n}` });
+    expect(box(1).getAttribute('aria-checked')).toBe('false');
+    expect(box(1).getAttribute('aria-disabled')).not.toBe('true');
+    expect(box(2).getAttribute('aria-disabled')).toBe('true');
 
-    fireEvent.click(boxes[0]!);
+    fireEvent.click(box(1));
+    expect(box(1).getAttribute('aria-checked')).toBe('true');
+    // one button picks every previewed email, then none
+    fireEvent.click(screen.getByRole('button', { name: 'Select none' }));
+    expect(box(1).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Select previewed' }));
+    expect(box(2).getAttribute('aria-checked')).toBe('false');
     const approveBtn = screen.getByRole('button', { name: 'Approve 1' }) as HTMLButtonElement;
     expect(approveBtn.disabled).toBe(false);
     fireEvent.click(approveBtn);

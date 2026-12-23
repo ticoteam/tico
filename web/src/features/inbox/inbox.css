@@ -186,14 +186,15 @@
 .ibx-q-row.is-current :is(.ibx-q-row-top, .pill, time) {
   color: var(--ink-2);
 }
-.ibx-q-row.is-pick {
-  flex-direction: row;
+/* picking several: the row is one checkbox */
+.ibx-q-item > .check {
+  display: flex;
   align-items: flex-start;
-  gap: var(--s-2);
+  padding: var(--s-1h) var(--s-2);
+  border-radius: var(--r-ctl);
 }
-.ibx-q-row.is-disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.ibx-q-item > .check:hover {
+  background: var(--hover);
 }
 .ibx-q-row-body {
   display: flex;
@@ -1335,14 +1336,18 @@
 .phone[data-typing="page"] :is(.ibx-act, .ibx-mob-thread-acts){display:none}
 
 /* bundled outbound email approval card */
-.ibx-batch { display: flex; width: 100%; min-width: 0; overflow-wrap: anywhere; flex-direction: column; gap: var(--s-4); padding: var(--s-5); max-width: 720px; margin: 0 auto; }
-.ibx-batch-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3); }
-.ibx-batch-kicker { display: inline-flex; align-items: center; gap: var(--s-1h); margin: 0 0 var(--s-1); font-size: var(--t-xs); color: var(--muted); }
-.ibx-batch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
+/* on the edges the Inbox's other cards have */
+.ibx-batch { width: 100%; min-width: 0; max-width: 720px; overflow-wrap: anywhere; }
+.ibx-batch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-3); }
+/* the buttons take the next line before the title breaks */
+.ibx-batch-head > .ibx-title { flex: 1 0 auto; max-width: 100%; }
+/* the words, not the buttons' boxes, on the card's edges */
+.ibx-batch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); margin-inline: calc(-1 * var(--s-3)); }
 .ibx-batch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-1h); max-height: 52vh; overflow-y: auto; }
-.ibx-batch-row { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2h) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); }
+.ibx-batch-row { position: relative; display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2h) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); }
 .ibx-batch-row-top { display: flex; align-items: center; gap: var(--s-2); }
-.ibx-batch-row-top input[type='checkbox'] { flex-shrink: 0; }
+/* the box is pressed anywhere in the row's left edge */
+.ibx-batch-row-top > .check { flex: none; align-self: stretch; min-height: 0; gap: 0; margin: 0 calc(-1 * var(--s-2)) 0 calc(-1 * var(--s-3)); padding: 0 var(--s-2) 0 var(--s-3); }
 .ibx-batch-toggle { display: flex; flex-direction: column; gap: var(--s-0); flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; }
 .ibx-batch-subj { font-size: var(--t-sm); font-weight: var(--w-strong); color: var(--ink); word-break: break-word; }
 .ibx-batch-meta { display: flex; flex-wrap: wrap; gap: var(--s-2); font-size: var(--t-xs); color: var(--muted); }
@@ -1351,9 +1356,15 @@
 .ibx-batch-open .ico { rotate: -45deg; }
 .ibx-batch-foot { display: flex; align-items: center; gap: var(--s-2); padding-top: var(--s-2); border-top: 1px solid var(--line); }
 
-@container page (width <= 390px) {
+:where(html[data-layout="cards"]) {
+  .ibx-batch { padding-inline: var(--s-1); }
+  .ibx-batch-tools { margin-inline: calc(-1 * var(--s-3h)); }
+  .ibx-batch-row-top > .btn { margin-inline: calc(-1 * var(--s-2)); }
+}
+
+@container page (width <= 350px) {
   .ibx-batch-row-top { display: grid; grid-template-columns: auto 1fr auto; }
-  .ibx-batch-row-top .btn { grid-area: 2 / 2; justify-self: start; }
+  .ibx-batch-row-top > .btn { grid-area: 2 / 2; justify-self: start; margin-left: calc(-1 * var(--s-3h)); }
 }
 
 /* The deck as one place a person touches (InboxPage `touch`): no box of its own. */

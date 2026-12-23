@@ -376,17 +376,17 @@ function ConstitutionDialog({ id, title, onClose }: { id: string; title: string;
     >
       <div className="rr-law-text" aria-busy={doc.isPending || undefined}>
         {doc.data ? (
-          <textarea
-            className="rr-law-edit"
-            aria-label={title}
+          <Field
+            area
+            label={title}
+            labelHidden
             value={body}
-            onChange={(e) => setDraft(e.target.value)}
+            onValueChange={setDraft}
             placeholder="Write your company's core principles in Markdown…"
-            rows={14}
             autoFocus
           />
         ) : doc.isError ? (
-          <p className="row-sub">Couldn't load the constitution</p>
+          <ReadFault what="The constitution" reads={[doc]} inline />
         ) : null}
       </div>
     </Dialog>
