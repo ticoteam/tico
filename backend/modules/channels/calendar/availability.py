@@ -1450,14 +1450,14 @@ def _quoted(text: str) -> str:
 
 
 def _ask_owner(c: Any, ep: Row, row: Row, title: str, lines: list[str], *, host: str = "") -> None:
-    """A task about one booking, named on the booking: for `host` when one is given and can have it, else for the
-    endpoint's owner. It holds the guest's address and answers, so it is private: only who may act on it (and the
+    """A task about one booking, named on the booking: for `host` when they are one of its hosts and can have it, else for
+    the endpoint's owner. It holds the guest's address and answers, so it is private: only who may act on it (and the
     admins) reads it. Never undoes the booking's change."""
     # Somebody no longer on the roster is left out: a reader who is not there refuses the whole task.
     readers = [r for r in (ep["owner"], *ep["hosts"]) if H.human(c, H.actor_id(r))] if host else []
     typed = _typed(ep, row["booker_name"], json.loads(row["answers"]))
     body = "\n\n".join([*lines, _quoted(f"{row['booker_email']}, {row['start_at']}\n{typed}")])
-    for person in dict.fromkeys([host or ep["owner"], ep["owner"]]):
+    for person in dict.fromkeys([host if host in ep["hosts"] else ep["owner"], ep["owner"]]):
         try:
             task = H.task_create(
                 c,
@@ -1534,7 +1534,7 @@ def _settle(c: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: Map
             return ""
         _ask_owner(
             c,
-            ep,
+            _endpoint_of(c, row),  # as it is now: a host may have been taken off during the checks
             row,
             f"Approve or decline a booking on {_plain_title(ep)}",
             [
@@ -1902,6 +1902,12 @@ def _lapse_cancel(store: Any, booking_id: str) -> None:
         _drop_cancel(store, booking_id, row["updated_at"])
 
 
+def _not_expired(row: Row) -> None:
+    """Refuse to decide on a hold that has run out, which the sweep has yet to decline."""
+    if row["status"] == "held" and row["hold_until"] <= cal._z(_now()):
+        raise Problem("not_held", "This booking's hold has run out", 409)
+
+
 def _not_held(row: Row) -> Problem:
     said = row["status"].replace("_", " ")
     return Problem("not_held", f"This booking is {said}, so there is nothing to decide", 409)
@@ -2151,8 +2157,7 @@ def approve_booking(request: Request, response: Response, deps: Injected, slug: 
     def work(c: Any) -> None:
         _managed(c, deps.auth, who, slug, hosts=True)  # a host may be taken off while the calendar is read
         now = _booking(c, booking_id)
-        if now["status"] == "held" and now["hold_until"] <= cal._z(_now()):
-            raise Problem("not_held", "This booking's hold has run out", 409)
+        _not_expired(now)
         to, reason = ("slot_taken", "calendar") if state == "busy" else ("writing", now["reason"])
         if not _move(c, who.actor, booking_id, "held", to, decided_by=who.actor, reason=reason):
             raise _not_held(now)
@@ -2187,6 +2192,7 @@ def decline_booking(
     def work(c: Any) -> Row:
         ep = _managed(c, deps.auth, who, slug, hosts=True)
         row = _on_endpoint(c, ep, booking_id)
+        _not_expired(row)
         if not _move(c, who.actor, booking_id, "held", "declined", decided_by=who.actor, reason=reason):
             raise _not_held(row)
         _close_task(c, row, "Declined.")

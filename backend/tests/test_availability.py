@@ -930,6 +930,16 @@ def test_a_held_booking_is_its_hosts_to_decide_and_nobody_elses(site, google, ap
     assert post(api, path + "approve", {}, "cara-test")["booking"]["status"] == "confirmed"
     assert len(google.live("cara@acme.example")) == 1
 
+    # Taken off while the rules are read, she is neither given the guest's details nor a reader of them.
+    judged = Decide(api, "hold", host="Cara")
+    judged.during = lambda: site.change(hosts=["human:ana"])
+    third = site.book(at(13), email="lee@shop.example", expected=202)["booking"]
+    with site.store.read() as c:
+        kept = H.task_untagged(c, site.row(third["id"])["task_id"])
+    assert kept["owner_id"] == "human:dee" and H.task_readers(kept) == ["human:ana"]
+    site.change(hosts=["human:ana", "human:cara"])
+    Decide(api, "hold", host="Cara")
+
     create = H.task_create
 
     def refuse_cara(c, actor, title, body, owner, *args, **more):
@@ -990,7 +1000,8 @@ def test_a_hold_nobody_answers_is_declined_and_its_time_opens(site, api, told):
     availability.sweep(site.store)
     assert site.row(held["id"])["status"] == "held"
     site.age(held["id"], hold_until=z(datetime.now(UTC) - timedelta(minutes=1)))
-    post(api, f"availability/solo/bookings/{held['id']}/approve", {}, expected=409)
+    for word in ("approve", "decline"):
+        post(api, f"availability/solo/bookings/{held['id']}/{word}", {}, expected=409)
     availability.sweep(site.store)
     row = site.row(held["id"])
     assert (row["status"], row["reason"]) == ("declined", "expired") and told[-1][0] == "booking.declined"
