@@ -1112,13 +1112,10 @@ pub fn harness_command(
 
 /// Makes the process `command` starts the leader of a new session and process group, so a stop (`own`) reaches
 /// what it starts (tool commands, MCP servers, a browser) as well as itself. A turn's standard streams are piped, so
-/// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one.
+/// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one. A group alone is
+/// not enough: what a turn leaves running is also found by session (crate::turn_sweep), and this process's own holds
+/// every other turn.
 pub fn new_group(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    // Isolation is a container's, with no terminal to lose: there the group alone does, and a step before exec would
-    // copy this process (crate::isolation::GROUP_WRITABLE).
-    if crate::isolation::enabled() {
-        return command.process_group(0);
-    }
     // SAFETY: setsid is async-signal-safe, and a just-forked child leads no group, so it succeeds.
     unsafe {
         command.pre_exec(|| {
@@ -1691,6 +1688,22 @@ pub mod fixtures {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_turn_run_as_the_bot_user_has_a_session_of_its_own() {
+        if !isolationtests::child(
+            "hosts::tests::a_turn_run_as_the_bot_user_has_a_session_of_its_own",
+        ) {
+            return;
+        }
+        assert!(crate::isolation::enabled());
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("900").kill_on_drop(true);
+        let harness = new_group(&mut command).spawn().unwrap();
+        let pid = harness.id().unwrap() as i32;
+        // SAFETY: getsid only reads the session of a process this test started.
+        assert_eq!(unsafe { libc::getsid(pid) }, pid);
+    }
 
     #[test]
     fn output_style_and_verbosity_read_from_the_config_and_default_is_none() {
