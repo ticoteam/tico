@@ -83,6 +83,30 @@ def test_someone_elses_change_to_a_related_task_during_the_turn_leaves_no_state(
     assert settled_state(c) is None
 
 
+@pytest.mark.parametrize(
+    "state, finished, kept",
+    [
+        ("completed", BEFORE, True),
+        ("completed", DURING, False),
+        ("completed", STARTED, False),
+        ("running", None, False),
+    ],
+)
+def test_another_run_of_the_bot_leaves_no_state_only_when_it_overlapped(c, state, finished, kept):
+    add = "INSERT INTO attempts(id,lane,bot_id,state,finished_at,created_at) VALUES(?1,?1,'ops',?2,?3,?4)"
+    c.execute(add, ("this-run", "running", None, STARTED))  # the run itself never counts
+    c.execute(add, ("other-run", state, finished, BEFORE))
+    assert bool(settled_state(c)) is kept
+
+
+def test_the_overlap_check_never_reads_all_of_the_bots_runs(c):
+    _, seen = traced(c, lambda: settled_state(c))
+    sql = next(s for s in seen if "FROM attempts" in s)
+    plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
+    searches = [step for step in plan if "attempts" in step]
+    assert len(searches) == 2 and all(("state=" in s or "lane" in s or "finished_at>" in s) for s in searches), plan
+
+
 # The history-read sweep
 
 
