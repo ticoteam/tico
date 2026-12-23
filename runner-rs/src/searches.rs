@@ -179,23 +179,26 @@ mod tests {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         // Both are shells named `find` that wait on their input and start nothing: one started by a shell, as a turn's
-        // is, and one by this process.
+        // is, and one by this process. The script each runs stands where the folder would, above the workspace.
+        let script = std::env::temp_dir().join(format!("search-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&script, "read x\n").unwrap();
+        let workspace = script.join("workspace");
         let mut turn = Command::new("bash")
-            .args(["-c", "bash -c 'exec -a find sh -c \"read x\" /'; :"])
+            .args(["-c", "bash -c 'exec -a find sh \"$0\"' \"$0\"; :"])
+            .arg(&script)
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
         let _open = turn.stdin.take(); // waiting for it would close this, which ends it too
         let mut own = Command::new("sh")
             .arg0("find")
-            .args(["-c", "read x", "/"])
+            .arg(&script)
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let workspace = Path::new("/home/runner/workspace");
         let by = std::time::Instant::now() + Duration::from_secs(20);
         let first = loop {
-            let found = pass(workspace, &HashSet::new());
+            let found = pass(&workspace, &HashSet::new());
             if !found.is_empty() {
                 break found;
             }
@@ -204,10 +207,11 @@ mod tests {
         };
         assert_eq!(first.len(), 1);
         assert!(turn.try_wait().unwrap().is_none(), "one look ends nothing");
-        pass(workspace, &first);
+        pass(&workspace, &first);
         turn.wait().unwrap(); // the shell goes on once its search has ended
         assert!(own.try_wait().unwrap().is_none());
         own.kill().unwrap();
         own.wait().unwrap();
+        std::fs::remove_file(&script).unwrap();
     }
 }
