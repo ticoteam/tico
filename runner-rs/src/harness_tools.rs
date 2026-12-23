@@ -1551,13 +1551,24 @@ impl Harnesses {
                     slot.clone(),
                 );
                 let job2 = job.clone();
+                // A daily update takes the release the last check found; an owner's Update asks for the newest there is.
+                let known = if daily(&job) {
+                    text_of(&self.read("latest", &job.harness))
+                } else {
+                    String::new()
+                };
+                let waiting = self
+                    .staged
+                    .get(&job.harness)
+                    .and_then(|j| j.staged.as_ref())
+                    .map(|(dir, _)| dir.clone());
                 let work = move || {
                     let result = if job2.kind == "check" {
                         newest(&m).map(Value::String)
                     } else if job2.version.is_empty() {
-                        target(&m).and_then(|v| stage(&m, &v, &tools))
+                        target(&m).and_then(|v| stage(&m, &v, &known, waiting.as_deref(), &tools))
                     } else {
-                        stage(&m, &job2.version, &tools)
+                        stage(&m, &job2.version, "", waiting.as_deref(), &tools)
                     };
                     *into.lock().unwrap() = Some(result);
                 };
@@ -2107,10 +2118,53 @@ fn target(m: &Manifest) -> Result<String, String> {
     Ok(pick)
 }
 
-/// Install one complete copy beside whatever is there and prove it answers `--version`.
-fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
+/// In a copy that installed whole and answered `--version`: the version it answered.
+const CHECKED: &str = ".tico-checked";
+
+/// The copy of `version` an earlier runner process downloaded and never put in use (it restarted while the update
+/// waited for its turns), if there is one. Every other copy left that way is removed: only the one in use (`current`)
+/// and the one waiting for its switch (`waiting`) are kept.
+fn left_over(m: &Manifest, version: &str, waiting: Option<&Path>, root: &Path) -> Option<PathBuf> {
+    let current = std::fs::read_link(root.join("current"))
+        .ok()
+        .map(|l| root.join(l));
+    let mut found = None;
+    for entry in std::fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir())
+            || Some(&dir) == current.as_ref()
+            || Some(dir.as_path()) == waiting
+        {
+            continue;
+        }
+        let whole = found.is_none()
+            && !version.is_empty()
+            && std::fs::read_to_string(dir.join(CHECKED)).is_ok_and(|v| v == version)
+            && version_of(m, &dir.join(m.bin_relative()), VERSION_TIMEOUT_S) == version;
+        if whole {
+            found = Some(dir);
+        } else {
+            remove_install(&dir);
+        }
+    }
+    found
+}
+
+/// Install one complete copy beside whatever is there and prove it answers `--version`, or take the one an earlier
+/// runner process left ready. `known` is the release an empty `version` (the newest) is expected to be, if known.
+fn stage(
+    m: &Manifest,
+    version: &str,
+    known: &str,
+    waiting: Option<&Path>,
+    tools: &Path,
+) -> Result<Value, String> {
     let root = tools.join(&m.id);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let wanted = if version.is_empty() { known } else { version };
+    if let Some(dir) = left_over(m, wanted, waiting, &root) {
+        return Ok(json!({"dir": dir.display().to_string(), "version": wanted}));
+    }
     let dest = root.join(&uuid::Uuid::new_v4().simple().to_string()[..10]);
     std::fs::create_dir(&dest).map_err(|e| e.to_string())?;
     let result = (|| {
@@ -2127,6 +2181,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
                 m.version_args.join(" ")
             ));
         }
+        std::fs::write(dest.join(CHECKED), &found).map_err(|e| e.to_string())?;
         Ok(json!({"dir": dest.display().to_string(), "version": found}))
     })();
     if result.is_err() {
@@ -3396,6 +3451,48 @@ mod tests {
             m.h.read("cold_wait", "claude-code").is_null(),
             "the wait is over"
         );
+    }
+
+    #[test]
+    fn an_update_downloaded_before_a_restart_is_used_and_other_leftovers_go() {
+        let mut m = Machine::new(true);
+        m.h.check_every = f64::INFINITY; // no `step` here starts a real check
+        m.stage("2.1.300");
+        m.h.step(HashSet::new);
+        let root = m.h.tools.join("claude-code");
+        let copy = |name: &str, version: &str, checked: bool| {
+            let dir = root.join(name);
+            fake_cli(&dir.join("node_modules/.bin/claude"), version);
+            if checked {
+                std::fs::write(dir.join(CHECKED), version).unwrap();
+            }
+            dir
+        };
+        // What restarts leave while an update waits: whole copies, one cut off part-way, and an older release.
+        let ready = copy("aaaa", "2.1.316", true);
+        let older = copy("bbbb", "2.1.310", true);
+        let cut_off = copy("cccc", "2.1.316", false);
+        let waiting = copy("dddd", "2.1.305", true);
+        let manifest = m.h.manifests["claude-code"].clone();
+
+        // The daily update knows the release it is after: nothing is downloaded.
+        let staged = stage(&manifest, "", "2.1.316", Some(&waiting), &m.h.tools).unwrap();
+        assert_eq!(
+            staged,
+            json!({"dir": ready.display().to_string(), "version": "2.1.316"})
+        );
+        assert!(!older.exists() && !cut_off.exists());
+        assert!(ready.exists() && waiting.exists());
+        assert_eq!(m.h.detect(&manifest, &m.managed(), 15), "2.1.300");
+        // So does a pin's exact version.
+        assert_eq!(
+            stage(&manifest, "2.1.316", "", Some(&waiting), &m.h.tools).unwrap(),
+            staged
+        );
+        // An owner's Update wants the newest there is, so no copy is taken for it.
+        assert_eq!(left_over(&manifest, "", Some(&waiting), &root), None);
+        assert!(!ready.exists() && waiting.exists());
+        assert!(m.managed().exists());
     }
 
     #[test]
