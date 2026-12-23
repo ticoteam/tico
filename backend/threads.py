@@ -1115,9 +1115,8 @@ def readable_sql(
         legacy = _qlist(["shared:" + s for s in shared])
         if per_row:
             bound += (
-                f" OR EXISTS (SELECT 1 FROM messages lm JOIN conversations lr ON lr.id=lm.conversation_id "
-                f"WHERE lm.conversation_id={x}id AND lr.audience='home' "
-                f"AND lm.legacy_audience IS NOT NULL AND lm.legacy_audience IN {legacy})"
+                f" OR ({x}audience='home' AND EXISTS (SELECT 1 FROM messages lm WHERE lm.conversation_id={x}id "
+                f"AND lm.legacy_audience IS NOT NULL AND lm.legacy_audience IN {legacy}))"
             )
         else:
             bound += (
