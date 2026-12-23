@@ -2639,26 +2639,35 @@ async fn a_slow_repository_download_goes_on_beside_the_heartbeat() {
     .unwrap();
     let config = crate::config::Config::load(&config_path).unwrap();
     let mine = config.runner_id();
-    let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+    // A server that takes the call and says nothing holds the fetch open.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = format!("http://{}", silent.local_addr().unwrap());
     let runner = std::sync::Arc::new(crate::runner::Runner::new(
         config,
-        client,
+        crate::client::Client::new(&hub, "t", 60, 0).unwrap(),
         crate::state::State::open(&tmp.0.join("state")).unwrap(),
     ));
     let entry = json!({"bot": bot, "repository": "org/slow-bot", "config": {}, "generation": 1, "runner_id": mine});
+    let wait = std::time::Duration::from_millis(50);
 
-    // No time to wait: the heartbeat goes on while the download is still to do, and the next one starts no second.
-    runner
-        .fetch_missing(&[entry.clone()], std::time::Duration::ZERO)
-        .await;
-    assert!(runner.fetching.try_lock().is_err());
-    runner
-        .fetch_missing(&[entry], std::time::Duration::ZERO)
-        .await;
-    assert!(fetchrepo::problem(&bot).is_none());
+    // The heartbeat goes on while the download does, and the next one starts no second.
+    runner.fetch_missing(&[entry.clone()], wait).await;
+    let (call, _) = silent.accept().await.unwrap();
+    runner.fetch_missing(&[entry], wait).await;
+    assert!(runner.fetching.lock().unwrap().contains(&bot));
+    assert_eq!(
+        fetchrepo::problem(&bot).unwrap(),
+        "Its repository org/slow-bot is being downloaded to this computer"
+    );
 
-    // It ends by itself, and its answer (no GitHub access here) is the bot's readiness problem.
-    drop(runner.fetching.lock().await);
+    // It ends by itself, asks for a heartbeat, and its answer is the bot's readiness problem.
+    drop((call, silent));
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !runner.events.take("heartbeat") {
+        assert!(std::time::Instant::now() < by, "no heartbeat was asked for");
+        tokio::task::yield_now().await;
+    }
+    assert!(runner.fetching.lock().unwrap().is_empty());
     let problem = fetchrepo::problem(&bot).unwrap();
     assert!(
         problem.starts_with("Cannot fetch org/slow-bot"),

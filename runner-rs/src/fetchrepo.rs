@@ -18,6 +18,30 @@ use crate::util::{log, text_of, truthy};
 pub const FETCH_RETRY_S: u64 = 120;
 /// How long a heartbeat waits for missing repositories (`fetch_missing`): most are here by then, and its rows say so.
 pub const FETCH_WAIT: Duration = Duration::from_secs(20);
+/// How many missing repositories are fetched at once, so a slow one does not hold up the rest.
+const FETCHES: usize = 3;
+/// How a readiness row says its repository is on its way: the server's Health reads it (backend/health_github.py).
+const DOWNLOADING: &str = "is being downloaded to this computer";
+
+/// The bots whose missing repository is being fetched.
+pub type Fetches = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
+/// One bot's fetch, in `Fetches` until it is dropped.
+struct Fetching(Fetches, String);
+
+impl Fetching {
+    /// None while an earlier fetch of the bot goes on.
+    fn begin(fetches: &Fetches, bot: &str) -> Option<Fetching> {
+        let new = fetches.lock().unwrap().insert(bot.to_string());
+        new.then(|| Fetching(fetches.clone(), bot.to_string()))
+    }
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
 /// How long a checkout whose history GitHub has not taken is left before the next readiness-time try.
 const PUBLISH_RETRY: Duration = Duration::from_secs(3600);
 /// One readiness-time publish every this long across all bots, so many unpublished checkouts spread their calls out.
@@ -541,7 +565,7 @@ impl Runner {
         remember(
             bot,
             String::new(),
-            format!("{repository} is being downloaded to this computer"),
+            format!("Its repository {repository} {DOWNLOADING}"),
         );
         let mut problem = if path.join(".git").exists() {
             // A personal copy of a shared bot is cloned from its original's address: it only fast-forwards.
@@ -676,27 +700,11 @@ impl Runner {
     /// Before readiness: each bot assigned here without AGENT.md gets its repository fetched; the problem found
     /// goes to its readiness row (`problem`) in place of the plain "missing" line. The heartbeat waits at most `wait`
     /// for them, since one repository can take minutes and a computer that says nothing for that long looks offline:
-    /// what is left goes on beside it, and a heartbeat is asked for when it is done. One round runs at a time.
+    /// what is left goes on beside it, and each asks for a heartbeat when it is done.
     pub async fn fetch_missing(self: &Arc<Self>, assignments: &[Value], wait: Duration) {
-        let Ok(round) = self.fetching.clone().try_lock_owned() else {
-            return;
-        };
-        let (runner, assignments) = (self.clone(), assignments.to_vec());
-        let mut fetched = tokio::spawn(async move {
-            runner.fetch_each(&assignments).await;
-            drop(round);
-        });
-        if tokio::time::timeout(wait, &mut fetched).await.is_err() {
-            let events = self.events.clone();
-            tokio::spawn(async move {
-                let _ = fetched.await;
-                events.ask(&["heartbeat"]);
-            });
-        }
-    }
-
-    async fn fetch_each(&self, assignments: &[Value]) {
         let mine = self.config.runner_id();
+        let began = Instant::now();
+        let mut fetches = tokio::task::JoinSet::new();
         for entry in assignments {
             let bot = text_of(&entry["bot"]);
             if mine.is_empty() || text_of(&entry["runner_id"]) != mine {
@@ -706,7 +714,23 @@ impl Runner {
             if crate::instructions::present(&path) {
                 continue;
             }
-            self.fetch_repository(&bot, entry, &path).await;
+            let Some(fetching) = Fetching::begin(&self.fetching, &bot) else {
+                continue;
+            };
+            let (runner, entry) = (self.clone(), entry.clone());
+            fetches.spawn(async move {
+                static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FETCHES);
+                let _room = ROOM.acquire().await;
+                runner.fetch_repository(&bot, &entry, &path).await;
+                drop(fetching);
+                if began.elapsed() >= wait {
+                    runner.events.ask(&["heartbeat"]);
+                }
+            });
+        }
+        let all = async { while fetches.join_next().await.is_some() {} };
+        if tokio::time::timeout(wait, all).await.is_err() {
+            fetches.detach_all();
         }
     }
 }

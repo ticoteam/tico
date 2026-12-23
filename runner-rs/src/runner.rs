@@ -71,8 +71,8 @@ pub struct Runner {
     pub sign_in: crate::signin::SignIn,
     /// The last history-publish failure per bot, so it is logged when it changes.
     pub publish_notes: Mutex<HashMap<String, String>>,
-    /// Held while bots' missing repositories are fetched (crate::fetchrepo fetch_missing).
-    pub fetching: Arc<tokio::sync::Mutex<()>>,
+    /// The bots whose missing repository is being fetched (crate::fetchrepo fetch_missing).
+    pub fetching: crate::fetchrepo::Fetches,
     pub attempt_bots: Mutex<HashMap<String, String>>,
     pub runtime_rows: Mutex<Map<String, Value>>,
     /// The last readiness probe (readiness::probe_all): what the heartbeat's rows are composed from.
@@ -772,7 +772,10 @@ impl Runner {
                 Arc::new(assignments.as_array().cloned().unwrap_or_default());
             self.assignments_loaded.store(true, Ordering::SeqCst);
             // The scaler wakes idle Burst workers when eligible work queues.
-            let burst = if crate::follow::feature("burst_preparation") {
+            // The offer stands while its repository is still being fetched: another would leave it when it is ready.
+            let burst = if self.is_fetching() {
+                self.burst.lock().unwrap().clone()
+            } else if crate::follow::feature("burst_preparation") {
                 self.client
                     .get("runners/assignments?burst=true")
                     .await
@@ -1579,6 +1582,10 @@ impl Runner {
         }
     }
 
+    fn is_fetching(&self) -> bool {
+        !self.fetching.lock().unwrap().is_empty()
+    }
+
     /// Whether no bot turn, unanswered claim, or background inbox rewrite is active.
     fn is_idle(&self, workers_empty: bool) -> bool {
         workers_empty && !self.has_unanswered_claim() && !crate::inbox_rewrites::busy()
@@ -1598,7 +1605,9 @@ impl Runner {
         }
         match crate::relays::activity() {
             Activity::Idle
-                if maintaining || crate::follow::shared().is_some_and(|f| f.main_busy()) =>
+                if maintaining
+                    || self.is_fetching()
+                    || crate::follow::shared().is_some_and(|f| f.main_busy()) =>
             {
                 Activity::Settling
             }
