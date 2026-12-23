@@ -386,13 +386,16 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       clearTimeout(blur);
       blur = window.setTimeout(focusMoved, 50);
     };
-    el.addEventListener('focusin', focusMoved);
+    // A button takes the focus as the finger goes down on it: the bar and the keys' room come back after the press, or
+    // the button moves from under the finger and the press is lost.
+    const focusCame = (e: FocusEvent) => (typedIn(e.target as HTMLElement) ? focusMoved() : later());
+    el.addEventListener('focusin', focusCame);
     el.addEventListener('focusout', later);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
-      el.removeEventListener('focusin', focusMoved);
+      el.removeEventListener('focusin', focusCame);
       el.removeEventListener('focusout', later);
     };
   }, []);
