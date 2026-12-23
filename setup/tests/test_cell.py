@@ -1334,6 +1334,20 @@ def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(
     assert pages > 20 and 500 <= count <= 500 + len(writes)
 
 
+def test_a_snapshot_that_runs_out_of_memory_is_not_kept(tmp_path):
+    import sqlite3
+
+    db, part = tmp_path / "hub.sqlite", tmp_path / ".snapshot-test.sqlite.part"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE log(id INTEGER PRIMARY KEY)")
+    conn.close()
+    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
+    script = script.replace("os.fsync(fd)", "raise MemoryError")
+    res = subprocess.run([sys.executable, "-c", script, str(part), "20"], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 1 and "MemoryError" in res.stderr
+    assert not part.exists()
+
+
 def _cores(host, *names, fresh=()):
     """core folders under the host's /opt/tico-cell, all older than cell.FRESH_S except `fresh`."""
     base = host.etc / cell.CORES

@@ -357,14 +357,15 @@ ROLLBACK_SPARE = 256 << 20  # free bytes a rollback keeps beyond its staged copy
 # online SQLite backup without blocking concurrent writers or Litestream replication in WAL mode. The read transaction
 # held on the source keeps every step on that one snapshot (without it, a write between two steps starts the copy over).
 # People are using the app meanwhile, so the copy is gentle: each STEP bytes go to disk and leave the page cache at once
-# (gigabytes left unwritten would make every sync of the live database wait for them), and it rests as long as each step
-# took while it stays on course to finish within half its time and CALM seconds.
+# (gigabytes left unwritten would make every sync of the live database wait for them), and it rests half as long as each
+# step took while it stays on course to finish within half its time and CALM seconds. No longer than that: a rollback
+# puts this copy back, without what was written since it began, and the write-ahead log grows until it ends.
 # It shares the server's memory limit (no swap) and opens the live database read-only. When it fails (an OOM kill is
 # exit 137), `update` takes the stopped server's copy instead.
 ONLINE_SNAPSHOT_SCRIPT = """
 import glob, os, sqlite3, sys, threading, time, urllib.parse
 DB = "/data/hub.sqlite"
-STEP, CALM = 16 << 20, 300
+STEP, CALM = 16 << 20, 180
 part, seconds = sys.argv[1], float(sys.argv[2])
 began = time.monotonic()
 deadline = began + seconds
@@ -393,14 +394,14 @@ def run():
             settle(fd)
             now = time.monotonic()
             if left and (now - began) * pages < min(seconds / 2, CALM) * (pages - left):
-                time.sleep(now - step[0])
+                time.sleep((now - step[0]) / 2)
             step[0] = time.monotonic()
         source.backup(target, pages=max(1, STEP // size), progress=rest)
         target.close()
         target = None
         settle(fd)
-    except (sqlite3.Error, OSError) as exc:
-        err.append(str(exc))
+    except Exception as exc:  # any of them, a MemoryError too: a copy cut short is never kept as a good one
+        err.append(str(exc) or type(exc).__name__)
     finally:
         if fd is not None:
             os.close(fd)
