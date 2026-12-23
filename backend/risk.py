@@ -526,8 +526,25 @@ def list_risks(auth: Any, c: Any, who: Any, task: str | None = None) -> Row:
 
 def _current(c: Any, ids: Any) -> dict[str, str]:
     """{stored id: the id it answers as now}: a merged record answers as the one it was merged into, whose
-    sources say who may see it; the merged row itself has none left, and a record with none shows to everyone."""
-    return {ident: ES.follow_merges(c, [ident])[0] for ident in dict.fromkeys(ids)}
+    sources say who may see it; the merged row itself has none left, and a record with none shows to everyone.
+    ES.follow_merges for each id, reading one step of every chain together."""
+    now = dict.fromkeys(ids, "")
+    into: dict[str, str] = {}  # each id read: the id it was merged into, "" for one that was not
+    while unread := set(now).union(into.values()) - {"", *into}:
+        into |= dict.fromkeys(unread, "")
+        for part in _H.chunks(sorted(unread)):
+            marks = ",".join("?" * len(part))
+            merged = f"SELECT id, merged_into_id FROM entities WHERE status='merged' AND id IN ({marks})"
+            into.update((r[0], r[1] or "") for r in c.execute(merged, part))
+    for ident in now:
+        current, seen = ident, {ident}
+        while onward := into.get(current):
+            if onward in seen:
+                raise ValueError("An entity's merge chain contains a cycle")
+            seen.add(onward)
+            current = onward
+        now[ident] = current
+    return now
 
 
 def _entity(c: Any, actor: str, ident: str, field: str) -> str:

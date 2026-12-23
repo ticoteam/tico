@@ -6,6 +6,7 @@ with the same Idempotency-Key lands once.
 
 Every path is under /api/v2/entities, not /api/v2/directory, which is the people directory's (SSO and SCIM)."""
 
+import json
 import sqlite3
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
@@ -193,14 +194,19 @@ def _with_document_files(c: sqlite3.Connection, request: Request, auth: "Auth", 
     links = cast("list[dict[str, Any]]", body.get("links") or [])
     documents = [str(link["other_id"]) for link in links if link.get("other_type") in ES.NOT_CONTACTS]
     found = ES.document_files(c, documents)
+    rows: dict[str, sqlite3.Row] = {}
+    if found:
+        for row in c.execute(
+            "SELECT f.*, p.file_id AS page_id FROM bot_files f LEFT JOIN pages p ON p.file_id = f.id "
+            "WHERE f.id IN (SELECT value FROM json_each(?)) AND f.state <> 'deleted'",
+            (json.dumps(list(found.values())),),
+        ):
+            rows[row["id"]] = row
+        F.prime_visible(c, list(rows.values()))  # pyright: ignore[reportUnknownMemberType]
     cache: dict[Any, Any] = {}
     shown: dict[str, dict[str, Any] | None] = {}
     for entity_id, file_id in found.items():
-        row = c.execute(
-            "SELECT f.*, p.file_id AS page_id FROM bot_files f LEFT JOIN pages p ON p.file_id = f.id "
-            "WHERE f.id = ? AND f.state <> 'deleted'",
-            (file_id,),
-        ).fetchone()
+        row = rows.get(file_id)
         visible = bool(row) and F.file_visible(c, auth, request.state.identity, row, cache)  # pyright: ignore[reportUnknownMemberType]
         shown[entity_id] = (
             {"id": row["id"], "title": row["title"], "page": row["page_id"] is not None} if row and visible else None

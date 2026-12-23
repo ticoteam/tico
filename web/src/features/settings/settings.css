@@ -18,8 +18,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .facts .fact.set-sw{grid-template-columns:minmax(0,1fr)}
 .set-sw .opt{min-height:30px;display:grid;grid-template-columns:176px auto;justify-content:start;align-items:center;gap:0;color:var(--muted)}
 .set-sw .opt>.switch{margin-left:0}
-.set-sw .opt>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
-.set-sw.is-wrap .opt>span:first-child{white-space:normal;overflow:visible;line-height:18px}
+.set-sw .opt>span:first-child{padding-right:var(--s-3);line-height:18px} /* never cut: its words are the setting */
+/* in a side panel the switch stands at the right edge, as the other values do */
+:is(.pnl,.pk-rec-side) .set-sw .opt{grid-template-columns:minmax(0,1fr) auto}
 .set-sw.is-pending{visibility:hidden}
 .set-sw-detail{margin:0 0 var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 /* the section list: 30px lines, the open one on a grey wash (settings.css .set-link.is-selected) */
@@ -46,6 +47,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 
 /* dense rows: one line each, cells on the section's grid (--g) */
 .pk-settings .row[class*="g-"],.pk-dashboard .row[class*="g-"]{column-gap:var(--s-3);grid-template-columns:var(--g)}
+/* rows of words alone: their two sizes share one baseline */
+.pk-settings :is(.g-hl,.row.g-computer){align-content:center;align-items:baseline}
+.g-computer>.ico{align-self:center}
 .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
 .row-cell{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2);font-size:var(--t-sm)}
 .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
@@ -74,7 +78,7 @@ div.row{cursor:default}
 .g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
 .g-tok{--g:minmax(0,1fr) 96px 120px 68px}
 .g-chg{--g:var(--av-sm) minmax(0,1fr) 160px}
-.g-hl{--g:120px minmax(0,1fr) auto 92px;grid-template-areas:"name sub fixes word"}
+.g-hl{--g:120px minmax(0,1fr) auto auto;grid-template-areas:"name sub fixes word"}
 /* Needs a look rows (and any check with a fix) stack as on a phone so neither the name nor the reason is cut to one line;
    Fine rows without a fix stay on their single line. */
 .g-hl:where(.is-bad),.g-hl:where(:has(.hl-act)){--g:minmax(0,1fr) auto;grid-template-areas:"name word" "sub sub";height:auto;min-height:var(--row);padding-block:var(--s-2);row-gap:var(--s-0)}
@@ -129,6 +133,9 @@ div.row{cursor:default}
 /* Add computer: a command, its note above, its copy button at the right */
 .set-cmd{display:grid;gap:var(--s-1)}
 .set-cmd-note{font-size:var(--t-sm);color:var(--ink-2)}
+/* straight under a section's name it starts where the name does */
+.stage-head+p.set-cmd-note,.pk-sec>div>p.set-cmd-note{padding:0 var(--s-2) var(--s-2)}
+html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .set-version{display:grid;gap:var(--s-1);padding-block:var(--s-1)}
 .set-version-actions{display:flex;align-items:center;flex-wrap:wrap;min-height:var(--ctl);gap:var(--s-1)}
 /* alone, its words start where the values do */
@@ -341,9 +348,10 @@ html[data-layout="cards"] .g-tok>:nth-child(2),html[data-layout="cards"] .g-tok>
 html[data-layout="cards"] .g-use{--g:var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
-html[data-layout="cards"] .g-bots>:nth-child(n+4):not(:last-child,.c-paid-by){display:none}
+html[data-layout="cards"] .g-bots>:nth-child(n+4):not(.fl-more,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}
 html[data-layout="cards"] .g-mod{--g:minmax(0,1fr) auto}
 html[data-layout="cards"] .g-mod>:nth-child(n+2):not(.is-strong){display:none}
 html[data-layout="cards"] .g-lim{--g:var(--av-sm) minmax(0,1fr) auto auto;grid-template-areas:"av name used of" "bar bar bar per"}

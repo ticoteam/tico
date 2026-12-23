@@ -123,13 +123,14 @@ def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(clo
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
 
 
-def test_a_refusal_of_a_repeated_launch_is_unknown_because_the_first_may_have_worked(cloud):
+@pytest.mark.parametrize("code", ["RequestLimitExceeded", "InsufficientInstanceCapacity"])
+def test_a_refusal_of_a_repeated_launch_is_unknown_because_the_first_may_have_worked(cloud, code):
     provider, calls, _ = cloud
     spot_prices(calls)
     images(calls)
     calls.add_response("describe_instances", shown())
     again = {"RetryAttempts": 1}
-    calls.add_client_error("run_instances", "RequestLimitExceeded", http_status_code=400, response_meta=again)
+    calls.add_client_error("run_instances", code, http_status_code=400, response_meta=again)
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
 
 
@@ -171,7 +172,9 @@ def test_a_start_that_ran_out_of_time_between_tries_made_nothing(cloud):
     spot_prices(calls)
     images(calls)
     calls.add_response("describe_instances", shown())
-    assert provider._cheapest(aws.SPOT, NEED) and provider._image("x64")  # kept, so only the list and tries are asked
+    assert provider._cheapest(aws.SPOT, NEED)[0] and provider._image(
+        "x64"
+    )  # kept, so only the list and tries are asked
     runs(calls, "m6a.large", code="InsufficientInstanceCapacity")
     provider.clock = clock(0, 1, 2, 3, 21)
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
@@ -310,6 +313,7 @@ def test_the_quote_covers_the_dearest_type_for_the_longest_life_and_is_none_with
     assert quote and quote.hourly_microusd == 100_800 + EXTRAS
     calls.add_client_error("describe_spot_price_history", "InternalError")
     assert provider.price("spot:arm64", ASKED) is None
+    assert provider.price("spot:arm64", ASKED) is None  # coalesced after a failed price lookup
 
 
 def test_types_fit_the_job():
@@ -323,3 +327,11 @@ def test_what_can_never_start_is_refused_before_aws_is_asked(cloud):
     big = provider.start("job-1", aws.SPOT, ASKED, "x" * aws.USER_DATA_MOST)
     assert big == Refused(reason="boot_too_large")
     assert provider.start("job-1", "reserved", ASKED, "echo hi") == Refused(reason="bad_setup")
+
+
+def test_throttled_inventory_does_not_rule_out_the_market(cloud):
+    provider, calls, _ = cloud
+    spot_prices(calls)
+    images(calls)
+    calls.add_client_error("describe_instances", "RequestLimitExceeded")
+    assert provider.start("job-1", aws.SPOT, ASKED, "") == Unknown()

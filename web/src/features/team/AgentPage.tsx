@@ -570,7 +570,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
               />
               <PagesLine agent={actor.id} />
             </Facts>
-            {instructions.data && (
+            {(instructions.data || instructions.isPending) && (
               <div className="ins">
                 <div className="ins-head">
                   <span>Instructions</span>
@@ -583,12 +583,16 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
                     onClick={() => setEditing('instructions')}
                   />
                 </div>
-                <Link className="ins-text" href={`${path}?tab=instructions`} title="Open the instructions">
-                  {lead.map((p, i) => (
-                    <p key={i}>{p}</p>
-                  ))}
-                </Link>
-                {instructions.data.updated_at && <p className="ins-by">{stamp(instructions.data.updated_at)}</p>}
+                {instructions.data ? (
+                  <Link className="ins-text" href={`${path}?tab=instructions`} title="Open the instructions">
+                    {lead.map((p, i) => (
+                      <p key={i}>{p}</p>
+                    ))}
+                  </Link>
+                ) : (
+                  <div className="ins-text is-coming" />
+                )}
+                {instructions.data?.updated_at && <p className="ins-by">{stamp(instructions.data.updated_at)}</p>}
               </div>
             )}
             {row?.agent && manage && (

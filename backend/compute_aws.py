@@ -13,6 +13,7 @@ import hashlib
 import math
 import re
 import time
+from threading import Lock, local
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,7 +35,7 @@ ADDRESS_HOUR, DISK_GB_HOUR = 5_000, 110
 MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
 # An operation asks AWS nothing new after ASK_FOR_S, and one call takes 23 seconds at most (`connect`), so none lasts
-# longer than 43. The compute service answers nobody meanwhile, and its leases have 60 seconds to spare.
+# longer than 43. Concurrent requests must never extend each other's deadline.
 ASK_FOR_S = 20
 IMAGE_FOR_S = 3600
 USER_DATA_MOST = 16_384  # EC2's limit, before base64
@@ -126,7 +127,9 @@ class Aws:
     now: Callable[[], float] = time.time
     clock: Callable[[], float] = time.monotonic
     settle_seconds: int = 60
-    _until: float = math.inf
+    _image_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _price_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _deadline: local = field(default_factory=local, init=False, repr=False, compare=False)
     _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
 
@@ -136,7 +139,12 @@ class Aws:
         import boto3
         from botocore.config import Config
 
-        config = Config(connect_timeout=3, read_timeout=8, retries={"mode": "standard", "total_max_attempts": 2})
+        config = Config(
+            max_pool_connections=24,
+            connect_timeout=3,
+            read_timeout=8,
+            retries={"mode": "standard", "total_max_attempts": 2},
+        )
         return cls(
             boto3.client("ec2", region_name=setup.region, config=config),
             boto3.client("pricing", region_name="us-east-1", config=config),
@@ -145,12 +153,12 @@ class Aws:
 
     def price(self, profile: str, resources: Resources) -> Quote | None:
         """None when AWS gives no price: with a daily limit set, do not rent what cannot be counted."""
-        self._until = self.clock() + ASK_FOR_S
+        self._deadline.until = self.clock() + ASK_FOR_S
         asked = _asked(profile, resources)
         if not asked:
             return None
         market, need = asked
-        types, prices = self._cheapest(market, need), self._priced(market, types_for(need))
+        types, prices = self._cheapest(market, need)
         dearest = max((prices[name] for name in types if name in prices), default=None)
         if dearest is None:
             return None
@@ -164,20 +172,22 @@ class Aws:
     def start(self, request_id: str, profile: str, resources: Resources, boot: str) -> Started | Refused | Unknown:
         from botocore.exceptions import BotoCoreError, ClientError
 
-        self._until = self.clock() + ASK_FOR_S
+        self._deadline.until = self.clock() + ASK_FOR_S
         asked, data = _asked(profile, resources), user_data(boot, self.setup.most_minutes)
         if len(data.encode()) > USER_DATA_MOST:
             return Refused(reason="boot_too_large")
         if not asked or not self.setup.subnets:
             return Refused(reason="bad_setup")
         market, need = asked
-        types = self._cheapest(market, need)
+        types, prices = self._cheapest(market, need)
         if not types:
             return Refused(reason="no_fit")
         try:
             image = self._image(need.arch)
             made = [one for one in self._instances() if one.request_id == request_id]
         except ClientError as error:
+            if _code(error) == "RequestLimitExceeded":
+                return Unknown()
             return _refusal(error)
         except BotoCoreError:
             return Unknown()
@@ -186,20 +196,19 @@ class Aws:
             return Started(machine_id=str(oldest.machine_id))
         if not image:
             return Refused(reason="bad_setup")
-        prices = self._priced(market, types_for(need))
-        for type_, subnet in islice(_spread(types, self.setup.subnets), MOST_TRIES):
-            if self.clock() >= self._until:
-                break
+        for attempt, (type_, subnet) in enumerate(islice(_spread(types, self.setup.subnets), MOST_TRIES)):
+            if self.clock() >= self._deadline.until:
+                return Refused(reason="no_room" if attempt else "busy")
             rate = _rate(prices[type_], need) if type_ in prices else None
             try:
                 found = self.ec2.run_instances(
                     **self._request(request_id, market, type_, subnet, image, need, data, rate)
                 )
             except ClientError as error:
+                if error.response.get("ResponseMetadata", {}).get("RetryAttempts"):
+                    return Unknown()  # the first call may have worked, even on a subsequent shortage
                 if _code(error) in NO_ROOM:
                     continue
-                if error.response.get("ResponseMetadata", {}).get("RetryAttempts"):
-                    return Unknown()  # this refuses the second call; the first got no answer and may have made one
                 return _refusal(error)
             except BotoCoreError:
                 return Unknown()
@@ -209,7 +218,7 @@ class Aws:
     def machines(self) -> list[Instance]:
         from botocore.exceptions import BotoCoreError, ClientError
 
-        self._until = self.clock() + ASK_FOR_S
+        self._deadline.until = self.clock() + ASK_FOR_S
         try:
             found = self._instances()
         except (BotoCoreError, ClientError) as error:
@@ -241,7 +250,7 @@ class Aws:
     def _in_time(self) -> None:
         from botocore.exceptions import ReadTimeoutError
 
-        if self.clock() >= self._until:
+        if self.clock() >= getattr(self._deadline, "until", math.inf):
             raise ReadTimeoutError(endpoint_url="AWS")
 
     def _pages(self, call: str, **asked: Any) -> Iterator[dict[str, Any]]:
@@ -280,16 +289,18 @@ class Aws:
     def _most_seconds(self) -> int:
         return (self.setup.most_minutes + STOP_MIN) * 60
 
-    def _cheapest(self, market: str, need: Need) -> list[str]:
+    def _cheapest(self, market: str, need: Need) -> tuple[list[str], dict[str, int]]:
         """The types a start tries. One with no price is not sold in this region, unless AWS gave no prices at all."""
         types = types_for(need)
         prices = self._priced(market, types)
-        return (
-            sorted((name for name in types if name in prices), key=prices.__getitem__)[:MOST_TYPES]
-            or types[:MOST_TYPES]
-        )
+        ranked = sorted((name for name in types if name in prices), key=prices.__getitem__)
+        return (ranked or types)[:MOST_TYPES], prices
 
     def _image(self, arch: str) -> str | None:
+        with self._image_lock:
+            return self._cached_image(arch)
+
+    def _cached_image(self, arch: str) -> str | None:
         """The newest image. A failed look-up uses the one found before."""
         from botocore.exceptions import BotoCoreError, ClientError
 
@@ -360,6 +371,10 @@ class Aws:
         return asked
 
     def _priced(self, market: str, types: list[str]) -> dict[str, int]:
+        with self._price_lock:
+            return self._cached_prices(market, types)
+
+    def _cached_prices(self, market: str, types: list[str]) -> dict[str, int]:
         """Prices are kept for PRICE_FOR_S. Without them a start still works, in the order of `types_for`."""
         from botocore.exceptions import BotoCoreError, ClientError
 
@@ -370,7 +385,10 @@ class Aws:
         try:
             prices = self._spot_prices(types) if market == SPOT else self._on_demand_prices(types)
         except (BotoCoreError, ClientError):
-            return kept[1] if kept else {}
+            prices = kept[1] if kept else {}
+            # Share the error briefly so a burst does not serially retry a failed lookup.
+            self._prices[key] = (self.now() - PRICE_FOR_S + 15, prices)
+            return prices
         self._prices[key] = (at, prices)
         return prices
 

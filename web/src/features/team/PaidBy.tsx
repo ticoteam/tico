@@ -139,6 +139,21 @@ export function PaidBy({ bot, runtime, fleet = false }: { bot: string; runtime?:
     </span>
   );
   if (fleet) return <div ref={cell} className="c-paid-by">{active && (reading || listing ? coming : picker(active))}</div>;
+  // its lines are there while it is read, so nothing under them moves when it comes
+  if (reading || listing)
+    return (
+      <>
+        <Fact label="Paid by">
+          {['claude', 'codex', 'antigravity'].map((tool) => (
+            <span key={tool} className="paid-by-tool is-coming" aria-hidden="true">
+              <span>{TOOLS[tool as Tool]}</span>
+              <ValueButton label="Paid by" disabled>Not set</ValueButton>
+            </span>
+          ))}
+        </Fact>
+        <Fact label="Last turn">{null}</Fact>
+      </>
+    );
   if (!data?.subscriptions || !catalog?.subscriptions) return null;
   const tools = [...new Set([...(catalog.kinds ?? []).map((k) => k.runtime), ...Object.keys(data.subscriptions)])].filter(isTool);
   return (

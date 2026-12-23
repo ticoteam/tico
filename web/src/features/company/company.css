@@ -12,7 +12,7 @@
 .co-fig:first-child{padding-left:0;border-left:0}
 .co-fig-l{grid-column:1/-1}
 .co-fig-v{display:inline-flex;align-items:center;gap:var(--s-1h);font-family:var(--font-display);font-size:var(--t-lg);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums;color:var(--ink)}
-.co-fig-v.is-zero{color:var(--faint)}
+.co-fig-v.is-zero{color:var(--muted)}
 .co-fig-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-xs);color:var(--muted)}
 .co-fig:hover{color:var(--ink)}
 .co-fig:hover .co-fig-v{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
@@ -292,3 +292,4 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 
 /* Rules › Links (RuleLinks.tsx): a narrow sheet scrolls the table's counts sideways, never the page */
 .co .rl-scroll{overflow-x:auto}
+.co .rl-scroll :is(th,td):first-child{padding-left:var(--page-x)} /* on the title's edge */

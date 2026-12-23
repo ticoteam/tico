@@ -99,6 +99,8 @@ const openRoutine = (over: Partial<Routine> = {}) => {
   show(`/company/routines?panel=routine:${over.id ?? 'r1'}`);
   return screen.findByRole('complementary', { name: over.name ?? 'Morning numbers' });
 };
+/** Its row in the list, beside the open panel of the same name. */
+const listRow = () => screen.getAllByTitle('Morning numbers').find((el) => el.matches('.row'))!;
 
 describe('words and the address', () => {
   it('links a run to the task or thread it made', () => {
@@ -214,7 +216,7 @@ describe('Routines', () => {
     const panel = await openRoutine();
     fireEvent.click(within(panel).getByRole('switch', { name: 'On' }));
     await waitFor(() => expect(within(panel).getByRole('switch', { name: 'Paused' })).toBeTruthy());
-    expect(screen.getByTitle('Morning numbers').className).toContain('is-off');
+    expect(listRow().className).toContain('is-off');
     refuse({ status: 403, body: { detail: 'forbidden' } });
     await waitFor(() => expect(within(panel).getByRole('switch', { name: 'On' })).toBeTruthy());
   });
@@ -247,7 +249,7 @@ describe('One routine', () => {
   it('says it is on hold, releases its held runs, and keeps Drop from Tico @s510', async () => {
     const sent = record((url, method) => (method === 'POST' && url.endsWith('/automations/r1/held') ? ok(routine()) : nothing()));
     const p = await openRoutine({ hold: { held: 3, dropped: 0, rule: 'flood', since: '2026-11-01T00:00:00Z', task: null } } as unknown as Partial<Routine>);
-    expect(within(screen.getByTitle('Morning numbers')).getByText('On hold')).toBeTruthy();
+    expect(within(listRow()).getByText('On hold')).toBeTruthy();
     expect(within(p).getByText('3 held')).toBeTruthy();
     expect(await run('routines.endHold', { routine: 'r1', action: 'drop' }, { via: 'tico' })).toMatchObject({ ok: false });
     fireEvent.click(within(p).getByRole('button', { name: 'Release' }));
@@ -303,8 +305,8 @@ describe('One routine', () => {
     const sent = record((url, method) => (method === 'PATCH' && url.endsWith('/automations/r1') ? ok(routine({ ends_at: new Date(2026, 11, 1).toISOString() })) : nothing()));
     const p = await openRoutine({ ended: true, ends_at: new Date(2026, 10, 29).toISOString() });
     const ended = `Ended ${fmtDate(new Date(2026, 10, 28, 12))}`;
-    expect(screen.getByTitle('Morning numbers').className).toContain('is-off');
-    expect(within(screen.getByTitle('Morning numbers')).getByText(ended)).toBeTruthy();
+    expect(listRow().className).toContain('is-off');
+    expect(within(listRow()).getByText(ended)).toBeTruthy();
     fireEvent.click(within(p).getByRole('switch', { name: ended }));
     expect(sent).toHaveLength(0);
     fireEvent.click(within(p).getByRole('button', { name: /^Ends/ }));

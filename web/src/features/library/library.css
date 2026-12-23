@@ -320,6 +320,9 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   /* a skill is one line on a phone (name, who has it, last run); a waiting change says whose under its name */
   .lib .skillrow{grid-template-columns:26px minmax(0,1fr) auto 52px;grid-template-areas:"lead name avs age" "lead ctx avs age"}
   .lib .skillrow>.lead{grid-area:lead}
+  /* only a waiting change has a mark to hold room for */
+  .lib .skillrow:not(.is-ask){--rule-from:var(--s-2);grid-template-columns:minmax(0,1fr) auto 52px;grid-template-areas:"name avs age"}
+  .lib .skillrow:not(.is-ask)>.lead{display:none}
   .lib .skillrow>.skill-name{grid-area:name}
   .lib .skillrow>.row-ctx{grid-area:ctx;padding-right:var(--s-3)}
   .lib .skillrow>.avs{grid-area:avs}
@@ -350,7 +353,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .tools-list>.stage{min-width:0;overflow-x:clip}
 :where(html[data-layout="cards"]) .tools .tool-requests{padding:var(--s-1) var(--s-2) var(--s-3)}
 /* Find or connect: the catalog scrolls under its search; the kinds wrap below; a service's ways stack */
-.modal .connect-list{display:flex;flex-direction:column;height:280px;overflow:auto;margin:var(--s-1) 0}
+.modal .connect-list{display:flex;flex-direction:column;height:280px;overflow:auto;margin:calc(-1 * var(--s-2)) calc(-1 * var(--s-2)) 0}
 .modal .connect-row{flex:none;display:flex;align-items:center;width:100%;height:var(--row);padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer}
 .modal .connect-row:hover,.modal .connect-row:focus-visible{background:var(--hover)}
 .modal .connect-none{padding:var(--s-2);color:var(--muted)}

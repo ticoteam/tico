@@ -53,7 +53,7 @@ export function AllTokens() {
         description={`Anything using it stops at once${revoking?.name ? `, for ${revoking.name}` : ''}. This can't be undone.`}
         actions={
           <>
-            <Button variant="quiet" onClick={() => setRevoking(null)}>
+            <Button onClick={() => setRevoking(null)}>
               Cancel
             </Button>
             <Button

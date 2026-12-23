@@ -161,6 +161,25 @@ def one_dict(c: Any, statement: str, args: Iterable[Any] = ()) -> Any:  # dict |
     return dict(kept[1])
 
 
+class _OneColumn(tuple[Any, ...]):
+    name: str
+
+    def __getitem__(self, key: Any) -> Any:
+        return tuple.__getitem__(self, 0 if key == self.name else key)
+
+    def keys(self) -> list[str]:
+        return [self.name]
+
+
+def one_col(name: str, value: Any) -> Any:
+    """The row SQLite answers for a one-column SELECT, to `prime` with a value read another way: `row[0]` and
+    `row[name]` are the value and dict(row) is {name: value}. Callers of one statement share its row and may read it
+    either way, so a bare tuple or a wider row breaks one of them."""
+    row = _OneColumn((value,))
+    row.name = name
+    return row
+
+
 def prime(c: Any, statement: str, found: Mapping[tuple[Any, ...], Any]) -> None:
     """Seed `one` with rows read together in this snapshot, {args: row or None}, so a loop of one-row lookups that
     follows reads none of them again. A row already cached stays as it is."""

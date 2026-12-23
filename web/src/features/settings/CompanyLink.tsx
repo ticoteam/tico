@@ -102,7 +102,7 @@ function Linked({ name, view }: { name: string; view: CompanyConnection }) {
         description="Tico keeps running on your own computers. A Tico Gateway key that came with the link stops working; one you pasted stays."
         actions={
           <>
-            <Button variant="quiet" disabled={busy} onClick={() => setAsking(false)}>
+            <Button disabled={busy} onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} onClick={() => disconnect()}>

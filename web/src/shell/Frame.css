@@ -91,7 +91,7 @@ body.is-dragging .shell-place{pointer-events:none}
    the company and the open page share what is left. */
 .shell-trail{display:flex;align-items:center;gap:var(--s-1);min-width:0;font-size:var(--t-sm);line-height:var(--lh-meta);color:var(--muted);white-space:nowrap}
 .shell-trail>:is(a,span){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;border-radius:var(--r-chip);transition:color var(--dur-fast) var(--ease)}
-.shell-trail>:is(a,span):not(.shell-recent+*,:last-child){flex-shrink:100;min-width:var(--s-4)}
+.shell-trail>:is(a,span):not(.shell-recent+*,[data-base-ui-focus-guard]+*,:last-child){flex-shrink:100;min-width:var(--s-4)}
 /* Recent views (shell/Recent.tsx): left of the first part, always full size */
 .shell-recent{flex:none;display:grid;place-items:center;width:var(--s-6);height:var(--s-6);margin-right:var(--s-1);padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--muted);cursor:pointer;transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
 .shell-recent:hover,.shell-recent[data-popup-open]{color:var(--ink);background:var(--raised-hover)}

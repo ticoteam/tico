@@ -21,20 +21,22 @@ Companies can share an AWS account. `aws.owner` in `compute.json` is what keeps 
 machines tagged `tico-owner` with its own name. Give each service its own, such as `NAME-ci`, and never change it while
 machines run, or it loses sight of them. The spending limits are each service's own.
 
-AWS access comes from the computer's own role. It needs `ec2:RunInstances`, `CreateTags`, `TerminateInstances`,
-`Describe*` and `pricing:GetProducts`.
+AWS access comes from the computer's own role. It needs `pricing:GetProducts` and, for EC2, `RunInstances`, `CreateTags`,
+`TerminateInstances`, `DescribeInstances`, `DescribeImages` and `DescribeSpotPriceHistory`. Limit starting and ending to
+machines tagged `ManagedBy=tico-compute`.
 
-## Install
+## Install and update
 
-    /opt/tico-ci/backend      this repository's backend folder
-    /opt/tico-ci/venv         Python 3.15 with pydantic and boto3, at the versions in backend/requirements.txt
-    /opt/tico-ci/ci-runner    the listener, built from ci-runner/
+On Ubuntu, as root, with the files above in `/etc/tico-ci/NAME`:
 
-    cp ci-runner/deploy/*.service /etc/systemd/system/ && systemctl daemon-reload
-    systemctl enable --now tico-ci-compute@NAME tico-ci-listener@NAME
+    ./install.sh COMMIT
 
-The state is in `/var/lib/tico-ci-NAME`. Update by replacing the files in `/opt/tico-ci` and restarting both services;
-running jobs go on.
+It builds that commit of `ticoteam/tico`, reads every company's settings with it, and only then replaces the running
+version and restarts the services. Running jobs go on. It makes each company's user and gives it its folder. To go back,
+install the commit from before. The state is in `/var/lib/tico-ci-NAME`.
+
+Give job machines a security group that lets nothing in, themselves included. AWS's default group lets its machines reach
+each other.
 
 ## Use it, and go back
 

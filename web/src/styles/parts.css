@@ -36,7 +36,7 @@ b{font-weight:var(--w-strong)}
 .flip{transform:rotate(180deg)}
 
 /* ---------- the sheets (the grid is .app-tico in shell.css; fixed: the retired .app grids are gone) ---------- */
-.pane{--surface:var(--sheet);border-radius:var(--r-pane);min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative;background:var(--surface)}
+.pane{--surface:var(--sheet);border-radius:var(--r-pane);min-width:0;min-height:0;display:flex;flex-direction:column;overflow:clip;position:relative;background:var(--surface)}
 /* Layers: each sheet takes its layer's surface and lift (tokens.css, elevation); --lift-here lets the shell add the
    side shadow a sheet casts on the one tucked under it */
 .nav{--surface:var(--surface-nav);--lift-here:var(--lift-nav);box-shadow:var(--lift-here)}
@@ -236,7 +236,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .tl{width:min(var(--list-w),42%);flex:none;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line)}
 .tl .page-head{padding-right:8px}
 .search-wide{width:auto;margin:0 12px 8px;flex:none}
-.modal .search-wide{margin-inline:0}
+:is(.modal,.pop) .search-wide{margin:0}
 .tl-list{flex:1;min-height:0;overflow:auto;scrollbar-width:none;padding:0 8px 12px;display:grid;gap:1px;align-content:start}
 .tl-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto 24px;column-gap:8px;padding:0 6px 0 12px;color:var(--ink-2)}
 .tl-row .row-title{margin-left:2px}
@@ -466,8 +466,11 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .radio.is-on .radio-box{box-shadow:inset 0 0 0 5px var(--fill)}
 .check.is-error .check-box,.radio.is-error .radio-box{box-shadow:inset 0 0 0 1.5px var(--ink-2)}
 
+/* the card a button opens, on the raised surface */
+.pop{--surface:var(--raised);padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
+
 /* a date: the field, and under it a month and a time */
-.date-pick{--surface:var(--raised);width:248px;padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
+.date-pick{width:248px}
 .date-pick-head{display:flex;align-items:center;height:var(--ctl-sm);padding-left:var(--s-2);font-weight:var(--w-strong)}
 .date-pick-grid{display:grid;grid-template-columns:repeat(7,1fr);margin-top:var(--s-1);font-variant-numeric:tabular-nums;text-align:center}
 .date-pick-grid span{height:24px;line-height:24px;font-size:var(--t-xs);color:var(--muted)}
@@ -587,6 +590,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .modal>h2:first-child{top:calc(var(--pad-t) * -1);margin-block:calc(var(--pad-t) * -1) calc(var(--s-2) * -1);padding-block:var(--pad-t) var(--s-2)}
 /* a dialog that holds a form or a document of its own (a rule's editor, company defaults): roomier than a question */
 .modal-wide{width:640px}
+/* a dialog that reads a long list opens near the height it will have, so it does not leap when the list comes */
+.modal-wait{min-height:min(560px,68dvh)}
 .modal h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-meta);text-wrap:balance}
 .modal h2+p{margin-top:calc(var(--s-2)*-1);color:var(--muted);overflow-wrap:anywhere}
 .modal .field{width:100%}

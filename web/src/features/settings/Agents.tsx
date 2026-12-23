@@ -93,7 +93,7 @@ export function AddComputer() {
             </Button>
           ) : (
             <>
-              <Button variant="quiet" onClick={close}>
+              <Button onClick={close}>
                 Cancel
               </Button>
               <Button variant="primary" busy={busy} disabled={!label.trim()} onClick={() => start()}>

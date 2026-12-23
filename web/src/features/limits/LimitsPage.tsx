@@ -31,7 +31,13 @@ const NO_PEOPLE: { actor: string; name: string }[] = [];
 function originTag(origin: LimitOrigin, show: boolean) {
   if (!show) return null;
   const label = origin === 'own' ? 'own' : origin === 'team' ? 'from Team' : 'from Company';
-  return <span className="lim-origin">{label}</span>;
+  // a space, not a margin: where the chip starts a line of its own it stands on the title's edge
+  return (
+    <>
+      {' '}
+      <span className="lim-origin">{label}</span>
+    </>
+  );
 }
 
 /** Budgets: spend caps, pace limits, the runaway guard and the holds on now, for the company, a team or an
@@ -209,7 +215,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
                         )}
                       </div>
                       {row.percent != null && !row.redacted && (
-                        <div className="lim-meter" aria-label={`${row.percent}% used`}>
+                        <div className="lim-meter" role="img" aria-label={`${row.percent}% used`}>
                           <div
                             className={`lim-meter-fill${row.percent >= 100 ? ' is-full' : ''}`}
                             style={{ width: `${row.percent}%` }}
@@ -420,7 +426,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
           description="Cancels queued automatic wakes and waits. Keeps tasks, people's messages and running work."
           actions={
             <>
-              <Button variant="quiet" onClick={() => setClearingQueue(false)}>
+              <Button onClick={() => setClearingQueue(false)}>
                 Cancel
               </Button>
               <Button variant="primary" busy={busyId === 'clear_queue'} onClick={() => void doClearQueue()}>
