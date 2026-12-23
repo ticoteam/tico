@@ -147,7 +147,7 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
         </section>
       )}
       {board && <BoardView routine={r} board={board} onOpen={setItem} />}
-      {!tmp && <Runs id={r.id} />}
+      {!tmp && <Runs id={r.id} runnable={!r.readonly} />}
       {remove.node}
       {testing && <TestRun routine={r} onClose={() => setTesting(false)} />}
       {applying && <ApplyTemplate routine={r} onClose={() => setApplying(false)} />}
@@ -416,16 +416,19 @@ function OnlyIfFact({ value }: { value: OnlyIf }) {
   return <LabelValue label="Only if">{onlyIfWords(value, stageName, who)}</LabelValue>;
 }
 
-function Runs({ id }: { id: string }) {
+/** `runnable`: a built-in that only shows work Tico runs itself has nothing to run now. */
+function Runs({ id, runnable }: { id: string; runnable: boolean }) {
   const runs = useQuery(runsQuery(id));
   const list = runs.data ?? [];
   return (
     <section className="rail-sec">
       <h3>
         Last runs
-        <Verb onClick={() => void press('routines.runNow', { routine: id })} target={`routine-runs:${id}`}>
-          Run now
-        </Verb>
+        {runnable && (
+          <Verb onClick={() => void press('routines.runNow', { routine: id })} target={`routine-runs:${id}`}>
+            Run now
+          </Verb>
+        )}
       </h3>
       {runs.isError && (
         <Word>
