@@ -50,21 +50,23 @@ def _in(names_sql):
     """The reader is in root `r`: its starter, a member (or in a member group), following it or any thread under it,
     one of its participants (on non-task threads), or the task's owner or requester (on a task's own thread, where
     legacy `participants` entries can otherwise hold someone a bot once addressed who is not a party to the task).
-    `:me` is the reader."""
+    `:me` is the reader. Their memberships, follows and tasks are each a list built once a statement from the index by
+    actor, never a lookup a root: a statement tests thousands of roots, and a task's row is a wide one to read."""
     return (
-        f"(r.owner_id=:me OR EXISTS (SELECT 1 FROM thread_members im WHERE im.thread_id=r.id AND im.actor IN "
+        f"(r.owner_id=:me OR r.id IN (SELECT im.thread_id FROM thread_members im WHERE im.actor IN "
         f"({names_sql})) OR r.id IN (SELECT COALESCE(s.root_id,s.id) FROM thread_followers f JOIN conversations s ON "
         f"s.id=f.thread_id WHERE f.actor=:me AND f.following=1 AND {T._SUBTREE_OPEN}) OR "
         f"({_audience()}<>'task' AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='r')} WHERE value=:me)) OR "
-        f"({_audience()}='task' AND r.task_id IS NOT NULL AND EXISTS (SELECT 1 FROM tasks pt WHERE pt.id=r.task_id "
-        "AND (pt.owner_id=:me OR pt.requester_id=:me))))"
+        f"({_audience()}='task' AND r.task_id IS NOT NULL AND "
+        "(r.task_id IN (SELECT pt.id FROM tasks pt WHERE pt.owner_id=:me) OR "
+        "r.task_id IN (SELECT pt.id FROM tasks pt WHERE pt.requester_id=:me))))"
     )
 
 
 PINNED_SQL = (
-    "(EXISTS (SELECT 1 FROM thread_pins p WHERE p.thread_id=r.id AND p.actor=:me AND p.pinned=1) OR "
-    "(r.pinned_for_everyone_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_pins p WHERE p.thread_id=r.id "
-    "AND p.actor=:me AND p.pinned=0)))"
+    "(r.id IN (SELECT p.thread_id FROM thread_pins p WHERE p.actor=:me AND p.pinned=1) OR "
+    "(r.pinned_for_everyone_at IS NOT NULL AND "
+    "r.id NOT IN (SELECT p.thread_id FROM thread_pins p WHERE p.actor=:me AND p.pinned=0)))"
 )
 
 
@@ -937,8 +939,8 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     )
     # A muted root shows only for a mention.
     unmuted = (
-        f"({is_mention} OR NOT EXISTS (SELECT 1 FROM thread_followers mf WHERE mf.thread_id=r.id "
-        "AND mf.actor=:me AND mf.notify='muted'))"
+        f"({is_mention} OR r.id NOT IN (SELECT mf.thread_id FROM thread_followers mf WHERE mf.actor=:me "
+        "AND mf.notify='muted'))"
     )
     # The reader's own roots with something new, before the readable check: building it reads what they may see, which a
     # reader with nothing new never needs. Each term is asked once a root here, and never again as the walk orders them.
