@@ -553,7 +553,7 @@ fn memory_psi_for(_container: bool) -> Option<f64> {
 
 /// How much of the last five minutes all of this computer's work waited for its disk (PSI `full avg300`), 0..=100.
 /// The host's figure in a container too: its containers share the disk.
-fn io_psi() -> Option<f64> {
+pub(crate) fn io_psi() -> Option<f64> {
     #[cfg(target_os = "linux")]
     if crate::follow::kind() == "docker" || crate::sandbox::systemd_booted() {
         let text = std::fs::read_to_string("/proc/pressure/io").ok()?;
