@@ -68,7 +68,7 @@ def test_a_take_is_all_or_nothing_and_the_latest_window_sets_readmit(c):
     # The minute opens at b + 60s, the hour at a + 3600s: the run waits for both.
     assert {(o.window, o.readmit_at) for o in held.over} == {("min", T0 + 180_000), ("hr", T0 + 3_600_000)}
     assert held.readmit_at == T0 + 3_600_000 and held.first.window == "hr"
-    assert limits.iso(T0 + 3_600_000) in held.words()
+    assert "; room again from Mar 17, 18:47 UTC" in held.words()  # 18:46:40, to the minute it is surely open
     assert _hits(c, "s:2", "test.other") == []  # the free pair was not charged either
 
 
@@ -76,8 +76,11 @@ def test_a_take_is_all_or_nothing_and_the_latest_window_sets_readmit(c):
 def test_limit_words_omit_an_invalid_retry_time(readmit_at):
     window = limits.Over("task:t1", "task.snooze", "day", 20, 20, readmit_at)
     limited = limits.Limited("snooze:t1", readmit_at, (window,))
-    assert "task.snooze" in limited.words()
-    assert "room again at" not in limited.words()
+    assert limited.words() == "20 snoozes in the last day (the limit is 20)"
+
+
+def test_every_limited_action_has_a_name_its_words_use():
+    assert limits.NAMES.keys() == limits.SEMANTICS.keys() == limits.CEILINGS.keys()
 
 
 def test_the_same_action_id_is_never_charged_twice(c):

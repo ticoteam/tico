@@ -343,7 +343,7 @@ def test_a_done_note_with_the_days_calls_spent_takes_the_hold_path(ruled, monkey
     no_calls_left(monkeypatch)
     task = task_for_ops(api)
     got = done_by_ops(api, task, "All shipped.")
-    assert got["held"] and "could not be checked today" in got["held"]["text"]
+    assert got["held"]["text"].startswith("Your task marked done was held: it could not be checked against the rule ")
     assert row(api, task["id"])["status"] != "done"
 
 

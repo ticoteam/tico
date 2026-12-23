@@ -27,7 +27,7 @@ from . import api_routing
 from . import hubdb as _hubdb
 from . import event_catalog, monitor_actions, monitor_core
 from . import stage_rules as _stage_rules
-from . import stage_rules_api, tico_notices
+from . import plain_time, stage_rules_api, tico_notices
 from .api_contract import api_v2
 from .deps import Injected
 from .models import Contract
@@ -1000,7 +1000,7 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
                 continue
             answer = answers_by_task[task_id]
             if isinstance(answer, monitor_core.Limited):
-                raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
+                raise Problem("limited", f"Too many previews: room again from {plain_time.day_time(answer.until)}", 429)
             if isinstance(answer, BaseException):
                 results.append({"task_id": task_id, "error": str(getattr(answer, "code", "") or "failed")})
                 continue

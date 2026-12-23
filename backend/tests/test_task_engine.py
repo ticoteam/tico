@@ -589,7 +589,8 @@ def test_snooze_a_bot_says_why_and_one_past_the_tasks_snooze_limit_is_refused(c,
     full = limits.over(c, f"task:{row['id']}", E.SNOOZE_LIMIT, at=limits.clock_ms())
     with _refused("task_snooze_limit") as refusal:
         E.refuse_snooze_over(c, row["id"], "bot:builder", "2026-11-20T00:00:00.000000Z")
-    assert limits.iso(max(window.readmit_at for window in full)) in refusal.value.detail
+    said = limits.Limited("", max(window.readmit_at for window in full), tuple(full)).words()
+    assert "room again from" in said and said in refusal.value.detail
     with _refused("task_snooze_limit"):
         E.snooze(c, row["id"], "bot:builder", "Still waiting", "2026-11-20T00:00:00.000000Z", seen)
     out = E.task(c, row["id"])

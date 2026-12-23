@@ -387,7 +387,7 @@ def preview(
 def evaluate_watches(store: Any, who: Any, answer: Row, watch_jobs: list[Row]) -> None:
     """Evaluate Decide-backed watch Rules on the same preview sample without blocking facts-only results if Decide
     is down."""
-    from . import monitor_core
+    from . import monitor_core, plain_time
     from . import stage_rule_timers as timers
 
     engine = timers._engine(store)
@@ -411,7 +411,7 @@ def evaluate_watches(store: Any, who: Any, answer: Row, watch_jobs: list[Row]) -
         asked = monitor_core.ask(store, engine, rule, job["items"], preview=True, scope=scope)
         for n, ans in zip(indices, asked.answers, strict=True):
             if isinstance(ans, monitor_core.Limited):
-                raise _problem("limited", f"Too many previews: room again at {ans.until}", 429)
+                raise _problem("limited", f"Too many previews: room again from {plain_time.day_time(ans.until)}", 429)
             if isinstance(ans, BaseException):
                 answer["items"][n]["watch_results"].append(
                     {

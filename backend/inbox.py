@@ -300,12 +300,10 @@ def _hold_title(operation: Any, target: str, role: Any, to: Any = None) -> str:
     """ "Held reply · Launch plan": what was held and where it would land, else who it was for ("Held reply to Dana")."""
     from . import org_rule_check
 
-    raw = HOLD_NOUNS.get(str(operation or "")) or str(org_rule_check.OPERATIONS.get(str(operation or ""), "") or "")
-    raw = raw.strip()
-    for art in ("an ", "a "):
-        if raw.lower().startswith(art):
-            raw = raw[len(art) :]
-            break
+    operation = str(operation or "")
+    raw = HOLD_NOUNS.get(operation) or (
+        org_rule_check.written(operation) if operation in org_rule_check.OPERATIONS else ""
+    )
     prefix = f"Held {raw}" if raw else HOLD_LINES.get(str(role), "A write is held for review")
     names = [str(n) for n in (to or []) if n]
     if target:

@@ -40,9 +40,8 @@ LOG = logging.getLogger("tico.task_rule_gate")
 COVERS = "task_rule"
 # The write a `kind:ask` rule meets, when a bot makes it to a person: a question on a task.
 ASKS = "task_ask"
-FAILED = "The rule check could not run, so nothing was written. Try again."
 
-# What each write is, in the words the judge reads and the bot is told ("Your a task marked done was held...").
+# What each write is, in the words the judge reads and the bot is told ("Your task marked done was held...").
 org_rule_check.OPERATIONS.setdefault("task_done", "a task marked done")
 org_rule_check.OPERATIONS.setdefault("task_move", "a task move")
 org_rule_check.OPERATIONS.setdefault("task_snooze", "a task set aside")
@@ -294,7 +293,7 @@ class TaskRules:
             )
         except Exception:  # fail closed: the write is refused, never sent unchecked
             LOG.exception("Task rule check failed")
-            return org_rule_check.refused(Problem("rule_check", FAILED, 503, retryable=True))
+            return org_rule_check.refused(Problem("rule_check", org_rule_check.CHECK_FAILED, 503, retryable=True))
 
     def apply(
         self,
@@ -392,7 +391,7 @@ class TaskRules:
             )
         except Exception:
             LOG.exception("Task rule check failed")
-            return org_rule_check.refused(Problem("rule_check", FAILED, 503, retryable=True))
+            return org_rule_check.refused(Problem("rule_check", org_rule_check.CHECK_FAILED, 503, retryable=True))
 
     def apply_words(
         self,

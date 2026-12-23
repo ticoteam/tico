@@ -110,6 +110,40 @@ SEMANTICS: dict[str, str] = {
     "availability.hold": REFUSE,
     "decide.availability": REFUSE,
 }
+# Each action as a limit's words name it ("20 snoozes in the last day"): what a person or an agent is told was counted.
+NAMES: dict[str, str] = {
+    "task.auto_run": "automatic runs",
+    "bot.run": "runs",
+    "bot.message": "messages",
+    "task.snooze": "snoozes",
+    "monitor.call": "checks",
+    "monitor.action": "actions",
+    "monitor.preview": "previews",
+    "manager.tell": "messages to the manager",
+    "manager.tell_urgent": "urgent messages to the manager",
+    "quiet.flag": "flags",
+    "health.file": "Health tasks",
+    "health.file_sig": "tasks about this problem",
+    "health.report": "Health reports",
+    "gate.hold": "writes held unchecked",
+    "decide.call": "Decide calls",
+    "decide.rules": "rule checks",
+    "decide.draft": "draft checks",
+    "decide.screen": "screenings",
+    "decide.rank": "Inbox rankings",
+    "inbox.rewrite": "Inbox rewrites",
+    "decide.gate": "rule checks",
+    "decide.gate_author": "rule checks",
+    "pr.requeue": "requeues",
+    "task.ended_note": "notes",
+    "task.for_person": "tasks",
+    "decide.task_create": "task checks",
+    "availability.book": "bookings",
+    "availability.book_email": "bookings",
+    "availability.book_ip": "bookings",
+    "availability.hold": "bookings",
+    "decide.availability": "booking checks",
+}
 
 
 @dataclass(frozen=True)
@@ -167,12 +201,15 @@ class Limited:
         return iso(self.readmit_at)
 
     def words(self) -> str:
+        from . import plain_time
+
         o = self.first
-        words = f"{o.count} {o.action} in the last {WORDS[o.window]} (the limit is {o.limit})"
-        until = self.until if self.readmit_at else ""
+        words = f"{o.count} {NAMES.get(o.action, o.action)} in the last {WORDS[o.window]} (the limit is {o.limit})"
+        # To the minute, rounded up: at the time it says, there is room.
+        until = iso(-(-self.readmit_at // 60_000) * 60_000) if self.readmit_at else ""
         # A Unix timestamp in seconds rendered as milliseconds also lands near the epoch.
         if until and not until.startswith("1970-"):
-            words += f"; room again at {until}"
+            words += f"; room again from {plain_time.day_time(until)}"
         return words
 
 
