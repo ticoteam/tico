@@ -1809,16 +1809,38 @@ def _segment_count(c, q, seg_rows, hi):
     return min(last - first + 1, max(SAMPLE_ROWS, round(SAMPLE_ROWS * (last - first + 1) / (sample_end - first + 1))))
 
 
+def _stat1_rows(c, table):
+    """`table`'s row count when ANALYZE last read it, or None. A partial index's statistic counts only its own rows, so
+    it is passed over; a WITHOUT ROWID table's primary key is kept under the table's own name."""
+    try:
+        row = c.execute(
+            "SELECT stat FROM sqlite_stat1 WHERE tbl=? "
+            "AND (idx IS NULL OR idx NOT IN (SELECT name FROM pragma_index_list(?) WHERE partial)) LIMIT 1",
+            (table, table),
+        ).fetchone()
+        return int(str(row[0]).split()[0]) if row else None
+    except (sqlite3.OperationalError, ValueError, IndexError):  # never analysed, or not a count
+        return None
+
+
+def _exact_or_stat1_rows(c, table, q):
+    """Rows of a table whose rowids cannot be sampled: 0 when it is empty now, else its statistics' count, and only
+    without one `count(*)`, which reads every page (28 s on a large read_deps)."""
+    if c.execute(f"SELECT 1 FROM {q} LIMIT 1").fetchone() is None:
+        return 0
+    return _stat1_rows(c, table) or c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+
+
 def _rows(c, table):
     """Estimated row count of `table` from per-segment density over SAMPLE_WINDOWS rowid slices: exact when a segment
     holds fewer than SAMPLE_ROWS rows, and bounded on large tables without scanning every page (which held a read
-    snapshot that kept the WAL from resetting). A table without rowids is counted directly."""
+    snapshot that kept the WAL from resetting). A table without rowids: `_exact_or_stat1_rows`."""
     q = _quote(table)
     try:
         # One aggregate per SELECT: SQLite answers min() or max() from the b-tree's end only when it is alone.
         low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
     except sqlite3.OperationalError:
-        return c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+        return _exact_or_stat1_rows(c, table, q)
     if high is None:
         return 0
     total = 0
@@ -1865,10 +1887,10 @@ def _quote(name):
 
 def _sample(c, table, *, exact=False, where=()):
     """`(rows, {column: average bytes}, shares)` for `table`: `rows` from per-segment density over SAMPLE_WINDOWS runs
-    of SAMPLE_ROWS rows spread over its rowid range (or exact `count(*)` for WITHOUT ROWID and virtual-table `_data`
-    shadow tables whose rowids are sparse 64-bit block IDs). `shares`: for each SQL condition in `where` (a partial
-    index's WHERE), the share of the sampled rows that meet it, 1.0 for one SQLite cannot evaluate. Only the values'
-    lengths are read, never sent anywhere."""
+    of SAMPLE_ROWS rows spread over its rowid range (or `_exact_or_stat1_rows` for WITHOUT ROWID and virtual-table
+    `_data` shadow tables, whose rowids are sparse 64-bit block IDs). `shares`: for each SQL condition in `where` (a
+    partial index's WHERE), the share of the sampled rows that meet it, 1.0 for one SQLite cannot evaluate. Only the
+    values' lengths are read, never sent anywhere."""
     try:
         return _sample_once(c, table, exact, where)
     except sqlite3.OperationalError:
@@ -1887,14 +1909,14 @@ def _sample_once(c, table, exact, where):
     )
     sample = []
     if exact:
-        rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+        rows = _exact_or_stat1_rows(c, table, q)
         if rows and exprs:
             sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
     else:
         try:
             low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
-        except sqlite3.OperationalError:  # a table without rowids: count it and sample its first rows
-            rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+        except sqlite3.OperationalError:  # a table without rowids: sample its first rows
+            rows = _exact_or_stat1_rows(c, table, q)
             if rows and exprs:
                 sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
         else:
@@ -1925,9 +1947,9 @@ def _object_sizes(store, page_size, objects):
     (the column averages from `_sample`, plus a few header bytes per row). An index is its table's rows times its
     columns' averages and a rowid, 8 bytes for an expression; a partial index counts only the share of the sampled rows
     its WHERE keeps (none sampled: one page), where counting every row put a 16 KB index at 1.7 GB.
-    Virtual tables are skipped (their shadow tables hold the bytes), and `<vt>_data` shadow tables use exact `count(*)`
-    so 64-bit FTS block IDs never inflate row counts. Every object is at least one page, as a b-tree always is. Each
-    table and its indexes are one short read."""
+    Virtual tables are skipped (their shadow tables hold the bytes), and `<vt>_data` shadow tables use
+    `_exact_or_stat1_rows` so 64-bit FTS block IDs never inflate row counts. Every object is at least one page, as a
+    b-tree always is. Each table and its indexes are one short read."""
     sizes = {}
     virtual_tables = {obj[0] for obj in objects if obj[1] == "table" and _is_virtual(obj[3] if len(obj) > 3 else "")}
     exact_tables = {f"{vt}_data" for vt in virtual_tables}
