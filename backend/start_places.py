@@ -927,12 +927,12 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         if not why:
             if rid not in holds:
                 hold = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
-                if not hold and full is None:
-                    full = full_disks(c, runner_ids)
-                if not hold and rid in full:
-                    holds[rid] = (phrase('disk_full'), 'disk_full')
-                else:
-                    holds[rid] = (hold[0] if hold else '', '')
+                holds[rid] = (hold[0] if hold else '', '')
+                if not hold:
+                    if full is None:
+                        full = full_disks(c, runner_ids)
+                    if rid in full:
+                        holds[rid] = (phrase('disk_full'), 'disk_full')
             why, code = holds[rid]
         if why:
             add(rid, why, count, oldest, code, home)
