@@ -2097,7 +2097,8 @@ def runnable_choices(c, who, auth, settings):
             f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN} WHERE b.state<>'archived' ORDER BY a.bot"
         ).fetchall()
         # A bot with no bot_config row has no config, as CONFIG_SQL answers for it alone (None, not the JOIN's "{}").
-        read_cache.prime(c, CONFIG_SQL, {(row["bot"],): row if row["configured"] else None for row in rows})
+        found = {(row["bot"],): BS.OneRow((row["config"],)) if row["configured"] else None for row in rows}
+        read_cache.prime(c, CONFIG_SQL, found)
         declared = {row["bot"]: row["config"] for row in rows}
     else:
         # Nothing to prime: `can_run`'s CONFIG_SQL reads come from this same shared map (read_cache.one, BS.one).
