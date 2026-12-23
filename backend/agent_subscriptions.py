@@ -5,7 +5,7 @@ import re
 import threading
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from sqlite3 import Connection
@@ -18,7 +18,7 @@ from . import hubdb
 from . import model_subscriptions as model_subs
 from .auth import Identity
 from .models import ID, Contract
-from .store import Problem
+from .store import Problem, encode
 
 MS: Any = model_subs
 H: Any = hubdb
@@ -202,6 +202,41 @@ def for_removal(c: Connection, sub: Row) -> list[tuple[str, str]]:
                 )
             ]
     return sorted(affected)
+
+
+def for_removal_map(c: Connection, subs: Sequence[Row]) -> dict[str, list[tuple[str, str]]]:
+    """{provider id: `for_removal`} for these providers, in three reads at most however many there are."""
+    affected: dict[str, list[tuple[str, str]]] = {sub["id"]: [] for sub in subs}
+    if not affected:
+        return affected
+    among = "IN (SELECT value FROM json_each(?))"
+    for r in c.execute(
+        "SELECT subscription_id,bot,runtime FROM agent_subscriptions "
+        f"WHERE subscription_id<>'' AND subscription_id {among}",
+        (encode(list(affected)),),
+    ):
+        affected[r[0]].append((r[1], r[2]))
+    runtimes: dict[str, str] = {kind: MS.KINDS[kind]["runtime"] for kind in MS.POOL_KINDS}
+    pools = {s["id"]: (s["owner_id"], runtimes[s["kind"]]) for s in subs if s["owner_id"] and s["kind"] in runtimes}
+    if pools:
+        # Every plan of these owners, not only `subs`: a list leaves some out, and each still keeps its pool going.
+        plans: dict[tuple[str, str], set[str]] = {}
+        owners = encode(sorted({owner for owner, _ in pools.values()}))
+        for r in c.execute(f"SELECT id,owner_id,kind FROM model_subscriptions WHERE owner_id {among}", (owners,)):
+            if r[2] in runtimes:
+                plans.setdefault((r[1], runtimes[r[2]]), set()).add(r[0])
+        pools = {sid: pool for sid, pool in pools.items() if not plans.get(pool, set()) - {sid}}
+    if pools:
+        picked: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        owners = encode(sorted({owner for owner, _ in pools.values()}))
+        for r in c.execute(
+            f"SELECT person,runtime,bot FROM agent_subscriptions WHERE kind='pool' AND person<>'' AND person {among}",
+            (owners,),
+        ):
+            picked.setdefault((r[0], r[1]), []).append((r[2], r[1]))
+        for sid, pool in pools.items():
+            affected[sid] += picked.get(pool, [])
+    return {sid: sorted(picks) for sid, picks in affected.items()}
 
 
 def unset_removed(c: Connection, actor: str, affected: list[tuple[str, str]]) -> None:
