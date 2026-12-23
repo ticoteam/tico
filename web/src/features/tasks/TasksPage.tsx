@@ -214,7 +214,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     ...head,
     title: p?.name ?? 'Tasks',
     crumb: p ? <PipelinePick pipelines={pipes} current={p.id} /> : true,
-    search: !cards || finding || search.q ? <TaskFind search={search} focus={finding} placeholder="Find" /> : undefined,
+    // by pipeline: words still settling as another one is opened stay behind with the board they were typed on
+    search: !cards || finding || search.q ? <TaskFind key={pipeline} search={search} focus={finding} placeholder="Find" /> : undefined,
     actions: (
       <>
         {cards && (

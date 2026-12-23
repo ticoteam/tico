@@ -972,10 +972,10 @@ test('a side panel opens at its top, not where the one before it was left; Back 
   await opened('Morning message').locator('.rail-body').hover();
   await page.mouse.wheel(0, 150);
   await expect.poll(() => place('Morning message')).toBe(150);
-  await page.getByText('Refresh the map of the docs', { exact: true }).click();
-  await expect(opened('Refresh the map of the docs')).toBeVisible();
+  await page.getByText('Learn from how tools are used', { exact: true }).click();
+  await expect(opened('Learn from how tools are used')).toBeVisible();
   await page.waitForTimeout(300);
-  expect(await place('Refresh the map of the docs')).toBe(0);
+  expect(await place('Learn from how tools are used')).toBe(0);
   await page.goBack();
   await expect.poll(() => place('Morning message')).toBe(150);
   clean(page);
