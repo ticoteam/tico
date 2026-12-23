@@ -222,7 +222,7 @@ against the address or the IP.
 
 ```sh
 tico availability list
-tico availability bookings acme-demo --status held   # over HTTP: GET /api/v2/availability/acme-demo/bookings
+tico availability bookings acme-demo --status held   # over HTTP: GET /api/v2/availability/acme-demo/bookings?status=held
 tico availability approve acme-demo <booking id>
 tico availability decline acme-demo <booking id> --reason "Not a fit"
 tico availability update acme-demo --archive     # --restore brings it back
@@ -241,7 +241,8 @@ tico availability update acme-demo --booking-url https://acme.example/book   # '
 ```
 
 It must be `https`. With an address, every person on the team reads the endpoint's title, length, hours, hosts and that
-address (`GET /api/v2/availability/links`); its slug, rules, callers and bookings stay with its owner and the admins.
+address (`GET /api/v2/availability/links`); its slug, rules, callers and bookings stay with its owner and the admins,
+except that a [bookings key](service-keys.md#bookings-keys) the endpoint lists reads its bookings.
 
 `--owner` names who gets the tasks and may decide on bookings; by default it is whoever made the endpoint. Archiving stops
 new bookings and leaves those on the calendar alone. A guest can still cancel one; moving waits until it is restored.

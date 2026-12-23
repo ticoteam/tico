@@ -159,7 +159,7 @@ as made by Tico.
   person on the roster. Keep it as you would any credential with that reach.
 - The audit log has every key made (`service_key.create`), every call a tasks key makes (`service_key.use`, with the
   `key` and the task) and every revocation (`service_key.revoke`). For the other keys it has the updates they start and
-  the bookings they make, move or cancel; a read, so all a bookings key does, only sets the key's `last_used_at`. A call the task rules refuse (a request's wording, an inactive bot) is
-  recorded as a refusal under the key.
+  the bookings they make, move or cancel; a read, so all a bookings key does, only sets the key's `last_used_at`. A
+  call the task rules refuse (a request's wording, an inactive bot) is recorded as a refusal under the key.
 - A key made with a personal token stops with that token, so a leaked token leaves no key behind. Keys made signed in,
   and keys made before this rule, last until revoked.
