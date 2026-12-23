@@ -63,6 +63,12 @@ export function fmtWhen(value: When, now: Date = new Date()): string {
   return d ? timeWords(d, now) : '';
 }
 
+/** The exact time, never "Today": "Tue, Nov 17, 4:20 PM", with the year when it is not this year; '' for an unreadable value. */
+export function fmtStamp(value: When | null | undefined, now: Date = new Date()): string {
+  const d = value ? dateOf(value) : null;
+  return d ? `${dayFormat(true, d.getFullYear() !== now.getFullYear()).format(d)}, ${clockFormat.format(d)}` : '';
+}
+
 /**
  * How long ago, under a day ("now", "35m", "2h"); after that the date ("Nov 6", "Nov 6, 2025" once half a year away). More than a minute ahead says when
  * ("Today, 3:00 PM"); a little ahead (a clock running fast) is "now". A bare day has no time to count from: it is its day.

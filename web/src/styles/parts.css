@@ -157,6 +157,7 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 :where(button.row){width:100%;border:0;background:none;text-align:left}
 .row-title .pill{margin-left:var(--s-2)}
 .row-age{text-align:right;color:var(--muted);font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap}
+.row-age[data-year]{padding-left:var(--s-1h)}   /* a date with its year fills its column: still clear of the face before it */
 
 /* ---------- task rows, empty, skeleton ---------- */
 .stage+.stage{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
@@ -656,7 +657,7 @@ html[data-layout="cards"] .tl>.search-wide{margin:var(--s-1h) var(--s-2) var(--s
   .seg{padding:0}
   .seg button{width:44px;height:var(--ctl)}
   /* the mark leads on a phone too, as on a desk and in the task view's list (the mock put it after the title) */
-  .task{grid-template-columns:20px minmax(0,1fr) minmax(var(--av-sm),max-content) 46px;grid-template-areas:"mark title av age" ". pills pills pills"}
+  .task{grid-template-columns:20px minmax(0,1fr) minmax(var(--av-sm),max-content) minmax(46px,max-content);grid-template-areas:"mark title av age" ". pills pills pills"}
   .task .row-mark{align-self:start;height:calc(var(--t-base)*1.35)}
   .toasts{bottom:84px}
   .toast{height:48px;border-radius:14px}

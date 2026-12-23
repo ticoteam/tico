@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtAge, fmtDate, fmtMoney, fmtWhen } from './format';
+import { fmtAge, fmtDate, fmtMoney, fmtStamp, fmtWhen } from './format';
 
 // Local times, so the cases hold in any time zone. "now" is Thu, Nov 19, 2026, 10:00 AM.
 const now = new Date(2026, 10, 19, 10, 0, 0);
@@ -30,6 +30,12 @@ describe('fmtWhen', () => {
   ] as const)('%s', (_, value, want) => {
     expect(plain(fmtWhen(value, now))).toBe(want);
   });
+});
+
+it('fmtStamp says the exact time, with the year when it is another one', () => {
+  expect(plain(fmtStamp(at(2026, 10, 19, 9, 21), now))).toBe('Thu, Nov 19, 9:21 AM');
+  expect(plain(fmtStamp(at(2025, 10, 6, 9), now))).toBe('Thu, Nov 6, 2025, 9:00 AM');
+  expect([null, undefined, '', '20261130T100000Z'].map((x) => fmtStamp(x, now))).toEqual(['', '', '', '']);
 });
 
 describe('fmtAge (ui/app/format.ts:60 ago)', () => {
