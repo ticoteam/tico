@@ -19,6 +19,7 @@ of a few milliseconds (GET /api/v2/me) is never held back for a second:
   session, and UNSHARED routes read as before."""
 
 import asyncio
+import contextlib
 import os
 import time
 from collections.abc import Callable, Coroutine
@@ -147,12 +148,16 @@ class SharedReads:
 
     async def _later(self, key: tuple[Any, ...], slot: _Slot, compute: Compute, seconds: float) -> Response:
         """The queued computation: after the running one ends, and no sooner than `free_at`. Requests that arrive until
-        it begins join it, so its read begins after every one of them arrived."""
-        if slot.running is not None:
-            await asyncio.wait({slot.running})
-        wait = slot.free_at - clock()
-        if wait > 0:
-            await asyncio.sleep(wait)
+        it begins join it, so its read begins after every one of them arrived. It runs in the context of the request that
+        queued it, so the wait is that request's `shared_wait` part, apart from the read's own."""
+        from . import flight  # flight imports api_routing, which imports this module
+
+        with flight.part("shared_wait"):
+            if slot.running is not None:
+                await asyncio.wait({slot.running})
+            wait = slot.free_at - clock()
+            if wait > 0:
+                await asyncio.sleep(wait)
         slot.next = None
         return await self._begin(key, slot, compute(), seconds)
 
@@ -162,9 +167,13 @@ class SharedReads:
             del self._slots[key]
 
     async def _share(self, task: asyncio.Task[Response], compute: Compute, owner: bool) -> Response:
-        """The answer `task` gives, copied for this request; this request's own when that one cannot be shared."""
+        """The answer `task` gives, copied for this request; this request's own when that one cannot be shared. All of a
+        joined request's time here is its `shared_wait` part: the read's own parts are the request's that began it."""
+        from . import flight
+
         try:
-            response = await asyncio.shield(task)
+            with contextlib.nullcontext() if owner else flight.part("shared_wait"):
+                response = await asyncio.shield(task)
         except asyncio.CancelledError:
             if task.cancelled() and not owner:
                 return await compute()
@@ -209,5 +218,9 @@ async def answer(store: Any, request: Any, route: str, compute: Compute) -> Resp
     seconds = setting()
     if key is None or seconds < 0:
         return await compute()
-    stamped = (*key, await asyncio.to_thread(_acl_epoch, store))
+    from . import flight
+
+    with flight.part("shared_acl"):
+        epoch = await asyncio.to_thread(_acl_epoch, store)
+    stamped = (*key, epoch)
     return await of(store).answer(stamped, compute, seconds)
