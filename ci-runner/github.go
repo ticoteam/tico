@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -27,6 +28,18 @@ type Account struct {
 
 var system = scaleset.SystemInfo{System: "tico-ci-runner", Subsystem: "listener"}
 
+// gitHub is the client for every request to GitHub.
+var gitHub = clientThatNotices(15*time.Second, 15*time.Second)
+
+// clientThatNotices drops a connection that stopped answering: after `quiet` without a byte it sends a ping and waits
+// `answer` for the reply. All sets share one connection, and without the ping every request goes on using a dead one
+// until Linux gives up on it, after 15 minutes in which no job starts.
+func clientThatNotices(quiet, answer time.Duration) *http.Client {
+	client := scaleset.NewHTTPClient(scaleset.HTTPClientConfig{})
+	client.Transport.(*http.Transport).HTTP2 = &http.HTTP2Config{SendPingTimeout: quiet, PingTimeout: answer}
+	return client
+}
+
 // connect gives the client for scale sets, and what signs in to the rest of GitHub's API.
 func (a Account) connect() (*scaleset.Client, func(context.Context) (string, error), error) {
 	if a.TokenFile != "" {
@@ -37,7 +50,7 @@ func (a Account) connect() (*scaleset.Client, func(context.Context) (string, err
 		token := strings.TrimSpace(string(data))
 		client, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
 			GitHubConfigURL: a.URL, PersonalAccessToken: token, SystemInfo: system,
-		})
+		}, scaleset.WithHTTPClient(gitHub))
 		return client, func(context.Context) (string, error) { return token, nil }, err
 	}
 	data, err := os.ReadFile(a.KeyFile)
@@ -55,7 +68,7 @@ func (a Account) connect() (*scaleset.Client, func(context.Context) (string, err
 	app := &scaleset.SignerJWTProvider{ClientID: a.ClientID, Signer: key}
 	client, err := scaleset.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
 		GitHubConfigURL: a.URL, InstallationID: a.InstallationID, SystemInfo: system,
-	}, app)
+	}, app, scaleset.WithHTTPClient(gitHub))
 	return client, installationToken(a.api(), a.InstallationID, app), err
 }
 

@@ -571,6 +571,23 @@ describe('phone: the bar while typing', () => {
     }
   });
 
+  it('a button pressed while typing stays where it is until the press is over', () => {
+    vi.useFakeTimers();
+    try {
+      render(cards({ page: <><input aria-label="Name" /><button type="button">Save</button></> }));
+      act(() => screen.getByRole('textbox', { name: 'Name' }).focus());
+      expect(typing()).toBe('page');
+      act(() => screen.getByRole('button', { name: 'Save' }).focus()); // as the finger goes down
+      expect(typing()).toBe('page');
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(typing()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the iPhone app closing the keyboard with a drag brings the bar back, though the page is not told of the blur', () => {
     vi.useFakeTimers();
     try {

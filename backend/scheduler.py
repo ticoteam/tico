@@ -260,7 +260,9 @@ def _housekeeping_due(c, execution):
 
     now = H.now()
     due = set()
-    if c.execute("SELECT 1 FROM jobs WHERE state='uncertain' AND attempt_id IS NOT NULL LIMIT 1").fetchone() or (
+    if c.execute(
+        "SELECT 1 FROM jobs INDEXED BY jobs_uncertain WHERE state='uncertain' AND attempt_id IS NOT NULL LIMIT 1"
+    ).fetchone() or (
         H._has_table(c, "burst_guests")
         and c.execute(
             "SELECT 1 FROM burst_guests WHERE return_pending NOT IN (?,'revoke','expired','settled') LIMIT 1",

@@ -13,8 +13,9 @@ START_SECONDS = 180
 
 def restore_waits(c):
     """An upgrade gives every leased attempt without one a start place, waiting on nothing."""
+    # It runs before the app answers, from a cold disk: both states, so it reads attempts_live_lease and not every run.
     for row in c.execute(
-        "SELECT a.id FROM attempts a WHERE a.state='leased' "
+        "SELECT a.id FROM attempts a WHERE a.state IN ('leased','running') AND a.state='leased' "
         "AND NOT EXISTS(SELECT 1 FROM start_places p WHERE p.attempt_id=a.id)"
     ).fetchall():
         c.execute(

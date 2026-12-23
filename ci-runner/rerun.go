@@ -29,7 +29,6 @@ type Reruns struct {
 	Log  *slog.Logger
 	Wait time.Duration // between looks at a run that still goes on
 
-	http http.Client
 	seen sync.Map // runner names: each has one job, and GitHub can say twice that it ended
 	runs sync.Map // runs that are waited for
 }
@@ -184,7 +183,7 @@ func (r *Reruns) call(ctx context.Context, method, path string, answer any) erro
 		if err != nil {
 			err = fmt.Errorf("sign in: %w", err)
 		} else {
-			err = ask(ctx, &r.http, method, r.API+path, token, answer)
+			err = ask(ctx, method, r.API+path, token, answer)
 		}
 		if err == nil || errors.Is(err, errRefused) || method != http.MethodGet || try == 3 {
 			return err
@@ -199,7 +198,7 @@ func (r *Reruns) call(ctx context.Context, method, path string, answer any) erro
 var errRefused = errors.New("refused")
 
 // ask makes one request to GitHub's API. The answer is read only into something that is not nil.
-func ask(ctx context.Context, client *http.Client, method, address, token string, answer any) error {
+func ask(ctx context.Context, method, address, token string, answer any) error {
 	ctx, done := context.WithTimeout(ctx, 30*time.Second)
 	defer done()
 	request, err := http.NewRequestWithContext(ctx, method, address, http.NoBody)
@@ -209,7 +208,7 @@ func ask(ctx context.Context, client *http.Client, method, address, token string
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	response, err := client.Do(request)
+	response, err := gitHub.Do(request)
 	if err != nil {
 		return err
 	}
@@ -251,7 +250,7 @@ func installationToken(api string, installation int64, app scaleset.JWTProvider)
 		if err != nil {
 			return "", err
 		}
-		err = ask(ctx, http.DefaultClient, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installation), signed, &kept)
+		err = ask(ctx, http.MethodPost, fmt.Sprintf("%s/app/installations/%d/access_tokens", api, installation), signed, &kept)
 		return kept.Token, err
 	}
 }

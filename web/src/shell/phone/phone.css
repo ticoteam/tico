@@ -115,6 +115,8 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .tico-head{flex:none;height:58px;display:flex;align-items:center;gap:4px;padding:0 6px 0 16px}
 .phone .tico-head b{font-weight:var(--w-title);font-size:var(--t-md);line-height:var(--lh-tight);margin-right:auto}
 .phone .ly-tico .chat-body{padding:4px 16px 8px}
+/* the first run has no box under it: it ends above the bar, whose mark and ≡ would lie on its buttons */
+.phone:not([data-typing]) .ly-tico .setup-chat{margin-bottom:var(--tabbar)}
 .phone .ly-tico .chat-foot{flex:none;--foot-x:62px;padding:4px var(--foot-x) calc(var(--sab) + 4px);display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .phone .ly-chat:not(.is-sheet) .chat-foot{--foot-x:62px;padding:4px var(--foot-x) calc(var(--sab) + 4px)}
 /* the foot's sides keep the box clear of the mark and ≡ below it; Tico's asks above the box span the card instead, so a
