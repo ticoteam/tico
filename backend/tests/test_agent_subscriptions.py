@@ -5,7 +5,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import bot_settings as BS
 from backend import model_subscriptions as MS
-from backend import claude_login, login_holds, providers
+from backend import claude_login, login_holds, providers, views, wait_reasons
 from backend import subscription_refresh as refresh
 from backend.auth import Identity
 from backend.models import Claim
@@ -347,6 +347,8 @@ def test_a_refusal_from_work_the_viewer_cannot_read_says_only_its_code_in_their_
         ).fetchall()
     ben = next(j for j in jobs if j["sender_id"] == "human:ben")
     ana = next(j for j in jobs if j["sender_id"] == "human:ana")
+    with store.transaction() as c:
+        queue_refusals.observe(c, store.settings)
     until = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
     refusal = {"reason": "payer_wait", "runner_id": box["runner_id"], "job": ana["id"]}
     refusal["payer"] = {"plan": "Ana's own plan", "until": until}
@@ -355,6 +357,12 @@ def test_a_refusal_from_work_the_viewer_cannot_read_says_only_its_code_in_their_
     assert his["code"] == "payer_wait" and "Ana's own plan" not in his["detail"]
     [hers] = get(api, f"threads/{ana['root']}/bot-status")["bots"]
     assert "Ana's own plan" in hers["detail"]
+    # Ben's own turn waits on a plan too: its label says so in plain words, the plan's name kept to the recorded turn's.
+    with store.read() as c:
+        assert queue_refusals.state(c, "ops")["job"] == ana["id"]
+        job = c.execute("SELECT * FROM jobs WHERE id=?", (ben["id"],)).fetchone()
+        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), store.settings, human=True, job=job)
+    assert label == "Saved — waiting: " + wait_reasons.say("payer_wait")[0]
     # Review 2: inside a root its reader reads, the refused message itself can still be restricted (a sub-thread or a
     # message about work the reader may not see). The plan follows that message's own check, not the root's.
     from backend import task_privacy

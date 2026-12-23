@@ -162,10 +162,11 @@ def test_saved_label_names_a_usage_limit_or_a_paid_by_wait(api, monkeypatch):
         observed(c, "ops", "payer_wait", {"plan": "Claude", "until": "2026-09-29T18:00:00Z"}, job="j-own")
         label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, job=own)
         assert label.startswith("Saved — waiting: It hit its Claude usage limit (resets "), label
-        # The refused job can be other, private work of the same bot: its plan and reset stay on its own label.
-        for job in (other, None):
+        # The refused job can be other, private work of the same bot: its plan and reset stay on its own label. A queued
+        # job nothing holds never takes that wait as its own; new work, with no job to ask about, may meet it.
+        for job, said in ((other, "Saved — queued"), (None, generic)):
             label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, job=job)
-            assert label == generic and "Claude" not in label, label
+            assert label == said and "Claude" not in label, label
         observed(c, "ops", "payer_wait", job="j-own")
         label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, job=own)
         assert label == generic
