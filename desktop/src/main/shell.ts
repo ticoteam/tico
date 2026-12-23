@@ -74,7 +74,9 @@ export type ShellOptions = {
   onSignedIn?(): void;
 };
 
-const background = () => (nativeTheme.shouldUseDarkColors ? '#0B0B0B' : '#E9E9E9');
+/** The colour behind a page not drawn yet: the company's own as its page last had it (its theme may not be the
+ * computer's), else the computer's. */
+const background = (company?: C.Company) => company?.ground ?? (nativeTheme.shouldUseDarkColors ? '#0B0B0B' : '#E9E9E9');
 
 let overlay: NativeImage | null = null;
 const overlayIcon = () => (overlay ??= nativeImage.createFromBitmap(dotBitmap(16), { width: 16, height: 16 }));
@@ -155,7 +157,7 @@ export class Shell {
       minWidth: MIN_WIDTH,
       minHeight: MIN_HEIGHT,
       title: app.getName(),
-      backgroundColor: background(),
+      backgroundColor: background(this.activeCompany),
       ...(mac ? { titleBarStyle: 'hidden' as const, trafficLightPosition: TRAFFIC_LIGHTS } : {}),
     });
     if (frame.maximized) win.maximize();
@@ -199,7 +201,7 @@ export class Shell {
       if (process.platform !== 'darwin' && !this.quitting) app.quit();
     });
     nativeTheme.on('updated', () => {
-      if (!win.isDestroyed()) win.setBackgroundColor(background());
+      if (!win.isDestroyed()) win.setBackgroundColor(background(this.activeCompany));
     });
     return win;
   }
@@ -365,7 +367,7 @@ export class Shell {
     const company = entry.company;
     const view = new WebContentsView({ webPreferences: pageWebPreferences(company.partition, company.url, this.preloadArgs()) });
     entry.view = view;
-    view.setBackgroundColor(background());
+    view.setBackgroundColor(background(company));
     const wc = view.webContents;
     hardenSession(wc.session, company.url, this.opts.userAgent);
     guardNavigation(wc, {
@@ -381,6 +383,15 @@ export class Shell {
         entry.company = this.file.companies.find((x) => x.id === company.id) ?? entry.company;
         this.persistSoon();
       },
+    });
+    // The page's theme: kept for the next start, and shown behind it now (a resize uncovers the window first).
+    wc.on('did-change-theme-color', (_e, color) => {
+      if (!color || color === entry.company.ground || !this.ownPage(entry)) return;
+      this.file = C.setGround(this.file, company.id, color);
+      entry.company = this.file.companies.find((x) => x.id === company.id) ?? entry.company;
+      view.setBackgroundColor(background(entry.company));
+      if (this.file.active === company.id && !this.win.isDestroyed()) this.win.setBackgroundColor(background(entry.company));
+      this.persistSoon();
     });
     // A failed load finishes too (its error page): only a load that did not fail counts as loaded.
     let loadFailed = false;
@@ -462,12 +473,17 @@ export class Shell {
     return this.file.active;
   }
 
+  private get activeCompany(): C.Company | undefined {
+    return this.file.companies.find((c) => c.id === this.file.active);
+  }
+
   switchTo(id: string, url?: string): void {
     const entry = this.entries.get(id);
     if (!entry) throw new Error('No such company.');
     const activeChanged = this.file.active !== id;
     this.find.close('clearSelection', false);
     if (activeChanged) this.file = C.setActive(this.file, id);
+    this.win.setBackgroundColor(background(entry.company));
     const bounds = this.contentBounds();
     const shown = this.viewOf(entry);
     const wc = shown.webContents;
