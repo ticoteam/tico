@@ -43,6 +43,7 @@ def approve(api, client_id, token="ana-test", decision="allow"):
         headers=headers(token),
     )
     assert page.status_code == 200 and "Connect Dots?" in page.text and "agent.example" in page.text
+    assert "Settings &gt; Account &gt; API tokens" in page.text  # where the person takes it back
     grant = re.search(r'name="grant" value="([^"]+)"', page.text).group(1)
     r = api.post(
         "/oauth/authorize", data={"grant": grant, "decision": decision}, headers=headers(token), follow_redirects=False
