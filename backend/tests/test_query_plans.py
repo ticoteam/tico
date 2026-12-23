@@ -1504,6 +1504,27 @@ class TestFinanceReadsUnderTheWriteLock:
             assert "INDEX fin_holds_untaken (id>?)" in plan and "TEMP B-TREE" not in plan, plan
 
 
+def test_a_search_of_the_bank_feed_compares_words_in_the_index(initialized, tmp_path):
+    """A feed row holds the bank's whole raw answer: a search that finds little must not read them all."""
+    from backend.modules.finance.finance.store import banking
+
+    path = tmp_path / "hub.sqlite"
+    copy_of(initialized, path)
+    with closing(sqlite3.connect(path)) as c:
+        c.row_factory = sqlite3.Row
+        asked: list[str] = []
+        c.set_trace_callback(asked.append)
+        banking.feed_page(c, before=None, most=50, money_account_ids=["bank"], q="coffee")
+        c.set_trace_callback(None)
+        [sql] = asked
+        steps = c.execute("EXPLAIN " + sql).fetchall()
+        root = c.execute("SELECT rootpage FROM sqlite_master WHERE name='fin_feed_txns_account_day'").fetchone()[0]
+    index = next(s["p1"] for s in steps if s["opcode"] == "OpenRead" and s["p2"] == root)
+    compared = [n for n, s in enumerate(steps) if s["opcode"] == "Function" and s["p4"].startswith("like")]
+    words = [s["p1"] for s in steps[: compared[1]] if s["opcode"] == "Column"]
+    assert len(compared) == 2 and set(words) == {index}, [tuple(s) for s in steps]
+
+
 def test_the_links_counts_seek_each_link_whatever_the_stats_say(initialized, tmp_path):
     """Rules › Links counts a link's checks by its own index range. With few actions in the log the planner would rather
     read every check of the company and look for each one in the list of links."""
