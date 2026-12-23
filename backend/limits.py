@@ -70,7 +70,7 @@ CEILINGS: dict[str, dict[str, int]] = {
     # Daily/hourly Decide call cap for Task Creation Rule checks so they never starve company Block gates.
     "decide.task_create": {"hr": 200, "day": 1_000},
     # Bookings made through an availability endpoint (backend/modules/channels/calendar/availability.py): per endpoint,
-    # per booker (a hash of the address or the IP, never itself), and the bookings held for the endpoint's owner.
+    # per booker (a hash of the address or the IP, never itself), and the bookings held for a person.
     "availability.book": {"min": 10, "hr": 60, "day": 300},
     "availability.book_email": {"day": 3},
     "availability.book_ip": {"hr": 5, "day": 10},

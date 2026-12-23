@@ -5,6 +5,7 @@ books, so a site's booking page or a bot can put a guest on a host's Google cale
 Who may do what:
 - An endpoint is made and changed by the owner and the admins. Its own `owner` also reads its bookings and approves,
   declines or retries one.
+- A person among its `hosts` also approves or declines a held booking on it, and nothing else of it.
 - An endpoint's times (`TIMES`) are also set by its own `owner` and by a bot in its `callers`, and nothing else of it.
 - Slots and bookings are for the endpoint's `callers` (a service key with the `availability` scope, or a bot), for the
   people above, and, on a `public` endpoint, for a bot that may book the hosts (backend/reach.py). Everyone else gets
@@ -16,7 +17,7 @@ Who may do what:
 
 A booking holds its host's time from the moment it is claimed, and its status says who it waits on:
 - `evaluating`: the request that made it (the live Google check, and the model's check when the endpoint has rules).
-- `held`: the endpoint's owner, until `hold_until`.
+- `held`: the host it is for, or anybody else who may decide on it, until `hold_until`.
 - `writing`: the request that writes the Google event.
 - `confirmed`: on the calendar. `declined`, `slot_taken`, `calendar_failed`, `cancelled` and `rescheduled` are over and
   hold nothing.
@@ -127,8 +128,8 @@ MEET_TRIES = 3  # reads for an event's Meet link while the guest waits: the invi
 TYPED_MAX = 16_000  # characters of a booker's name and answers the model reads
 TIMES = ("minutes", "step", "hours", "buffer", "min_notice_minutes", "days_ahead")  # what who runs an endpoint may set
 STEP = 15  # minutes between starts, or the meeting's own length when that is shorter
-HOLD = timedelta(minutes=30)
-HOLD_FLOOR = timedelta(minutes=5)  # a hold on the earliest bookable slot still gives its owner time to answer
+HOLD = timedelta(hours=24)
+HOLD_FLOOR = timedelta(minutes=5)  # a hold on the earliest bookable slot still gives a person time to answer
 EVALUATING_SECONDS, WRITING_SECONDS, UNREADABLE_SECONDS = 60, 120, 600
 NO_VERDICT: Row = {"verdict": "allow", "host": "", "reason": "", "scores": {}, "checked": False, "error": ""}
 GONE = ("not_found", "gone")
@@ -1448,22 +1449,19 @@ def _quoted(text: str) -> str:
     return "\n".join("> " + line for line in text.splitlines())
 
 
-def _ask_owner(c: Any, ep: Row, row: Row, title: str, lines: list[str]) -> None:
-    """A task for the endpoint's owner about one booking, named on the booking. Never undoes the booking's change."""
-    try:
-        body = "\n\n".join(
-            [
-                *lines,
-                _quoted(
-                    f"{row['booker_email']}, {row['start_at']}\n"
-                    + _typed(ep, row["booker_name"], json.loads(row["answers"]))
-                ),
-            ]
-        )
-        task = H.task_create(c, H.TICO_ACTOR, title, body, ep["owner"], None, deduplicate=False, lint=False)
+def _ask_owner(c: Any, ep: Row, row: Row, title: str, lines: list[str], *, host: str = "") -> None:
+    """A task about one booking, named on the booking: for `host` when one is given and can have it, else for the
+    endpoint's owner. Never undoes the booking's change."""
+    typed = _typed(ep, row["booker_name"], json.loads(row["answers"]))
+    body = "\n\n".join([*lines, _quoted(f"{row['booker_email']}, {row['start_at']}\n{typed}")])
+    for person in dict.fromkeys([host or ep["owner"], ep["owner"]]):
+        try:
+            task = H.task_create(c, H.TICO_ACTOR, title, body, person, None, deduplicate=False, lint=False)
+        except (H.Refused, Problem) as refused:
+            log.warning("%s was given no task for booking %s: %s", person, row["id"], refused)
+            continue
         c.execute("UPDATE availability_bookings SET task_id=? WHERE id=?", (task["id"], row["id"]))
-    except (H.Refused, Problem) as refused:
-        log.warning("no task was filed for booking %s: %s", row["id"], refused)
+        return
 
 
 def _close_task(c: Any, row: Row, note: str) -> None:
@@ -1532,6 +1530,7 @@ def _settle(c: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: Map
                 f"Approve: `tico availability approve {ep['slug']} {row['id']}`  \n"
                 f"Decline: `tico availability decline {ep['slug']} {row['id']}`",
             ],
+            host=seat,
         )
         _publish(c, "booking.created", row["id"], row["caller"])
         return "held"
@@ -1771,8 +1770,8 @@ def _apply(store: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: 
     **api_v2(
         "Availability",
         "bookAvailability",
-        "Book an open slot for someone. 200 is confirmed or declined, 202 is held for the endpoint's owner or still "
-        "being written; a taken time is 409 `slot_taken` with the next open `slots`",
+        "Book an open slot for someone. 200 is confirmed or declined, 202 is held for a person to approve (up to "
+        "24 hours) or still being written; a taken time is 409 `slot_taken` with the next open `slots`",
         AvailabilityBookingResult,
         security=DOOR,
         idempotency=NO_KEY,
@@ -2100,10 +2099,12 @@ def list_bookings(
     return {"bookings": out, "next": None}
 
 
-def _managed(c: Any, auth: Any, who: Any, slug: str) -> Row:
-    """The endpoint for who decides on its bookings; 404 for everyone else, as at the door."""
+def _managed(c: Any, auth: Any, who: Any, slug: str, *, hosts: bool = False) -> Row:
+    """The endpoint for who manages its bookings, and with `hosts` for its hosts too; 404 for everyone else, as at the
+    door."""
     ep = _by_slug(c, slug, archived=True)
-    if not _manages(c, auth, who, ep):
+    hosting = hosts and who.role in ("owner", "human") and who.actor in ep["hosts"]
+    if not hosting and not _manages(c, auth, who, ep):
         raise _unknown()
     return ep
 
@@ -2113,7 +2114,8 @@ def _managed(c: Any, auth: Any, who: Any, slug: str) -> Row:
     **api_v2(
         "Availability",
         "approveAvailabilityBooking",
-        "Approve a held booking (the endpoint's owner and admins): it goes on the calendar if the host is still free",
+        "Approve a held booking (the endpoint's hosts and owner, and admins): it goes on the calendar if the host is "
+        "still free",
         AvailabilityBookingResult,
         idempotency=NO_KEY_CHANGE,
     ),
@@ -2122,7 +2124,7 @@ def approve_booking(request: Request, response: Response, deps: Injected, slug: 
     store: Any = deps.store
     who = request.state.identity
     with store.read() as c:
-        ep = _managed(c, deps.auth, who, slug)
+        ep = _managed(c, deps.auth, who, slug, hosts=True)
         row = _on_endpoint(c, ep, booking_id)
         _company_allows(c)
         if row["status"] != "held":
@@ -2154,7 +2156,7 @@ def approve_booking(request: Request, response: Response, deps: Injected, slug: 
     **api_v2(
         "Availability",
         "declineAvailabilityBooking",
-        "Decline a held booking (the endpoint's owner and admins): its time opens again",
+        "Decline a held booking (the endpoint's hosts and owner, and admins): its time opens again",
         AvailabilityBookingResult,
         idempotency=NO_KEY_CHANGE,
     ),
@@ -2167,7 +2169,7 @@ def decline_booking(
     reason = (body.reason.strip() if body else "") or "declined"
 
     def work(c: Any) -> Row:
-        ep = _managed(c, deps.auth, who, slug)
+        ep = _managed(c, deps.auth, who, slug, hosts=True)
         row = _on_endpoint(c, ep, booking_id)
         if not _move(c, who.actor, booking_id, "held", "declined", decided_by=who.actor, reason=reason):
             raise _not_held(row)

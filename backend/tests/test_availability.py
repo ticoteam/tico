@@ -860,7 +860,7 @@ def test_a_warned_booking_is_made_and_the_guest_sees_no_flag(site, google, api):
     assert (row["verdict"]["verdict"], row["verdict"]["reason"]) == ("warn", "Turn away vendors.")
 
 
-def test_a_held_booking_waits_for_its_owner_whose_first_answer_counts(site, google, api, told):
+def test_a_held_booking_waits_for_a_person_whose_first_answer_counts(site, google, api, told):
     site.change(rules=RULES, owner="human:cara")
     Decide(api, "hold", reason=2)
     held = site.book(at(10), expected=202)["booking"]
@@ -868,7 +868,7 @@ def test_a_held_booking_waits_for_its_owner_whose_first_answer_counts(site, goog
     assert z(at(10)) in site.starts() and [name for name, _ in told] == ["booking.created"]
     row = site.row(held["id"])
     task = get(api, "tasks/" + row["task_id"], "cara-test")["task"]
-    assert task["owner_id"] == "human:cara"
+    assert task["owner_id"] == row["host"]
     with site.store.read() as c:
         words = H.task_words(c, task["id"])
     assert "Ask me first about anything on a Friday." in words and "> Name: Sam" in words
@@ -884,6 +884,51 @@ def test_a_held_booking_waits_for_its_owner_whose_first_answer_counts(site, goog
     assert post(api, path + "decline", {"reason": "No"}, "cara-test")["booking"]["status"] == "declined"
     assert post(api, path + "approve", {}, "cara-test", expected=409)["error"]["code"] == "not_held"
     assert told[-1][0] == "booking.declined" and len(google.live(ANA) + google.live(BEN)) == 1
+
+
+def test_a_held_booking_is_its_hosts_to_decide_and_nobody_elses(site, google, api, monkeypatch):
+    google.events["cara@acme.example"], google.busy["cara@acme.example"] = {}, []
+    site.change(rules=RULES, hosts=["human:ana", "human:cara"])
+    # The claim leads with Ana; the rules seat Cara, who neither owns the endpoint nor is an admin.
+    Decide(api, "hold", host="Cara")
+    held = site.book(at(10), expected=202)["booking"]
+    assert site.row(held["id"])["host"] == "human:cara"
+    task = get(api, "tasks/" + site.row(held["id"])["task_id"], "cara-test")["task"]
+    assert task["owner_id"] == "human:cara"
+    path = f"availability/demo/bookings/{held['id']}/"
+    for word in ("approve", "decline"):
+        assert post(api, path + word, {}, "eve-test", expected=404)["error"]["code"] == "not_found"
+    post(api, path + "retry", {}, "cara-test", expected=404)
+    get(api, "availability/demo/bookings", "cara-test", expected=404)
+    assert post(api, path + "approve", {}, "cara-test")["booking"]["status"] == "confirmed"
+    assert len(google.live("cara@acme.example")) == 1
+
+    create = H.task_create
+
+    def refuse_cara(c, actor, title, body, owner, *args, **more):
+        if owner == "human:cara":
+            raise H.Refused("reach", "no")
+        return create(c, actor, title, body, owner, *args, **more)
+
+    monkeypatch.setattr(H, "task_create", refuse_cara)
+    second = site.book(at(11), email="kim@shop.example", expected=202)["booking"]
+    assert get(api, "tasks/" + site.row(second["id"])["task_id"])["task"]["owner_id"] == "human:ana"
+    path = f"availability/demo/bookings/{second['id']}/"
+    assert post(api, path + "decline", {}, "cara-test")["booking"]["status"] == "declined"
+
+
+def test_a_hold_lasts_a_day_and_never_past_the_notice(site, api):
+    site.change(rules=RULES)
+    Decide(api, "hold")
+    asked = datetime.now(UTC).replace(microsecond=0)
+    held = site.book(at(10), expected=202)["booking"]
+    until = datetime.fromisoformat(site.row(held["id"])["hold_until"])
+    assert asked + timedelta(hours=24) <= until <= datetime.now(UTC) + timedelta(hours=24)
+    # Two hours before this slot stops being bookable, the hold ends when it does.
+    notice = int((at(14) - asked).total_seconds() // 60) - 120
+    site.change(policy={"min_notice_minutes": notice})
+    near = site.book(at(14), email="kim@shop.example", expected=202)["booking"]
+    assert site.row(near["id"])["hold_until"] == z(at(14) - timedelta(minutes=notice))
 
 
 def test_a_hold_nobody_answers_is_declined_and_its_time_opens(site, api, told):

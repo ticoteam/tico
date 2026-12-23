@@ -233,7 +233,7 @@ def _endpoint_flags(parser, creating):
         metavar="PERSON",
         help="who takes the meetings: human:<id> or an email, with Google Calendar connected; repeat for a pool",
     )
-    parser.add_argument("--owner", metavar="PERSON", help="who decides on held bookings; default you")
+    parser.add_argument("--owner", metavar="PERSON", help="who decides on held bookings, as its hosts may; default you")
     public = parser.add_mutually_exclusive_group()
     public.add_argument(
         "--public",
@@ -294,11 +294,11 @@ def add_commands(group):
     bookings.add_argument("--before", help="the last page's `next`")
     bookings.set_defaults(fn="availability bookings")
     for word, said in (
-        ("approve", "put a held booking on the calendar"),
-        ("decline", "decline a held booking"),
-        ("retry", "try again a booking the calendar refused"),
+        ("approve", "put a held booking on the calendar (the endpoint's hosts and owner, and admins)"),
+        ("decline", "decline a held booking (the endpoint's hosts and owner, and admins)"),
+        ("retry", "try again a booking the calendar refused (the endpoint's owner and admins)"),
     ):
-        one = group.add_parser(word, help=said + " (the endpoint's owner and admins)")
+        one = group.add_parser(word, help=said)
         one.add_argument("slug")
         one.add_argument("booking_id")
         if word == "decline":

@@ -5,7 +5,7 @@ the people who take the meetings (the hosts); Tico reads their Google calendars,
 and puts each booking on one host's calendar with a Google Meet link and an invitation to the guest.
 
 Say how bookings should be handled in plain English, in the endpoint's `rules`. A decision model reads them with each
-request and picks the host, or asks you, or turns the request away.
+request and picks the host, or asks the host first, or turns the request away.
 
 ## Sharing an availability endpoint with another team or app
 
@@ -101,7 +101,7 @@ tico webhook create --name "Acme bookings" --url https://hooks.acme.example/tico
 
 | Event | When |
 |---|---|
-| `booking.created` | A time was booked; `status` is `confirmed`, or `held` for its owner |
+| `booking.created` | A time was booked; `status` is `confirmed`, or `held` for a person to approve |
 | `booking.confirmed` | A held booking was approved |
 | `booking.rescheduled` | It moved; `replaces` is the earlier booking's id |
 | `booking.cancelled` | Cancelled in Tico, or its event was deleted in Google Calendar |
@@ -123,8 +123,8 @@ that [may book](reach.md#who-bots-may-book) its hosts, listed or not. A bot move
 
 ## Rules
 
-`rules` is up to 8,000 characters of plain English, best as one rule a line. Say who may book, what should wait for you,
-what to turn away, who takes which meetings, and which days or times suit what:
+`rules` is up to 8,000 characters of plain English, best as one rule a line. Say who may book, what should wait
+for a person, what to turn away, who takes which meetings, and which days or times suit what:
 
 ```text
 Send anyone with 20 or more units to Ben.
@@ -139,7 +139,7 @@ For each request the model answers one of these:
 |---|---|
 | allow | Booked |
 | warn | Booked, with the reason on the booking for you. The guest sees nothing |
-| hold | The time is kept for up to 30 minutes and the endpoint's `owner` gets a task. They run `tico availability approve` or `decline`; with no answer it is declined |
+| hold | The time is kept for up to 24 hours, less when the endpoint's shortest notice comes sooner, and the host who would take the meeting gets a task, or the endpoint's `owner` when the host cannot have one. They run `tico availability approve` or `decline`; with no answer it is declined |
 | decline | Turned away. The caller gets `"status": "declined"` and no reason. A decline the model is unsure of is held instead |
 
 It may also name the host, out of those free at that time. With no preference the host with the fewest bookings in the
@@ -195,7 +195,7 @@ calendar again before it is made.
 | Status | Means | Show the visitor |
 |---|---|---|
 | `200`, `confirmed` | On the calendar; `host`, `meet_url` and `manage_token` are in the answer | Booked |
-| `202`, `held` or `writing` | Waits for a person, or for Google to answer. `booking.created`, `confirmed` or `declined` tells you the rest | We will confirm by email |
+| `202`, `held` or `writing` | Waits for a person, for up to 24 hours, or for Google to answer. `booking.created`, `confirmed` or `declined` tells you the rest | We will confirm by email |
 | `200`, `declined` | Turned away | A neutral message |
 | `409 slot_taken` | Somebody got there first; the next open times are in `slots`, beside `error` | Pick another time |
 | `409 already_booked` | This address holds as many upcoming bookings here as `per_person` allows, or one that overlaps this time; `booking` has the id and start of the soonest, or of the one that overlaps | Offer to move it |
@@ -236,8 +236,11 @@ meetings, the week, bookings per person, the hosts, the questions, the rules, an
 
 ### Who may change what
 
-The owner and the admins change everything. The endpoint's own `owner` and the bots in its `callers` change its times and
-nothing else: `minutes`, `step`, `hours`, `buffer`, `min_notice_minutes` and `days_ahead`. In a shell:
+The owner and the admins change everything. Any of the endpoint's hosts may approve or decline a held booking on it, as
+its `owner` and the admins may; being a host opens nothing else of it.
+
+The endpoint's own `owner` and the bots in its `callers` change its times and nothing else: `minutes`, `step`, `hours`,
+`buffer`, `min_notice_minutes` and `days_ahead`. In a shell:
 
 ```sh
 tico availability set-times acme-demo --notice 240 --buffer 30 --hours 'mon,tue,wed 09:00-17:00 America/Chicago'

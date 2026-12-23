@@ -285,7 +285,7 @@ def _build():
     }
     add(
         "booking.created",
-        "A time was booked on an availability endpoint, confirmed or held for its owner.",
+        "A time was booked on an availability endpoint, confirmed or held for a person to approve.",
         "Booking made",
         booking,
     )
