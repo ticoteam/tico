@@ -70,6 +70,7 @@ MAX_BODY = 25 * 1024 * 1024
 MCP_READS = frozenset(
     (
         'initialize',
+        'server/discover',  # what the 2026-07-28 protocol asks in place of initialize: versions, capabilities, name
         'ping',
         'tools/list',
         'resources/list',

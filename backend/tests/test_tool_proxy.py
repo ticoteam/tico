@@ -455,6 +455,7 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
     def rpc(method, **params):
         return call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 
+    assert rpc("server/discover").status_code == 200
     assert rpc("initialize").status_code == 200
     assert (
         call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code
@@ -474,7 +475,7 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "delete_issue"}},
     ]
     assert call(api, "POST", "mcp", token, json=batch).status_code == 403
-    assert vendor.seen == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    assert vendor.seen == ["server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"]
     # A Read and write caller is not filtered.
     give(api, key(api, "close-crm", FULL + "-w", env="CLOSE_W"), "bot:finance", "read_write")
     _, finance = run(api, "finance")
