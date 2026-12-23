@@ -1496,7 +1496,8 @@ pub async fn discard_pass(path: &Path, turn: &Env) -> Result<Vec<String>, String
     }
 }
 
-/// Git's ordinary remove accepts ignored files. Keep them unless they are known build outputs.
+/// Git's ordinary remove accepts ignored files. List individual paths so directory summaries
+/// cannot hide nested repositories or stand in for generated files matched by name.
 async fn only_ignored_build_files(path: &Path, env: &Env) -> bool {
     let ignored = g(
         path,
@@ -1506,7 +1507,6 @@ async fn only_ignored_build_files(path: &Path, env: &Env) -> bool {
             "--others",
             "--ignored",
             "--exclude-standard",
-            "--directory",
             "-z",
         ],
         60,

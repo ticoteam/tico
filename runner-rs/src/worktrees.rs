@@ -1783,13 +1783,16 @@ const BUILD: &[&str] = &[
 ];
 
 pub fn build_file(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
     let (parent, file) = name.rsplit_once('/').unwrap_or(("", name));
+    if parent.split('/').any(|p| p == ".tanstack") {
+        // Without --directory, Git reports a nested repository as one entry ending in a slash.
+        return !file.is_empty();
+    }
+    let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
     parts.iter().any(|p| BUILD.contains(p) || p.ends_with(".egg-info") || p.ends_with(".pyc"))
         || parts.windows(2).any(|w| w[0] == ".terraform" && (w[1] == "providers" || w[1] == "plugin-cache"))
         // Tauri regenerates `gen/schemas`; `gen/apple` and `gen/android` hold mobile projects and signing files, and a bare `gen` may be source.
         || parts.windows(2).any(|w| w[0] == "gen" && w[1] == "schemas")
-        || parent.split('/').any(|p| p == ".tanstack")
         // The API and ty generators own only these files, not the contents of their parent directories.
         || matches!(
             (parent.rsplit('/').next().unwrap_or_default(), file),
@@ -4797,10 +4800,13 @@ mod tests {
 
     #[test]
     fn finished_checkout_cleanup_matches_only_the_generated_directory_or_files() {
-        assert!(build_file("web/.tanstack/"));
+        assert!(build_file("web/.tanstack/tmp/routes"));
         assert!(build_file("routeTree.gen.ts"));
         for name in [
             "web/.tanstack",
+            "web/.tanstack/",
+            "web/.tanstack/nested/",
+            "web/.tanstack/node_modules/nested/",
             "web/src/routeTree.gen.ts/notes.txt",
             "web/src/api/nested/schema.d.ts",
             "web/src/api/schema.d.ts/notes.txt",
