@@ -1486,7 +1486,11 @@ def test_every_linux_job_runs_on_github_first_and_on_our_own_machines_only_behin
             assert "'tico-public-" in pool and events == {"workflow_dispatch"}, where
             assert path.name == "remote-run.yml" or pool.startswith("github.ref == 'refs/heads/main' && "), where
             assert choice.startswith(
-                ("${{ vars.TICO_CI_HOSTED != 'false' && ", "${{ (vars.TICO_CI_HOSTED != 'false' ")
+                (
+                    "${{ vars.TICO_CI_HOSTED != 'false' && ",
+                    "${{ (vars.TICO_CI_HOSTED != 'false' ",
+                    "${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' ",
+                )
             ), where
             assert "'ubuntu-24.04'" in choice and ("arm64" not in own or "'ubuntu-24.04-arm'" in choice), where
             for step in job.get("steps", []):

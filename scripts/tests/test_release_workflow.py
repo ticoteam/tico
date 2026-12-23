@@ -430,9 +430,14 @@ def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_t
     jobs = ci["jobs"]
     for name in ("candidate", "native-linux", "images", "web-journeys"):
         runs_on = str(jobs[name]["runs-on"])
-        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && ") and "inputs.anchor" not in runs_on, name
+        first = "ceiling" if name == "candidate" else "candidate"
+        full = f"needs.{first}.outputs.github_full != 'true' && "
+        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && " + full), name
+        assert "inputs.anchor" not in runs_on and first in str(jobs[name]["needs"]), name
         assert "runs-on=" in runs_on, name
     gate = str(jobs["gate"]["runs-on"])
+    assert gate.startswith("${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' || ")
+    assert jobs["candidate"]["outputs"]["github_full"] == "${{ needs.ceiling.outputs.github_full }}"
     assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
     assert "runs-on=" in gate
     # A hosted runner clears its unused SDKs only when it is short of disk: always doing it cost 47-143 s.
@@ -444,6 +449,23 @@ def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_t
     assert not [step for step in jobs["gate"]["steps"] if "Free disk" in step.get("name", "")]
     preflight = next(step for step in jobs["gate"]["steps"] if "capacity preflight" in step.get("name", ""))
     assert "hosted_release_check.py prepare" in preflight["run"]
+
+
+@pytest.mark.parametrize(
+    "seconds, full", [("4", ""), ("120", ""), ("121", "github_full=true\n"), ("", ""), ("not a number", "")]
+)
+def test_a_validation_leaves_github_when_its_first_job_waited_over_two_minutes(tmp_path, seconds, full):
+    """The first job always runs on GitHub, so its own wait says how busy GitHub is. An unknown wait changes nothing."""
+    ci, _ = _workflow("ci.yml")
+    step = next(step for step in ci["jobs"]["ceiling"]["steps"] if step.get("id") == "wait")
+    (tmp_path / "gh").write_text(f"#!/bin/sh\necho '{seconds}'\n[ -n '{seconds}' ]\n")
+    (tmp_path / "gh").chmod(0o755)
+    out = tmp_path / "out"
+    out.touch()
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out)}
+    env |= {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}
+    subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=True, capture_output=True)
+    assert out.read_text() == full
 
 
 def test_the_waits_for_this_runs_jobs_page_by_30_within_an_elapsed_time_bound():
