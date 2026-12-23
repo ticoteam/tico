@@ -23,7 +23,7 @@ from pydantic import Field, SecretStr
 
 from . import api_routing
 from . import bot_settings as BS
-from . import hubdb as H, plan_exits
+from . import hubdb as H, plan_exits, read_cache
 from .credentials import SERVICE, Vault, keep_service
 from .deps import Injected
 from .models import Contract, Empty, ID
@@ -1517,13 +1517,13 @@ def payment_item(c, sid):
         return None
 
 
-def problem(c, sub):
+def problem(c, sub, loads=None):
     """What a person must fix on a plan that still counts, in a few words, or "": a payment past due, while the
-    provider's refusal holds its login (login_holds.payment)."""
+    provider's refusal holds its login (login_holds.payment). `loads` as in login_holds.get."""
     from . import login_holds
 
     runtime = (KINDS.get(sub["kind"]) or {}).get("runtime", "")
-    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime) if runtime else {}
+    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime, loads) if runtime else {}
     return "Payment past due" if hold and login_holds.payment(hold.get("error")) else ""
 
 
@@ -1536,6 +1536,7 @@ def view(c, sub, ctx=None):
     spec = KINDS.get(sub["kind"]) or {}
     runtime = spec.get("runtime", "")
     computers = [g["runner_id"] for g in ctx["grants"].get(sub["id"], [])]
+    loads = SimpleNamespace(holds=ctx["holds"])
     added = _person(c, ctx, sub["added_by"])
     owner = _person(c, ctx, sub["owner_id"]) if sub.get("owner_id") else {}
     return {
@@ -1548,13 +1549,13 @@ def view(c, sub, ctx=None):
         "status": sub["status"],
         "status_detail": sub["status_detail"],
         "status_at": sub["status_at"],
-        "problem": problem(c, sub),
+        "problem": problem(c, sub, loads),
         "preview": sub["preview"],
         "revision": sub["revision"],
         "computers": list(dict.fromkeys(computers)),
         "usage": _usage(c, sub, ctx),
         "usage_refresh": SR.plan_view(ctx["meta"].get(SR.plan_key(sub["id"]))),
-        "available": available(c, sub, runtime, SimpleNamespace(holds=ctx["holds"]), exits=ctx["exits"]),
+        "available": available(c, sub, runtime, loads, exits=ctx["exits"]),
         "expired": _expired(c, sub, runtime, ctx["exits"]),
         # A full login runs out about a month after its sign-in: when to reconnect, shown a few days before.
         "reconnect_by": claude_login.reconnect_by(sub),
@@ -1636,6 +1637,12 @@ def listed(c, settings=None):
             (MAX_SUBSCRIPTIONS,),
         )
     )
+    # The people `_person` and `owner_of` look up, read together: hubdb.human's own statement, so its reads find them.
+    people = sorted({H.actor_id(pid) for s in subs for pid in (s["added_by"], s["owner_id"]) if pid})
+    if people:
+        named = c.execute("SELECT * FROM humans WHERE id IN (SELECT value FROM json_each(?))", (encode(people),))
+        found = {r["id"]: r for r in named}
+        read_cache.prime(c, "SELECT * FROM humans WHERE id=?", {(pid,): found.get(pid) for pid in people})
     ctx = _listing(c) if subs else None
     views = [view(c, s, ctx) for s in subs]
     if ctx is None:
@@ -3555,20 +3562,19 @@ def list_subscriptions(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     settings = deps.settings
-    from .agent_subscriptions import can_assign, for_removal
+    from .agent_subscriptions import can_assign, for_removal_map
 
     who = request.state.identity
     auth.domain(who)
     _reader(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         subscriptions = listed(c, settings)
-        removal = {}
         for sub in subscriptions:
             sub["can_remove"] = _may_manage_provider(auth, who, sub)
-            if sub["can_remove"]:
-                removal[sub["id"]] = {bot for bot, _ in for_removal(c, sub)}
+        affected = for_removal_map(c, [sub for sub in subscriptions if sub["can_remove"]])
+        removal = {sid: {bot for bot, _ in picks} for sid, picks in affected.items()}
         bots = {agent["id"] for sub in subscriptions for agent in sub["agents"]}
-        bots.update(bot for affected in removal.values() for bot in affected)
+        bots.update(*removal.values())
         access = auth.bot_accesses(c, who, sorted(bots)) if bots else {}
         assignable = {}
         for sub in subscriptions:
