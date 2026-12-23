@@ -1219,24 +1219,6 @@ export const hostedQuery = queryOptions({
 export const startServer = (id: string) =>
   api.post<{ state: string; message?: string; credit_url?: string }>(`/api/v2/hosted-servers/${enc(id)}/start`, {});
 
-// ---------------------------------------------------------------- settings search (GET /api/v2/settings/catalog)
-
-export interface SettingHit {
-  key: string;
-  name: string;
-  where?: string;
-  who?: string;
-  /** The old app's address, '#/settings/<tab>/<card>' or '#/usage'. */
-  card?: string;
-}
-
-export const settingsCatalogQuery = (q: string) =>
-  queryOptions({
-    queryKey: ['settings', 'catalog', q],
-    queryFn: async ({ signal }) =>
-      (await api.get<{ settings?: SettingHit[] }>(`/api/v2/settings/catalog?limit=40&q=${enc(q.slice(0, 200))}`, { signal })).settings ?? [],
-  });
-
 // ---- usage (anchor: the Usage builder adds its calls below) ----
 
 export type UsageRange = 'today' | '7d' | '30d' | 'month';

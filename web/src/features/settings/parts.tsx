@@ -58,8 +58,8 @@ export function useAdmin(): boolean {
     (403) is how a demotion shows. */
 export function useAdminAccess(): boolean | undefined {
   const me = useQuery(meQuery);
-  const access = useQuery({ ...accessQuery, retry: false });
   const owner = !me.isError && me.data?.role === 'owner';
+  const access = useQuery({ ...accessQuery, retry: false, enabled: !owner });
   const listed = !access.isError && (access.data?.you === 'owner' || access.data?.you === 'admin');
   if (owner || listed) return true;
   return me.isPending || access.isPending ? undefined : false;

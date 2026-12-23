@@ -77,7 +77,7 @@ export function General() {
       <Section name="Company" target="setting:company">
         <Facts label="Company">
           {c && (access.data?.you === 'owner' || access.isLoading) ? <CompanyName name={c.company_name} waits={!access.data} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
-          {access.isLoading && <Line label="Icon" target="setting:icon">…</Line>}
+          {access.isLoading && <Line label="Icon">…</Line>}
           {access.data && <TeamIcon owner={access.data.you === 'owner'} />}
           {c?.public_url && (
             <Line label="Address">
@@ -148,7 +148,7 @@ function PageOwners({ pages, canChange }: { pages: [string, PageOwnerRow][]; can
     );
   };
   return (
-    <Section name="Page owners" count={set.length || undefined}>
+    <Section name="Page owners" count={set.length || undefined} target="setting:page-owners">
       <Facts label="Page owners">
         {set.map(line)}
         {rest.length > 0 && (
