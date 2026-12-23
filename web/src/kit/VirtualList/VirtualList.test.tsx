@@ -104,6 +104,47 @@ describe('a timeline', () => {
     expect(top).toBe(1000);
   });
 
+  it('stands at its end in the same paint as its rows are measured, before its own last scroll is told', async () => {
+    const watching: { cb: ResizeObserverCallback; els: Set<Element> }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        els = new Set<Element>();
+        constructor(public cb: ResizeObserverCallback) {
+          watching.push(this);
+        }
+        observe(el: Element) {
+          this.els.add(el);
+        }
+        unobserve(el: Element) {
+          this.els.delete(el);
+        }
+        disconnect() {
+          this.els.clear();
+        }
+      },
+    );
+    render(<VirtualList items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} measure anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+    const log = screen.getByRole('log', { name: 'Chat' });
+    const PAD = 24;
+    const height = () => Math.max(340, parseFloat((log.firstElementChild as HTMLElement).style.height) + PAD);
+    let top = height() - 340;
+    const to = (v: number) => (top = Math.max(0, Math.min(v, height() - 340)));
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: height });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: to });
+    log.scrollTo = ((o: ScrollToOptions) => to(o.top!)) as typeof log.scrollTo;
+    // every drawn row turns out taller than its guess; the list's own observer is not told until the next frame
+    const was = height();
+    await act(async () => {
+      for (const o of watching) {
+        const rows = [...o.els].filter((el) => el.classList.contains('vl-item'));
+        if (rows.length) o.cb(rows.map((target) => ({ target, borderBoxSize: [{ blockSize: 60, inlineSize: 400 }] }) as unknown as ResizeObserverEntry), o as unknown as ResizeObserver);
+      }
+    });
+    expect(height()).toBeGreaterThan(was);
+    expect(top).toBe(height() - 340);
+  });
+
   it('lands on its true end when a long last message is measured late or a new one comes, unless scrolled up', () => {
     const watching: { cb: ResizeObserverCallback; els: Element[] }[] = [];
     vi.stubGlobal(

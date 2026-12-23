@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import './VirtualList.css';
 
 /** Within this many px of its end, a timeline counts as at it: a change in its window's height keeps it there. */
@@ -117,6 +117,9 @@ export function VirtualList<T>({
       children.disconnect();
     };
   }, [scrollParent]);
+  // The rows' height when the timeline was last kept at its end, and whether the virtualizer has scrolled it since.
+  const spaceWas = useRef(0);
+  const moved = useRef(false);
   // eslint-disable-next-line react-hooks/incompatible-library -- 'use no memo' above opts this component out
   const v = useVirtualizer({
     count: items.length,
@@ -133,7 +136,25 @@ export function VirtualList<T>({
     directDomUpdates: true,
     // Each row is registered so it can be placed; fixed rows keep their given height rather than being measured.
     useCachedMeasurements: !measure,
+    scrollToFn: (offset, options, instance) => {
+      elementScroll(offset, options, instance);
+      if (options.behavior !== 'smooth') moved.current = true;
+    },
+    onChange: () => keepEnd(),
   });
+  /* A timeline at its end stays there in the same paint as its rows change height or are moved under it. The virtualizer
+     hears of a scroll a frame after it is made, and rows measured before that would leave the timeline off its end for
+     that frame; so would the observer below, told of the new height a frame late too. */
+  const keepEnd = () => {
+    const el = scrollRef.current;
+    const space = v.getTotalSize();
+    const changed = moved.current || space !== spaceWas.current;
+    moved.current = false;
+    spaceWas.current = space;
+    if (!changed || anchor !== 'end' || scrollParent || !el || typeof ResizeObserver === 'undefined') return;
+    if (atEnd.current && el.scrollHeight - el.scrollTop - el.clientHeight > 0) el.scrollTop = el.scrollHeight;
+  };
+  useLayoutEffect(keepEnd);
   useImperativeHandle(ref, () => ({
     scrollToEnd: (smooth) => {
       if (anchor === 'end') pin(true);
