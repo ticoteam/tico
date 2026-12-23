@@ -227,7 +227,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
           {others && <SpendLimits phone={phone} beside={!!id} />}
         </>
       }
-      panel={row && <BudgetPanel line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
+      panel={row && <BudgetPanel key={row.budget.id} line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
     />
   );
 }

@@ -102,7 +102,7 @@ export function AccessPage({ search }: { search: FinanceSearch }) {
           </>
         )
       }
-      panel={sel && acc ? <MatePanel mate={sel} acc={acc} viewing={viewing} onGive={() => setGiving(sel.teammate)} /> : undefined}
+      panel={sel && acc ? <MatePanel key={sel.teammate} mate={sel} acc={acc} viewing={viewing} onGive={() => setGiving(sel.teammate)} /> : undefined}
       sections={
         <>
           <Table label="Access" stick>

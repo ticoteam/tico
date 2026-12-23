@@ -33,6 +33,7 @@ export function SidePanel({ title, target, count, lead, actions, foot, onClose, 
     <Panel
       x={!cards}
       label={title}
+      place={target}
       onClose={onClose}
       foot={foot}
       className={className}
