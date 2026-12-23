@@ -16,7 +16,6 @@ import { loadSection } from './main';
 import { AddPersonButton } from './People';
 import {
   accessQuery,
-  computersQuery,
   contactTypeQuery,
   contactTypesQuery,
   historyQuery,
@@ -358,7 +357,6 @@ describe('A model sign-in @s746', () => {
     );
     const kind = { connect: true, paste: true, help: '', kind: 'codex_login' as const, label: 'ChatGPT plan', owned: true, runtime: 'codex' as const, secret_label: 'auth.json' };
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
-    queryClient.setQueryData(computersQuery.queryKey, []);
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /ChatGPT plan/ }));
@@ -607,7 +605,6 @@ describe('Settings › Providers › a subscription', () => {
     const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
     const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', preview: 'ben@acme.test', owner_id: 'human:p2', owner_name: 'Ben Sample' });
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
-    queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
     fireEvent.click(await screen.findByRole('button', { name: 'More for ben@acme.test' }));
