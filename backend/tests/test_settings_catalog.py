@@ -189,6 +189,16 @@ def test_someone_without_the_rights_is_told_who_can(api, agent_ops):
     assert not err and shown["you_may"] is False and "admin" in shown["setting"]["who_may"], shown
 
 
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: e.key)
+def test_every_refusal_reads_as_one_sentence_with_the_settings_name_quoted(entry):
+    said = settings_catalog.refusal(entry, "https://tico.example", {"bot": "botops"}).detail
+    if entry.who == "self":
+        assert said.startswith(f'Each person changes "{entry.name}" for themselves (')
+    else:
+        assert said.startswith("Only ") and f' can change "{entry.name}" (' in said, said
+    assert "https://tico.example/#/" in said
+
+
 def test_show_a_bots_spend_limit_and_who_may_change_it_and_a_member_changes_a_direct_setting(api, agent_ops):
     ana = turn(api, agent_ops, person="ana-test", text="What are Agent Ops' spend limits?")
     err, shown = mcp(api, "tico_settings_show", {"key": "bot.limit.usd", "bot": "botops"}, ana["token"])
