@@ -176,7 +176,10 @@ def tools_of(c: Any, who: Any, admins: Any, auth: Any, only: str | None = None) 
     )
     known = who.role in ("owner", "human", "bot") and not getattr(who, "support", None)
     out = Tools({}, {}, set())
-    for tool in c.execute("SELECT * FROM tools WHERE kind='api' ORDER BY lower(name), id").fetchall():
+    all_tools = c.execute("SELECT * FROM tools WHERE kind='api' ORDER BY lower(name), id").fetchall()
+    if only is None:  # a write asks for one vendor: it does not read every key while it holds the write lock
+        api_tools.prime_tools(c, all_tools)
+    for tool in all_tools:
         tid = tool["id"]
         host = tool["base_url"] or tool["mcp_url"] or ""
         vendor = TS.vendor_of(tool["service"] or "", tool["name"], envs.get(tid, []), host)
@@ -273,8 +276,9 @@ def usage(c: Any, vrows: list[Row], bot: str = "") -> dict[str, dict[str, list[A
                 ):
                     add(tid, bot, uses, at)
             continue
+        # The index holds every column read; by time alone (tool_calls_created) each call would be a table row read.
         for tid, by, actor, uses, at in c.execute(
-            "SELECT tool_id, bot, actor, count(*), max(created_at) FROM tool_calls "
+            "SELECT tool_id, bot, actor, count(*), max(created_at) FROM tool_calls INDEXED BY tool_calls_by_tool "
             f"WHERE tool_id IN ({marks}) AND created_at>=? GROUP BY tool_id, bot, actor",
             [*part, since],
         ):
@@ -808,7 +812,7 @@ def tool_guides(
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return list_page(c, who, auth, _admins(request), q, category, origin, bot, limit, cursor)
 
 
@@ -827,7 +831,7 @@ def tool_guide(request: Request, slug: str, deps: Injected) -> Any:
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return detail(c, who, auth, _admins(request), slug)
 
 
@@ -894,7 +898,7 @@ def bot_tool_guides(
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return list_for_bot(c, who, auth, _admins(request), bot, limit, cursor)
 
 
