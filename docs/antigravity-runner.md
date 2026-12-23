@@ -61,8 +61,9 @@ person's own is named, with the release to update to). With no online computer t
 Connect turns Antigravity on for their computer (or the company's shared cloud computer) and the page waits while it
 installs. A plan is never pasted, and the API takes its sign-in from Connect only. Each turn on a plan gets a
 `GEMINI_HOME` of its own holding only that file (mode 600) and links to the bot's own `~/.gemini` rules, skills and
-conversations, so a move between plans resumes the same conversation; its conversation summaries (a SQLite file, which
-a link cannot share) do not carry across plans. No Gemini or Google key, nor the computer's Application Default Credentials (`AGY_ADC_AUTH`), reaches it; a token it refreshes
+conversations, so a move between plans resumes the same conversation. `agy`'s list of them
+(`conversation_summaries.db`) is linked too: at startup it reads the whole file of every conversation the list is
+missing. No Gemini or Google key, nor the computer's Application Default Credentials (`AGY_ADC_AUTH`), reaches it; a token it refreshes
 during the turn, or while it is kept after it, is masked before anything it says is kept; without the file in place
 it is not started. The home is removed once `agy` has exited (a kept one, below, when it is stopped), and any left by a
 stopped runner when it starts again. The file holds the plan's refresh token, so, as for a ChatGPT plan, a bot paid by

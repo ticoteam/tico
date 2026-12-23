@@ -47,19 +47,17 @@
 //! on a plan. `agy usage` reads it there too, so a plan's usage is read on a copy of its sign-in in a HOME of its own
 //! (crate::agy_usage). GEMINI_HOME is the home too, for the turn's tools. The bot's own `~/.gemini` rules, skills and
 //! conversations are linked in (`TurnHome::links`), never its settings or the folder of the computer's own sign-in, so
-//! a move between plans resumes the same conversation. The home starts with a copy of the bot's own list of those
-//! conversations (`TurnHome::index`): an `agy` that finds the list empty rereads every conversation ever kept on the
-//! computer to make it again, gigabytes of them, at every turn.
+//! a move between plans resumes the same conversation. So is agy's list of them (`INDEX`): a turn that starts without
+//! an entry there reads that conversation's whole file.
 //!
 //! One computer is one trust group (SECURITY.md): every bot on it runs as the same OS user, so another bot's turn here
 //! could read a subscription's home while a turn runs on it, or a running turn's environment.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{CStr, CString, OsStr};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -69,8 +67,9 @@ use crate::env::Env;
 use crate::util::text_of;
 
 const MAX_VALUE: usize = 64 * 1024;
-/// The largest list of conversations, or its log, copied into a turn's home (`TurnHome::copy_index`).
-const MAX_INDEX: u64 = 256 * 1024 * 1024;
+/// agy's list of the conversations in its home (SQLite, whose log and locks stay beside the real file, so every agy on
+/// the computer shares one). Linked before it exists: the first agy makes it through the link.
+const INDEX: &str = "antigravity-cli/conversation_summaries.db";
 /// The sign-in files a home subscription may hold; nothing else in its home is removed.
 const FILES: &[&str] = &["auth.json", CREDENTIALS];
 /// Where `agy` keeps a legacy Google sign-in in its home under file token storage.
@@ -124,8 +123,6 @@ pub struct TurnHome {
     /// Linked from the bot's own home when there, `keep` made there first so what the CLI writes in them stays.
     links: &'static [&'static str],
     keep: &'static [&'static str],
-    /// The CLI's list of those conversations (SQLite): a turn's home starts with a copy of the bot's own (`copy_index`).
-    index: &'static str,
     /// Variables that would sign the CLI in some other way than the file: taken off its own process only.
     pub strip: &'static [&'static str],
     /// Set on the CLI's own process only (the bot's tools inside it inherit it), never in the turn's environment.
@@ -148,13 +145,13 @@ pub const TURN_HOMES: &[TurnHome] = &[TurnHome {
         "config/skills",
         "antigravity-cli/skills",
         "antigravity-cli/conversations",
+        INDEX,
         "antigravity-cli/brain",
         "antigravity-cli/annotations",
         "antigravity-cli/implicit",
         "antigravity-cli/knowledge",
     ],
     keep: &["antigravity-cli/conversations", "antigravity-cli/brain"],
-    index: "antigravity-cli/conversation_summaries.db",
     strip: &[
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
@@ -250,7 +247,8 @@ impl TurnHome {
             let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
                 continue;
             };
-            if std::fs::symlink_metadata(&target).is_err() {
+            let makes = *rel == INDEX && target.parent().is_some_and(Path::is_dir);
+            if !makes && std::fs::symlink_metadata(&target).is_err() {
                 continue;
             }
             if let (Ok(dir), Ok(name)) = (Folder::open(root, parent, true), c_name(name)) {
@@ -260,54 +258,6 @@ impl TurnHome {
             }
         }
     }
-
-    /// Copy `index` of the bot's own home `own`, with what its log (`-wal`) holds, into the turn's `home` (under
-    /// `root`), through descriptors as all else here (`Folder`), never through SQLite, which opens by path. None, and no
-    /// copy, when there is none, it is larger than MAX_INDEX, or it was being tidied into its file meanwhile: the CLI
-    /// then makes its own.
-    fn copy_index(&self, root: &Path, home: &Path, own: &Path) -> Option<()> {
-        let to = home.join(self.index);
-        let dir = Folder::open(root, to.parent()?, true).ok()?;
-        let name = c_name(to.file_name()?).ok()?;
-        if dir.kind(&name).is_some() {
-            return None;
-        }
-        let log = format!("{}-wal", self.index);
-        let log_name = c_name(home.join(&log).file_name()?).ok()?;
-        let db = plain_file(&own.join(self.index)).ok()?;
-        let wal = match plain_file(&own.join(&log)) {
-            Ok(f) => Some(f),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        // SQLite changes the file only by moving the log into it, and then starts the log again under a new header.
-        let state = || {
-            let info = db.metadata().ok()?;
-            let mut header = [0u8; 32];
-            let read = wal.as_ref().map_or(Ok(0), |w| w.read_at(&mut header, 0));
-            Some((info.len(), info.modified().ok()?, read.ok()?, header))
-        };
-        let before = state()?;
-        let copied = wal
-            .as_ref()
-            .map_or(Ok(()), |w| dir.write_from(&log_name, w, MAX_INDEX))
-            .and_then(|_| dir.write_from(&name, &db, MAX_INDEX));
-        if copied.is_err() || state()? != before {
-            dir.remove(&name);
-            dir.remove(&log_name);
-            return None;
-        }
-        Some(())
-    }
-}
-
-/// `path` open to read, never through a link: an error when it is no plain file.
-fn plain_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let file = crate::isolation::open_unfollowed(path, libc::O_NONBLOCK)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    }
-    Ok(file)
 }
 /// Claude Code's sign-in file in its config directory.
 pub const CREDENTIALS: &str = ".credentials.json";
@@ -854,7 +804,6 @@ fn hold(d: &mut Delivered, env: &mut Env) -> Result<Vec<String>, String> {
         // runtimes, a fallback hop among them, keep the bot's keys.
         if let Some(own) = t.own(env) {
             t.link(&d.root, &home, &own);
-            crate::signin::blocking(|| t.copy_index(&d.root, &home, &own));
         }
         env.insert(t.var.into(), home.display().to_string());
         return Ok(secrets);
@@ -1210,11 +1159,6 @@ impl Folder {
     /// Write `value` as the file `name` (0600, the bot user's): staged under a name of its own in this folder and
     /// renamed over it, so the CLI never reads half a file and nothing is written through a link.
     fn write(&self, name: &CStr, value: &str) -> Result<(), String> {
-        self.write_from(name, value.as_bytes(), value.len() as u64)
-    }
-
-    /// `write` of all that `from` holds, an error when it is more than `most` bytes.
-    fn write_from(&self, name: &CStr, from: impl Read, most: u64) -> Result<(), String> {
         let staged = Path::new(OsStr::from_bytes(name.to_bytes()))
             .with_extension(format!("tico-{}", uuid::Uuid::new_v4().simple()));
         let staged = c_name(staged.as_os_str())?;
@@ -1236,15 +1180,7 @@ impl Folder {
         let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
         let written = crate::isolation::chown_file(&f)
             .map_err(|e| e.to_string())
-            .and_then(|_| {
-                std::io::copy(&mut from.take(most + 1), &mut f).map_err(|e| e.to_string())
-            })
-            .and_then(|n| {
-                if n > most {
-                    return Err("a subscription home's file is too large".into());
-                }
-                Ok(())
-            })
+            .and_then(|_| f.write_all(value.as_bytes()).map_err(|e| e.to_string()))
             .and_then(|_| {
                 // SAFETY: renameat within one held descriptor, NUL-terminated names.
                 if unsafe { libc::renameat(self.raw(), staged.as_ptr(), self.raw(), name.as_ptr()) }
@@ -2198,57 +2134,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_turn_starts_with_a_copy_of_the_bots_own_list_of_conversations() {
-        let state = dir();
-        let own = state.join("bot/.gemini");
-        std::fs::create_dir_all(own.join("antigravity-cli")).unwrap();
-        let t = turn_home("antigravity").unwrap();
-        let list = own.join(t.index);
-        let rows = |path: &Path| -> i64 {
-            let db = rusqlite::Connection::open(path).unwrap();
-            db.query_row("SELECT count(*) FROM conversation_summaries", [], |r| {
-                r.get(0)
-            })
-            .unwrap()
-        };
-        // None yet: agy makes its own.
-        assert!(t.copy_index(&state, &state.join("a"), &own).is_none());
-        assert!(!state.join("a").join(t.index).exists());
-        // An agy running in the bot's own home holds the list open, its last rows still only in the log beside it.
-        let db = rusqlite::Connection::open(&list).unwrap();
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-             CREATE TABLE conversation_summaries (id TEXT);
-             INSERT INTO conversation_summaries VALUES ('one'), ('two');
-             PRAGMA wal_checkpoint(TRUNCATE);
-             INSERT INTO conversation_summaries VALUES ('three');",
-        )
-        .unwrap();
-        assert!(t.copy_index(&state, &state.join("b"), &own).is_some());
-        let copy = state.join("b").join(t.index);
-        assert_eq!(rows(&copy), 3);
-        // A copy of its own: what a turn's agy writes there stays there, and one already there is left alone.
-        rusqlite::Connection::open(&copy)
-            .unwrap()
-            .execute("DELETE FROM conversation_summaries", [])
-            .unwrap();
-        assert!(t.copy_index(&state, &state.join("b"), &own).is_none());
-        assert_eq!((rows(&copy), rows(&list)), (0, 3));
-        drop(db);
-        // Never through a link: the bot could point it, or its log, at a file only the runner may read.
-        let log = own.join(format!("{}-wal", t.index));
-        let _ = std::fs::remove_file(&log);
-        std::os::unix::fs::symlink(&list, &log).unwrap();
-        assert!(t.copy_index(&state, &state.join("c"), &own).is_none());
-        std::fs::remove_file(&log).unwrap();
-        std::fs::rename(&list, state.join("elsewhere.db")).unwrap();
-        std::os::unix::fs::symlink(state.join("elsewhere.db"), &list).unwrap();
-        assert!(t.copy_index(&state, &state.join("c"), &own).is_none());
-        assert!(!state.join("c").join(t.index).exists());
-        std::fs::remove_dir_all(state).unwrap();
-    }
-
-    #[test]
     fn an_antigravity_plan_gets_a_private_home_per_turn_with_the_bots_conversations_and_nothing_else(
     ) {
         use std::os::unix::fs::PermissionsExt;
@@ -2256,7 +2141,6 @@ mod tests {
         let own = state.join("bot/.gemini");
         for rel in [
             "antigravity-cli/conversations/c1.pb",
-            "antigravity-cli/conversation_summaries.db",
             "settings.json",
             "antigravity-cli/settings.json",
             "GEMINI.md",
@@ -2313,9 +2197,21 @@ mod tests {
                 std::fs::read_link(home.join("antigravity-cli/conversations")).unwrap(),
                 own.join("antigravity-cli/conversations")
             );
-            let list = home.join("antigravity-cli/conversation_summaries.db");
-            assert!(std::fs::symlink_metadata(&list).unwrap().is_file());
-            assert_eq!(list.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            // The list is every turn's, linked even before the bot's first agy made it: SQLite follows the link.
+            rusqlite::Connection::open(home.join(INDEX))
+                .unwrap()
+                .execute_batch(
+                    "PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS conversation_summaries (id TEXT);
+                     INSERT INTO conversation_summaries VALUES ('one');",
+                )
+                .unwrap();
+            let listed: i64 = rusqlite::Connection::open(own.join(INDEX))
+                .unwrap()
+                .query_row("SELECT count(*) FROM conversation_summaries", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(listed, turns.len() as i64 + 1);
             assert_eq!(
                 std::fs::read_link(home.join("GEMINI.md")).unwrap(),
                 own.join("GEMINI.md")

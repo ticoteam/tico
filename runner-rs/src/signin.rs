@@ -789,7 +789,7 @@ impl SignIn {
 }
 
 /// Run blocking work from async code: off the async workers when the runtime has more than one.
-pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
         _ => work(),
