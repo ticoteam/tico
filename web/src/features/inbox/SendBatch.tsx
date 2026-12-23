@@ -252,7 +252,7 @@ export function SendBatchCard({
           const checked = row.ready && selected.has(row.item.item_ref);
           const href = nativeHref(row.item);
           return (
-            <li key={row.item.item_ref} className={row.ready ? 'ibx-batch-row' : 'ibx-batch-row is-dim'}>
+            <li key={row.item.item_ref} className="ibx-batch-row">
               <div className="ibx-batch-row-top">
                 <input
                   type="checkbox"
@@ -282,8 +282,8 @@ export function SendBatchCard({
                   {row.isExpanded ? 'Hide' : 'Preview'}
                 </Button>
                 {href && (
-                  <Link className="ibx-batch-open" href={href} title={`Open ${row.subject}`}>
-                    ↗
+                  <Link className="ib ibx-batch-open" href={href} aria-label={`Open ${row.subject}`} title="Open">
+                    <Icon name="arrow" />
                   </Link>
                 )}
               </div>

@@ -83,7 +83,6 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 /* the head's Flow button (parts-kit.js playBtn: playDot(22)) */
 
 /* nothing in the pipeline: the stages stay, then one line and one button under them (list.js listBody, boardBody) */
-.pk-body:has(>.empty){display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
 .board:has(.empty){overflow:visible;-webkit-mask-image:none;mask-image:none}
 .board-in:has(>.empty){width:auto;flex-direction:column}
 .tk-heads{display:flex;gap:calc(var(--s-2) + var(--s-0))}

@@ -6,7 +6,8 @@
   min-height:30px;padding:0 var(--s-2);border-radius:var(--r-row);color:var(--ink)}
 /* in a dialog the labels start where its title does; the line keeps its padding for its hover */
 .modal>.facts{margin-inline:calc(var(--s-2) * -1)}
-.facts .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3);color:var(--muted)}
+/* a long label takes a second line, never a cut */
+.facts .fact>span:first-child{overflow-wrap:anywhere;padding-right:var(--s-3);line-height:var(--lh-meta);color:var(--muted)}
 .facts .fact-v{min-width:0;gap:var(--s-1h)}
 /* clipped a step out from its box: a working agent's ring stands just outside its face */
 .fact-t{min-width:0;overflow:clip;overflow-clip-margin:var(--s-1);white-space:nowrap;text-overflow:ellipsis}
