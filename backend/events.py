@@ -823,8 +823,9 @@ def prime_bot_rows(c, slugs):
 def prime_status_lines(c, slugs):
     """Read what status_line reads for each of these bots one table at a time (one query per 500 bots each), so a page
     of status lines makes a few dozen statements instead of seven or more per bot. Every statement holds the GIL for
-    its turn, and on a busy server each costs milliseconds of waiting; outside a snapshot nothing is kept."""
-    from .read_cache import cache, prime, prime_rows
+    its turn, and on a busy server each costs milliseconds of waiting; outside a snapshot nothing is kept. A batch also
+    selects the key it groups by, so each row is primed as its own statement answers it."""
+    from .read_cache import cache, one_col, prime, prime_rows, projected
     from .execution import HELD_ATTEMPT_SQL, HELD_RUN_SQL, HELD_SQL, LAST_STOP, STOP_ATTEMPT_SQL, STOP_JOB_SQL
 
     if cache(c) is None:
@@ -836,9 +837,11 @@ def prime_status_lines(c, slugs):
         found = {
             row["key"]: row
             for row in c.execute(f"SELECT value,key FROM registry_metadata WHERE key IN ({marks})", keys)
-        }  # metadata reads row[0]
+        }
         prime_rows(
-            c, "SELECT value FROM registry_metadata WHERE key=?", {(k,): [found[k]] if k in found else [] for k in keys}
+            c,
+            "SELECT value FROM registry_metadata WHERE key=?",
+            {(k,): [one_col("value", found[k]["value"])] if k in found else [] for k in keys},
         )
         # The run each mark names, its job, and a crashed bot's newest held job and run (execution.last_stop).
         stops = {}
@@ -850,7 +853,9 @@ def prime_status_lines(c, slugs):
         prime(c, STOP_ATTEMPT_SQL, {(aid,): runs.get(aid) for aid in stops.values()})
         job_ids = {row["job_id"] for row in runs.values() if row["job_id"]}
         jobs = _rows_by_id(c, STOP_JOB_SQL.replace("SELECT state", "SELECT state,id"), job_ids)
-        prime(c, STOP_JOB_SQL, {(jid,): jobs.get(jid) for jid in job_ids})
+        prime(
+            c, STOP_JOB_SQL, {(jid,): one_col("state", jobs[jid]["state"]) if jid in jobs else None for jid in job_ids}
+        )
         newest, newest_of = {}, {}
         for row in c.execute(
             f"SELECT id,attempt_id,bot_id FROM jobs WHERE state='uncertain' AND bot_id IN ({marks}) "
@@ -859,11 +864,17 @@ def prime_status_lines(c, slugs):
         ):
             newest[row["bot_id"]] = row  # the newest, as ORDER BY created DESC LIMIT 1 picks it
             newest_of[(row["bot_id"], row["attempt_id"])] = row
-        prime(c, HELD_SQL, {(s,): newest.get(s) for s in part})
-        prime(c, HELD_RUN_SQL, {(s, aid): newest_of.get((s, aid)) for s, aid in stops.items()})
+        job = ("id", "attempt_id")
+        prime(c, HELD_SQL, {(s,): projected(newest[s], job) if s in newest else None for s in part})
+        prime(c, HELD_RUN_SQL, {k: projected(newest_of[k], job) if k in newest_of else None for k in stops.items()})
         held = {row["attempt_id"] for row in (*newest.values(), *newest_of.values()) if row["attempt_id"]}
         found_runs = _rows_by_id(c, HELD_ATTEMPT_SQL.replace("SELECT state", "SELECT state,id"), held)
-        prime(c, HELD_ATTEMPT_SQL, {(aid,): found_runs.get(aid) for aid in held})
+        run = ("state", "started_at", "finished_at")
+        prime(
+            c,
+            HELD_ATTEMPT_SQL,
+            {(aid,): projected(found_runs[aid], run) if aid in found_runs else None for aid in held},
+        )
 
 
 def _rows_by_id(c, statement, ids):
