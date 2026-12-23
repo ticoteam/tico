@@ -18,7 +18,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
   --sat:env(safe-area-inset-top,0px);
   --sab:max(env(safe-area-inset-bottom,0px),8px);
   --tabbar:calc(var(--sab) + 56px);   /* the bar of icons, with the home indicator's room under it */
-  --kb:0px;--vv-top:0px;
+  --kb:0px;--vv-top:0px;animation:bar-words 0s 1s backwards;
   --c-tico:var(--surface-tico);--c-menu:var(--surface-nav);--c-chat:var(--surface-chat)}   /* the desktop's layer tones (tokens.css, elevation) */
 
 /* a live call on another page: its bar heads the window, under the status bar, and the phone takes the room under it */
@@ -69,12 +69,11 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .tab-n:empty{display:none}
 /* Tico's box while what is up has none of its own: a tap brings Tico up, typing. Its words are muted, not faint: a
    button's text keeps AA contrast (ui-health) */
-.phone .tab-box{flex:1;min-width:0;height:44px;border:0;border-radius:22px;background:var(--dock-field);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);text-align:left;padding:0 16px;
-  font:inherit;font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;-webkit-tap-highlight-color:transparent;
-  animation:bar-words 0s 1s backwards}
+.phone .tab-box{flex:1;min-width:0;height:44px;border:0;border-radius:22px;background:var(--dock-field);box-shadow:inset 0 0 0 1px var(--line);color:var(--bar-ink,var(--muted));text-align:left;padding:0 16px;
+  font:inherit;font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;-webkit-tap-highlight-color:transparent}
 /* as the app opens the box is blank for a moment: a page with a box of its own takes its place, and words shown before
-   that would only flash */
-@keyframes bar-words{from{color:transparent}}
+   that would only flash. Timed on .phone: on the box it would start again each time the bar is back from typing */
+@keyframes bar-words{from{--bar-ink:transparent}}
 /* Tico's card and a chat's reach down into the bar: their own box sits between the mark and ≡, the bar see-through */
 .phone>:is(.ly-tico,.ly-chat:not(.is-sheet)){grid-row:1/-1}
 .phone:is([data-card="tico"],[data-card="chat"]:not([data-sheet]),[data-under])>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
