@@ -16,6 +16,8 @@
 html[data-layout="cards"] .perm > .pk-head {
   height: auto;
   flex-wrap: wrap;
+  /* the title where every other page's head has it */
+  padding-top: calc(var(--page-top) + (var(--head-h) - var(--tap)) / 2);
 }
 
 .perm-lede {
