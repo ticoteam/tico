@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, Input, MatchKind};
 use base64::Engine;
@@ -167,6 +167,8 @@ fn values(secrets: &[String]) -> BTreeSet<String> {
 
 struct Built {
     values: Vec<String>,
+    /// Values to hide too, which no matcher holds yet: the next look at a text builds them in (`Redactor::built`).
+    fresh: BTreeSet<String>,
     matcher: Option<Needles>,
     /// The values' UTF-16 LE and BE bytes as raw bytes. `matcher` holds them as latin-1 text, which only `holds` reads
     /// that way; raw bytes need these: a UTF-16 file is left out whatever its first 8000 bytes hold (`file_outcome`),
@@ -317,6 +319,7 @@ fn build_values(chosen: BTreeSet<String>) -> Built {
     let wide = Needles::new(wide_forms);
     Built {
         values: vals,
+        fresh: BTreeSet::new(),
         matcher,
         wide,
     }
@@ -504,17 +507,36 @@ impl Redactor {
     /// Login values the browser typed or copied (a website password, a username) to mask from now on, any of at
     /// least `LOGIN_MIN_LENGTH` characters.
     pub fn add_login(&self, secrets: &[String]) {
+        self.hide(login_values(secrets));
+    }
+
+    /// Values already chosen, hidden from the next look at a text on. They are only noted here: one plan's refreshed
+    /// sign-in reaches every running turn, several values at a time, and a build for each held up the whole runner.
+    fn hide(&self, chosen: BTreeSet<String>) {
         let mut inner = self.inner.write().unwrap();
-        let fresh: Vec<String> = login_values(secrets)
-            .into_iter()
-            .filter(|v| !inner.values.contains(v))
-            .collect();
-        if fresh.is_empty() {
-            return;
+        for value in chosen {
+            if !inner.values.contains(&value) {
+                inner.fresh.insert(value);
+            }
         }
-        let mut all: BTreeSet<String> = inner.values.iter().cloned().collect();
-        all.extend(fresh);
-        *inner = build_values(all);
+    }
+
+    /// The matchers, holding every value given so far.
+    fn built(&self) -> RwLockReadGuard<'_, Built> {
+        loop {
+            let inner = self.inner.read().unwrap();
+            if inner.fresh.is_empty() {
+                return inner;
+            }
+            drop(inner);
+            let mut inner = self.inner.write().unwrap();
+            if !inner.fresh.is_empty() {
+                // The kept values were chosen when they came (a short login value among them): not filtered again.
+                let mut all = std::mem::take(&mut inner.fresh);
+                all.extend(inner.values.iter().cloned());
+                *inner = build_values(all);
+            }
+        }
     }
 
     /// Authenticator codes to mask from now on (digits only, at least six; anything else is not a code).
@@ -533,13 +555,13 @@ impl Redactor {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.inner.read().unwrap().matcher.is_none() && self.codes.read().unwrap().is_empty()
+        self.built().matcher.is_none() && self.codes.read().unwrap().is_empty()
     }
 
     /// The kinds of automaton the matchers are, text first (tests).
     #[cfg(test)]
     fn kinds(&self) -> Vec<Option<aho_corasick::AhoCorasickKind>> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         vec![
             inner.matcher.as_ref().map(|m| m.heads.kind()),
             inner.wide.as_ref().map(|m| m.heads.kind()),
@@ -548,7 +570,7 @@ impl Redactor {
 
     #[allow(dead_code)]
     pub fn values(&self) -> Vec<String> {
-        self.inner.read().unwrap().values.clone()
+        self.built().values.clone()
     }
 
     /// Login values and codes used to find replaced browser fields before taking a picture.
@@ -559,18 +581,7 @@ impl Redactor {
     }
 
     pub fn add(&self, secrets: &[String]) {
-        let mut inner = self.inner.write().unwrap();
-        let fresh: Vec<String> = values(secrets)
-            .into_iter()
-            .filter(|v| !inner.values.contains(v))
-            .collect();
-        if fresh.is_empty() {
-            return;
-        }
-        // The kept values were chosen when they came (a short login value among them): not filtered again.
-        let mut all: BTreeSet<String> = inner.values.iter().cloned().collect();
-        all.extend(fresh);
-        *inner = build_values(all);
+        self.hide(values(secrets));
     }
 
     /// One redactor holding every value and code of `all`: each matched against the same text, longest first, so a
@@ -579,7 +590,7 @@ impl Redactor {
         let mut values = BTreeSet::new();
         let mut codes = vec![];
         for r in all {
-            values.extend(r.inner.read().unwrap().values.iter().cloned());
+            values.extend(r.built().values.iter().cloned());
             codes.extend(r.codes.read().unwrap().iter().cloned());
         }
         Redactor {
@@ -590,7 +601,7 @@ impl Redactor {
 
     /// `text` with its secrets masked: borrowed, with nothing copied, when it holds none.
     pub fn scrub_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let codes = self.codes.read().unwrap();
         let masks = Masks {
             matcher: inner.matcher.as_ref(),
@@ -607,7 +618,7 @@ impl Redactor {
     /// A value in UTF-16 is masked as raw bytes first: a non-ASCII one is not valid UTF-8, so decoding before this
     /// (run_diagnostics' stderr lines) would replace it and leave it unmatched.
     pub fn scrub_bytes(&self, data: &[u8]) -> Vec<u8> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let data: Cow<[u8]> = match &inner.wide {
             Some(w) if w.is_match(data) => Cow::Owned(w.mask(data)),
             _ => Cow::Borrowed(data),
@@ -622,7 +633,7 @@ impl Redactor {
     /// The same structure with every string scrubbed; keys are left as they are. Borrowed, with nothing copied, when
     /// no string in it holds a secret. Otherwise a copy in which only the strings holding one are masked.
     pub fn scrub_json<'a>(&self, v: &'a Value) -> Cow<'a, Value> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let codes = self.codes.read().unwrap();
         if inner.matcher.is_none() && codes.is_empty() {
             return Cow::Borrowed(v);
@@ -642,9 +653,7 @@ impl Redactor {
     /// Whether these bytes carry a secret in any of its forms (read as latin-1, like the Python check). Codes are
     /// left out: they expire in seconds, and a number in a checkout matching one is far likelier chance.
     pub fn holds(&self, data: &[u8]) -> bool {
-        self.inner
-            .read()
-            .unwrap()
+        self.built()
             .matcher
             .as_ref()
             .is_some_and(|m| holds_match(m, data))
@@ -657,7 +666,7 @@ impl Redactor {
     /// a form once masked; else the masked bytes. A file left out is not committed and is named in the reply.
     #[cfg(test)]
     pub fn file_outcome(&self, data: &[u8]) -> FileScrub {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let Some(matcher) = inner.matcher.as_ref() else {
             return FileScrub::Clean;
         };
@@ -871,7 +880,7 @@ impl Redactor {
         if info.len() > TEXT_LIMIT {
             return Ok(Scrubbed::LeftOut);
         }
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let Some(matcher) = inner.matcher.as_ref() else {
             return Ok(Scrubbed::Clean);
         };
@@ -1388,11 +1397,44 @@ mod tests {
     }
 
     #[test]
+    fn many_secrets_noted_at_once_are_all_hidden_after_one_build() {
+        // Every Antigravity start refreshes its plan's tokens, and each was built into every running turn's masker as
+        // it came: seconds in which the runner answered nothing.
+        let r = Redactor::new(&["the-turns-own-secret".into()]);
+        let before = BUILDS.with(|n| n.get());
+        let tokens = sign_in_tokens(6);
+        for token in &tokens {
+            r.add_login(std::slice::from_ref(token));
+        }
+        r.add(&["another-granted-secret".into()]);
+        r.add_login(&["pw12".into(), tokens[0].clone()]);
+        assert_eq!(BUILDS.with(|n| n.get()) - before, 0, "only noted so far");
+        for secret in tokens.iter().map(String::as_str).chain([
+            "the-turns-own-secret",
+            "another-granted-secret",
+            "pw12",
+        ]) {
+            assert_eq!(
+                r.scrub_text(&format!("x {secret} y")),
+                format!("x {MASK} y")
+            );
+        }
+        r.add_login(&tokens);
+        assert!(r.holds(tokens[5].as_bytes()));
+        assert_eq!(BUILDS.with(|n| n.get()) - before, 1);
+        // Given to a masker that held nothing, they count at once.
+        let none = Redactor::new(&[]);
+        assert!(none.is_empty());
+        none.add_login(&tokens[..1]);
+        assert!(!none.is_empty() && none.values().contains(&tokens[0]));
+    }
+
+    #[test]
     fn a_maskers_tables_stay_small_however_long_its_secrets_are() {
         // The automaton once held every byte of every form: tens of MB for each running turn of a computer that
         // serves many plans, built anew with every token refreshed.
         let r = Redactor::new(&sign_in_tokens(20));
-        let inner = r.inner.read().unwrap();
+        let inner = r.built();
         let tables: usize = [&inner.matcher, &inner.wide]
             .iter()
             .filter_map(|m| m.as_ref())
