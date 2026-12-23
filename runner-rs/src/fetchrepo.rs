@@ -562,11 +562,19 @@ impl Runner {
             discard_partial(path, true); // an older runner's clone of the still-empty repository
         }
         // What its readiness row says meanwhile. No key matches it, so a fetch cut off here is tried again at once.
-        remember(
-            bot,
-            String::new(),
-            format!("Its repository {repository} {DOWNLOADING}"),
-        );
+        // One that failed before keeps saying why, or a repository that never arrives would look fine.
+        if !last
+            .as_ref()
+            .is_some_and(|(k, _, p)| *k == key && !p.is_empty())
+        {
+            remember(
+                bot,
+                String::new(),
+                format!("Its repository {repository} {DOWNLOADING}"),
+            );
+        }
+        static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FETCHES);
+        let _room = ROOM.acquire().await;
         let mut problem = if path.join(".git").exists() {
             // A personal copy of a shared bot is cloned from its original's address: it only fast-forwards.
             let source = if personal { "" } else { repository.as_str() };
@@ -719,8 +727,6 @@ impl Runner {
             };
             let (runner, entry) = (self.clone(), entry.clone());
             fetches.spawn(async move {
-                static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FETCHES);
-                let _room = ROOM.acquire().await;
                 runner.fetch_repository(&bot, &entry, &path).await;
                 drop(fetching);
                 if began.elapsed() >= wait {
