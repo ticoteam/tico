@@ -11,10 +11,11 @@ import { Dialog } from '@/kit/Dialog';
 import { Field, Search } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
+import { useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
 import { Table, Td, Th, Tr } from '@/kit/Table';
 import { FilterRow, List, PageMore, Section, type FilterChip } from '@/pagekinds';
-import { AllRows, ReadOn, ROW_H } from './capped';
+import { AllRows, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { NewTask } from './NewTask';
 import { useNeedsYou } from './needs';
 import { Face, markOf, taskHref } from './parts';
@@ -161,6 +162,7 @@ export function TagPage({ tag }: { tag: string }) {
   const detail = useSuspenseQuery(tagQuery(tag)).data;
   const pipes = useSuspenseQuery(pipelinesQuery).data;
   const needs = useNeedsYou();
+  const cards = useCards();
   const narrow = useNarrow();
   const filter = useAction('tags.filter');
   const more = useAction('tags.moreTasks');
@@ -227,12 +229,12 @@ export function TagPage({ tag }: { tag: string }) {
           <>
             {groups.map((g) => (
               <Section key={g.pipe?.id ?? 'none'} name={g.pipe?.name ?? 'Tasks'} count={g.rows.length}>
-                <AllRows list={g.rows} height={ROW_H} draw={row} />
+                <AllRows list={g.rows} height={cards ? PHONE_ROW_H : ROW_H} measure={cards} draw={row} />
               </Section>
             ))}
             {done.length > 0 && (
               <Section name="Done" count={done.length} defaultOpen={false}>
-                <AllRows list={done} height={ROW_H} draw={row} />
+                <AllRows list={done} height={cards ? PHONE_ROW_H : ROW_H} measure={cards} draw={row} />
               </Section>
             )}
             <ReadOn of={tag} more={detail.next_offset != null ? () => more.run({ tag }).then((r) => r.ok) : undefined} />

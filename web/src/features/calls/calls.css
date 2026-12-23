@@ -181,6 +181,14 @@
 .ev.is-narrow:not(.has-acc){padding-left:var(--s-1)}
 .ev.is-narrow .ev-top b{text-overflow:clip;-webkit-mask:linear-gradient(90deg,var(--ink) calc(100% - 7px),transparent);mask:linear-gradient(90deg,var(--ink) calc(100% - 7px),transparent)}
 .ev.is-narrow time{display:none}
+/* tall enough for a second line: the name goes on to it, the time still under it unless the thing is narrow */
+.cv-grid .ev{container:ev / size}
+@container ev (min-height:52px){
+  .ev:not(:has(.ev-join)) .ev-top b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal}
+}
+@container ev (min-height:36px){
+  .ev.is-narrow:not(:has(.ev-join),:hover,:focus-visible) .ev-top b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal}
+}
 .ev.is-narrow:is(:hover,:focus-visible){min-width:132px;z-index:var(--z-stick);box-shadow:var(--lift-2)}
 .ev.is-narrow:is(:hover,:focus-visible) time{display:block}
 .ev.is-dim,.mi.is-dim{opacity:.22}

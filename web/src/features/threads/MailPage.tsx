@@ -158,6 +158,19 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
 }
 
 
+/** An address too long for its row breaks after its @, not inside a word. */
+function breakAt(from: string) {
+  const at = from.indexOf('@') + 1;
+  if (!at) return from;
+  return (
+    <>
+      {from.slice(0, at)}
+      <wbr />
+      {from.slice(at)}
+    </>
+  );
+}
+
 function MailRow({ r, box, keep, selected }: { r: LetterRow; box: string; keep: Record<string, string>; selected: boolean }) {
   const l = r.letter;
   const from = senderName(l);
@@ -174,13 +187,12 @@ function MailRow({ r, box, keep, selected }: { r: LetterRow; box: string; keep: 
     >
       <Avatar kind="person" name={from} className="is-out" decorative />
       <span className="ml-main">
-        <span className="ml-from">{from}</span>
+        <span className="ml-from">{breakAt(from)}</span>
         {r.count > 1 && <Count n={r.count} label={`${r.count} letters`} />}
         <span className="ml-sub">{subject}</span>
         {l.has_attachment && <Icon name="attach" label="Attachment" />}
       </span>
       {at ? <Ago at={at} className="row-age" /> : <span />}
-      <span className="ml-mark" />
     </Row>
   );
 }

@@ -813,7 +813,7 @@ test("Health: a check's reason and fix stay whole inside its card at every width
   }
 });
 
-test("An agent's Tools: Remove never covers the uses count, and each tool stays one line inside its row", async ({ browser, hub }) => {
+test("An agent's Tools: Remove never covers the uses count, and each tool's parts stay inside its row", async ({ browser, hub }) => {
   // The page's own tools answer is replaced: a long note, a very long name, no uses, and one never listed (no Remove).
   const tool = (slug: string, name: string, note: string, access: string, uses: number, listed = true) => ({ slug, name, note, access, uses, listed, origin: 'vendor', category: '', last_used_at: null, built: false });
   const note = 'Reads each campaign and drafts the weekly spend report for the marketing lead to check';
