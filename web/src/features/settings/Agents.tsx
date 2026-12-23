@@ -129,8 +129,8 @@ export function AddComputer() {
 const HOSTED_KINDS: Record<string, string> = { tico: 'Tico server', bot_computer: 'Agent computer' };
 
 function Hosted() {
-  const hosted = useQuery({ ...hostedQuery, retry: false });
   const admin = useAdmin();
+  const hosted = useQuery({ ...hostedQuery, retry: false, enabled: admin });
   const [said, setSaid] = useState<Record<string, string>>({});
   // A start refused for want of credit: where to ask Tico support for more (old settings-hosted.ts).
   const [credit, setCredit] = useState<Record<string, string>>({});
