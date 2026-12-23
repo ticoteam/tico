@@ -5,6 +5,7 @@
 //! here gets its GitHub home at readiness time too, not only on a turn (service.py publish_unpublished).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -15,6 +16,32 @@ use crate::runner::Runner;
 use crate::util::{log, text_of, truthy};
 
 pub const FETCH_RETRY_S: u64 = 120;
+/// How long a heartbeat waits for missing repositories (`fetch_missing`): most are here by then, and its rows say so.
+pub const FETCH_WAIT: Duration = Duration::from_secs(20);
+/// How many missing repositories are fetched at once, so a slow one does not hold up the rest.
+const FETCHES: usize = 3;
+/// How a readiness row says its repository is on its way: the server's Health reads it (backend/health_github.py).
+const DOWNLOADING: &str = "is being downloaded to this computer";
+
+/// The bots whose missing repository is being fetched.
+pub type Fetches = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
+/// One bot's fetch, in `Fetches` until it is dropped.
+struct Fetching(Fetches, String);
+
+impl Fetching {
+    /// None while an earlier fetch of the bot goes on.
+    fn begin(fetches: &Fetches, bot: &str) -> Option<Fetching> {
+        let new = fetches.lock().unwrap().insert(bot.to_string());
+        new.then(|| Fetching(fetches.clone(), bot.to_string()))
+    }
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
 /// How long a checkout whose history GitHub has not taken is left before the next readiness-time try.
 const PUBLISH_RETRY: Duration = Duration::from_secs(3600);
 /// One readiness-time publish every this long across all bots, so many unpublished checkouts spread their calls out.
@@ -56,6 +83,14 @@ fn note(bot: &str) -> Option<Note> {
 /// The last fetch's problem for a bot still without its checkout, for its readiness row.
 pub fn problem(bot: &str) -> Option<String> {
     note(bot).map(|n| n.2).filter(|p| !p.is_empty())
+}
+
+fn remember(bot: &str, key: String, problem: String) {
+    NOTES
+        .lock()
+        .unwrap()
+        .get_or_insert_with(Default::default)
+        .insert(bot.to_string(), (key, Instant::now(), problem));
 }
 
 /// Remove what a failed clone left in a folder that did not exist before it: otherwise every later try finds a
@@ -105,6 +140,26 @@ pub async fn empty_clone(path: &Path) -> bool {
     !head.ok() && refs.ok() && refs.stdout.trim().is_empty()
 }
 
+/// `git clone` of `url` to `path`, a missing or empty folder. It is made beside `path` (`.<name>.part`) and given its
+/// name once whole: the heartbeat goes on meanwhile, and never finds a half-written checkout that looks ready.
+pub async fn clone_whole(path: &Path, url: &str, env: &Env) -> gitrun::Ran {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.part"));
+    discard_partial(&part, true); // a clone the runner's restart cut off
+    let target = part.display().to_string();
+    let args = ["clone", "--quiet", url, &target];
+    let done = gitrun::bare_as_bot(env, &args, crate::repositories::CLONE_TIMEOUT).await;
+    if !matches!(&done, Ok(out) if out.ok()) {
+        discard_partial(&part, true);
+        return done;
+    }
+    if let Err(e) = std::fs::rename(&part, path) {
+        discard_partial(&part, true);
+        return Err(Fault::Io(e.to_string()));
+    }
+    done
+}
+
 /// (state, detail): `cloned`, or `failed` and why. Only a missing or empty folder is cloned into.
 pub async fn clone_repository(
     path: &Path,
@@ -129,26 +184,13 @@ pub async fn clone_repository(
     let wanted = url
         .map(str::to_string)
         .unwrap_or_else(|| format!("https://github.com/{repository}.git"));
-    let done = match gitrun::bare_as_bot(
-        &env,
-        &["clone", "--quiet", &wanted, &path.display().to_string()],
-        180,
-    )
-    .await
-    {
+    let done = match clone_whole(path, &wanted, &env).await {
         Ok(o) => o,
         Err(Fault::Timeout(t)) => {
-            discard_partial(path, fresh);
             return ("failed", format!("git clone timed out after {t} seconds; a large repository or a slow network needs longer"));
         }
-        Err(Fault::Stopped) => {
-            discard_partial(path, fresh);
-            return ("failed", gitrun::STOPPED.into());
-        }
-        Err(Fault::Io(_)) => {
-            discard_partial(path, fresh);
-            return ("failed", "OSError".into());
-        }
+        Err(Fault::Stopped) => return ("failed", gitrun::STOPPED.into()),
+        Err(Fault::Io(_)) => return ("failed", "OSError".into()),
     };
     if done.ok() {
         if empty_clone(path).await {
@@ -157,7 +199,6 @@ pub async fn clone_repository(
         }
         return ("cloned", String::new());
     }
-    discard_partial(path, fresh);
     let stderr = if done.stderr.trim().is_empty() {
         &done.stdout
     } else {
@@ -520,6 +561,20 @@ impl Runner {
         if path.join(".git").exists() && empty_clone(path).await {
             discard_partial(path, true); // an older runner's clone of the still-empty repository
         }
+        // What its readiness row says meanwhile. No key matches it, so a fetch cut off here is tried again at once.
+        // One that failed before keeps saying why, or a repository that never arrives would look fine.
+        if !last
+            .as_ref()
+            .is_some_and(|(k, _, p)| *k == key && !p.is_empty())
+        {
+            remember(
+                bot,
+                String::new(),
+                format!("Its repository {repository} {DOWNLOADING}"),
+            );
+        }
+        static ROOM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(FETCHES);
+        let _room = ROOM.acquire().await;
         let mut problem = if path.join(".git").exists() {
             // A personal copy of a shared bot is cloned from its original's address: it only fast-forwards.
             let source = if personal { "" } else { repository.as_str() };
@@ -582,11 +637,7 @@ impl Runner {
         if !problem.is_empty() && last.as_ref().is_none_or(|(_, _, p)| *p != problem) {
             log(&format!("Tico runner: {bot}: {problem}"));
         }
-        NOTES
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Default::default)
-            .insert(bot.to_string(), (key, Instant::now(), problem.clone()));
+        remember(bot, key, problem.clone());
         problem
     }
 
@@ -655,9 +706,13 @@ impl Runner {
     }
 
     /// Before readiness: each bot assigned here without AGENT.md gets its repository fetched; the problem found
-    /// goes to its readiness row (`problem`) in place of the plain "missing" line.
-    pub async fn fetch_missing(&self, assignments: &[Value]) {
+    /// goes to its readiness row (`problem`) in place of the plain "missing" line. The heartbeat waits at most `wait`
+    /// for them, since one repository can take minutes and a computer that says nothing for that long looks offline:
+    /// what is left goes on beside it, and each asks for a heartbeat when it is done.
+    pub async fn fetch_missing(self: &Arc<Self>, assignments: &[Value], wait: Duration) {
         let mine = self.config.runner_id();
+        let began = Instant::now();
+        let mut fetches = tokio::task::JoinSet::new();
         for entry in assignments {
             let bot = text_of(&entry["bot"]);
             if mine.is_empty() || text_of(&entry["runner_id"]) != mine {
@@ -667,7 +722,21 @@ impl Runner {
             if crate::instructions::present(&path) {
                 continue;
             }
-            self.fetch_repository(&bot, entry, &path).await;
+            let Some(fetching) = Fetching::begin(&self.fetching, &bot) else {
+                continue;
+            };
+            let (runner, entry) = (self.clone(), entry.clone());
+            fetches.spawn(async move {
+                runner.fetch_repository(&bot, &entry, &path).await;
+                drop(fetching);
+                if began.elapsed() >= wait {
+                    runner.events.ask(&["heartbeat"]);
+                }
+            });
+        }
+        let all = async { while fetches.join_next().await.is_some() {} };
+        if tokio::time::timeout(wait, all).await.is_err() {
+            fetches.detach_all();
         }
     }
 }

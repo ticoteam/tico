@@ -95,7 +95,8 @@ def _history_check(c: Any, withheld: Any):
 
 def missing_repositories(c: Any, online_ids: Any):
     """(bot, computer, why) for the active bots whose online computer says it has no repository for them.
-    `why` is the runner's own sentence naming the cause (not on GitHub, GitHub refused, a clone failed)."""
+    `why` is the runner's own sentence naming the cause (not on GitHub, GitHub refused, a clone failed). A bot whose
+    repository is on its way (runner-rs fetchrepo.rs DOWNLOADING) needs nothing done and is left out."""
     HE = _HE()
     out: list[Any] = []
     rows = [
@@ -114,7 +115,8 @@ def missing_repositories(c: Any, online_ids: Any):
                 (p for p in cast(Any, report).get("problems") or cast("list[Any]", []) if "repositor" in p.lower()),
                 "Missing agent repository",
             )
-            out.append((r["bot"], r["label"], why))
+            if "is being downloaded to this computer" not in why:
+                out.append((r["bot"], r["label"], why))
     return out
 
 

@@ -71,6 +71,8 @@ pub struct Runner {
     pub sign_in: crate::signin::SignIn,
     /// The last history-publish failure per bot, so it is logged when it changes.
     pub publish_notes: Mutex<HashMap<String, String>>,
+    /// The bots whose missing repository is being fetched (crate::fetchrepo fetch_missing).
+    pub fetching: crate::fetchrepo::Fetches,
     pub attempt_bots: Mutex<HashMap<String, String>>,
     pub runtime_rows: Mutex<Map<String, Value>>,
     /// The last readiness probe (readiness::probe_all): what the heartbeat's rows are composed from.
@@ -259,6 +261,7 @@ impl Runner {
             push_lock: tokio::sync::Mutex::new(()),
             sign_in: crate::signin::SignIn::new(&projects_dir),
             publish_notes: Mutex::new(HashMap::new()),
+            fetching: Arc::default(),
             attempt_bots: Mutex::new(HashMap::new()),
             runtime_rows: Mutex::new(Map::new()),
             probed: Mutex::new(readiness::Probed::default()),
@@ -769,7 +772,10 @@ impl Runner {
                 Arc::new(assignments.as_array().cloned().unwrap_or_default());
             self.assignments_loaded.store(true, Ordering::SeqCst);
             // The scaler wakes idle Burst workers when eligible work queues.
-            let burst = if crate::follow::feature("burst_preparation") {
+            // The offer stands while its repository is still being fetched: another would leave it when it is ready.
+            let burst = if self.is_fetching() {
+                self.burst.lock().unwrap().clone()
+            } else if crate::follow::feature("burst_preparation") {
                 self.client
                     .get("runners/assignments?burst=true")
                     .await
@@ -810,7 +816,8 @@ impl Runner {
         // A built-in bot is set up from the catalog first; any other (or one whose history is on GitHub) is fetched.
         crate::product_files::bootstrap_missing(&self.config, &candidates).await;
         let prepared = self.with_burst(candidates.clone());
-        self.fetch_missing(&prepared).await;
+        self.fetch_missing(&prepared, crate::fetchrepo::FETCH_WAIT)
+            .await;
         // A checkout fetched just now is closed to other bots' leased turns before any turn of its own runs.
         let workspace = self.config.projects_dir();
         let _ =
@@ -1575,6 +1582,10 @@ impl Runner {
         }
     }
 
+    fn is_fetching(&self) -> bool {
+        !self.fetching.lock().unwrap().is_empty()
+    }
+
     /// Whether no bot turn, unanswered claim, or background inbox rewrite is active.
     fn is_idle(&self, workers_empty: bool) -> bool {
         workers_empty && !self.has_unanswered_claim() && !crate::inbox_rewrites::busy()
@@ -1594,7 +1605,9 @@ impl Runner {
         }
         match crate::relays::activity() {
             Activity::Idle
-                if maintaining || crate::follow::shared().is_some_and(|f| f.main_busy()) =>
+                if maintaining
+                    || self.is_fetching()
+                    || crate::follow::shared().is_some_and(|f| f.main_busy()) =>
             {
                 Activity::Settling
             }
