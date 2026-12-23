@@ -14,34 +14,38 @@ struct SignInErrorView: View {
     private var email: String { rejectedEmail ?? app.store.company(companyId)?.email ?? "" }
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: kind == .notOnRoster ? "person.crop.circle.badge.xmark" : "exclamationmark.circle")
-                .font(.system(size: 44))
-                .foregroundStyle(.secondary)
-            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
-            Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            VStack(spacing: 10) {
-                if kind == .notOnRoster {
-                    Button { retry(prompt: "select_account") } label: { Text("Use another account").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent)
-                    Button { retry(prompt: nil) } label: { Text("Try again").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered)
-                } else {
-                    Button { retry(prompt: nil) } label: { Text("Try again").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent)
-                    Button { retry(prompt: "select_account") } label: { Text("Use another account").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered)
+        // Four buttons and larger text are taller than half a small iPhone: the sheet scrolls and can be pulled up.
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: kind == .notOnRoster ? "person.crop.circle.badge.xmark" : "exclamationmark.circle")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.secondary)
+                Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+                Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                VStack(spacing: 10) {
+                    if kind == .notOnRoster {
+                        Button { retry(prompt: "select_account") } label: { Text("Use another account").frame(maxWidth: .infinity) }
+                            .buttonStyle(.borderedProminent)
+                        Button { retry(prompt: nil) } label: { Text("Try again").frame(maxWidth: .infinity) }
+                            .buttonStyle(.bordered)
+                    } else {
+                        Button { retry(prompt: nil) } label: { Text("Try again").frame(maxWidth: .infinity) }
+                            .buttonStyle(.borderedProminent)
+                        Button { retry(prompt: "select_account") } label: { Text("Use another account").frame(maxWidth: .infinity) }
+                            .buttonStyle(.bordered)
+                    }
+                    Button { retry(prompt: "login") } label: { Text("Private sign-in").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderless)
+                        .font(.footnote)
+                    Button("Not now") { dismiss() }
                 }
-                Button { retry(prompt: "login") } label: { Text("Private sign-in").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderless)
-                    .font(.footnote)
-                Button("Not now") { dismiss() }
+                .controlSize(.large)
+                .padding(.top, 8)
             }
-            .controlSize(.large)
-            .padding(.top, 8)
+            .padding(24)
         }
-        .padding(24)
-        .presentationDetents([.medium])
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium, .large])
     }
 
     private var title: String {
