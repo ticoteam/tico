@@ -52,7 +52,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Subscriptions | Provider logins and usage for a computer's own sign-in. |
 | Team chart | Humans and bots, and who reports to whom. |
 | Bots | The bots a person can see, and their live status. |
-| Computers | The computers that run bots: what each one runs at once, and the commands agents run on their Pool ([guide](computers.md#run-a-command-on-a-pool)). |
+| Computers | The computers that run bots: what each one runs at once, and the commands agents run on their Pool. |
 | Conversations | Chats with bots: send, list, and stream replies. |
 | Tasks | Work assigned to people and bots. |
 | Pipelines | The stages a task goes through and what it takes to leave each one. |
