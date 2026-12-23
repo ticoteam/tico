@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 from backend import holds, queue_refusals, setup_drafts, wait_reasons
+from backend.plain_time import day_time
 
 BACKEND = Path(__file__).resolve().parents[1]
 # The functions whose answer is a claim's or a job's refusal code, by file, with the code's place in a tuple answer
@@ -269,7 +270,6 @@ def test_the_checkout_words_name_the_computer_that_holds_it():
 def test_a_usage_limit_with_no_paid_by_names_the_provider_and_reset_never_out_of_budget(api, monkeypatch):
     """AC-3: cooling_off (the bot's own login at its limit) reads as a usage limit with the provider and its reset."""
     from backend import execution, login_holds, thread_bot_status
-    from backend.model_subscriptions import _when
     from backend.store import H
 
     store = api.app.state.store
@@ -282,7 +282,7 @@ def test_a_usage_limit_with_no_paid_by_names_the_provider_and_reset_never_out_of
         detail, fix, code = thread_bot_status._blocked(
             c, "ops", location, {"reason": "cooling_off", "runner_id": "box", "payer": limit}
         )
-    assert detail == f"It hit its Antigravity usage limit (resets {_when(held['until'])})"
+    assert detail == f"It hit its Antigravity usage limit (resets {day_time(held['until'])})"
     assert thread_bot_status.OUT_OF_BUDGET not in detail
     assert (fix["label"], code) == ("Switch model", "cooling_off")
 

@@ -6,6 +6,7 @@ import json
 import pytest
 
 from backend import check_models
+from backend.plain_time import day_time
 from backend.store import H, encode
 from backend.tests.helpers.api import assign, claim, get, post, runner  # noqa: F401  (api is a fixture)
 from backend.tests.helpers.check_models import NEON, company, finish, grant_openrouter, heartbeat, parent_turn
@@ -667,7 +668,7 @@ def test_a_check_its_limit_held_twelve_hours_is_one_setup_finding_until_a_turn_g
     assert (found["key"], found["kind"]) == ("check_limited:" + sub["id"], "setup")
     assert found["detail"].startswith(
         f"{name}'s check on Antigravity (gemini-4-neon) has been held by its usage limit for "
-        f"13 h (since {since[:16].replace('T', ' ')} UTC); Review PR 701 on Antigravity."
+        f"13 h (since {day_time(since)}); Review PR 701 on Antigravity."
     )
     assert found["fix"].startswith(
         "Agent Ops: wait for Antigravity (gemini-4-neon)'s limit to reset; or switch the check model"

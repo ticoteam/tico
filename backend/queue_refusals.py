@@ -5,6 +5,7 @@ from typing import Any, NotRequired, TypedDict, cast
 from clients import gateway
 
 from . import execution as E, hubdb as H, login_holds, usage_limits
+from .plain_time import day_time
 
 EVENT = 'job.refusal-observed'
 KEY = 'queue-refusal:'
@@ -107,15 +108,13 @@ def current(c, settings, bot, default=None, loads=None):
 
 
 def limit_words(payer):
-    """ "It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)" from a recorded {'plan', 'until'}, or
+    """ "It hit its Antigravity usage limit (resets Nov 26, 17:40 UTC)" from a recorded {'plan', 'until'}, or
     the full-plan wait from {'busy'}, or ""."""
-    from .model_subscriptions import _when
-
     if (payer or {}).get('cause') == gateway.OUT_OF_CREDIT:
         return gateway.PAUSED_MESSAGE
     plan, until = (payer or {}).get('plan'), (payer or {}).get('until')
     if plan and until:
-        return f'It hit its {plan} usage limit (resets {_when(until)})'
+        return f'It hit its {plan} usage limit (resets {day_time(until)})'
     return str((payer or {}).get('busy') or '')
 
 

@@ -359,7 +359,7 @@ def test_a_silent_computer_with_queued_work_is_one_agent_ops_task(environment):
     assert WAITING not in titles and COMPUTERS not in titles
     (silent,) = [t for t in agent_ops_tasks(api) if t["title"] == SILENT]
     with api.app.state.store.read() as c:
-        assert f"{CANARY} has not checked in for 15 minutes" in H.task_words(c, silent["id"])
+        assert f"{CANARY} has not checked in for 15 min" in H.task_words(c, silent["id"])
 
 
 def fake_check(check_id, hits, label="Runs past their lease"):
@@ -530,11 +530,11 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     code_findings[:] = []
     cleared = run(api)
     assert cleared["details"]["cleared"] == ["push_stuck:A"] and cleared["woke"] == 0
-    (cleared_note,) = said(api, task["id"], "Cleared at")
+    (cleared_note,) = said(api, task["id"], "Cleared on")
     assert "the check passes now. " + MH.MEANING["push_stuck"] in cleared_note
     assert agent_ops_tasks(api)[0]["status"] == "closed" and registry(api, "push_stuck")["cleared"] is True
     assert agent_ops_jobs(api) == jobs
-    assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1  # cleared once
+    assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared on")) == 1  # cleared once
     # The problem coming back opens a new task, the next day (one a signature a day): the closed one stays closed.
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
@@ -582,10 +582,10 @@ def _part_clear_fails(api, runner, monkeypatch, hq=None, comments=None, clock=No
     code_findings[:] = []
     first = run(api)
     assert len(failures) == 1 and first["woke"] == 0
-    assert registry(api, "push_stuck")["cleared"] is False and said(api, task["id"], "Cleared at") == []
+    assert registry(api, "push_stuck")["cleared"] is False and said(api, task["id"], "Cleared on") == []
     assert agent_ops_tasks(api)[0]["status"] == "open"  # the close went with the comment
     second = run(api)
-    assert second["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1
+    assert second["woke"] == 0 and len(said(api, task["id"], "Cleared on")) == 1
     assert registry(api, "push_stuck")["cleared"] is True and agent_ops_tasks(api)[0]["status"] == "closed"
 
 

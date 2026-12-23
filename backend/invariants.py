@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from . import flight, hook_relay, lifespan_workers, run_failures
+from .plain_time import day_time
 from .store import H
 
 log = logging.getLogger(__name__)
@@ -335,7 +336,7 @@ def health_checks(c):
     def row_for(check, count, examples, since):
         shown = f"{count}{'+' if count >= LIMIT else ''}"
         more = f" and {count - len(examples)} more" if count > len(examples) else ""
-        when = f" Since {since} UTC." if since else ""
+        when = f" Since {since}." if since else ""
         task = check_health.task_of(c, MH.signature("inv:" + check.id))
         fixes = [{"label": "Open the alert", "href": "#/tasks/" + task, "tab": "", "click": ""}] if task else []
         return {
@@ -351,7 +352,7 @@ def health_checks(c):
         check = BY_ID.get(row["check_id"])
         if not check or check.id in LIVE:
             continue
-        since = (row["started_firing_at"] or "")[:16].replace("T", " ")
+        since = day_time(row["started_firing_at"])
         out.append(row_for(check, row["count"], json.loads(row["examples"] or "[]"), since))
     for check_id in LIVE:
         hits = BY_ID[check_id].read(c, None)

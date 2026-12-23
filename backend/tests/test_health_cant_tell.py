@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import health, releases
+from backend import health, plain_time, releases
 from backend.modules.channels.slack import slack_app, slack_gateway
 from backend.modules.support import support
 from backend.store import H
@@ -216,12 +216,12 @@ def test_a_never_stuck_reading_past_two_missed_runs_cant_tell_with_its_date(envi
     _reading_at(api, at)
     tasks = health_of(api)[1]["never_stuck"]
     assert tasks["status"] == "unknown"
-    when = health._dated(at)
+    when = plain_time.day_time(at)
     assert re.fullmatch(r"[A-Z][a-z]{2} \d{1,2}, \d\d:\d\d UTC", when)
     assert tasks["summary"].startswith(f"The hourly reading last ran {when}.")
     _reading_at(api, H.shift(H.now(), minutes=-50))
     tasks = health_of(api)[1]["never_stuck"]
-    assert tasks["status"] == "ok" and re.search(r"Read at [A-Z][a-z]{2} \d{1,2}, \d\d:\d\d UTC", tasks["summary"])
+    assert tasks["status"] == "ok" and re.search(r"Read on [A-Z][a-z]{2} \d{1,2}, \d\d:\d\d UTC", tasks["summary"])
 
 
 def test_an_okd_sends_read_error_other_than_a_missing_table_cant_tell(environment, monkeypatch):

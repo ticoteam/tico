@@ -1233,7 +1233,7 @@ describe('an agent answering', () => {
   it("names a plan at its usage limit with Switch model and Wait, and Wait hides the line (#3967)", () => {
     show();
     const until = '2026-11-26T17:40:00+00:00';
-    const sent = 'It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)';
+    const sent = 'It hit its Antigravity usage limit (resets Nov 26, 17:40 UTC)';
     waiting(wait('cant_reply', 'm2', { detail: sent, code: 'payer_wait', until, fix: { label: 'Switch model', href: '#/bot/qa-owner/model' } }));
     // The server's UTC reset reads in the person's own time.
     const limit = `It hit its Antigravity usage limit (resets ${fmtWhen(until)})`;

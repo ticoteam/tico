@@ -11,6 +11,8 @@ the code reaches execution's names through `_E()` at call time, so a test that p
 import json
 from typing import Any, cast
 
+from .plain_time import day_time
+
 # What execution.Execution binds as its methods.
 __all__ = [
     "reviewer",
@@ -1071,7 +1073,7 @@ def _update_choice(c: Any, row: Any, facts: Any):
     by = "Tico's update" if cut['cause'] == 'update' else "a Tico restart"
     if (row['finished_at'] or row['created_at']) <= E.H.shift(E.H.now(), seconds=-E.UPDATE_STALE_S):
         return 'dismiss', (
-            f"Dismissed quietly: stopped by {by} at {cut['at'][:16].replace('T', ' ')} UTC, more than a "
+            f"Dismissed quietly: stopped by {by} on {day_time(cut['at'])}, more than a "
             "day ago, so its stale work is not resumed."
         )
     resumed = c.execute(
