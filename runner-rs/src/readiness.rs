@@ -921,7 +921,7 @@ pub fn manifest_path(folder: &Path) -> PathBuf {
 /// Read-only git in a bot's checkout, as runner git always runs (crate::safegit): no hooks or fsmonitor, no secrets.
 async fn git(path: &Path, args: &[&str]) -> Option<(bool, String)> {
     let env = crate::safegit::clean_environment(&crate::env::process_environment());
-    let mut cmd = crate::isolation::reader(crate::safegit::program(&env));
+    let mut cmd = crate::isolation::command(crate::safegit::program(&env));
     cmd.args(crate::safegit::args(path))
         .args(args)
         .env_clear()

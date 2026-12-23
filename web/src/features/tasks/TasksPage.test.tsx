@@ -686,6 +686,21 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
   });
 
+  it('a bulk close a company rule holds says why, and the tasks come back', async () => {
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/tasks/move')
+        return { status: 200, body: { batch_id: 'b', moved: [], moved_unseen: 0, skipped: [], held: { text: 'Ask Legal first' } } };
+      if (url.startsWith('/api/v2/tasks?')) return { status: 200, body: { tasks: rows(), cursor: 'c2' } };
+      return { status: 200, body: {} };
+    });
+    seed(rows());
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
+    expect(await screen.findByText('Ask Legal first')).toBeTruthy();
+    expect(screen.getByTitle('Fix the export')).toBeTruthy();
+  });
+
   it('undoes only the tasks the bulk close actually moved', async () => {
     serve((url, method) => {
       if (method === 'POST' && url === '/api/v2/tasks/move')
@@ -702,7 +717,22 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(posts).toHaveLength(2));
-    expect(posts[1]?.body).toEqual({ ids: ['a1'], to: 'reopen' });
+    expect(posts[1]?.body).toEqual({ ids: ['a1'], to: 'reopen', why: 'Undid the close', undo: true });
+  });
+
+  it('says why a bulk close could not be undone', async () => {
+    serve((url, method) => {
+      if (method !== 'POST' || url !== '/api/v2/tasks/move') return { status: 200, body: {} };
+      const undo = posts.length > 1;
+      const skipped = [{ code: 'not_found', id: 'a1', reason: 'Its stage is gone' }];
+      return { status: 200, body: { batch_id: 'b', moved: undo ? [] : ['a1'], moved_unseen: 0, skipped: undo ? skipped : [] } };
+    });
+    seed([task('a1', 7, 'Fix the export', 's1')]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Its stage is gone')).toBeTruthy();
   });
 
   it("search's New task lands with the box up; closing it takes new=1 out of the address", async () => {

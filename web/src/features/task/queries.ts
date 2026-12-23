@@ -1,5 +1,5 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
-import { answered, ApiError, api, operation, toError, type OperationInput } from '@/api/client';
+import { answered, ApiError, api, operation, saved, toError, type OperationInput } from '@/api/client';
 import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskFollowers, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
 import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, retryOnce, write } from '@/data';
 import { newId } from '@/lib/ids';
@@ -206,7 +206,7 @@ const patch =
 const settled = (id: string) => (cur: unknown, answer: TaskResult) => patch(id, answer.task as Fields)(cur);
 
 function change<R extends TaskResult = TaskResult>(id: string, fields: Fields | ((t: TaskData) => Fields), send: (idem: string) => Promise<R>): Promise<R> {
-  return write<R>({ key: shownIn(id), optimistic: patch(id, fields), send, settle: settled(id) });
+  return write<R>({ key: shownIn(id), optimistic: patch(id, fields), send: async (idem) => saved(await send(idem)), settle: settled(id) });
 }
 
 /** A field edit (POST /api/v2/tasks/{tid}) under the write's key. */
@@ -488,7 +488,7 @@ export async function relateTask(id: string, other: string, kind: RelationKind, 
 
 /** A new task filed under this one, given to this one's owner until someone gives it on. */
 export async function addSubtask(id: string, title: string, owner?: string | null) {
-  const r = await operation('POST /api/v2/tasks', { body: { title, parent: named(id), ...(owner && { owner }) } });
+  const r = saved(await operation('POST /api/v2/tasks', { body: { title, parent: named(id), ...(owner && { owner }) } }));
   await rereadNamed(id);
   return r;
 }
@@ -504,7 +504,7 @@ export async function reconcileShots(id: string, shots: string[]) {
 /** Ask a person or an agent for an OK, as a requirement of the stage. */
 export async function askSomeone(id: string, to: string, line: string) {
   const version = queryClient.getQueryData<TaskData>(keys.tasks.detail(id))?.version;
-  const r = await operation('POST /api/v2/tasks/{tid}/asks', { path: { tid: id }, body: { to, line, kind: 'ok', ...(version != null && { version }) } });
+  const r = saved(await operation('POST /api/v2/tasks/{tid}/asks', { path: { tid: id }, body: { to, line, kind: 'ok', ...(version != null && { version }) } }));
   queryClient.setQueryData(keys.tasks.detail(id), settled(id)(queryClient.getQueryData(keys.tasks.detail(id)), r));
   return r;
 }

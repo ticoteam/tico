@@ -14,6 +14,7 @@ from backend.run_diagnostics import HANDED_BACK
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, claim, get, post, put, ready, runner, setup_attempt
 from backend.tests.helpers.credentials import setup as setup_creds
+from backend.tests.helpers.held_runs import start_wait_over
 from backend.tests.helpers.make_page import start as start_make_page
 from backend.tests.helpers.meeting_task_links import task as make_task
 from backend.tests.helpers.model_subscriptions import add as add_sub
@@ -243,6 +244,29 @@ def test_claim_payer_unavailable_records_payer_reason_not_handed_back_and_update
 
     replay = post(api, "jobs/claim", {}, box["token"], key=key)
     assert replay == {"attempt": None, "waiting": model_subscriptions.PAYER_UNAVAILABLE}
+
+
+def test_a_run_whose_sign_in_stays_missing_waits_longer_before_each_try_and_never_fails(api, monkeypatch):
+    from backend import holds
+
+    tries = execution.PRE_START_TRIES + 1
+    box, _ = _payer_world(api)
+    store = api.app.state.store
+    monkeypatch.setattr(model_subscriptions, "claim_credential", lambda *a, **kw: None)
+    waited = []
+    for _ in range(tries):
+        assert post(api, "jobs/claim", {}, box["token"])["waiting"] == model_subscriptions.PAYER_UNAVAILABLE
+        with store.read() as c:
+            job = c.execute("SELECT * FROM jobs WHERE bot_id='ops'").fetchone()
+            hold = holds.job_hold(c, holds.CANT_START, job)
+        assert job["state"] == "queued" and holds.waiting(hold)
+        waited.append(hold["streak"])
+        assert post(api, "jobs/claim", {}, box["token"])["attempt"] is None, "not before its wait is over"
+        with store.read() as c:
+            assert c.execute("SELECT count(*) FROM attempts").fetchone()[0] == len(waited)
+        with store.transaction() as c:
+            start_wait_over(c)
+    assert waited == list(range(1, tries + 1))
 
 
 # ---- Bug 4: Finance AI-services budget holds do not leak on dropped claims or non-normal exits

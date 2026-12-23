@@ -23,6 +23,14 @@ export class ApiError extends Error {
   }
 }
 
+/** A write's answer, or a refusal with the hold's reason when a company rule held it: such a write saved nothing,
+    though the server answers 200. */
+export function saved<T>(answer: T): T {
+  const held = (answer as { held?: { reason?: string; text?: string } | null } | null)?.held;
+  if (held) throw new ApiError(409, 'held', held.reason || held.text || 'Held for review');
+  return answer;
+}
+
 export type ApiPath = `/api/${string}`;
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export interface RequestOptions {

@@ -24,6 +24,7 @@ import {
 } from "./model";
 import { Mark } from "./parts";
 import { retiredStagesQuery, type TaskData } from "./queries";
+import { SNOOZES } from "./snoozes";
 import { TaskRulesPanel } from "./TaskRulesPanel";
 
 /* The head's controls: moves between stages (the stage sheet's, StageSheet.tsx) with their "Move anyway" and
@@ -435,11 +436,11 @@ export function MoreMenu({
               />
             ) : (
               <MenuSub label="Snooze" icon="clock">
-                {snoozeChoices().map(([label, at]) => (
+                {SNOOZES.map(({ label, until }) => (
                   <MenuItem
                     key={label}
                     label={label}
-                    onSelect={() => void snooze(at.toISOString())}
+                    onSelect={() => void snooze(until())}
                   />
                 ))}
               </MenuSub>
@@ -549,23 +550,6 @@ export function MoreMenu({
       </Dialog>
     </>
   );
-}
-
-/** Snooze's choices: the start of that day, local time (ui/app/task-props.ts snoozeItems). */
-export function snoozeChoices(now = new Date()): [string, Date][] {
-  const day = (n: number) => {
-    const at = new Date(now);
-    at.setHours(0, 0, 0, 0);
-    at.setDate(at.getDate() + n);
-    return at;
-  };
-  const monday = (8 - now.getDay()) % 7 || 7;
-  return [
-    ["Tomorrow", day(1)],
-    ["Next week", day(monday)],
-    ["In two weeks", day(14)],
-    ["In a month", day(30)],
-  ];
 }
 
 /** "bug, checkout" to its tags, once each. */

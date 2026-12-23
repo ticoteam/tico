@@ -184,7 +184,10 @@ async fn run_once(
     let mut cmd = if bot {
         crate::isolation::command(&argv[0])
     } else {
-        tokio::process::Command::new(&argv[0])
+        tokio::process::Command::new(match argv[0].as_str() {
+            "git" => crate::safegit::program(env),
+            program => program.into(),
+        })
     };
     cmd.args(&argv[1..])
         .env_clear()

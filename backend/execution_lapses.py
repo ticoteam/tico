@@ -446,7 +446,9 @@ def settle_unstarted(
         "UPDATE jobs SET state=? WHERE attempt_id=? AND state IN ('leased','running','input') RETURNING id",
         (state, row["id"]),
     ).fetchall()
-    for job in requeued if state == "queued" and not excused else ():
+    # A missing sign-in does not count against the job, but its next try waits like any other.
+    waits = not excused or event == "attempt.payer_unavailable"
+    for job in requeued if state == "queued" and waits else ():
         E.wait_unstarted(c, job["id"], row["bot_id"], row["id"])
     for job in requeued if state == "failed" else ():
         E.bot_stops.clear_claim(c, job["id"], NEVER_STARTED)

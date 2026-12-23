@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useRef, useState, type ReactNode } from 'react';
+import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { useIdentities } from '@/data';
 import { Field } from '@/kit/Field';
@@ -14,7 +15,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { Table, Tr } from '@/kit/Table';
 import { toast } from '@/kit/Toast';
-import { fmtAge, fmtDate, fmtMoney } from '@/lib';
+import { fmtDate, fmtMoney } from '@/lib';
 import { FiguresStrip, List, PageMore, Record, RecordPanel, Section, SidePanel } from '@/pagekinds';
 import type { MatterDate, Risk, RiskDetail } from '@/api/schema';
 import { Markdown } from '@/kit/Markdown';
@@ -173,7 +174,7 @@ function LiveRisk({ risk: r, matters, selected }: { risk: Risk; matters: MatterR
             <NewPill m={m} />
             <span className="rk-stage">{m.task.stage ?? ''}</span>
             <Face id={m.task.owner_id} />
-            <span className="row-age">{m.task.created_at ? fmtAge(m.task.created_at) : ''}</span>
+            {m.task.created_at ? <Ago at={m.task.created_at} className="row-age" /> : <span className="row-age" />}
           </PanelLink>
         ))}
       {open && r.closed > 0 && (
@@ -821,7 +822,7 @@ function RiskSections({ d, open }: { d: RiskDetail; open?: string }) {
               <span className="rk-forum">{m.matter?.forum}</span>
               <span className="rk-stage">{m.task.stage}</span>
               <Face id={m.task.owner_id} />
-              <span className="row-age">{m.task.created_at ? fmtAge(m.task.created_at) : ''}</span>
+              {m.task.created_at ? <Ago at={m.task.created_at} className="row-age" /> : <span className="row-age" />}
             </PanelLink>
           ))}
         </Section>

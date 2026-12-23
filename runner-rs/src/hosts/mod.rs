@@ -1114,6 +1114,11 @@ pub fn harness_command(
 /// what it starts (tool commands, MCP servers, a browser) as well as itself. A turn's standard streams are piped, so
 /// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one.
 pub fn new_group(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    // Isolation is a container's, with no terminal to lose: there the group alone does, and a step before exec would
+    // copy this process (crate::isolation::GROUP_WRITABLE).
+    if crate::isolation::enabled() {
+        return command.process_group(0);
+    }
     // SAFETY: setsid is async-signal-safe, and a just-forked child leads no group, so it succeeds.
     unsafe {
         command.pre_exec(|| {
