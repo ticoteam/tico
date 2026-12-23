@@ -935,6 +935,33 @@ def test_a_member_who_joins_later_is_in_the_restricted_message_check_from_the_ne
     ]
 
 
+def test_a_member_check_writes_only_the_members_that_changed(world):
+    link_id = activate_marketing(world)
+    rows = "SELECT rowid, slack_user_id, person_id FROM slack_link_members ORDER BY slack_user_id"
+    before = all_rows(world, rows)
+    assert [r["person_id"] for r in before] == ["ana", "ben"]
+    world.bridge._snapshot(link_id, {"ana": "U1", "ben": "U2"})
+    assert all_rows(world, rows) == before  # the same people: nothing rewritten
+    world.bridge._snapshot(link_id, {"ana": "U1", "cara": "U2"})  # U2 is another person's now
+    after = all_rows(world, rows)
+    assert after[0] == before[0] and [r["person_id"] for r in after] == ["ana", "cara"]
+
+
+def test_a_member_check_leaves_a_threads_owner_its_owner(world):
+    world.slack.members[PRIVATE] = ["U1", "U2", BOT_USER]
+    with world.hub.transaction() as c:
+        link_id = SC.add(c, world.hub.settings, OWNER, "#secret")["link"]["id"]
+    assert gate(world, link_id) == "active"
+    thread = link_row(world, link_id)["thread_id"]
+    with world.hub.transaction() as c:
+        c.execute("UPDATE thread_members SET role='owner' WHERE thread_id=? AND actor='human:ben'", (thread,))
+    added = "SELECT count(*) AS n FROM events WHERE action='thread.member_added'"
+    before = one(world, added)["n"]
+    world.bridge._snapshot(link_id, {"ana": "U1", "ben": "U2"})
+    role = one(world, "SELECT role FROM thread_members WHERE thread_id=? AND actor='human:ben'", thread)["role"]
+    assert role == "owner" and one(world, added)["n"] == before
+
+
 def test_a_restricted_message_waits_for_a_fresh_member_check_and_is_not_sent_on_a_stale_one(world):
     link_id = activate_marketing(world)
     message_id = send_as_ana(world, "Restricted, with the snapshot out of date")
