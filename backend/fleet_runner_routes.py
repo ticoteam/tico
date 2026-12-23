@@ -32,6 +32,7 @@ from . import agents
 from . import bot_settings_routes
 from .store import encode
 from . import external_sync
+from . import flight
 from . import go_live_routes
 from . import personal_tokens
 from . import task_privacy as privacy
@@ -1662,7 +1663,7 @@ def completion_rule_check(request, deps, aid, body):
             return None
         conv = H.conversation(c, msg["conversation_id"])
         tid = work_task_id(msg, conv)
-        task = H.task(c, tid) if tid else None
+        task = H.task_untagged(c, tid) if tid else None
         assistant_follow_up = (
             msg["sender_id"] == H.TICO_ACTOR
             and (conv or {}).get("scope") == "personal"
@@ -1674,15 +1675,16 @@ def completion_rule_check(request, deps, aid, body):
         target = (conv or {}).get("owner_id") or H.TICO_ACTOR if assistant_follow_up else reply_target(msg, conv, task)
     bot = Identity("bot:" + row["bot_id"], "bot", attempt_id=aid)
     text, _ = split_runner_notices(body.text)
-    return org_rule_check.preflight(
-        deps.store,
-        request.app.state.judge,
-        bot,
-        "reply",
-        text,
-        [target],
-        context={"task": task["title"]} if task else None,
-    )
+    with flight.part("rule_check"):
+        return org_rule_check.preflight(
+            deps.store,
+            request.app.state.judge,
+            bot,
+            "reply",
+            text,
+            [target],
+            context={"task": task["title"]} if task else None,
+        )
 
 
 @completion_router.get("/api/v2/bots/{bot}/execution-review")
