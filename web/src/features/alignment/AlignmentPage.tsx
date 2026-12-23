@@ -5,6 +5,7 @@ import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { useDrag, announce } from '@/kit/Drag';
 import { SettledSearch } from '@/kit/Field';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Segmented } from '@/kit/Segmented';
@@ -160,9 +161,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             ))}
             {!shown.length &&
               (dirQuery.isPending && !dir ? (
-                <p className="al-none" role="status">
-                  Loading teammates
-                </p>
+                <SkeletonRows label="Loading teammates" />
               ) : dirQuery.isError && !dir ? (
                 <p className="al-none al-fault">
                   <span>Couldn&apos;t load teammates</span>

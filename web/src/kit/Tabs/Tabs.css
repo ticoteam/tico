@@ -1,7 +1,0 @@
-/* The page's tab strip, from pages/3-company/company.css (components.js: one kit part for the page-tabs strip). */
-.page-tabs:where(:not(.pk-tabs)){flex:none;margin-top:calc(var(--s-2) * -1);padding:0 var(--pad-pane);box-shadow:inset 0 -1px 0 var(--line)}
-:where(html[data-layout="cards"]){
-  .page-tabs:where(:not(.pk-tabs)){margin-top:0;padding:0 0 0 var(--s-4)}
-  /* stylelint-disable-next-line color-no-hex -- mask */
-  .page-tabs:where(:not(.pk-tabs)) .docs{padding-right:calc(var(--s-6) + var(--s-1));-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent)}
-}

@@ -55,8 +55,9 @@ export type ApprovalScope = { agent: string | undefined } | { task: TaskData | u
 
 /** Each open approval in scope that waits on the viewer, as a row for the conversation's `extra`, once what it shows is
     read (so a card never draws half, and an email already sent or canceled never flashes). `chat`: the thread the
-    cards sit in (a `?chat=` address), so what one opens comes beside it; left out, it opens as a page of its own. */
-export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessage[] {
+    cards sit in (a `?chat=` address), so what one opens comes beside it; left out, it opens as a page of its own.
+    `pending`: a card may still be on its way. */
+export function useApprovals(scope: ApprovalScope, chat?: string): { cards: ChatMessage[]; pending: boolean } {
   // An agent by its slug (`bot:<slug>`, a chat address) is the same agent as by its id, which an ask names.
   const named = 'agent' in scope ? scope.agent : undefined;
   const agent = useActorIdentity(named)?.id ?? named;
@@ -65,7 +66,8 @@ export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessa
   // it current), never as the case's cached read last had them.
   const hung = task ? new Set([...sendTasksOf(task), task.id]) : null;
   const on = !!agent?.startsWith('bot:') || !!task;
-  const { data } = useQuery({ ...flowQuery, enabled: on });
+  const flow = useQuery({ ...flowQuery, enabled: on });
+  const { data } = flow;
   // An ask names its agent by id or by slug (`bot:finance-owner`): both read as the agent's id here.
   const byId = useIdentities()?.byId;
   const whose = (it: FlowItem) => {
@@ -102,7 +104,8 @@ export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessa
     for (const id of new Set(stale.split(',').filter(Boolean).map((k) => k.split(':')[0]!)))
       void client.invalidateQueries({ queryKey: taskDetailQuery(id).queryKey, exact: true });
   }, [stale, client]);
-  return asks.flatMap((it, i) => {
+  const pending = [flow, ...subs, ...files].some((read) => read.isPending && read.fetchStatus !== 'idle');
+  const cards = asks.flatMap((it, i) => {
     const sub = subs[i]?.data;
     const send = emailIn(it.ask?.shows ?? []);
     // An email's card stands for that email's own open OK on the task, never another ask there.
@@ -125,6 +128,7 @@ export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessa
     };
     return [row];
   });
+  return { cards, pending };
 }
 
 /** What a conversation draws for an approval's row (its `card`); nothing for any other message. */
@@ -161,7 +165,7 @@ function ThingCard({ sub, chat, requirement, about }: { sub: TaskData; chat?: st
   const decision = askOf(sub, requirement);
   const shown = thingsOf(decision);
   const files = useQuery({ ...taskFilesQuery(sub.id), enabled: shown.size > 0, retry: false });
-  // Named once its files are read, never opening a guess first (useApprovalCards waits the same way).
+  // Named once its files are read, never opening a guess first (useApprovals waits the same way).
   if (files.isPending && files.fetchStatus !== 'idle') return null;
   const chips = (files.data ?? []).filter((f) => shown.has(f.id)).map((f) => ({ key: f.id, name: f.title || f.name, type: typeOf(f.name, undefined) }));
   // It opens on the tab of what it is about (`targetOf`, never a review page it also shows), named as the task's page
@@ -189,13 +193,20 @@ function EmailCard({ sub, send, chat }: { sub: TaskData; send: string; chat?: st
   const target = direct || !one ? sub : held;
   // Read once, for the page it opens only.
   const resolver = useTabs(target);
-  // Named once what it reads is in, never guessed first.
-  if ((matter && !read.isFetched) || (target && !resolver.settled)) return null;
+  // Named once what it reads is in, never guessed first: until then its room is kept, with nothing in it to read or press.
+  const waits = (matter && !read.isFetched) || (target && !resolver.settled);
   const slug = resolver.tabs.find((x) => x.email === send && (target === sub ? !x.wait : !!x.wait))?.slug;
   const to = target && slug ? tabAddress(target, slug) : one && matter ? matter.to : tabAddress(sub);
   const title = sendTitle(sub.title);
   const what = matter?.title ?? title?.subject ?? sub.title;
-  return <Card to={to} chat={chat} what={title?.to ? `${what}, to ${personOf(title.to)}` : what} />;
+  const card = <Card to={to} chat={chat} what={title?.to ? `${what}, to ${personOf(title.to)}` : what} />;
+  return waits ? (
+    <div className="askcard-room" inert aria-hidden="true">
+      {card}
+    </div>
+  ) : (
+    card
+  );
 }
 
 /** A file's kind as a chip names it: from its media type, else its name's ending ("PDF"). */

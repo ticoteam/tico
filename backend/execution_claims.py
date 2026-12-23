@@ -592,9 +592,10 @@ def _claim_refusal(
     # A hold on the login the turn would sign in with decides (login_refusal), so a ready fallback can take the turn.
     if E.login_refusal(c, settings, runner["id"], bot, config, ctx=subscription_context, loads=loads):
         # Already-started fallback work continues its own login even if new fallbacks have since been disabled.
-        pending = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,))
+        pending = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,)).fetchall()
+        E.prime_job_continuations(c, pending, loads)
         if not any(
-            E.source_continuation(c, j['id'])
+            E.source_continuation(c, j['id'], loads=loads)
             and not E.login_refusal(c, settings, runner['id'], bot, config, j['id'], loads=loads)
             for j in pending
         ):

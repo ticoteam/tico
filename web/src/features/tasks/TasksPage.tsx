@@ -55,6 +55,7 @@ import { stripTitleTags } from '@/lib/titleTags';
 import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
 import { StepSwipe, tomorrowMorning } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
+import './pending.css';
 import './tasks.css';
 import { closingKeyboard } from '@/lib/keyboard';
 

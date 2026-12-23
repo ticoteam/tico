@@ -33,7 +33,7 @@ function TeammatePending() {
   const actor = agent ?? person;
   return (
     <RecordPage
-      title={actor?.name ?? 'Team'}
+      title={actor?.name ?? ''}
       path={path}
       className="rec is-col"
       size="large"

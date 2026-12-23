@@ -527,8 +527,8 @@ function KeyDate({ task, d }: { task: string; d: MatterDate }) {
   const late = isLate(d);
   return (
     <>
-      <div className={d.done_at ? 'dt kd is-done' : 'dt kd'} data-target={`date:${d.id}`}>
-        <span className="dt-mark">
+      <div className={d.done_at ? 'kd is-done' : 'kd'} data-target={`date:${d.id}`}>
+        <span className="kd-mark">
           <button type="button" className="kd-tick" aria-label={d.done_at ? 'Mark not done' : 'Mark done'} aria-pressed={!!d.done_at} onClick={() => void change.run({ task, date: d.id, done: !d.done_at })}>
             {d.done_at ? <Icon name="check" /> : <i className="hollow" />}
           </button>
@@ -667,8 +667,8 @@ function MatterDates({ row }: { row: MatterRow }) {
         <KeyDate key={d.id} task={task} d={d} />
       ))}
       {dates.map((d) => (
-        <div key={`${d.id}:${d.due_on}`} className={d.mark ? 'dt is-done' : 'dt'}>
-          <span className="dt-mark">
+        <div key={`${d.id}:${d.due_on}`} className={d.mark ? 'kd is-done' : 'kd'}>
+          <span className="kd-mark">
             <DateMark d={d} />
           </span>
           <Go to={BASE} search={{ risk, panel: `due:${d.id}:${d.due_on}` }} className="row-title">
@@ -676,7 +676,7 @@ function MatterDates({ row }: { row: MatterRow }) {
           </Go>
           <span className={!d.mark && soon(d.due_on) ? 'row-age is-due-soon' : 'row-age'}>{fmtDate(d.due_on)}</span>
           {d.mark?.proof && (
-            <div className="dt-proof">
+            <div className="kd-proof">
               <span className="chip-file">
                 <Icon name={d.mark.proof.kind === 'email' ? 'mail' : d.mark.proof.kind === 'file' ? 'file' : 'link'} />
                 <span>{proofWords(d.mark.proof)}</span>

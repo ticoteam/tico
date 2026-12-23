@@ -219,7 +219,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 
 /* ---------- a task's files and pages: two versions side by side, link a page, add from disk, who can see a page ---------- */
 .frame.fv-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-.fv-side{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--desk)}
+.fv-signed{color:var(--muted);white-space:nowrap}
+.fv-pair>.fv-side{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--desk)}
 .fv-side+.fv-side{box-shadow:inset 1px 1px 0 var(--line)}
 .fv-side>small{flex:none;padding:var(--s-1) var(--s-3);font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
 .fv-side>img,.fv-side>video,.fv-side>iframe{flex:1;min-width:0;min-height:0;width:100%;height:100%;object-fit:contain;border:0}
@@ -261,7 +262,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 .ap-scroll{flex:1;min-height:0;overflow:auto;border-top:1px solid var(--line);display:flex;flex-direction:column}
 .ap-desk{flex:1;padding:var(--pad-paper);background:var(--desk);box-shadow:var(--lift-desk);display:flex;flex-direction:column;align-items:center;gap:var(--s-3)}
 .ap-env{padding:var(--s-4) var(--pad-task)}
-.ap-subj{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow-wrap:anywhere}
 .ap-hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--s-0) var(--s-2h);margin-top:var(--s-2h);font-size:var(--t-sm);line-height:var(--lh)}
 .ap-hdr dt{color:var(--muted)}
 .ap-hdr dd{margin:0;color:var(--ink-2);min-width:0;overflow-wrap:anywhere}
@@ -341,9 +341,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
   .fv-bar>b{min-width:0;flex:1}
   .fv-bar>.grow{display:none}
 }
-/* An approved email's one quiet line: "Sending · 1:40", "Sent 5:23 AM"; on its tab under the subject, on a card in its marks. */
-.send-mark{color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
-.send-mark.is-off{color:var(--ink-2)}
 .ap-env > .send-mark{display:block;margin-top:var(--s-0)}
 
 /* The crumb (StageSheet.tsx): "Dev › Human QA ▾". The pipeline opens the pipeline; the stage (or the task's state:
@@ -451,8 +448,8 @@ html[data-layout="cards"] .th-pipe{line-height:var(--ctl)}
 .li-pick>.li-stage-name{flex:0 1 auto}
 .li-pick>.li-n{flex:none;color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums;margin-left:var(--s-0)}
 .li-pick>.ico{flex:none}
-.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
 .li-head~.filter-row{padding:0 var(--s-2h) var(--s-2)}
+.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
 .li-more{width:100%;border:0;background:none;text-align:left;color:var(--muted)}
 
 .li-body{padding:0 var(--s-2) calc(var(--s-6) + var(--s-1));display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:calc(var(--s-0) / 2)}

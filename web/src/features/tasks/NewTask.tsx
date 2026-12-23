@@ -8,6 +8,7 @@ import { Field } from '@/kit/Field';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
+import { fitText } from '@/lib/fitText';
 import { taskHref } from './parts';
 import { holdsNew, listParams, type Filters, type Pipeline, type TaskItem } from './queries';
 import './tasks.css';
@@ -143,12 +144,7 @@ export function NewTask({
 
   // The description starts as one line and grows with its words; CSS stops it at three, then it scrolls.
   const area = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
-  }, [about]);
+  useLayoutEffect(() => fitText(area.current), [about]);
 
   const stages = chosen?.stages ?? [];
   const unsaved = about.trim() || (title.trim() && title.trim() !== openedTitle.trim());

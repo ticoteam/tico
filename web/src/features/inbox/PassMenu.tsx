@@ -160,9 +160,9 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, asDia
         }}
       />
       {picked.length > 0 && (
-        <div className="to-list ibx-pass-picked">
+        <div className="ibx-pass-picked">
           {picked.map((a) => (
-            <span key={a.id} className="to-chip">
+            <span key={a.id} className="ibx-pass-on">
               <Avatar kind={a.kind} name={a.name} hue={a.hue} size={16} decorative />
               {a.name}
               <button type="button" aria-label={`Remove ${a.name}`} onClick={() => togglePick(a.id)}>

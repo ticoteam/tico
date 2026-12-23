@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Children, useSyncExternalStore, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
 import { meQuery, useDirectory, type Actor, type Directory } from '@/data';
+import { Button } from '@/kit/Button';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
@@ -35,6 +36,13 @@ const everyoneOf = (d: Directory) => d.actors.map(face);
 const agentsOf = (d: Directory) => d.actors.filter((a) => a.kind === 'agent').map(face);
 const NO_FACES: Record<string, Face> = {};
 const NONE: Face[] = [];
+
+/** The place of a head button on its way: its words, unseen. */
+export const HeldPlace = ({ children }: { children: string }) => (
+  <span className="set-act is-waiting" aria-hidden="true" inert>
+    <Button variant="primary">{children}</Button>
+  </span>
+);
 
 /** Owners and admins change company-wide settings; a member's read of the roster is refused (403). */
 export function useAdmin(): boolean {

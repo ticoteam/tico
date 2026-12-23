@@ -671,3 +671,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 }
 /* words for a screen reader only: kept in the page, drawn nowhere */
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+
+/* An approved email's one quiet line: "Sending · 1:40", "Sent 5:23 AM"; on its tab under the subject, on a card in its marks. */
+.send-mark{color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
+.send-mark.is-off{color:var(--ink-2)}

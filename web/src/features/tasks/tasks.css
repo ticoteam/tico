@@ -45,20 +45,8 @@ html[data-layout="cards"] .col-cards .vl-item{padding-bottom:var(--s-2)}
 .tasks-page .table :is(th,td):first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tasks-page .table .num{width:96px}
 
-/* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
-.tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
-:where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
-html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick) :is(.pk-crumb-up,.pk-crumb-sep){display:none}
-html[data-layout="cards"] .tasks-page .pk-head{gap:var(--s-1)}
-html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick){flex:1 1 auto}
-html[data-layout="cards"] .tasks-page .pk-crumb>h1:has(.scope-pick){width:100%}
-html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:0;padding-left:0;max-width:100%}
-
 /* the board: whole columns only; past an edge, an arrow, how many stages lie that way, and how many wait on you */
 .board-wrap.has-more .board{margin-right:var(--s-12)}
-/* a card's text lands on the page title's axis (list.css .board): the board starts a card's padding and outline left
-   of the page margin */
-:where(html:not([data-layout="cards"])) .tasks-page .board{margin-left:calc(var(--page-x) - var(--s-3))}
 /* moved along: the earlier stages' arrow takes the left gutter, so the board steps aside for it */
 :where(html:not([data-layout="cards"])) .tasks-page .board-wrap:has(>.board-more.is-prev) .board{margin-left:var(--s-10)}
 .board-more{position:absolute;top:6px;width:32px;display:grid;justify-items:center;gap:var(--s-2);color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
@@ -328,11 +316,7 @@ html[data-layout="cards"] .new-chips{flex-basis:100%}
 .col.is-fold.is-shelf .sec-fold:hover{background:var(--hover)}
 html:not([data-layout="cards"]) .col.is-fold.is-shelf .sec-fold>.ico{display:none}
 
-/* A phone: no sideways board. The stages stack as rows that open on tap, each open one its cards and then its Snoozed;
-   Done and Closed come last, quieter. */
-html[data-layout="cards"] .tasks-page .board{margin:0;padding:0 var(--s-4) calc(var(--s-18) + var(--s-6));overflow-x:hidden;scroll-snap-type:none}
-html[data-layout="cards"] .tasks-page .board-in{flex-direction:column;width:auto;min-width:0;gap:0}
-html[data-layout="cards"] .tasks-page .col{width:auto;align-self:stretch;gap:var(--s-2);padding-bottom:var(--s-2)}
+/* a phone's stacked stages (pending.css): a shut one is a row that opens on tap; Done and Closed come last, quieter */
 html[data-layout="cards"] .tasks-page .col.is-fold{width:auto;padding-bottom:0;border-radius:0;background:none;box-shadow:none;border-top:1px solid var(--line)}
 html[data-layout="cards"] .tasks-page .col.is-fold .col-head{height:var(--ctl);flex-direction:row;padding:0 0 0 var(--s-1)}
 html[data-layout="cards"] .tasks-page .col-head .sec-fold{gap:var(--s-2)}
@@ -355,5 +339,5 @@ html[data-layout="cards"] .tasks-page .card.is-line:not(.is-arch) .card-mark:has
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
 /* each row leads with its chevron, the open stage's too; an empty stage has nothing to open, so its name lines up past it */
 html[data-layout="cards"] .tasks-page .col-head .sec-fold>.ico{order:-1}
-html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{display:inline-block}
+html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{visibility:visible}
 html[data-layout="cards"] .tasks-page .col.is-fold .sec-name:not(:has(.sec-fold)){display:flex;align-items:center;gap:var(--s-2);padding-left:calc(var(--s-1h) + 12px + var(--s-2))}

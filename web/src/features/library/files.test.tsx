@@ -257,6 +257,16 @@ describe('tags, metadata and made from', () => {
 });
 
 describe('Files', () => {
+  it('does not say it is empty while its docs are still being read', async () => {
+    const docs = holdResponse();
+    vi.stubGlobal('fetch', async (url: string) => (String(url).includes('/docs') ? docs.response : Response.json({ files: [], sources: [], next_cursor: null })));
+    at('/library/files', <FilesPage search={{}} />);
+    await waitFor(() => expect(queryClient.getQueryCache().getAll().some((q) => q.queryKey.includes('files') && q.state.status === 'success')).toBe(true));
+    expect(screen.queryByText('No files yet')).toBeNull();
+    docs.send(Response.json({ docs: [], next_cursor: null }));
+    expect(await screen.findByText('No files yet')).toBeTruthy();
+  });
+
   it('searches a filtered list without fetching its unfiltered rows and lets a failed search retry', async () => {
     let searches = 0;
     const sent = serve((url) => {

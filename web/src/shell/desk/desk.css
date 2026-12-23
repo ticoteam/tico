@@ -74,8 +74,10 @@
 :where(html:not([data-layout="cards"])) .desk-kids{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);min-height:var(--bar)}
 /* room for the open page and More, or the page's buttons go on a row of their own */
 :where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 200px;min-width:0;position:relative;overflow:hidden}
-.desk-kids-end{flex:none;display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.desk-kids-end:empty{display:none}
+/* `--room`: what the page's buttons took last, kept for them while they load (endRoom.ts) */
+.desk-kids-end{flex:none;display:flex;justify-content:flex-end;min-width:min(var(--room, 0px),100% - 220px)}
+.desk-kids-end:not([data-room]):has(>.desk-kids-host:empty){display:none}
+.desk-kids-host{display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .desk-kids-acts{display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .desk-kids-acts .pk-acts{display:contents}
 .desk-kids-acts .search{width:184px;max-width:208px}
@@ -158,6 +160,9 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-ws .desk-team-head>b{font-size:var(--t-md);color:var(--ink)}
 .desk-ws .desk-org{padding:0 var(--s-3) var(--s-4)}
 .desk-ws .desk-mate{height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
+/* the room a row not drawn yet takes is its own height, so the rows below it stay put as it is */
+.desk-ws .desk-line{contain-intrinsic-size:36px}
+.desk-ws .desk-line:has(.is-team){contain-intrinsic-size:44px}
 .desk-ws .desk-mate.is-team{margin-top:var(--s-2);color:var(--ink);font-weight:var(--w-strong)}
 /* a phone: a row a finger can hit */
 html[data-layout="cards"] .desk-mate{height:var(--row)}
@@ -201,4 +206,5 @@ html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 }
 @media(max-height:740px){
   .desk-rail :is(.desk-mode,.th-row),.desk-rail .desk-tm .desk-mate,.desk-rail .desk-fold{height:30px}
+  .desk-rail .desk-line{contain-intrinsic-size:30px}
 }

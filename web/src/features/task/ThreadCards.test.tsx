@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { approvalCard, useApprovalCards, type ApprovalScope } from './ThreadCards';
+import { approvalCard, useApprovals, type ApprovalScope } from './ThreadCards';
 import type { TaskData } from './queries';
 import { plainTaskUrl } from '@/test/taskReads';
 import type { ChatMessage } from '@/conversation';
@@ -151,9 +151,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 /** The rows a thread gets, drawn as the conversation draws them: each through `approvalCard`. */
 function Thread({ scope, chat }: { scope: ApprovalScope; chat?: string }) {
-  const rows = useApprovalCards(scope, chat);
+  const { cards: rows, pending } = useApprovals(scope, chat);
   return (
-    <div role="log">
+    <div role="log" aria-busy={pending}>
       {rows.map((m) => (
         <div key={m.id} data-from={m.sender_id} data-at={m.created_at}>
           {approvalCard(m)}

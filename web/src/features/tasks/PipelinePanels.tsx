@@ -24,6 +24,7 @@ import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Panel } from '@/kit/Panel';
 import { useCards } from '@/kit/Popover';
 import { Select, type SelectOption } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
@@ -44,6 +45,7 @@ import {
   pipelineChanged,
   pipelineSettingsNow,
   pipelineSettingsQuery,
+  pipelinesQuery,
   type Pipeline,
   type PipelineSettingsRecord,
   type StageDraft,
@@ -336,6 +338,14 @@ function pipeDraftOf(rec: PipelineSettingsRecord): PipeDraft {
   };
 }
 
+const noData = () => null;
+
+/** Whether a pipeline's settings are still on their way: false where there is no such pipeline, whose are never read. */
+function useReading(p: Pipeline | undefined, isPending: boolean): boolean {
+  const { isPending: listing } = useQuery({ ...pipelinesQuery, select: noData });
+  return isPending && (listing || !!p);
+}
+
 function PipelineEditorPanel({
   p,
   fresh,
@@ -350,6 +360,7 @@ function PipelineEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
+  const reading = useReading(p, rec.isPending);
   const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
@@ -530,7 +541,7 @@ function PipelineEditorPanel({
   } else if (!fresh && !rec.data) {
     body = (
       <section className="rail-sec">
-        {rec.isError ? <ReadFault what="Pipeline" reads={[rec]} inline /> : <p className="sf-none" role="status">Loading…</p>}
+        {rec.isError ? <ReadFault what="Pipeline" reads={[rec]} inline /> : <SkeletonRows />}
       </section>
     );
   } else if (shown) {
@@ -771,11 +782,11 @@ function PipelineEditorPanel({
           <Button variant="quiet" onClick={() => guard(onClose)} disabled={busy}>
             Cancel
           </Button>
-          {mayEdit && (
+          {(mayEdit || reading) && (
             <Button
               variant="primary"
               onClick={() => void send()}
-              disabled={!ready || busy}
+              disabled={!mayEdit || !ready || busy}
               busy={busy}
               data-target="pipeline:save"
             >
@@ -857,6 +868,7 @@ function StageEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(pipeline), enabled: !!p });
+  const reading = useReading(p, rec.isPending);
   const skipRulesQ = useQuery({ ...stageRulesQuery('active'), enabled: !!p });
   const monitorsQ = useQuery({ ...monitorsQuery(`stage:${stageId}`), enabled: !!p });
   const actors = useIdentities()?.actors ?? [];
@@ -1310,7 +1322,7 @@ function StageEditorPanel({
   if (!rec.data) {
     body = (
       <section className="rail-sec">
-        {rec.isError ? <ReadFault what="Stage" reads={[rec]} inline /> : <p className="sf-none" role="status">Loading…</p>}
+        {rec.isError ? <ReadFault what="Stage" reads={[rec]} inline /> : <SkeletonRows />}
       </section>
     );
   } else if (!shown || !savedStage) {
@@ -2074,11 +2086,11 @@ function StageEditorPanel({
             <Button variant="quiet" onClick={handleClose} disabled={busy}>
               Cancel
             </Button>
-            {mayEdit && (
+            {(mayEdit || reading) && (
               <Button
                 variant="primary"
                 onClick={() => void send()}
-                disabled={!ready || busy}
+                disabled={!mayEdit || !ready || busy}
                 busy={busy}
                 data-target="stage:save"
               >

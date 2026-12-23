@@ -331,8 +331,9 @@ describe('Settings', () => {
     });
     show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
-    // Head action does not flash before Health finishes loading.
-    expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
+    // Head action keeps its place, unseen and out of reach, until Health finishes loading.
+    expect(document.querySelector('.set-act')?.className).toContain('is-waiting');
+    expect(document.querySelector('.set-act')?.hasAttribute('inert')).toBe(true);
     // Search waits for access rather than flashing "No settings found" for an admin.
     fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'mail' } });
     await waitFor(() => expect(finishAccess).toBeTypeOf('function'));

@@ -16,7 +16,7 @@ import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { AddPersonButton } from './People';
 import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, firstTry, mainQuery, topReads } from './main';
-import { NO_ACCESS, isForbidden, useAdmin } from './parts';
+import { HeldPlace, NO_ACCESS, isForbidden, useAdmin } from './parts';
 import { accessQuery, gatewayQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
 import { companyLinkQuery } from './serverLink';
 import { NAV, sectionName, type SectionId, type StatusView } from './sections';
@@ -52,7 +52,11 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho; monitor?: M
 const HEAD: Partial<Record<SectionId, ReactNode>> = {
   people: <AddPersonButton />,
   agents: <AddAgentButton />,
-  computers: <AddComputer />,
+  computers: (
+    <Suspense fallback={<HeldPlace>Add computer</HeldPlace>}>
+      <AddComputer />
+    </Suspense>
+  ),
 };
 
 /** A company's own server lists Billing once it is linked to its Tico company or connected to Tico Gateway, and not before
@@ -316,7 +320,14 @@ export function SettingsPage({
       className="set-page"
       open={!list || searching}
       nav={<Nav current={section} />}
-      actions={!searching && !forbidden && !failed && !loading && headAction && <Suspense fallback={null}>{headAction}</Suspense>}
+      actions={
+        !searching && !forbidden && !failed && headAction && (
+          // while the section is read its button keeps its place, unseen, so the search beside it stays put
+          <span className={loading ? 'set-act is-waiting' : 'set-act'} inert={loading}>
+            <Suspense fallback={null}>{headAction}</Suspense>
+          </span>
+        )
+      }
       search={
         <div onKeyDown={keys}>
           <Search

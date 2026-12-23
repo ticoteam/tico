@@ -9,6 +9,7 @@ import {
   configQuery,
   forgetView,
   meQuery,
+  useMyId,
   modulesOff,
   noteView,
   pageKey,
@@ -49,6 +50,7 @@ import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
+import { useCards } from '@/kit/Popover';
 import { Toasts, toast } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { readAgainFailed, startLive, useLiveStatus } from '@/live';
@@ -89,10 +91,13 @@ import {
   type MenuTeam,
   orgTree,
   TitleBar,
+  TrailWaits,
   trailOf,
+  trailWaits,
   type OrgNode,
   type TrailPart,
 } from '@/shell';
+import { useLeaving } from '@/shell/desk/drawn';
 import { noteTeammate } from '@/shell/desk/Team';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
@@ -286,8 +291,9 @@ function App() {
   const offline = status === 'offline';
   const panel = usePagePanelOpen();
 
+  const { path: framePath, tab: teamTab } = useFrameAt();
   const at = {
-    path: useLocation({ select: (l) => l.pathname }),
+    path: framePath,
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
     // a watch open on Listening is named on its page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
@@ -296,9 +302,10 @@ function App() {
   // A teammate's own page is the `agent` arrangement; a team's old address and your own page are plain pages. Only that
   // one answer is read from the directory, so an agent's status line does not redraw the shell.
   const who = top === 'team' && a ? decodePart(a) : '';
-  const known = useDirectory((d) => (who ? isTeammate(who, (key) => d.byId[key], me.data?.id) : false));
+  const myId = useMyId();
+  const known = useDirectory((d) => (who ? isTeammate(who, (key) => d.byId[key], myId) : false));
   // a team's old address is a plain page on its way home; a teammate's page is your DM with them
-  const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, me.data?.id));
+  const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, myId));
   // Tico support is never the second chat: it floats over the frame (SupportPop), so the frame's chat is any other
   const second = at.chat === SUPPORT_CHAT ? undefined : at.chat;
   const arrangement = arrangementFor(at.path, second ? { chat: second } : {}, isActor);
@@ -310,11 +317,11 @@ function App() {
   }, [matePath]);
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
-  const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? who;
-  const teamTab = useLocation({ select: (l) => validateTeamSearch(l.search as Record<string, unknown>).tab });
+  const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? '';
   const pagePart = !!teamTab;
   useNotePlaces();
-  const trail = useTrailParts(at.path, who);
+  const { trail, waits } = useTrailParts(at.path, who);
+  const pageTrail = usePageTrail(trail);
   useRecentHere(trail, me.data?.id);
   // a task open over the page (`?task=`, lib/taskAddress): the task modal, over whatever page is under it
   const taskOpen = useLocation({ select: (l) => !!openOf(l.search as Record<string, unknown>) });
@@ -429,6 +436,7 @@ function App() {
         <Later on={isCallActive(callNow) || callOut}>
           <CallBar />
         </Later>
+        <TrailWaits value={waits}>
         <Frame
           arrangement={callChat || barShown ? 'chat' : arrangement}
           tico={
@@ -474,7 +482,7 @@ function App() {
           }
           side={side}
           panel={panel ? <PanelHost /> : undefined}
-          trail={trail}
+          trail={pageTrail}
           marks={{
             inbox: <InboxCount />,
             chat: activeChat?.startsWith('thread:') ? <ThreadMark id={chatWho} /> : <ChatFace id={chatWho} />,
@@ -488,6 +496,7 @@ function App() {
           onClosePanel={closePanel}
           bar={barShown ? bar : undefined}
         />
+        </TrailWaits>
       </div>
       {/* Tico support over any page, until it is closed */}
       <Later on={supportUp}>{supportUp ? <SupportPop /> : null}</Later>
@@ -530,16 +539,48 @@ function CallSideBeside({ room }: { room: string }) {
 
 /** The trail over every page (shell/Trail.tsx), with the names it needs: the company's, as the menu reads it; a
     pipeline's; the teammate `/team/<who>` names; and the open page's own. */
-function useTrailParts(path: string, who: string): TrailPart[] {
+function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: boolean } {
   const company = useCompanyName();
-  const { data: pipelines } = useQuery(pipelinesQuery);
+  const { data: pipelines, isPending } = useQuery(pipelinesQuery);
   const name = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined));
   const head = usePageName();
   // a call's title comes with its data, after the route has drawn: read from the call itself, not its head
   const room = /^\/call\/([^/]+)/.exec(path)?.[1];
   const call = useQuery({ ...callQuery(room ? decodePart(room) : ''), enabled: !!room, select: (c) => c.title });
   const page = room ? call.data || head : head;
-  return trailOf(path, { company, pipelines, who: name, page });
+  // between two pages the name read is still the last page's
+  const between = useRouterState({ select: (s) => s.status !== 'idle' });
+  const names = { company, pipelines, who: name, page };
+  // a pipeline whose name is not read yet still has its step, so a phone's Back to Tasks is there from the start
+  const step = isPending ? decodePart(/^(?:\/next)?\/tasks\/([^/]+)/.exec(path)?.[1] ?? '') : '';
+  const steps = step ? [{ id: step, name: '\u00a0' }] : pipelines;
+  return { trail: trailOf(path, { ...names, pipelines: steps }), waits: between || trailWaits(path, names) };
+}
+
+const isMatePath = (path = '') => /^(\/next)?\/team\/[^/]/.test(path);
+
+/** The address the frame is arranged for, and the part of a teammate's page it names (`?tab=`): the open one. On a phone
+    a teammate's chat, which covers their page, stays until the page being gone to is there, another teammate's too: put
+    down at the tap, it would show their page in between. */
+function useFrameAt(): { path: string; tab: TeamTab } {
+  const path = useLocation({ select: (l) => l.pathname });
+  const tab = useLocation({ select: (l) => tabOf(l.search) });
+  const drawn = useRouterState({ select: (s) => (s.status === 'idle' ? '' : (s.matches.at(-1)?.pathname ?? '')) });
+  const drawnTab = useRouterState({ select: (s) => tabOf(s.matches.at(-1)?.search) });
+  const phone = useCards();
+  return phone && drawn !== path && isMatePath(drawn) ? { path: drawn, tab: drawnTab } : { path, tab };
+}
+
+const tabOf = (search: unknown) => validateTeamSearch((search ?? {}) as Record<string, unknown>).tab;
+type TeamTab = ReturnType<typeof tabOf>;
+
+/** The trail of the page that is drawn: while the next page loads, the last one still shows, and its head keeps its own
+    (a phone's Back would come or go beside a title that is about to leave). */
+function usePageTrail(trail: TrailPart[]): TrailPart[] {
+  const leaving = useLeaving();
+  const [kept, setKept] = useState(trail);
+  if (!leaving && JSON.stringify(kept) !== JSON.stringify(trail)) setKept(trail);
+  return leaving ? kept : trail;
 }
 
 /** Recent views (data/recentViews.ts): whose list it is, which view is open, and each view the person opens, noted as
@@ -636,17 +677,19 @@ function useMeMate(): { mate: MenuMate; email: string } {
 /* The desktop's title bar (shell/TitleBar), right of the trail: search, every company the app holds with this one's
    settings, Add company (desktop only), and you with your rows. A phone keeps them in the menu's pick. */
 function AppTitleBar() {
-  const { data: config } = useQuery(configQuery);
+  const { data: config, isError } = useQuery(configQuery);
   const companies = useCompanies();
   const { mate: meMate, email } = useMeMate();
   const name = useCompanyName();
   const can = pageShown(modulesOff(config));
+  // the gear follows the company's name, so it waits until that is known, or its read has failed
+  const named = !!name || !!config || isError;
   return (
     <TitleBar
       company={name}
       companies={companies}
       onSearch={(pointer) => openSearch('', { grow: pointer })}
-      onSettings={can('settings') ? press('shell.goTo', { to: '/settings' }) : undefined}
+      onSettings={can('settings') && named ? press('shell.goTo', { to: '/settings' }) : undefined}
       onSwitch={(id) => void run('shell.switchCompany', { id }, { via: 'click' })}
       onAdd={companies ? press('shell.addCompany') : undefined}
       me={meMate}

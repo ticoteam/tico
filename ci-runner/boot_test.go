@@ -25,6 +25,33 @@ func TestTheBootScriptIsValidBashAndTakesOnlyAConfig(t *testing.T) {
 	}
 }
 
+func TestTheJobGetsTheWholeDisk(t *testing.T) {
+	here := t.TempDir()
+	log := filepath.Join(here, "log")
+	for name, script := range map[string]string{
+		"findmnt":   "echo /dev/nvme0n1p1",
+		"lsblk":     `[ "$3" = /dev/nvme0n1p1 ] && echo nvme0n1`,
+		"growpart":  `echo "growpart $*" >>"$LOG"`,
+		"resize2fs": `echo "resize2fs $*" >>"$LOG"`,
+	} {
+		if err := os.WriteFile(filepath.Join(here, name), []byte("#!/bin/bash\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := exec.Command("bash", "-c", growDisk)
+	run.Env = append(os.Environ(), "LOG="+log, "PATH="+here+":"+os.Getenv("PATH"))
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "growpart /dev/nvme0n1 1\nresize2fs /dev/nvme0n1p1\n"; string(got) != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestTheRunnerIsStoppedOnlyAfterAWSTakesTheMachineBack(t *testing.T) {
 	here := t.TempDir()
 	log := filepath.Join(here, "log")

@@ -17,7 +17,9 @@ const listen = (on: () => void) => {
 };
 
 /** A page's head names the page: its data arrived after the route drew, or it was renamed while open. */
-export function showPageName(next: string): void {
+export function showPageName(title: string | undefined): void {
+  // a head still waiting for its name holds a blank, or nothing
+  const next = title?.trim() ?? '';
   if (next === name) return;
   name = next;
   for (const on of heard) on();

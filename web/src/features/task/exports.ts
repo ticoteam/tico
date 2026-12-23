@@ -5,7 +5,7 @@ import { lazyRetry } from '@/kit/lazyRetry';
     first time one opens. */
 export const TaskModal = lazyRetry(() => import('./TaskModal').then((m) => ({ default: m.TaskModal })));
 export { loadTask, taskRefQuery, taskDetailQuery, taskAddress } from './routing';
-export { useApprovalCards, approvalCard, type ApprovalScope } from './ThreadCards';
+export { useApprovals, approvalCard, type ApprovalScope } from './ThreadCards';
 export { AnswerDone, AnswerFrom, AskCard, AskSlot, useAnswering } from './AskCard';
 export { ActionShown, Decision, RuleShown } from './Answer';
 export { HeldBox, holdName } from './Held';

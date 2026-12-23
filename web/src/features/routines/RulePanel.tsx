@@ -29,6 +29,7 @@ import { Select } from "@/kit/Select";
 import { fmtDate } from "@/lib";
 import { ReadFault, SidePanel, type FailedRead } from "@/pagekinds";
 import type { RuleScope } from "./actions";
+import "./routines.css";
 import { DuePanel } from "./DuePanel";
 import {
   Face,

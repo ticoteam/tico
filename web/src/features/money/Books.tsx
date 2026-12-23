@@ -1065,7 +1065,7 @@ function Attribution() {
     >
       <Section name="Rules" count={rules.length}>
         {rules.map((r) => (
-          <div key={r.id} className={['row rule', !r.enabled && 'is-quiet', can && 'has-act'].filter(Boolean).join(' ')} data-target={`rule:${r.id}`}>
+          <div key={r.id} className={['row mrule', !r.enabled && 'is-quiet', can && 'has-act'].filter(Boolean).join(' ')} data-target={`rule:${r.id}`}>
             <span className="row-title">{r.match.label || r.name}</span>
             <Icon name="arrow" />
             <span className="rule-to">

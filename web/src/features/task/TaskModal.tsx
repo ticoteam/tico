@@ -224,9 +224,9 @@ export function TaskModal() {
             {cards ? (
               <>
                 <div className="tmd-dock" ref={setDock} inert={covered} />
-                <button ref={pull} type="button" className="tmd-more" inert={covered} data-testid={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>
+                <button ref={pull} type="button" className="tmd-more" aria-label={others === undefined ? 'The list' : undefined} inert={covered} data-testid={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>
                   <Icon name="chevdown" className="flip" />
-                  {others ? `${others} more` : 'The list'}
+                  {others ? `${others} more` : others === 0 ? 'The list' : '\u00a0'}
                 </button>
               </>
             ) : null}

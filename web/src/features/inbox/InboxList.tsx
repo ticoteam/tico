@@ -6,6 +6,7 @@ import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Pill } from '@/kit/Pill';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { isTico, TICO_NAME } from '@/lib/actors';
 import { BULK_MAIL_MSG_CAP, type InboxItem, type Lane } from './queries';
 
@@ -207,9 +208,7 @@ export function InboxList({
 
       <div className="ibx-q-scroll" ref={scrollRef}>
         {loading && !items.length ? (
-          <p className="ibx-status" role="status">
-            Loading
-          </p>
+          <SkeletonRows />
         ) : !items.length ? (
           !failed && <Empty icon="inbox" title="Nothing here" />
         ) : (

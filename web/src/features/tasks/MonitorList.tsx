@@ -8,6 +8,7 @@ import {
 import { Select } from '@/kit/Select';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { fmtHours, newId } from '@/lib';
 
 export type WatchWhenKind = 'quiet' | 'in_stage' | 'waiting_person';
@@ -301,9 +302,7 @@ export function MonitorList({
         {canMutate && <IconButton icon="plus" label="Add to When stuck" size="sm" quiet className="sp-tb" onClick={addRule} data-target="rules:add" />}
       </BlockHead>
       {loading && !hasAny && (
-        <p className="sf-none" role="status">
-          Loading…
-        </p>
+        <SkeletonRows rows={2} />
       )}
       {hasAny && (
         <div className="sp-box">

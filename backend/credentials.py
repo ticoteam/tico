@@ -83,6 +83,8 @@ RUN_ROWS = (
     "SELECT * FROM credentials WHERE kind NOT IN ('login','service') AND (kind!='oauth' OR tool_id IN "
     "(SELECT id FROM tools WHERE delivery='proxy')) ORDER BY id"
 )
+# What the delivery decision and a proxy token read of a tool's row (`held_at_read`, tool_proxy.runtime_item).
+TOOL_COLUMNS = 'id,name,service,base_url,delivery,audience,kind,mcp_url,auth_template'
 # A shared website account available to current and future bots, without releasing its value to their turns.
 BOTS = 'bots'
 # A grant to every computer, present and future: a model API key or token that signs each computer's model CLI in
@@ -1129,8 +1131,7 @@ class Vault:
         H.event(c, who.actor, 'credential.revealed', cid, {'kind': LOGIN})
         return {'id': cid, 'value': value}
 
-    def reveal(self, c, who, cid, delivered=False):
-        """`delivered`: the caller (credential-runtime) already decided this key goes to the run as it is."""
+    def reveal(self, c, who, cid):
         validate_identity(c, who)
         found = c.execute('SELECT * FROM credentials WHERE id=?', (cid,)).fetchone()
         if found is not None and found['kind'] == LOGIN:
@@ -1141,7 +1142,7 @@ class Vault:
             require_seen(c, who, cid, self.admins)
         if not permitted(c, who, cid, self.admins):
             raise Problem('forbidden', 'You do not have access to this credential', 403)
-        if not delivered and found is not None and found['tool_id'] and not signed_in_person(who):
+        if found is not None and found['tool_id'] and not signed_in_person(who):
             # A key whose tool is reached through the proxy stays here: a run has a proxy token for it, and an agent
             # (a bot, or the Assistant or Agent Ops with a person's rights, confirmed or not) never sees the value; only
             # a person signed in themselves does.
@@ -1250,7 +1251,36 @@ def same_value(c, cipher, env, value):
 UNREAD = object()
 
 
-def held_at_read(c, proxied, row, subject, cipher=None):
+class _OpenOnce:
+    """The vault's cipher for one request, opening each stored value once: `held_at_read` reads an id-like key's value
+    to decide, and its delivery sends that same value. Kept by its ciphertext, so a key replaced since is opened again."""
+
+    def __init__(self, cipher):
+        self.cipher, self.opened = cipher, {}
+
+    def decrypt(self, c, row):
+        key = row['id'], row['ciphertext']
+        if key not in self.opened:
+            self.opened[key] = self.cipher.decrypt(c, row)
+        return self.opened[key]
+
+
+def _tools_of(c, rows, proxied):
+    """{tool id: its row} for the tools of these keys, read together. The keys and grants `api_tools.computer_way` asks
+    of a write key's tool are read into the snapshot too, so `held_at_read` for each key reads none of them again."""
+    from . import api_tools
+
+    wanted = {row['tool_id'] for row in rows if row['tool_id']}
+    tools = {tid: proxied[tid] for tid in wanted if tid in proxied}
+    for part in H.chunks(sorted(wanted - tools.keys())):
+        marks = ','.join('?' * len(part))
+        tools.update((t['id'], t) for t in c.execute(f'SELECT {TOOL_COLUMNS} FROM tools WHERE id IN ({marks})', part))
+    write = {row['tool_id'] for row in rows if row['access_level'] != 'read'}
+    api_tools.prime_tools(c, [tool for tid, tool in tools.items() if tid in write])
+    return tools
+
+
+def held_at_read(c, proxied, row, subject, cipher=None, *, tools=None):
     """The one decision on how a held key reaches a run, which the runtime, a reveal, Rules › Links and the report all
     follow: (tool row or None, way), the tool when the run gets a proxy token for it. In order:
     - for a Read and write key of an ads, payments or CRM tool (backend/api_tools.py `proxy_policy`), ahead of anything
@@ -1261,12 +1291,17 @@ def held_at_read(c, proxied, row, subject, cipher=None):
       TWILIO_ACCOUNT_SID) goes as its value: a bot sends it as it is, in a path or as a username;
     - a proxied tool's key: a proxy token;
     - else `computer_way`: as it is, or a proxy token when `subject` holds a Read and write key at Read only and the
-      proxy can hold it to reads; way `skip`: a read key of the same tool goes instead."""
+      proxy can hold it to reads; way `skip`: a read key of the same tool goes instead.
+    `tools`: the rows of every key's tool, when the caller read them together (`_tools_of`)."""
     from . import api_tools
 
     tool = proxied.get(row['tool_id']) if row['tool_id'] else None
     if tool is None and row['tool_id']:
-        tool = c.execute('SELECT * FROM tools WHERE id=?', (row['tool_id'],)).fetchone()
+        tool = (
+            tools.get(row['tool_id'])
+            if tools is not None
+            else c.execute('SELECT * FROM tools WHERE id=?', (row['tool_id'],)).fetchone()
+        )
     policy = api_tools.proxy_policy(tool) if tool is not None else None
     if policy is not None and row['access_level'] == 'read_write':
         # A holder at Read with a Read key gets that key alone, first; then the policy. Where its write keys go as
@@ -1827,6 +1862,7 @@ def _runtime(request: Request, deps: Injected, subscription_runtime: Literal["cl
     if who.role != 'bot':
         raise Problem('forbidden', 'An active bot run is required', 403)
     relationship = who.actor == relationship_runs.ACTOR
+    cipher = _OpenOnce(vault.cipher)
     # Read-first fast path: skip the write lock on turn start when no payer return or credential delivery will write.
     with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         validate_identity(c, who)
@@ -1856,7 +1892,7 @@ def _runtime(request: Request, deps: Injected, subscription_runtime: Literal["cl
                         continue
                     if relationship and not relationship_model_key(row):
                         continue
-                    _, way = held_at_read(c, proxied, row, who.actor, vault.cipher)
+                    _, way = held_at_read(c, proxied, row, who.actor, cipher)
                     if way != 'skip':
                         needs_write = True
                         break
@@ -1895,72 +1931,68 @@ def _runtime(request: Request, deps: Injected, subscription_runtime: Literal["cl
         # A proxied tool's key stays here: the run gets a token for the proxy instead (backend/tool_proxy.py).
         proxied = {} if relationship else tool_proxy.proxied_tools(c)
         # A website account never reaches a run: its browser commands type it (backend/website_tools.py).
-        for row in c.execute(RUN_ROWS):
-            if row['ciphertext'] is not None and row['id'] in held:
-                if (
-                    not relationship
-                    and model_env(row['name'], row['kind'], row['env']) in MODEL_KEY_NAMES
-                    and row['tool_id'] is None
-                ):
-                    continue  # Computer runtime providers reach a turn only through Paid by.
-                if relationship and not relationship_model_key(row):
-                    continue
-                tool, way = held_at_read(c, proxied, row, who.actor, vault.cipher)
-                if way == 'skip':
-                    continue
-                if tool is not None:
-                    values.append(
-                        tool_proxy.runtime_item(
-                            c,
-                            vault,
-                            store.settings,
-                            row,
-                            tool,
-                            who.actor,
-                            attempt=who.attempt_id,
-                            agent=bool(who.agent),
-                        )
-                    )
-                    record_use(
+        rows = [
+            row
+            for row in c.execute(RUN_ROWS)
+            if row['ciphertext'] is not None
+            and row['id'] in held
+            and (
+                relationship_model_key(row)
+                if relationship
+                # Computer runtime providers reach a turn only through Paid by.
+                else row['tool_id'] is not None
+                or model_env(row['name'], row['kind'], row['env']) not in MODEL_KEY_NAMES
+            )
+        ]
+        tools = _tools_of(c, rows, proxied)
+        uses = []  # recorded after every read: a write empties the snapshot's cache (backend/read_cache.py)
+        for row in rows:
+            tool, way = held_at_read(c, proxied, row, who.actor, cipher, tools=tools)
+            if way == 'skip':
+                continue
+            if tool is not None:
+                values.append(
+                    tool_proxy.runtime_item(
                         c,
+                        vault,
+                        store.settings,
+                        row,
+                        tool,
                         who.actor,
-                        'credential.proxied',
-                        row['id'],
-                        {'attempt': who.attempt_id or None, 'tool': tool['id']},
-                        windowed=bool(who.attempt_id),
+                        attempt=who.attempt_id,
+                        agent=bool(who.agent),
                     )
-                    continue
-                if row['id'] in explicit:
-                    value = vault.reveal(c, who, row['id'], delivered=True)
-                else:
-                    # A key the bot reads by default (backend/default_read.py) is a Read key: its value goes to
-                    # the run as a granted one's does, and never to a reveal.
-                    value = {'id': row['id'], 'value': vault.cipher.decrypt(c, row)}
-                    record_use(
-                        c,
-                        who.actor,
-                        'credential.revealed',
-                        row['id'],
-                        {'attempt': who.attempt_id or None, 'default_read': True},
-                        windowed=bool(who.attempt_id),
-                    )
-                values.append({'id': row['id'], 'name': row['name'], 'env': row['env'], 'kind': row['kind'], **value})
-        if relationship:
-            return {'credentials': values}
-        # Never the Tico AI Gateway's key: a run reaches it through its runner (runner-gateway-credentials below).
-        # Each held key of an MCP tool brings its server, with no bot.yaml entry (backend/mcp_connect.py).
-        from .mcp_connect import runtime_servers
+                )
+                uses.append(('credential.proxied', row['id'], {'attempt': who.attempt_id or None, 'tool': tool['id']}))
+                continue
+            detail = {'attempt': who.attempt_id or None}
+            if row['id'] not in explicit:
+                # A key the bot reads by default (backend/default_read.py) is a Read key: its value goes to
+                # the run as a granted one's does, and never to a reveal.
+                detail['default_read'] = True
+            elif row['kind'] == OAUTH:
+                raise Problem('forbidden', 'A sign-in is never shown: its tokens stay with Tico', 403)
+            values.append({k: row[k] for k in ('id', 'name', 'env', 'kind')} | {'value': cipher.decrypt(c, row)})
+            uses.append(('credential.revealed', row['id'], detail))
+        reply: dict[str, Any] = {'credentials': values}
+        if not relationship:
+            # Never the Tico AI Gateway's key: a run reaches it through its runner (runner-gateway-credentials below).
+            # Each held key of an MCP tool brings its server, with no bot.yaml entry (backend/mcp_connect.py).
+            from .mcp_connect import runtime_servers
 
-        servers = runtime_servers(c, values)
-        # The settings of each tool it holds a key of (backend/tool_settings.py): plain values, after the keys.
-        from . import tool_settings
+            mcp = {row['id'] for row in rows if row['tool_id'] in tools and tools[row['tool_id']]['mcp_url']}
+            servers = runtime_servers(c, [v for v in values if v['id'] in mcp])
+            # The settings of each tool it holds a key of (backend/tool_settings.py): plain values, after the keys.
+            from . import tool_settings
 
-        values += tool_settings.runtime_items(c, held, {v['env'] for v in values if v.get('env')})
-        return {
-            'credentials': values,
-            **({'mcp_servers': servers} if servers else {}),
-            **({'subscription_activated': False} if subscription_runtime else {}),
-        }
+            values += tool_settings.runtime_items(c, held, {v['env'] for v in values if v.get('env')})
+            reply |= {
+                **({'mcp_servers': servers} if servers else {}),
+                **({'subscription_activated': False} if subscription_runtime else {}),
+            }
+        for action, cid, detail in uses:
+            record_use(c, who.actor, action, cid, detail, windowed=bool(who.attempt_id))
+        return reply
 
 
 @router.get('/api/v2/runner-gateway-credentials')
@@ -2033,38 +2065,30 @@ def watcher_credentials(request: Request, bot: str, deps: Injected):
         from . import tool_proxy
 
         proxied = tool_proxy.proxied_tools(c)
-        for row in c.execute(RUN_ROWS):
-            if row['ciphertext'] is not None and row['env'] and row['id'] in held:
-                tool, way = held_at_read(c, proxied, row, 'bot:' + bot, vault.cipher)
-                if way == 'skip':
-                    continue
-                if tool is not None:
-                    values.append(
-                        tool_proxy.runtime_item(c, vault, store.settings, row, tool, 'bot:' + bot, runner=who.runner_id)
-                    )
-                    record_use(
-                        c,
-                        who.actor,
-                        'credential.proxied',
-                        row['id'],
-                        {'bot': bot, 'runner': who.runner_id, 'use': 'watcher', 'tool': tool['id']},
-                        windowed=True,
-                    )
-                    continue
+        rows = [
+            row for row in c.execute(RUN_ROWS) if row['ciphertext'] is not None and row['env'] and row['id'] in held
+        ]
+        tools = _tools_of(c, rows, proxied)
+        cipher = _OpenOnce(vault.cipher)
+        uses = []  # recorded after every read: a write empties the snapshot's cache (backend/read_cache.py)
+        for row in rows:
+            tool, way = held_at_read(c, proxied, row, 'bot:' + bot, cipher, tools=tools)
+            if way == 'skip':
+                continue
+            detail = {'bot': bot, 'runner': who.runner_id, 'use': 'watcher'}
+            if tool is not None:
                 values.append(
-                    {'id': row['id'], 'env': row['env'], 'kind': row['kind'], 'value': vault.cipher.decrypt(c, row)}
+                    tool_proxy.runtime_item(c, vault, store.settings, row, tool, 'bot:' + bot, runner=who.runner_id)
                 )
-                record_use(
-                    c,
-                    who.actor,
-                    'credential.sent_to_computer',
-                    row['id'],
-                    {'bot': bot, 'runner': who.runner_id, 'use': 'watcher'},
-                    windowed=True,
-                )
+                uses.append(('credential.proxied', row['id'], detail | {'tool': tool['id']}))
+                continue
+            values.append({'id': row['id'], 'env': row['env'], 'kind': row['kind'], 'value': cipher.decrypt(c, row)})
+            uses.append(('credential.sent_to_computer', row['id'], detail))
         from . import tool_settings
 
         values += tool_settings.runtime_items(c, held, {v['env'] for v in values})
+        for action, cid, detail in uses:
+            record_use(c, who.actor, action, cid, detail, windowed=True)
         return {'credentials': values}
 
 

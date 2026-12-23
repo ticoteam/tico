@@ -4,7 +4,7 @@ export { pageAt, fromPage, useBarFold, barFolded, type PageAt, type FromPage } f
 export { Sheet, SheetHead, StripSlotContext, useSheet, useSheetOpen, useStripSlot } from './Sheet';
 export { PageFault } from './PageFault';
 export { tabTitle, useTabTitle } from './title';
-export { TrailContext, trailOf, upOf, useTrail, type TrailPart, type TrailNames } from './Trail';
+export { TrailContext, TrailWaits, trailOf, trailWaits, upOf, useTrail, type TrailPart, type TrailNames } from './Trail';
 export { openRecentViews } from './Recent';
 export type { SheetProps, SheetHeadProps, SheetControls, StripSlot } from './Sheet';
 export { Menu, MateLive, MateRecent } from './Menu';
