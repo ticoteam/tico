@@ -192,11 +192,11 @@ function monthName(d: Date) {
 function dayName(d: Date) {
   return dayFmt.format(d);
 }
-/** "Tue, Nov 24, 10:15 AM", with the year only when it is not this year. */
+/** "Tue, Nov 24, 10:15 AM". In another year the year is said, and with a time it takes the weekday's room: one line. */
 function formatValue(d: Date, withTime: boolean) {
   const year = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
   return new Intl.DateTimeFormat('en-US', {
-    weekday: 'short',
+    weekday: year && withTime ? undefined : 'short',
     month: 'short',
     day: 'numeric',
     year,
