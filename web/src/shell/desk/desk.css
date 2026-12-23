@@ -147,8 +147,9 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-mate:focus-visible{outline-offset:var(--focus-gap-in)}
 .desk-face{position:relative;flex:none;display:grid;place-items:center;width:22px;height:22px;color:var(--muted)}
 .desk-face>.ico{width:16px;height:16px}
-/* a long name takes a second line rather than lose its end */
-.desk-name{flex:1;min-width:0;padding-block:var(--s-0);line-height:1.25;overflow-wrap:break-word}
+/* a long name takes a second line rather than lose its end; two lines fit the row's own height, so rows stay even and
+   none grows as it is first drawn */
+.desk-name{flex:1;min-width:0;line-height:1.15;overflow-wrap:break-word}
 /* a thread's face (tico/ThreadFaces): a spinner on its corner while that teammate works */
 .desk-spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--line-strong);border-top-color:var(--ink);background:var(--ground);
   animation:work 800ms linear infinite;animation-play-state:var(--loop,running)}
