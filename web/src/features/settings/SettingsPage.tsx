@@ -211,7 +211,8 @@ export function SettingsPage({
   }
   const searching = !!q.trim();
   const admin = useAdminAccess();
-  const hits = findPlaces(q, admin === true);
+  const billing = useBilling();
+  const hits = findPlaces(q, admin === true, billing);
   // The result the arrow keys are on; Enter opens it (the first when none is).
   const results = useRef<HTMLDivElement>(null);
   const keys = (e: KeyboardEvent) => {

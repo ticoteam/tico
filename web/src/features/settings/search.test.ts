@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { loadAllActions, registry } from '@/actions';
-import { meQuery, queryClient } from '@/data';
+import { configQuery, meQuery, queryClient } from '@/data';
 import { hitScore } from '@/search/results';
 import { findPlaces, SETTINGS } from './find';
-import { accessQuery } from './queries';
+import { accessQuery, gatewayQuery } from './queries';
 import { settingsSearch } from './search';
+import { companyLinkQuery } from './serverLink';
 
 // Read with node's fs (web's browser tsconfig intentionally leaves @types/node out).
 const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as {
@@ -50,7 +51,7 @@ describe('settings search', () => {
   });
 
   it('ranks a name before what else a thing is called, and takes no word from the middle of another', async () => {
-    const names = (q: string) => findPlaces(q, true).map((p) => p.name);
+    const names = (q: string) => findPlaces(q, true, true).map((p) => p.name);
     expect(names('computers')[0]).toBe('Computers');
     expect(names('health')).toEqual(['Status']);
     expect(names('voice')).toEqual([]);
@@ -64,6 +65,16 @@ describe('settings search', () => {
     expect(await found()).toEqual([]);
     queryClient.setQueryData(meQuery.queryKey, { id: 'human:ana', role: 'owner' } as never);
     expect(await found()).toEqual(['Company icon']);
+  });
+
+  it('leaves out Billing once it is known that the company has none', async () => {
+    const found = async () => (await settingsSearch.find('billing', sig())).length;
+    queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme' } as never);
+    expect(await found()).toBe(1);
+    queryClient.setQueryData(gatewayQuery.queryKey, { connected: false } as never);
+    expect(await found()).toBe(0);
+    queryClient.setQueryData(companyLinkQuery.queryKey, { company: { name: 'Acme' } } as never);
+    expect(await found()).toBe(1);
   });
 
   it('names a line that Settings draws for each setting', () => {

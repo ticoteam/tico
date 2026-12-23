@@ -77,15 +77,15 @@ const SECTIONS: readonly Place[] = NAV.flatMap((n) =>
 /** What Search calls it: "Settings, Billing". A page outside Settings keeps its own name. */
 export const placeTitle = (p: Place): string => (p.to.startsWith('/settings/') ? `Settings, ${p.name}` : p.name);
 
-/** The places that answer the words, best first, without those only an admin may change for anyone else. The word
-    "settings" says nothing of which one: alone it lists the sections. */
-export function findPlaces(q: string, admin: boolean): Place[] {
+/** The places that answer the words, best first, without those only an admin may change for anyone else, nor Billing where
+    the company has none. The word "settings" says nothing of which one: alone it lists the sections. */
+export function findPlaces(q: string, admin: boolean, billing: boolean): Place[] {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const told = words.filter((w) => !'settings'.startsWith(w)).join(' ');
   const from = told ? [...SECTIONS, ...SETTINGS] : words.length ? SECTIONS : [];
   const find = (p: Place) => (told ? hitScore({ title: p.name, words: p.words }, told) : hitScore({ title: placeTitle(p), name: p.name }, q));
   return from
-    .filter((p) => admin || !p.admin)
+    .filter((p) => (admin || !p.admin) && (billing || p.section !== 'billing'))
     .map((p, i) => ({ p, i, s: find(p) }))
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s || a.i - b.i)
