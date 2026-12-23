@@ -7,6 +7,7 @@ nothing: the agent's turns are its own, metered like any bot's.
 """
 
 from .. import improve, judge
+from ..plain_time import counted
 from ..store import H
 
 
@@ -63,7 +64,7 @@ def run(c, ctx):
     details["editor"] = editor
     woke = len(filed) + (1 if editor else 0)
     if woke:
-        reason = f"{len(filed)} Loop Agent task(s) filed" + (", and this week's editor task" if editor else "")
+        reason = f"{counted(len(filed), 'Loop Agent task')} filed" + (", and this week's editor task" if editor else "")
     elif not scopes:
         reason = "No shared activity since the last run"
     else:

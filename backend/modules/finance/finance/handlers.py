@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
+from ....plain_time import counted
 from . import budgeting, posting, shared
 from . import closing as CL
 from .context import Ctx
@@ -356,7 +357,7 @@ def categorize(ctx: Ctx, who: str, p: V.Payload) -> Plan:
 
     return Plan(
         K.default_gate(ctx.org, who, "categorize"),
-        f"Tag {len(changes)} line(s)",
+        f"Tag {counted(len(changes), 'line')}",
         apply,
         {"budgets": budget_impact(ctx, who, charges)},
         facts={"amount": total},

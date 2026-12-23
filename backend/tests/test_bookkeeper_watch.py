@@ -15,7 +15,7 @@ FINDING = {
     "kind": "duplicate_charge",
     "key": "duplicate_charge:f9",
     "stamp": {"amount": 1200, "gap": 1},
-    "label": "Acme: 12.00 charged again 1 day(s) after",
+    "label": "Acme: 12.00 charged again 1 day after",
 }
 
 
@@ -114,7 +114,7 @@ NEWER = {
     "kind": "duplicate_charge",
     "key": "duplicate_charge:f10",
     "stamp": {"amount": 500, "gap": 2},
-    "label": "Beta: 5.00 charged again 2 day(s) after",
+    "label": "Beta: 5.00 charged again 2 days after",
 }
 
 

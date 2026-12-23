@@ -221,6 +221,8 @@ html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 /* a long name wraps, the row growing with it */
 html:not([data-layout="cards"]) .row.g-fleet{height:auto;min-height:var(--row);padding-block:var(--s-0)}
 html:not([data-layout="cards"]) .row.g-fleet>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
+html:not([data-layout="cards"]) .row.g-fleet .dd{height:auto;min-height:var(--ctl-sm);line-height:1.15}
+html:not([data-layout="cards"]) .row.g-fleet .dd>span{white-space:normal}
 /* a limit, a link to where it is changed */
 .fl-lim{display:flex;align-items:center;justify-self:end;height:var(--ctl-sm);margin:0 calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
 .fl-lim:hover{background:var(--well-2);color:var(--ink)}
@@ -412,6 +414,7 @@ html:not([data-layout="cards"]) .pk-settings .row.g-provider:not(.has-kind)>.pro
 .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1.25fr) 72px minmax(90px,1fr) minmax(86px,auto) 96px 28px}
 .provider-kind,.provider-usage,.provider-agents{font-size:var(--t-sm);color:var(--ink-2)}
 .provider-name,.provider-usage{display:grid;gap:var(--s-0);min-width:0}
+.provider-name>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
 .provider-usage-missing{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
 .provider-usage-missing .verb{height:auto;margin:0;padding:0 var(--s-1);font-size:var(--t-xs)}
 .provider-name small,.provider-usage small{font-size:var(--t-xs);color:var(--muted)}

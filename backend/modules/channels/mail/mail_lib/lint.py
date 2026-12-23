@@ -7,6 +7,8 @@ Finding IDs are stable. Retired IDs are never reused.
 import re
 from typing import Any
 
+from backend.plain_time import counted
+
 Finding = dict[str, str]
 
 PRESIGNED = re.compile(r"(?:^|&)x-amz-(?:signature|credential)=", re.I)
@@ -37,7 +39,9 @@ def result(findings: list[Finding]) -> Result:
             "findings": findings,
             "errors": errors,
             "warnings": warnings,
-            "summary": (f"{len(errors)} error(s), {len(warnings)} warning(s)" if findings else "clean"),
+            "summary": (
+                f"{counted(len(errors), 'error')}, {counted(len(warnings), 'warning')}" if findings else "clean"
+            ),
         }
     )
 

@@ -85,12 +85,13 @@ def duplicate_charges(charges: Sequence[Charge]) -> list[dict[str, Any]]:
         for before, after in zip(ordered, ordered[1:], strict=False):
             gap = (after.day - before.day).days
             if gap <= DUPLICATE_DAYS:
+                when = "the same day" if gap == 0 else f"{gap} day{'' if gap == 1 else 's'} after"
                 found.append(
                     {
                         "kind": "duplicate_charge",
                         "key": f"duplicate_charge:{after.id}",
                         "stamp": {"amount": amount, "gap": gap},
-                        "label": f"{after.shown or payee}: {_money(amount)} charged again {gap} day(s) after",
+                        "label": f"{after.shown or payee}: {_money(amount)} charged again {when}",
                     }
                 )
     return found

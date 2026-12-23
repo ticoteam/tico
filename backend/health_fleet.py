@@ -1127,7 +1127,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                 "Their owners can keep the required worktrees on one computer, or retire a computer that is gone."
             )
         home = ", ".join(names) or "another computer"
-        target = destination or "the bot's assigned computer"
+        target = destination or "the agent's assigned computer"
         step = (
             "Check the task's worktree for a save error if the move stalls."
             if any(rid in online_ids for rid in group.get("worktree_homes", ()))
@@ -1278,7 +1278,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                     else:
                         fix = HE._fix("Open Computers", "#/settings", "devices")
             else:
-                fix = HE._fix("Open bot settings", "#/settings", "bots")
+                fix = HE._fix("Open agent settings", "#/settings", "bots")
         elif reason == "cloud_machine":
             text = "Cloud machine: " + (row.get("problem") or "Starting")
             fix = HE._fix(*(HE.BILLING if row.get("problem") == "Out of credit" else HE.BOT_SETTINGS))
@@ -1429,7 +1429,7 @@ def visible_turns(c: Any, turns: Any, who: Any, auth: Any):
 def _turn_words(turn: Any, titled: Any = True):
     title = turn["task_title"] if titled else ""
     on = f" on \u201c{title[:47] + '...' if len(title) > 50 else title}\u201d" if title else ""
-    whose = f"{turn['name']}'s turn" if turn["name"] else "another bot's turn"
+    whose = f"{turn['name']}'s turn" if turn["name"] else "another agent's turn"
     return f"{whose}{on} (running since {(turn['since'] or '')[11:16]} UTC)"
 
 
