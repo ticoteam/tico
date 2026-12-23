@@ -424,6 +424,9 @@ tico compute stop <job>
   come back with `tico compute get`. Larger data moves by the command's own links.
 - With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
   half of a computer's memory and never start or rent a computer.
+- `--docker` sends the job to a computer where Docker works, so an agent on a computer without it needs no move and no
+  computer of its own. A container is not part of the job's memory or its end: give it a limit and `--rm`, and stop
+  what runs in the background.
 - Only Linux computers take jobs, and only while **Performance** is on, which is how Tico knows their free memory.
 - Tico wakes the agent on the task it started the job from when the job ends.
 - A job ends at its time limit, when it uses more memory than it asked for, or when its computer's disk is nearly full.

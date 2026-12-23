@@ -64,6 +64,11 @@ def fleet(c, pid, at):
     return result
 
 
+def docker(m):
+    """Whether Docker works on this computer: its runner last had an answer from it (readiness_extra.rs `container`)."""
+    return ((m.get("doc") or {}).get("container_exec") or {}).get("ok") is True
+
+
 def compatible(member, bot, config):
     doc = member["doc"]
     runtime = config.get("runtime")

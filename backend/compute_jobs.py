@@ -1,7 +1,7 @@
 """Commands an agent runs on its Pool: it says what the command needs, and the server gives it a computer.
 
-- A job is one shell command with the memory, disk and hours it asks for. It goes to the least busy computer of the
-  Pool with room, so machines already paid for are used first; it never starts or rents one. With no room it waits,
+- A job is one shell command with the memory, disk and hours it asks for, and whether it needs Docker. It goes to the
+  least busy computer of the Pool with room, so machines already paid for are used first; it never starts or rents one. With no room it waits,
   `reason` says why, and the loop (`Upkeep`) looks again every LOOK seconds, as does the end of another job.
 - The computer hears its jobs' ids in the heartbeat answer (`for_runner`), reads each one, runs it as the bot user with
   no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
@@ -57,6 +57,7 @@ class ComputeRun(Contract):
     memory_gb: float = Field(2, ge=0.25, le=512)
     disk_gb: float = Field(5, ge=0, le=2000)
     hours: float = Field(1, gt=0, le=24)
+    docker: bool = False
     pool: str | None = Field(None, max_length=100)
     files_base64: str = Field("", max_length=13_400_000)
 
@@ -75,6 +76,7 @@ def view(row, *, log=True):
     out |= {k: row[k] for k in ("starts", "exit_code", "created_at", "started_at", "ended_at")}
     return {
         **out,
+        "docker": bool(row["docker"]),
         "computer": row["label"],
         "log": row["log"] if log else "",
         "has_output": bool(row["output_blob"]),
@@ -178,6 +180,7 @@ def room(c, pid, at):
                 "id": m["id"],
                 "disk": m["disk"],
                 "disk_busy": start_places.disk_busy(m),
+                "docker": pool_scheduler.docker(m),
                 "cpu": sample.get("cpu_pct") or 0,
                 "turns": sample.get("running_turns") or 0,
                 "total": sample.get("mem_total") or 0,
@@ -189,8 +192,10 @@ def room(c, pid, at):
     return out
 
 
-def refusal(m, memory, disk):
+def refusal(m, memory, disk, docker=False):
     """Why this computer cannot take a job now, or "". Half its memory at most goes to jobs: the rest is for turns."""
+    if docker and not m["docker"]:
+        return "Docker"
     if not m["disk"] or not m["total"]:
         return "Performance readings"
     if CM.low_disk(m["disk"]) or m["disk"]["free_bytes"] - m["jobs_disk"] < disk:
@@ -246,7 +251,7 @@ def place(c, pid):
     computers = room(c, pid, CM.now())
     for job in waiting:
         memory, disk = job["memory_gb"] * GB, job["disk_gb"] * GB
-        short = {m["id"]: refusal(m, memory, disk) for m in computers}
+        short = {m["id"]: refusal(m, memory, disk, job["docker"]) for m in computers}
         fits = [m for m in computers if not short[m["id"]]]
         if not fits:
             lacking = " or ".join(sorted(set(short.values())))
@@ -388,6 +393,7 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
             "memory_gb": body.memory_gb,
             "disk_gb": body.disk_gb,
             "hours": body.hours,
+            "docker": body.docker,
             "state": "queued",
             "input_blob": registered(c, who.actor, files),
             "created_at": now,

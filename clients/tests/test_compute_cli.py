@@ -39,8 +39,8 @@ def test_run_sends_the_command_as_typed_with_its_folder(tmp_path):
     assert body["command"] == "python3 count.py 'two words' --fast"
     with tarfile.open(fileobj=io.BytesIO(base64.b64decode(body["files_base64"]))) as tar:
         assert [m.name for m in tar.getmembers() if m.isfile()] == ["./count.py"]
-    call(client, "run", "a | b > $OUT/c")
-    assert client.sent[-1][1] == {"command": "a | b > $OUT/c"}
+    call(client, "run", "--docker", "a | b > $OUT/c")
+    assert client.sent[-1][1] == {"command": "a | b > $OUT/c", "docker": True}
 
 
 def test_get_saves_the_files_and_refuses_a_path_outside_the_folder(tmp_path):

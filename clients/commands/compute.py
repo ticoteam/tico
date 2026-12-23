@@ -21,6 +21,7 @@ RUN = {
     "memory_gb": {"type": "number", "description": "Memory it needs, in GB (2)"},
     "disk_gb": {"type": "number", "description": "Free disk it needs, in GB (5)"},
     "hours": {"type": "number", "description": "Hours it may run (1, at most 24)"},
+    "docker": {"type": "boolean", "description": "It needs Docker: only a computer where Docker works takes it"},
     "pool": _s("For an owner or admin: the Pool. An agent uses its own"),
 }
 
