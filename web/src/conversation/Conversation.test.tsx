@@ -518,6 +518,29 @@ describe('Conversation', () => {
     }
   });
 
+  it('shows a chat whose first page is too short to fill the window only once the older page is in, or did not load', async () => {
+    const mine = async (older: () => Reply) => {
+      queryClient.clear();
+      queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+      const asked: string[] = [];
+      serve((url) => {
+        if (!url.includes('/timeline')) return { status: 200, body: {} };
+        asked.push(url);
+        return url.includes('cursor=') ? older() : { status: 200, body: { messages: [msg(50, 'bot:qa', 'Newest')], next_cursor: 50, read_marks: {} } };
+      });
+      show();
+      await waitFor(() => expect(asked.some((url) => url.includes('cursor='))).toBe(true));
+    };
+    let land: (r: { status: number; body: unknown }) => void = () => {};
+    await mine(() => new Promise((go) => (land = go)));
+    expect(screen.queryByText('Newest')).toBeNull();
+    land({ status: 200, body: { messages: Array.from({ length: 40 }, (_, i) => msg(i + 1, i % 2 ? 'bot:qa' : ME, `Words ${i + 1}`)), next_cursor: null, read_marks: {} } });
+    expect(await screen.findByText('Newest')).toBeTruthy();
+    cleanup();
+    await mine(() => ({ status: 500, body: { error: { code: 'boom', detail: 'Broke' } } }));
+    expect(await screen.findByText('Newest', undefined, { timeout: 3000 })).toBeTruthy();
+  });
+
   it('stops at an older page that does not load on the way to a linked message, and does not ask for it again by itself', async () => {
     let reads = 0;
     serve((url) => (url.includes('cursor=7') ? (reads++, { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } }) : { status: 200, body: {} }));

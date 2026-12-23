@@ -49,6 +49,8 @@ const READ_PX = 24;
 const UP_PX = 120;
 /** A row's guess before it is measured. */
 const ROW_PX = 60;
+/** The least height rows can take before they are drawn: a message with its sender's line, any other row's one line. */
+const leastHeight = (items: readonly Item[]) => items.reduce((px, it) => px + (it.k === 'msg' && !it.cont ? 48 : 28), 0);
 /** Pages a jump loads before it asks where its message is: one that is gone stops there, any other is paged back to,
     however old, and no further than its own place. */
 const JUMP_PAGES = 40;
@@ -421,8 +423,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const myId = me?.id;
   const timeline = useInfiniteQuery(timelineQuery(id, view));
   const hide = faultHides(timeline);
-  // the box and its starters need me: they land with the messages, not after
-  const laid = useLanded(id, !timeline.isPending, extraPending || !myId);
   const data = hide ? undefined : timeline.data;
   // nobody writes in a chat that is gone
   const canPost = mayPost && !(hide && chatGone(timeline.error));
@@ -501,6 +501,11 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     : reported
       ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus) ?? '') ? focus : null)
       : listed;
+  // a first page too short to fill the window (Tico's quiet days, folded) waits for the older one: drawn alone, it would
+  // jump as that one lands above it
+  const short = timeline.hasNextPage && !timeline.isFetchNextPageError && leastHeight(items) < window.innerHeight;
+  // the box and its starters need me: they land with the messages, not after
+  const laid = useLanded(id, !timeline.isPending, extraPending || !myId || short);
   // a jump to a row in a folded day opens the day: whether it had to (the row is drawn a frame later)
   const openDayOf = useEffectEvent((row: string) => {
     const day = reported && quietDayOf(reported, row);
@@ -754,13 +759,14 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   }, [id, fetchNextPage, drawn]);
 
   /* ---- a page of rows the reader may not see (all hidden) draws nothing, so the list never reaches its top to ask for
-     more: the next older page is read at once, until one draws something, none is left, or a read fails (said). */
+     more: the next older page is read at once, until one draws something, none is left, or a read fails (said). So is
+     the one a chat waits for as it opens (`short`): its list is not drawn yet. */
   const pages = data?.pages;
   const blank = !!pages?.length && !(pages.at(-1)?.messages ?? []).some(displayable);
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = timeline;
   useEffect(() => {
-    if (blank && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
-  }, [blank, pages?.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+    if ((blank || (short && !laid)) && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [blank, short, laid, pages?.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
   useEffect(() => {
     if (isFetchNextPageError && !hide) toast({ text: "Older messages didn't load", kind: 'failed' });
   }, [isFetchNextPageError, hide]);
