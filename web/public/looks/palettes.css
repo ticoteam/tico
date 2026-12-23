@@ -11,6 +11,7 @@ html[data-skin] {
  --well-2:color-mix(in srgb,var(--ink) 12%,var(--sheet));
  --hover:color-mix(in srgb,var(--accent) 8%,var(--sheet));
  --selected:color-mix(in srgb,var(--accent) 15%,var(--sheet));--seg-on:var(--sheet);
+ --well-low:var(--well);--hover-low:var(--hover);
  --fill:var(--accent);--fill-hover:color-mix(in srgb,var(--accent) 86%,var(--ink));--focus:var(--accent);
  --bubble:var(--selected);--btn-raised:var(--well);--raised:var(--well);--desk:var(--ground);
  --dock-field:var(--well);--field:var(--sheet);--track-on:var(--accent);
