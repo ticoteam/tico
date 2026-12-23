@@ -481,9 +481,11 @@ mod tests {
         }
     }
 
+    /// Each with an id of its own: a job's end stops every process that carries its id, and tests run side by side.
     fn job(command: &str) -> ComputeJob {
         serde_json::from_value(json!({
-            "id": ID, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": "",
+            "id": uuid::Uuid::new_v4().to_string(), "command": command, "memory_gb": 1.0, "hours": 1.0,
+            "files_base64": "",
         }))
         .unwrap()
     }
@@ -548,12 +550,12 @@ mod tests {
     #[tokio::test]
     async fn a_stop_ends_every_process_of_the_job() {
         let dir = Folder::new();
-        let folder = dir.0.join(ID);
+        let job = job("sleep 900 & echo $!; wait");
+        let folder = dir.0.join(&job.id);
         prepare(&dir.0, &folder, "").await.unwrap();
         let client = Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
         let tail = Arc::new(Mutex::new(Vec::new()));
         let stop = Notify::new();
-        let job = job("sleep 900 & echo $!; wait");
         let stopping = async {
             while !text(&tail).contains('\n') {
                 tokio::task::yield_now().await;
@@ -570,7 +572,8 @@ mod tests {
     #[tokio::test]
     async fn the_runners_other_processes_are_not_the_jobs() {
         let dir = Folder::new();
-        let folder = dir.0.join(ID);
+        let job = job("exit 0");
+        let folder = dir.0.join(&job.id);
         prepare(&dir.0, &folder, "").await.unwrap();
         // As a turn's helper starts: in this process's session, with no mark.
         let mut other = tokio::process::Command::new("sleep")
@@ -580,10 +583,10 @@ mod tests {
             .unwrap();
         let client = Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
         let (tail, stop) = (Arc::default(), Notify::new());
-        let end = watch(&client, "x", &folder, &job("exit 0"), &stop, &tail).await;
+        let end = watch(&client, "x", &folder, &job, &stop, &tail).await;
         assert_eq!(end.unwrap().state, "done");
         assert!(other.try_wait().unwrap().is_none(), "it was stopped too");
-        let mut leader = command(&folder, &job("sleep 900")).spawn().unwrap();
+        let mut leader = command(&folder, &job).spawn().unwrap();
         let pid = leader.id().unwrap() as i32;
         // SAFETY: getsid only reads the session of a process this test started.
         assert_ne!(unsafe { libc::getsid(pid) }, unsafe { libc::getsid(0) });
@@ -593,25 +596,28 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_job_whose_hub_is_silent_stops_and_keeps_its_folder() {
         let dir = Folder::new();
-        let folder = dir.0.join(ID);
+        let job = job("sleep 900");
+        let folder = dir.0.join(&job.id);
         prepare(&dir.0, &folder, "").await.unwrap();
         let client = Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
         let (tail, stop, began) = (Arc::default(), Notify::new(), Instant::now());
-        let end = watch(&client, "x", &folder, &job("sleep 900"), &stop, &tail).await;
-        assert!(end.is_none() && began.elapsed() >= CUT_OFF);
+        let end = watch(&client, "x", &folder, &job, &stop, &tail).await;
+        assert_eq!(end.map(|e| e.reason), None);
+        assert!(began.elapsed() >= CUT_OFF);
         assert!(folder.join("work").is_dir());
     }
 
     #[tokio::test]
     async fn a_folder_its_command_locked_is_deleted_and_one_never_made_counts_as_gone() {
         let dir = Folder::new();
-        let folder = dir.0.join(ID);
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = dir.0.join(&id);
         prepare(&dir.0, &folder, "").await.unwrap();
         std::fs::write(folder.join("work/kept"), "x").unwrap();
         let locked = std::os::unix::fs::PermissionsExt::from_mode(0o500);
         std::fs::set_permissions(folder.join("work"), locked).unwrap();
-        assert!(clear(folder.clone(), ID.into()).await && !folder.exists());
-        assert!(clear(folder, ID.into()).await);
+        assert!(clear(folder.clone(), id.clone()).await && !folder.exists());
+        assert!(clear(folder, id).await);
     }
 
     #[test]
