@@ -70,6 +70,19 @@ def test_an_endpoints_page_step_and_hours_are_set_and_taken_away(run):
         run("update", "demo", "--hours", "09:00-17:00")
 
 
+def test_set_times_sends_the_times_given_and_nothing_else_of_the_endpoint(run):
+    method, path, body, _ = run(
+        *("set-times", "demo", "--minutes", "30", "--step", "", "--buffer", "0", "--notice", "240"),
+        *("--days-ahead", "7", "--hours", "mon,tue 09:00-17:00 America/Chicago"),
+    )
+    hours = {"days": ["mon", "tue"], "starts": "09:00", "ends": "17:00", "time_zone": "America/Chicago"}
+    times = {"minutes": 30, "step": None, "buffer": 0, "min_notice_minutes": 240, "days_ahead": 7, "hours": hours}
+    assert (method, path, body) == ("PATCH", "availability/demo", {"policy": times})
+    assert run("set-times", "demo", "--hours", "")[2] == {"policy": {"hours": None}}
+    with pytest.raises(ValueError):
+        run("set-times", "demo")
+
+
 def test_a_booking_carries_the_booker_the_answers_and_one_request_id_per_operation(run, monkeypatch):
     monkeypatch.setenv("HUB_OPERATION_ID", "op-12345678")
     words = ("book", "demo", "--start", "2026-12-01T18:00:00Z", "--email", "sam@shop.example", "--name", "Sam")

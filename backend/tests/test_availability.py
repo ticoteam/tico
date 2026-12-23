@@ -171,7 +171,7 @@ class Site:
 
     def endpoint(self, slug, hosts=("human:ana",), expected=200, policy=None, **fields):
         body = {"slug": slug, "title": "Demo with {name}", "hosts": list(hosts), "callers": [self.ref], **fields}
-        body["policy"] = {"minutes": 30, **(policy or {})}
+        body["policy"] = {"minutes": 30, "buffer": 0, "min_notice_minutes": 60, **(policy or {})}
         return post(self.api, "availability", body, expected=expected)
 
     def change(self, slug="demo", **fields):
@@ -302,6 +302,17 @@ def test_an_endpoints_hours_and_step_narrow_the_hosts_day_and_never_widen_it(sit
         site.endpoint("wrong", policy={"hours": {**week, **wrong}}, expected=422)
 
 
+def test_a_new_endpoint_leaves_people_room_and_one_already_made_keeps_its_times(site, api):
+    body = {"slug": "new", "title": "New", "hosts": ["human:ana"]}
+    policy = post(api, "availability", body)["endpoint"]["policy"]
+    assert (policy["min_notice_minutes"], policy["buffer"]) == (120, 15)
+    soon = min(slot["start"] for slot in get(api, "availability/new/slots?days=7")["slots"])
+    assert soon >= z(datetime.now(UTC) + timedelta(minutes=119))
+    # `demo` was made with an hour's notice and no gap; a change of something else leaves both.
+    kept = site.change(policy={"minutes": 45})["policy"]
+    assert (kept["minutes"], kept["min_notice_minutes"], kept["buffer"]) == (45, 60, 0)
+
+
 # ---------------------------------------------------------------------------------------------------------- the door
 def test_the_team_reads_shared_links_and_nothing_else_of_an_endpoint(site, api):
     page = "https://acme.example/book/demo"
@@ -356,6 +367,97 @@ def test_an_endpoints_owner_who_is_no_admin_reads_it_and_cannot_edit_it(site, ap
     r = api.patch("/api/v2/availability/demo", json={"rules": "x"}, headers=headers("eve-test"))
     assert r.status_code == 403
     assert get(api, "availability")["endpoints"][0]["can_edit"] is True
+
+
+def test_its_owner_and_a_listed_bot_set_an_endpoints_times_and_nothing_else(site, api):
+    bot = as_bot(api, "planner")
+    site.change(owner="human:eve", callers=[site.ref, "bot:planner"], rules="Only customers")
+
+    def change(token, body, expected):
+        r = api.patch("/api/v2/availability/demo", json=body, headers=headers(token))
+        assert r.status_code == expected, (token, body, r.text)
+        return r.json()
+
+    def stored():
+        with site.store.read() as c:
+            row = dict(c.execute("SELECT * FROM availability_endpoints WHERE slug='demo'").fetchone())
+            events = "SELECT actor FROM events WHERE action='availability.endpoint.update' ORDER BY rowid"
+            return row, [event["actor"] for event in c.execute(events)]
+
+    week = {"days": ["mon"], "starts": "10:00", "ends": "12:00", "time_zone": "UTC"}
+    times = {"minutes": 45, "step": 45, "hours": week, "buffer": 30, "min_notice_minutes": 240, "days_ahead": 7}
+    for token, actor in (("eve-test", "human:eve"), (bot, "bot:planner")):
+        site.change(policy={"minutes": 30, "step": None, "hours": None, "buffer": 0})
+        answer = change(token, {"policy": times}, 200)["endpoint"]
+        row, actors = stored()
+        assert {key: json.loads(row["policy"])[key] for key in times} == times and actors[-1] == actor
+        assert answer["can_edit"] is False
+        if token == bot:  # it reads the times it may set, and no more of the endpoint than before
+            assert answer["times"] == times
+            assert not {"rules", "callers", "hosts", "owner", "policy"} & set(answer)
+        before = stored()
+        for more in (
+            {"title": "Mine"},
+            {"owner": "human:cara"},
+            {"hosts": ["human:ben"]},
+            {"public": True},
+            {"callers": []},
+            {"rules": ""},
+            {"booking_url": "https://acme.example/book"},
+            {"archived": True},
+        ):
+            change(token, more, 403)
+            change(token, {"policy": {"buffer": 5}, **more}, 403)
+        for field in ({"questions": []}, {"per_person": 5}, {"add_meet": False}):
+            change(token, {"policy": field}, 403)
+            change(token, {"policy": {"buffer": 5, **field}}, 403)
+        for nothing in ({}, {"policy": {}}, {"policy": None}):
+            change(token, nothing, 403)
+        change(token, {"policy": {"buffer": -1}}, 422)
+        assert stored() == before
+    assert get(api, "availability", token=bot)["endpoints"][0]["times"] == times
+    site.change(archived=True)
+    change(bot, {"policy": {"buffer": 5}}, 404)
+
+
+def test_a_repeated_request_is_answered_again_only_while_its_caller_may_still_make_it(site, api):
+    bot = as_bot(api, "planner")
+    site.change(owner="human:eve", callers=["bot:planner"], rules="Only customers")
+
+    def again(token, expected):
+        """The first request of this caller, sent again under its key."""
+        body = {"policy": {"buffer": 20}}
+        r = api.patch("/api/v2/availability/demo", json=body, headers=headers(token, key="set-times-" + token))
+        assert r.status_code == expected, (token, r.text)
+        return r.json()
+
+    first = {token: again(token, 200) for token in (bot, "eve-test", "ana-test")}
+    site.change(policy={"buffer": 5})
+    for token, answer in first.items():
+        assert again(token, 200) == answer
+    assert get(api, "availability")["endpoints"][0]["policy"]["buffer"] == 5, "a replay writes nothing"
+    site.change(archived=True)
+    again(bot, 404)
+    site.change(archived=False, callers=[])
+    again(bot, 404)
+    site.change(owner="human:cara")
+    assert "Only customers" not in json.dumps(again("eve-test", 403))
+    assert again("ana-test", 200) == first["ana-test"]
+
+
+def test_who_may_not_set_an_endpoints_times_learns_nothing_of_it(site, api):
+    site.change(public=True)
+    stranger = as_bot(api, "scout")
+    [seen] = get(api, "availability", token=stranger)["endpoints"]
+    assert "times" not in seen
+    for token, status in ((stranger, 404), ("cara-test", 403)):
+        answers = [
+            api.patch(f"/api/v2/availability/{slug}", json={"policy": {"buffer": 5}}, headers=headers(token))
+            for slug in ("demo", "nothing-here")
+        ]
+        assert [r.status_code for r in answers] == [status, status]
+        assert answers[0].json()["error"]["detail"] == answers[1].json()["error"]["detail"]
+    assert get(api, "availability")["endpoints"][0]["policy"]["buffer"] == 0
 
 
 def test_a_private_endpoint_is_not_found_by_anyone_it_does_not_list(site, api):

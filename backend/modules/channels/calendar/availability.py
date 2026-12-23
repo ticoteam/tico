@@ -5,6 +5,7 @@ books, so a site's booking page or a bot can put a guest on a host's Google cale
 Who may do what:
 - An endpoint is made and changed by the owner and the admins. Its own `owner` also reads its bookings and approves,
   declines or retries one.
+- An endpoint's times (`TIMES`) are also set by its own `owner` and by a bot in its `callers`, and nothing else of it.
 - Slots and bookings are for the endpoint's `callers` (a service key with the `availability` scope, or a bot), for the
   people above, and, on a `public` endpoint, for a bot that may book the hosts (backend/reach.py). Everyone else gets
   404, so a slug never leaks. A caller never lists bookings, which hold what guests typed, with one exception: a
@@ -124,6 +125,7 @@ GATE_CALLS = 4
 RULES_MAX = 40
 MEET_TRIES = 3  # reads for an event's Meet link while the guest waits: the invitation carries it either way
 TYPED_MAX = 16_000  # characters of a booker's name and answers the model reads
+TIMES = ("minutes", "step", "hours", "buffer", "min_notice_minutes", "days_ahead")  # what who runs an endpoint may set
 STEP = 15  # minutes between starts, or the meeting's own length when that is shorter
 HOLD = timedelta(minutes=30)
 HOLD_FLOOR = timedelta(minutes=5)  # a hold on the earliest bookable slot still gives its owner time to answer
@@ -159,9 +161,9 @@ class Policy(Contract):
     step: int | None = Field(default=None, ge=5, le=240)
     """minutes between starts; without it 15, or the meeting's own length when that is shorter"""
     hours: Hours | None = None
-    buffer: int = Field(default=0, ge=0, le=240)
+    buffer: int = Field(default=15, ge=0, le=240)
     """free minutes kept on both sides of a booking"""
-    min_notice_minutes: int = Field(default=60, ge=0, le=20_160)
+    min_notice_minutes: int = Field(default=120, ge=0, le=20_160)
     days_ahead: int = Field(default=14, ge=1, le=60)
     per_person: int = Field(default=1, ge=1, le=10)
     """upcoming bookings one email address may hold here at a time"""
@@ -252,20 +254,51 @@ def _unknown() -> Problem:
     return Problem("not_found", "There is no such availability endpoint", 404)
 
 
-def _manages(c: Any, auth: Any, who: Any, ep: Row) -> bool:
-    """An admin, or the person the endpoint names as its owner."""
-    if who.role not in ("owner", "human"):
-        return False
-    return bool(cal._is_admin(c, auth, who)) or who.actor == ep["owner"]
-
-
 def _edits(c: Any, auth: Any, who: Any) -> bool:
     return who.role in ("owner", "human") and bool(cal._is_admin(c, auth, who))
 
 
+def _owns(who: Any, ep: Row) -> bool:
+    return who.role in ("owner", "human") and who.actor == ep["owner"]
+
+
+def _manages(c: Any, auth: Any, who: Any, ep: Row) -> bool:
+    """An admin, or the person the endpoint names as its owner."""
+    return _edits(c, auth, who) or _owns(who, ep)
+
+
+def _listed_bot(who: Any, ep: Row) -> bool:
+    return who.role == "bot" and who.actor in ep["callers"]
+
+
+def _forbidden() -> Problem:
+    return Problem("forbidden", "Availability endpoints are made and changed by the owner and the admins", 403)
+
+
 def _admin(c: Any, auth: Any, who: Any) -> None:
     if not _edits(c, auth, who):
-        raise Problem("forbidden", "Availability endpoints are made and changed by the owner and the admins", 403)
+        raise _forbidden()
+
+
+def _to_change(c: Any, auth: Any, who: Any, slug: str, body: EndpointChange) -> tuple[Row, bool]:
+    """The endpoint this caller may make this change to, and whether they may change all of it. A bot it does not list
+    gets 404, so a slug never leaks; a person who neither owns it nor is an admin gets the same 403 whether or not it
+    exists."""
+    row = c.execute("SELECT * FROM availability_endpoints WHERE slug=?", (slug,)).fetchone()
+    ep = _endpoint(row) if row else None
+    if _edits(c, auth, who):
+        if ep is None:
+            raise _unknown()
+        return ep, True
+    if who.role == "bot":
+        if ep is None or ep["archived_at"] or not _listed_bot(who, ep):
+            raise _unknown()
+    elif ep is None or not _owns(who, ep):
+        raise _forbidden()
+    if body.model_fields_set != {"policy"} or not body.policy or not set(body.policy) <= set(TIMES):
+        said = f"You may change this endpoint's times and nothing else of it: a `policy` of {', '.join(TIMES)}"
+        raise Problem("forbidden", said, 403)
+    return ep, False
 
 
 def _door(c: Any, auth: Any, who: Any, slug: str, *, archived: bool = False) -> tuple[Row, list[Row]]:
@@ -389,7 +422,7 @@ def _hosts_shown(c: Any, ep: Row) -> list[Row]:
     return [{"id": ref, "name": H.person_name(c, ref)} for ref in ep["hosts"]]
 
 
-def _endpoint_answer(c: Any, ep: Row, manage: bool, edit: bool = False) -> Row:
+def _endpoint_answer(c: Any, who: Any, ep: Row, manage: bool, edit: bool) -> Row:
     out: Row = {
         "slug": ep["slug"],
         "title": ep["title"] if manage else _plain_title(ep),
@@ -405,6 +438,8 @@ def _endpoint_answer(c: Any, ep: Row, manage: bool, edit: bool = False) -> Row:
         for key in ("id", "owner", "callers", "rules", "policy", "created_by", "created_at", "updated_at"):
             out[key] = ep[key]
         out["archived_at"] = ep["archived_at"]
+    elif _listed_bot(who, ep):
+        out["times"] = {key: ep["policy"][key] for key in TIMES}
     return out
 
 
@@ -439,7 +474,7 @@ def list_endpoints(
                     _door(c, deps.auth, who, ep["slug"])
                 except Problem:
                     continue
-            shown = _endpoint_answer(c, ep, manage, edit)
+            shown = _endpoint_answer(c, who, ep, manage, edit)
             size += len(encode(shown))
             if out and (len(out) >= limit or size > LIST_BYTES):
                 return {"endpoints": out, "next": last}
@@ -534,7 +569,7 @@ def create_endpoint(request: Request, deps: Injected, body: EndpointCreate) -> A
             tuple(row.values()),
         )
         H.event(c, who.actor, "availability.endpoint.create", endpoint_id, {"slug": body.slug})
-        return {"endpoint": _endpoint_answer(c, _by_slug(c, body.slug), True, True)}
+        return {"endpoint": _endpoint_answer(c, who, _by_slug(c, body.slug), True, True)}
 
     return deps.mutate(request, body, work)
 
@@ -544,16 +579,21 @@ def create_endpoint(request: Request, deps: Injected, body: EndpointCreate) -> A
     **api_v2(
         "Availability",
         "updateAvailabilityEndpoint",
-        "Change, archive or restore an availability endpoint (owner and admins)",
+        "Change, archive or restore an availability endpoint (owner and admins). Its own owner and the bots in its callers "
+        "may send `policy` alone, with only minutes, step, hours, buffer, min_notice_minutes and days_ahead in it",
         AvailabilityEndpointResult,
     ),
 )
 def update_endpoint(request: Request, deps: Injected, slug: str, body: EndpointChange) -> Any:
     who = request.state.identity
+    allowed: list[tuple[Row, bool]] = []
+
+    def check(c: Any) -> None:
+        # Before a saved answer is replayed too: a caller who lost the endpoint gets nothing of it from an old key.
+        allowed[:] = [_to_change(c, deps.auth, who, slug, body)]
 
     def work(c: Any) -> Row:
-        _admin(c, deps.auth, who)
-        ep = _by_slug(c, slug, archived=True)
+        ep, edit = allowed[0]
         columns = _columns(c, body)
         if body.policy is not None:
             columns["policy"] = encode(_policy({**ep["policy"], **body.policy}))
@@ -569,9 +609,10 @@ def update_endpoint(request: Request, deps: Injected, slug: str, body: EndpointC
                 c, who.actor, "availability.endpoint.update", ep["id"], {"slug": slug, "fields": sorted(set(columns))}
             )
             _forget_views(c)
-        return {"endpoint": _endpoint_answer(c, _by_slug(c, slug, archived=True), True, True)}
+        ep = _by_slug(c, slug, archived=True)
+        return {"endpoint": _endpoint_answer(c, who, ep, edit or _owns(who, ep), edit)}
 
-    return deps.mutate(request, body, work)
+    return deps.mutate(request, body, work, check=check)
 
 
 # ----------------------------------------------------------------------------- when a host is free

@@ -119,7 +119,7 @@ tico availability update acme-demo --caller service:<key id> --caller bot:schedu
 The bot then has `tico_availability_list`, `tico_availability_slots`, `tico_availability_book` and
 `tico_availability_cancel` (in a shell: `tico availability list|slots|book|cancel`). A public endpoint is open to every bot
 that [may book](reach.md#who-bots-may-book) its hosts, listed or not. A bot moves a booking through the API, with no
-`manage_token` for one it made.
+`manage_token` for one it made. A bot you list may also [set the endpoint's times](#who-may-change-what).
 
 ## Rules
 
@@ -162,12 +162,15 @@ ask the rules again.
 | `minutes` | `--minutes` | 15 | The meeting's length |
 | `step` | `--step` | 15 | Minutes between starts; without it 15, or the length when it is shorter |
 | `hours` | `--hours` | none | The week the endpoint is open: `days`, `starts`, `ends`, `time_zone`. It narrows the hosts' own hours and never widens them |
-| `buffer` | `--buffer` | 0 | Free minutes kept before and after |
-| `min_notice_minutes` | `--notice` | 60 | The shortest notice |
+| `buffer` | `--buffer` | 15 | Free minutes kept before and after |
+| `min_notice_minutes` | `--notice` | 120 | The shortest notice |
 | `days_ahead` | `--days-ahead` | 14 | How far ahead one may book, up to 60 |
 | `per_person` | `--per-person` | 1 | How many upcoming bookings one email address may hold here at a time, up to 10. Two of them never overlap |
 | `add_meet` | `--no-meet`, `--meet` | true | A Google Meet link on the event |
 | `questions` | `--questions-file` | none | What the form asks: `id`, `label`, `required`, `choices`, `max` (longest answer) |
+
+The defaults are for new endpoints: one you already have keeps the values it was saved with. When two endpoints share a
+host, the longer of their two gaps is kept between their bookings.
 
 Working hours, time zone and time off come from each host's own calendar settings. A person sets their own in Calendar >
 More > Working hours & shifts; the owner and the admins set anyone's there, or with
@@ -228,8 +231,23 @@ tico availability decline acme-demo <booking id> --reason "Not a fit"
 tico availability update acme-demo --archive     # --restore brings it back
 ```
 
-In the web app, **Calendar > More > Booking link rules** shows the same settings: the length, the week, bookings per
-person, the hosts, the questions, the rules, and whether it takes bookings. The owner and the admins change them there.
+In the web app, **Calendar > More > Booking link rules** shows the same settings: the length, the notice, the time between
+meetings, the week, bookings per person, the hosts, the questions, the rules, and whether it takes bookings.
+
+### Who may change what
+
+The owner and the admins change everything. The endpoint's own `owner` and the bots in its `callers` change its times and
+nothing else: `minutes`, `step`, `hours`, `buffer`, `min_notice_minutes` and `days_ahead`. In a shell:
+
+```sh
+tico availability set-times acme-demo --notice 240 --buffer 30 --hours 'mon,tue,wed 09:00-17:00 America/Chicago'
+```
+
+A bot has it as `tico_availability_set_times`, and reads the times an endpoint has as `times` in `tico_availability_list`.
+Over HTTP it is `PATCH /api/v2/availability/acme-demo` with a `policy` of one or more of those fields and nothing else. An
+empty `policy` or any other setting is a `403`, a bad value or an unknown field outside `policy` is a `422`, and neither
+changes anything. A bot the endpoint does not list gets `404`, on a public one too, and a service key never
+changes an endpoint. No setting here opens a time outside a host's own working hours or over an event on their calendar.
 
 ### The link your team sends
 
