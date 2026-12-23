@@ -594,7 +594,7 @@ mod tests {
                 "app-server".into()
             ]
         );
-        assert!(command.get_envs().any(|(k, v)| k == "CODEX_HOME"
+        assert!(command.as_std().get_envs().any(|(k, v)| k == "CODEX_HOME"
             && v == Some(std::ffi::OsStr::new("/subscriptions/acme/codex"))));
     }
 
