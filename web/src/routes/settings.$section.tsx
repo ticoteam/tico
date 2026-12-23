@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from '@tanstack/react-router';
 import { SettingsPage } from '@/features/settings/exports';
-import { isSection, isStatusView, loadSection, subscriptionsQuery, type StatusView } from '@/features/settings/routing';
+import { firstMenu, isSection, isStatusView, loadSection, subscriptionsQuery, type StatusView } from '@/features/settings/routing';
 import { pageSearch } from '@/lib';
 
 // Older migrated subscriptions used UUIDs without hyphens.
@@ -61,6 +61,7 @@ export const Route = createFileRoute('/settings/$section')({
   loaderDeps: ({ search }) => ({ view: search.view }),
   loader: ({ params, deps, context: { queryClient } }) => {
     if (isSection(params.section)) loadSection(queryClient, params.section, deps.view);
+    return firstMenu(queryClient);
   },
   component: SettingsSectionRoute,
 });
