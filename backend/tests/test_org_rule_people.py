@@ -203,6 +203,9 @@ def test_a_persons_own_write_is_checked_and_passes_when_the_bots_enforcing_room_
     with api.app.state.store.transaction() as c:
         got = K._fail_closed(c, spent)
     assert (got["outcome"], got["broken"]) == ("unchecked", [])
+    # A bot's is refused, and told to try soon: the check may answer again long before there is room to hold more.
+    with api.app.state.store.transaction() as c, pytest.raises(Problem, match="Try again in a few minutes.$"):
+        K._fail_closed(c, {**spent, "author": "bot:ops"})
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
 
 

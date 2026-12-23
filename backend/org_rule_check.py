@@ -148,6 +148,13 @@ OPERATIONS = {
     "chat_upload": "a chat message with files",
     "assistant_message": "a message to the Assistant",
 }
+
+
+def written(operation):
+    """What a write is, after "Your" or "Held": OPERATIONS' words without their article ("reply in a conversation")."""
+    return OPERATIONS.get(operation, operation).removeprefix("an ").removeprefix("a ")
+
+
 DRAFT_AS = {"message": "message", "comment": "comment", "task": "task_create", "assign": "task_owner"}
 
 # Send anyway's writes, by operation: fn(c, bot identity, hold, replay data, prepared) -> the write's answer. Registered
@@ -162,7 +169,7 @@ AUDIENCE = {}
 # The request path of the write being checked (app.mutate sets it): kept on a hold, so Send anyway runs that path's
 # privacy guard again as the bot (task_privacy.guard_write).
 PATH = contextvars.ContextVar("org_rule_path", default="")
-CHECK_FAILED = "The rule check could not run, so nothing was written. Try again."
+CHECK_FAILED = "The rule check could not run, so nothing was written. Try again in a few minutes."
 SUMMARY_RULES, SUMMARY_CHARS, SUMMARY_NAMES = 3, 200, 10  # a hold summary's rule previews, their length, its names
 
 
@@ -1002,10 +1009,7 @@ def _warn_structured(c, verdict, warned, tell, payload=None):
         "org_rule:" + strictest["id"],
         {"operation": operation, "rules": [r["id"] for r in warned], "cached": False},
     )
-    told = (
-        f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
-        f"'{strictest['text']}'."
-    )
+    told = f"Your {written(operation)} was delivered with a warning: it may break the rule '{strictest['text']}'."
     saved = rule_breaks.record(c, verdict, warned, payload)
     if tell and not saved:
         _tell_bot(c, author, told)
@@ -1666,8 +1670,8 @@ def apply(
         could_not = "was too long to check" if cause == "too_large" else "could not be checked"
         line = f"Warning: {_author_name(c, author)}'s message {could_not} against the rule '{strictest['text']}'."
         told = (
-            f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it "
-            + ("is too long to check" if cause == "too_large" else "could not be checked today")
+            f"Your {written(operation)} was delivered with a warning: it "
+            + ("is too long to check" if cause == "too_large" else "could not be checked")
             + f" against the rule '{strictest['text']}'."
         )
         if tell:
@@ -1684,10 +1688,7 @@ def apply(
             "org_rule:" + strictest["id"],
             {"operation": operation, "rules": [r["id"] for r in broken], "cached": verdict["cached"]},
         )
-        told = (
-            f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
-            f"'{strictest['text']}'."
-        )
+        told = f"Your {written(operation)} was delivered with a warning: it may break the rule '{strictest['text']}'."
         # Each Warn rule broken is saved, for a person to answer "Yes, block" or "Don't block" (backend/rule_breaks.py):
         # that answer is what the bot hears, so no note goes now.
         saved = rule_breaks.record(c, verdict, broken, payload)
@@ -1809,7 +1810,8 @@ def _charge_hold(c, verdict, enforcing):
         wants[f"bot:{H.actor_id(author)}"] = GATE_HOLD
     taken = limits.take(c, f"gate.hold:{H.new_id()}", wants)
     if isinstance(taken, limits.Limited):
-        raise Problem("rule_check", f"{CHECK_FAILED} ({taken.words()})", 503, retryable=True)
+        # The next try asks the check again, so it does not wait for room here: a check that answers needs none.
+        raise Problem("rule_check", CHECK_FAILED, 503, retryable=True)
 
 
 def _write_hold(
@@ -1949,10 +1951,10 @@ def _write_hold(
         why = "it broke the rule"
         if too_large:
             local = verdict.get("local")
-            why = f"it {'could not be checked today' if local else 'is too long to check'} against the rule"
+            why = f"it {'could not be checked' if local else 'is too long to check'} against the rule"
         quoted = f" '{strictest['text']}'"
     told = (
-        f"Your {OPERATIONS.get(operation, operation)} was held: {why}{quoted}. "
+        f"Your {written(operation)} was held: {why}{quoted}. "
         + ("It is waiting for review. " if mode == "escalate" else "")
         + appeal_line(c, hold_id, reviewer, author)
     ).strip()
@@ -2506,7 +2508,7 @@ def keep(c, who, hold_id, auth=None):
     _tell_bot(
         c,
         hold["author"],
-        f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} stays blocked (hold {hold_id}).",
+        f"Your held {written(hold['operation'])} stays blocked (hold {hold_id}).",
     )
     return view_hold(c, who, _hold(c, hold_id), "reviewer", auth=auth)
 
@@ -2525,8 +2527,7 @@ def withdraw(c, who, hold_id, auth=None):
         _tell_bot(
             c,
             hold["author"],
-            f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} was withdrawn "
-            f"and stays blocked (hold {hold_id}).",
+            f"Your held {written(hold['operation'])} was withdrawn and stays blocked (hold {hold_id}).",
         )
     return view_hold(c, who, _hold(c, hold_id), auth=auth)
 
@@ -2553,7 +2554,7 @@ def expire_unreviewed(c, at, limit=HELD_EXPIRE_MAX):
     return expired
 
 
-EXPIRED = "This hold expired unsent: nobody reviewed it in time. The bot was told to write it again."
+EXPIRED = "This hold expired unsent: nobody reviewed it in time. The agent was told to write it again."
 
 
 def _expired(hold):
@@ -2566,7 +2567,7 @@ def _expire(c, tico, hold):
     _tell_bot(
         c,
         hold["author"],
-        f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} was not sent: nobody reviewed it "
+        f"Your held {written(hold['operation'])} was not sent: nobody reviewed it "
         f"within {HELD_HOURS} hours (hold {hold['id']}). Write it again within the rules, or drop it.",
     )
 
