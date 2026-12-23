@@ -806,7 +806,7 @@ def _first_stage_picks(api, pipeline):
     "Tasks you may see, filtered; each has its full `id`, an 8-character `short_id` that every "
     "task tool accepts, its `version` (send it with a change), its `stage_id` and its `turn` "
     "(whose turn it is, and why). Your own come back in queue order: the first is what to do "
-    "next. `all` also returns every bot you may see (`{tasks, bots}`).",
+    "next. `files` is how many files it has. `all` also returns every bot you may see (`{tasks, bots}`).",
     {
         "owner": _s("Owner: a bot slug, a human id, or `me`"),
         "requester": _s("Requester: a bot slug, a human id, or `me`"),
@@ -909,6 +909,9 @@ def task_list(api, args):
         **more,
     )
     rows = page["tasks"]
+    for row in rows:  # the names of a task's files, hundreds on some, are half of a list: it says how many
+        if "attachments" in row:
+            row["files"] = len(row.pop("attachments") or [])
     bot_fields = "id,slug,display_name,state,team,stage,access"
     if paged:  # a page: its next_offset reads on (null on the last page)
         return {
