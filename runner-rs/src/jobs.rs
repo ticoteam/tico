@@ -187,14 +187,10 @@ async fn run(client: &Client, root: &Path, id: &str, stop: &Notify) -> Result<()
     let end = match prepare(root, &folder, &job.files_base64).await {
         Err(reason) => End::failed(reason),
         Ok(()) => {
-            let told = client
-                .post(&path, &json!({"state": "running", "starting": true}), None)
-                .await;
-            match told {
-                Ok(v) if decode::<ComputeAnswer>(v)?.stop => End::stopped(),
-                Ok(_) => watch(client, &path, &folder, &job, stop, &tail).await,
-                Err(e) if e.status == 404 => End::stopped(),
-                Err(e) => return Err(e),
+            if goes_on(client, &path, json!({"state": "running", "starting": true})).await? {
+                watch(client, &path, &folder, &job, stop, &tail).await
+            } else {
+                End::stopped()
             }
         }
     };
@@ -205,6 +201,16 @@ async fn run(client: &Client, root: &Path, id: &str, stop: &Notify) -> Result<()
     report_end(client, &path, &end, &text(&tail), &output).await;
     clear(folder, id.into()).await;
     Ok(())
+}
+
+/// Tell the hub the job is running, and hear whether it should be: not once it was stopped or is no longer this
+/// computer's.
+async fn goes_on(client: &Client, path: &str, body: Value) -> Result<bool, ApiError> {
+    match client.post(path, &body, None).await {
+        Ok(v) => Ok(!decode::<ComputeAnswer>(v)?.stop),
+        Err(e) if e.status == 404 => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn noted(mut end: End, why: &str) -> End {
@@ -402,14 +408,10 @@ async fn watch(
         told = Instant::now();
         let now = text(tail);
         if now != said {
-            // A missed log goes with the next one; a job that is no longer this computer's ends here.
-            let sent = client
-                .post(path, &json!({"state": "running", "log": now}), None)
-                .await;
-            match sent {
-                Ok(v) if decode::<ComputeAnswer>(v).is_ok_and(|a| a.stop) => break End::stopped(),
-                Ok(_) => said = now,
-                Err(e) if e.status == 404 => break End::stopped(),
+            // A missed log goes with the next one.
+            match goes_on(client, path, json!({"state": "running", "log": now})).await {
+                Ok(true) => said = now,
+                Ok(false) => break End::stopped(),
                 Err(_) => {}
             }
         }
