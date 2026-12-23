@@ -75,7 +75,7 @@
 /* room for the open page and More, or the page's buttons go on a row of their own */
 :where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 200px;min-width:0;position:relative;overflow:hidden}
 /* `--room`: what the page's buttons took last, kept for them while they load (endRoom.ts) */
-.desk-kids-end{flex:none;display:flex;justify-content:flex-end;min-width:min(var(--room, 0px),100% - 220px)}
+.desk-kids-end{flex:none;display:flex;justify-content:flex-end;padding-block:var(--s-1h);min-width:min(var(--room, 0px),100% - 220px)}
 .desk-kids-end:not([data-room]):has(>.desk-kids-host:empty){display:none}
 .desk-kids-host{display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .desk-kids-acts{display:flex;align-items:center;gap:var(--s-2);min-width:0}
