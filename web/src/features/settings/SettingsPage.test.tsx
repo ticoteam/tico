@@ -21,7 +21,6 @@ import {
   historyQuery,
   humansQuery,
   screeningQuery,
-  settingsCatalogQuery,
   sleepQuery,
   subscriptionsQuery,
   type AccessFull,
@@ -182,7 +181,7 @@ describe('Settings', () => {
     // its address opens cleanly either way
     expect(await screen.findByText('Billing is not set up here')).toBeTruthy();
     const own = !('hosted' in config);
-    expect(screen.queryByRole('link', { name: 'Link company' })?.getAttribute('href')).toBe(own ? '/settings/general' : undefined);
+    expect(screen.queryByRole('link', { name: 'Link company' })?.getAttribute('href')).toBe(own ? '/settings/general?open=setting:tico-company' : undefined);
     // nothing flashes in the list while neither is known
     expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(!own);
     await act(async () => answer());
@@ -200,22 +199,6 @@ describe('Settings', () => {
     expect(read).toContain('/api/v2/access');
     expect(read).not.toContain('/api/v2/company/server-connection');
     expect(screen.queryByRole('link', { name: 'Billing' })).toBeNull();
-  });
-
-  it('ignores results for the previous search while new words settle', async () => {
-    serve((url) => (url === '/api/v2/directory' ? undefined : ok(ACCESS)));
-    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
-    queryClient.setQueryData(settingsCatalogQuery('billing').queryKey, [
-      { key: 'plan', name: 'Billing plan', card: '#/settings/billing' },
-    ]);
-    const router = show(<SettingsPage section="people" />, '/settings/people');
-    const field = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(field, { target: { value: 'billing' } });
-    expect(await screen.findByRole('link', { name: 'Billing plan' })).toBeTruthy();
-    fireEvent.change(field, { target: { value: 'computers' } });
-    fireEvent.keyDown(field, { key: 'Enter' });
-    expect(screen.queryByRole('link', { name: 'Billing plan' })).toBeNull();
-    expect(router.state.location.pathname).toBe('/settings/people');
   });
 
   it('draws a person in the colour the rest of the app gives them', async () => {
@@ -339,16 +322,13 @@ describe('Settings', () => {
     expect(await screen.findByText('Nothing yet')).toBeTruthy();
   });
 
-  it('waits on access before showing search results for a non-owner admin and hides head actions while loading', async () => {
+  it('does not say nothing is found before it knows whether an admin asks, and hides head actions while loading', async () => {
     let finishAccess!: (reply: Reply) => void;
     let finishHealth!: (reply: Reply) => void;
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human' });
     serve((url) => {
       if (url.startsWith('/api/v2/health')) return new Promise<Reply>((resolve) => (finishHealth = resolve));
       if (url.startsWith('/api/v2/access')) return new Promise<Reply>((resolve) => (finishAccess = resolve));
-      if (url.startsWith('/api/v2/settings/catalog')) {
-        return ok({ settings: [{ key: 'screening.mail', name: 'Mail screening', where: 'Security', card: '#/settings/security/set-screening-card', who: 'admin' }] });
-      }
       return undefined;
     });
     show(<SettingsPage section="status" statusView="health" />, '/settings/status');
@@ -356,12 +336,11 @@ describe('Settings', () => {
     // Head action keeps its place, unseen and out of reach, until Health finishes loading.
     expect(document.querySelector('.set-act')?.className).toContain('is-waiting');
     expect(document.querySelector('.set-act')?.hasAttribute('inert')).toBe(true);
-    // Search waits for access rather than flashing "No settings found" for an admin.
-    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'mail' } });
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'prompt inj' } });
     await waitFor(() => expect(finishAccess).toBeTypeOf('function'));
     expect(screen.queryByText('No settings found')).toBeNull();
     await act(async () => finishAccess(ok({ ...ACCESS, you: 'admin' })));
-    expect(await screen.findByRole('link', { name: 'Mail screening' })).toBeTruthy();
+    expect((await screen.findByRole('link', { name: 'Screening' })).getAttribute('href')).toBe('/settings/security?open=setting:screening');
     await act(async () => finishHealth(ok({ checked: '2026-12-01T00:00:00Z', attention: 0, checks: [], stuck: [], computers: [] })));
   });
 });
@@ -995,7 +974,7 @@ describe('Settings › General @s1072', () => {
     expect(within(github).getByText('Look')).toBeTruthy();
     // The kit's link is a plain anchor in tests (main.tsx hands it the router's): follow its address the same way.
     const href = within(github).getByRole('link', { name: 'Choose a repository' }).getAttribute('href') ?? '';
-    expect(href).toBe('/settings/general?open=set-repos');
+    expect(href).toBe('/settings/general?open=setting:repositories');
     await act(() => router.navigate({ href }));
     const off = (await screen.findByText('acme/api')).closest<HTMLElement>('section, [role="region"]') as HTMLElement;
     expect(router.state.location.pathname).toBe('/settings/general');
@@ -1247,40 +1226,35 @@ describe('Settings › Contacts @s1078', () => {
 });
 
 describe('Search settings @s1130', () => {
-  const HITS = {
-    settings: [
-      { key: 'a', name: 'Screening', who: 'admin', card: '#/settings/security/set-screening-card', where: 'Security' },
-      { key: 'b', name: 'Theme', who: 'person', card: '#/settings/general', where: 'General' },
-    ],
-  };
-
-  it('arrow keys move through the results', async () => {
-    serve((url) => (url.startsWith('/api/v2/settings/catalog') ? ok(HITS) : undefined));
+  it('arrow keys move through what the words find, sections and settings', async () => {
+    serve();
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<SettingsPage section="general" />, '/settings/general');
     const box = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(box, { target: { value: 'the' } });
-    const first = await screen.findByRole('link', { name: 'Screening' });
-    expect(first.getAttribute('href')).toBe('/settings/security');
+    fireEvent.change(box, { target: { value: 'computers' } });
+    const found = async () => within(await screen.findByRole('region', { name: 'Results' })).getAllByRole('link');
+    expect((await found()).map((l) => l.getAttribute('href'))).toEqual(['/settings/computers']);
+    fireEvent.change(box, { target: { value: 'mo' } });
+    const links = await found();
+    expect(links.map((l) => l.textContent)).toEqual(['Motion', 'Modules', 'Monitor', 'Default models', 'Providers', 'Appearance']);
     fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(first.getAttribute('aria-current')).toBe('true');
+    expect(links[0]!.getAttribute('aria-current')).toBe('true');
     fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(screen.getByRole('link', { name: 'Theme' }).getAttribute('aria-current')).toBe('true');
-    expect(first.getAttribute('aria-current')).toBeNull();
-    fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(first.getAttribute('aria-current')).toBe('true');
+    expect(links[1]!.getAttribute('aria-current')).toBe('true');
+    expect(links[0]!.getAttribute('aria-current')).toBeNull();
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    expect(links.at(-1)!.getAttribute('aria-current')).toBe('true');
   });
 
-  it('a result opens the setting itself: its part of the section takes the focus', async () => {
-    serve((url) => (url.startsWith('/api/v2/settings/catalog') ? ok(HITS) : undefined));
+  it('an address that names a setting lands on it: lit, its control focused, and the address lets go of it', async () => {
+    serve();
     queryClient.setQueryData(accessQuery.queryKey, FULL);
     queryClient.setQueryData(screeningQuery.queryKey, { modes: { webhook: 'warn' }, layers: { patterns: true, model: true }, sources: [], recent: [] } as never);
-    show(<SettingsPage section="security" />, '/settings/security');
-    const box = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(box, { target: { value: 'scr' } });
-    await screen.findByRole('link', { name: 'Screening' });
-    fireEvent.keyDown(box, { key: 'Enter' });
+    const router = show(<SettingsPage section="security" open="setting:screening" />, '/settings/security?open=setting:screening');
     const part = await screen.findByRole('region', { name: 'Screening' });
     await waitFor(() => expect(part.contains(document.activeElement)).toBe(true));
+    expect(part.closest('.is-lit') ?? part.querySelector('.is-lit')).toBeTruthy();
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 });

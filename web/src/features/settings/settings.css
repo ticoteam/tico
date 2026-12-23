@@ -33,6 +33,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .row.set-link[aria-current="page"]{background:var(--selected)}
 
 .fact-dim{color:var(--muted);white-space:nowrap}
+/* the setting an address landed on, lit for a moment as a chat's row is (conversation.css) */
+[data-target].is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
+[data-motion="off"] [data-target].is-lit{animation:none;background:var(--well)}
 /* a sentence, not a value: it wraps */
 [data-target="setting:payg"] .facts .fact{align-items:start;padding-block:var(--s-1h)}
 [data-target="setting:payg"] .facts .fact>span{line-height:1.4}

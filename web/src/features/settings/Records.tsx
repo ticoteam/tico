@@ -173,7 +173,7 @@ export function Billing() {
     return (
       <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'}>
         {b.state === 'no_gateway' && selfHosted(config) && (
-          <To className="verb" href="/settings/general">
+          <To className="verb" href="/settings/general?open=setting:tico-company">
             Link company
           </To>
         )}

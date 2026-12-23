@@ -1305,26 +1305,15 @@ describe('Settings search', () => {
   it('offers only the settings the reader may change @s1130', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'person', slug: null });
     serve((url) => {
-      if (url.startsWith('/api/v2/settings/catalog'))
-        return {
-          status: 200,
-          body: {
-            settings: [
-              { key: 'a', name: 'Company name', who: 'owner', card: '#/settings/general/x' },
-              { key: 'b', name: 'Who can sign in', who: 'admin', card: '#/settings/people/x' },
-              { key: 'c', name: 'Browser alerts', who: 'person', card: '#/settings/general/y' },
-            ],
-          },
-        };
       if (url.startsWith('/api/v2/access')) return { status: 403, body: { error: { code: 'forbidden', detail: 'Admins' } } };
       return { status: 200, body: {} };
     });
     show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.change(await screen.findByRole('textbox', { name: 'Search settings' }), { target: { value: 'alerts' } });
-    const hit = await screen.findByRole('link', { name: 'Browser alerts' });
-    expect(hit.getAttribute('href')).toBe('/settings/general');
-    expect(screen.queryByRole('link', { name: 'Company name' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Who can sign in' })).toBeNull();
+    const box = await screen.findByRole('textbox', { name: 'Search settings' });
+    fireEvent.change(box, { target: { value: 'alerts' } });
+    expect((await screen.findByRole('link', { name: 'Notifications' })).getAttribute('href')).toBe('/settings/account?open=setting:notify_browser');
+    fireEvent.change(box, { target: { value: 'company name' } });
+    expect(await screen.findByText('No settings found')).toBeTruthy();
   });
 });
 

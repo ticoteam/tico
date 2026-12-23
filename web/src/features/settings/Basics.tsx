@@ -148,7 +148,7 @@ function PageOwners({ pages, canChange }: { pages: [string, PageOwnerRow][]; can
     );
   };
   return (
-    <Section name="Page owners" count={set.length || undefined}>
+    <Section name="Page owners" count={set.length || undefined} target="setting:page-owners">
       <Facts label="Page owners">
         {set.map(line)}
         {rest.length > 0 && (
