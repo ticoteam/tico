@@ -247,8 +247,8 @@ routes: `done`, `move`, `owner`, `snooze`, `unsnooze`, `try-again` and `asks`, e
 refusal is a 409 that says what is missing and what may be done next. The routes and the task as JSON are in
 [Tasks](tasks.md#api).
 
-A mover may pass an imported task's own `number` (`422 duplicate` when it is taken), and `#18945` (`%2318945` in a URL)
-works wherever a task id does. `GET /api/v2/tasks` takes `owner`, `requester`, `status` (`open`, `done`, `closed`),
+A mover may pass an imported task's own `number` (`422 duplicate` when it is taken), and a task's number,
+`18945` or `#18945` (`%2318945` in a URL), works wherever a task id does. `GET /api/v2/tasks` takes `owner`, `requester`, `status` (`open`, `done`, `closed`),
 `label`, `number` and `sort` (`queue` or `finished`). A client that polls asks `updated_since=<ISO 8601 with a
 timezone>`
 for only the tasks changed after that instant, and `brief=true` to leave out bodies and acceptance criteria.

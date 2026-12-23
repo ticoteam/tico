@@ -13,7 +13,7 @@ from backend import page_access, reach, reconnects
 from backend import task_privacy as privacy
 from backend import task_relations as TR
 from backend.auth import Identity
-from backend.store import H
+from backend.store import H, Problem
 from backend.tests.helpers.api import claim, headers, post
 from backend.tests.helpers.run_triggers import machine, start
 from backend.tests.helpers.task_privacy_reads import traced
@@ -96,7 +96,7 @@ def test_a_task_id_resolves_without_its_tags(api, store, tasks):
         assert auth.resolve_task(c, CARA, tasks["private"]["id"]) == tasks["private"]["id"]
         assert seen and not tag_reads(seen)
         number = c.execute("SELECT number FROM tasks WHERE id=?", (row["id"],)).fetchone()[0]
-        for typed in (row["id"][:-3], f"#{number}"):
+        for typed in (row["id"][:-3], f"#{number}", str(number)):
             assert auth.resolve_task(c, CARA, typed) == row["id"]
         assert [t["key"] for t in H.task(c, row["id"])["tags"]] == ["tag-open"]
 
@@ -115,9 +115,23 @@ def test_a_tasks_comments_are_the_same_by_id_prefix_and_number(api, store, tasks
 
     found = comments(row["id"])
     assert "hello" in {m["id"] for m in found}
-    assert comments(row["id"][:-3]) == comments(f"%23{number}") == found
+    assert comments(row["id"][:-3]) == comments(f"%23{number}") == comments(number) == found
     comments(tasks["private"]["id"], expected=404)
     assert ("auth.py", "resolve_task") not in asked
+
+
+def test_a_number_names_a_task_only_to_who_may_read_it_and_only_when_it_cannot_be_an_ids_start(api, store, tasks):
+    auth = api.app.state.auth
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET number=7654321 WHERE id=?", (tasks["private"]["id"],))
+        c.execute("UPDATE tasks SET number=87654321 WHERE id=?", (tasks["open"]["id"],))
+    with store.read_transaction() as c:
+        for typed in ("7654321", "#7654321"):
+            with pytest.raises(Problem, match=f"No task {typed}"):
+                auth.resolve_task(c, CARA, typed)
+        assert auth.resolve_task(c, CARA, "#87654321") == tasks["open"]["id"]
+        with pytest.raises(Problem, match="Task not found"):  # eight digits can be the start of an id
+            auth.resolve_task(c, CARA, "87654321")
 
 
 def test_a_walk_up_a_tasks_parents_reads_no_tags(store, tasks):
