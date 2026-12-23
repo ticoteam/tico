@@ -11,7 +11,6 @@
    who has it at 18 letters */
 .tv-pick{max-width:100%}
 .tv-pick>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.tv-pick>.tv-owner{max-width:18ch}
 /* the where line wraps rather than run past the head; the task another task blocks it on (Facts.tsx BlockedOn) is
    whole on a line of its own under it, on a computer and a phone, under the quiet line too */
 .tv .pk-where{flex-wrap:wrap;height:auto;row-gap:var(--s-1)}
@@ -320,9 +319,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 
 /* ---------- an approval's head: the title, then one quiet line (pipeline · stage · how long) ---------- */
 .tv.is-quiet .pk-where{order:1;margin-top:var(--s-1h)}
-.tv-quiet{display:inline-flex;align-items:center;gap:var(--s-1);white-space:nowrap}
-.tv-quiet .pill{margin-left:var(--s-1h)}
-.tv-quiet{min-width:0;max-width:100%}
 .tv-from{min-width:0;overflow:hidden;text-overflow:ellipsis;color:inherit}
 .tv-from:hover{color:var(--ink);text-decoration:underline}
 
@@ -460,8 +456,6 @@ html[data-layout="cards"] .th-pipe{line-height:var(--ctl)}
 .li-more{width:100%;border:0;background:none;text-align:left;color:var(--muted)}
 
 .li-body{padding:0 var(--s-2) calc(var(--s-6) + var(--s-1));display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:calc(var(--s-0) / 2)}
-.li-stage{height:34px;display:flex;align-items:flex-end;padding:0 var(--s-2) var(--s-1h);font-size:var(--t-xs);font-weight:var(--w-text);color:var(--muted)}
-.li-stage:first-child{height:22px}
 .li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:var(--s-2);align-items:start;padding:var(--s-2) var(--s-2h) calc(var(--s-2h) - 1px) var(--s-2);border-radius:var(--r-row);transition:background var(--dur-fast) var(--ease)}
 .li:hover{background:var(--well-2)}
 html[data-layout="cards"] .li{padding-block:calc(var(--s-3) + 1px)}

@@ -96,7 +96,6 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .pnl .rail-sec h3 .sec-fold{height:24px}
 .pnl .rail-sec h3 .ib{margin:calc(-1 * var(--s-2)) calc(-1 * var(--s-1h)) calc(-1 * var(--s-2)) 0}
 .pnl .pt-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}
-.pnl .fact-clip{display:inline-flex;align-items:center;gap:calc(var(--s-1h) + 1px);min-width:0;white-space:nowrap}
 .pnl .pt{display:grid;grid-template-columns:12px minmax(0,1fr) auto;column-gap:var(--s-2);align-items:start;margin:0 calc(-1 * var(--s-2));padding:calc(var(--s-1h) + 1px) var(--s-2);border-radius:var(--r-row);line-height:20px;transition:background var(--dur-fast) var(--ease)}
 .pnl .pt:hover{background:var(--hover)}
 .pnl .pt-mark{height:20px;display:flex;align-items:center}
@@ -105,23 +104,10 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .pnl .went{min-height:30px;display:flex;align-items:center;justify-content:space-between;gap:var(--s-3)}
 .pnl .went>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2)}
 .pnl .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pnl .pnl-fig{display:flex;align-items:baseline;gap:var(--s-2);margin:var(--s-0) 0 var(--s-3)}
-.pnl .pnl-fig b{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
-.pnl .pnl-fig>span:not(.pill){color:var(--muted)}
-.pnl .pnl-fig .pill{margin-left:auto;align-self:center}
 :where(.pnl) .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
-
 
 /* the goal forms: label, control */
 .pnl .kf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-3h);align-items:center}
-.pnl .kf-l{color:var(--muted)}
-.pnl .kf-c{display:flex;gap:var(--s-2);min-width:0}
-.pnl .kf-c>*{min-width:0;flex:1}
-.pnl .kf-c>.kf-num{width:92px;flex:none}
-/* the Lead row stacks its button and notes in a column: each keeps its own height */
-.pnl .kf-c .kf-num input{text-align:right;font-variant-numeric:tabular-nums}
-.pnl .kf-rename{margin-bottom:var(--s-2)}
-/* a panel form of stacked fields: the forms' field gap (calls.css .ev-form, task.css .tv-new) */
 
 /* a record in the panel: fields that save at once, sections with a count */
 .pnl .rec-flds{padding:var(--s-2) var(--s-4) var(--s-2h);border-bottom:1px solid var(--line)}
@@ -154,9 +140,6 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 /* a block the server has nothing for yet: its quiet line, so the page keeps its shape */
 .co .none{color:var(--muted)}
 .co .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink-2)}
-
-.pnl .pnl-title{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);margin:var(--s-0) 0 var(--s-2h);text-wrap:balance}
-.pnl .pnl-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}
 
 /* ---------- the records table: a mark column on the left ---------- */
 .co .table td a{color:inherit}
@@ -254,11 +237,6 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
   .pnl .fld{height:44px}
 }
 
-/* ---------- Goals: a proposal that waits on you, an answer card under its row (company.css kp-ask) ---------- */
-.pnl .kp-ask{margin:var(--s-1) 0 var(--s-2)}
-.pnl .kp-why{display:flex;align-items:flex-start;gap:var(--s-1h);margin:var(--s-2) var(--s-0) 0;font-size:var(--t-sm);line-height:var(--lh-meta);color:var(--ink-2)}
-.pnl .kp-why b{font-weight:var(--w-strong);color:var(--ink)}
-
 /* ---------- tier 2: Needs you over the goal tree, a record's dates and files, a segment's asks ---------- */
 .pnl .need-row{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);column-gap:var(--s-2)}
 .pnl .need-row .row-age{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
@@ -268,7 +246,6 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .pnl .dt-proof{grid-column:2/-1;display:flex;align-items:center;gap:var(--s-2);min-width:0;margin:0 0 var(--s-2)}
 .pnl .chip-file a{display:inline-flex;align-items:center;gap:var(--s-1h);min-width:0;color:inherit}
 .pnl .chip-file .ib{margin-right:calc(-1 * var(--s-1h))}
-.pnl .lk-meta{flex:none;color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
 .pnl .lk.is-quiet .row-title{color:var(--muted)}
 .co .row-check,.pnl .row-check{display:inline-grid;place-items:center;color:var(--muted)}
 .co .is-due-soon,.pnl .is-due-soon{color:var(--ink);font-weight:var(--w-strong)}
@@ -280,8 +257,6 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .pnl .kd.is-done .kd-when{color:var(--muted)}
 .pnl .kd-acts{display:flex;align-items:center}
 @media (hover:hover){.pnl .kd .kd-acts{opacity:0}.pnl .kd:hover .kd-acts,.pnl .kd:focus-within .kd-acts{opacity:1}}
-.co .br-prop{padding:var(--s-2) 0;border-top:1px solid var(--line);font-size:var(--t-sm);color:var(--ink-2)}
-.co .br-prop:first-of-type{border-top:0}
 .pnl .mkt-ask{display:flex;flex-direction:column;gap:var(--s-2);width:100%}
 .pnl .fld-v{height:var(--ctl-sm);margin-right:calc(-1 * var(--s-2));padding:0 var(--s-1h) 0 var(--s-2);border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;display:inline-flex;align-items:center;gap:var(--s-1h);min-width:0;transition:background var(--dur-fast) var(--ease)}
 .pnl .fld-v:hover{background:var(--hover)}

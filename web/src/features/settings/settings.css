@@ -45,7 +45,6 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 :is(.g-hl,.g-bots).is-bad .row-title{font-weight:var(--w-strong)}
 .g-use.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
 .g-use.is-total:hover{background:none}
-.l-of{color:var(--muted)}
 .g-hl .row-title{grid-area:name}
 .g-hl .row-sub{grid-area:sub}
 .g-hl .row-state{grid-area:word}
@@ -75,17 +74,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-host{--g:minmax(0,1fr) 118px 72px}
 .g-use{--g:var(--av-sm) minmax(0,1fr) 112px 44px 44px 76px 52px}
 .g-mod{--g:minmax(0,1fr) 136px 44px 44px 76px 52px}
-.g-lim{--g:var(--av-sm) minmax(0,1fr) 150px 60px 60px 48px}
-.g-lim .row-title{padding-inline-start:calc(var(--depth, 0) * var(--s-3h))}
-/* the company and a team have no face: the name starts on the face's edge (t-limits) */
-.g-lim.is-pool .row-title{grid-column:1 / 3}
-/* Used, Limit, Per over the rows' last three columns, on the Company head */
-.lim-cols{display:grid;grid-template-columns:60px 60px 48px;column-gap:var(--s-3);padding-right:var(--s-2);font-size:var(--t-xs);font-weight:var(--w-text);color:var(--muted)}
-.lim-cols>span:not(:last-child){text-align:right}
 .g-utask{--g:minmax(0,1fr) 40px 56px 44px 56px 44px}
 .g-ctype{--g:minmax(0,1fr) 96px}
 .g-cfield{--g:minmax(0,1fr) 120px 150px}
-.g-line{--g:minmax(0,1fr) var(--ctl-sm)}
 .row.g-ctype[aria-current="true"]{background:var(--selected)}
 .g-cfield .row-cell .icon{margin-left:var(--s-1)}
 
@@ -93,7 +84,6 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .open{--surface:var(--selected);margin:var(--s-0) 0 var(--s-2);padding-bottom:var(--s-1);border-radius:var(--r-row);background:var(--selected)}
 .open>.row:hover{background:none}
 .open>.row .row-title{font-weight:var(--w-strong)}
-.open-group{margin-top:var(--s-1);padding-top:var(--s-0);box-shadow:inset 0 1px 0 var(--line-strong)}
 .open-foot{display:flex;gap:calc(var(--s-6) + var(--s-0));margin-top:var(--s-1h);padding:var(--s-1h) var(--s-2) var(--s-0);box-shadow:inset 0 1px 0 var(--line-strong)}
 /* on the open row's grey wash --line all but vanishes and --hover reads as a hole: one step up instead */
 .open :is(.fact.is-edit,.verb):hover{--surface:var(--raised-hover);background:var(--raised-hover)}
@@ -338,13 +328,6 @@ html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margi
 html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}
 html[data-layout="cards"] .g-mod{--g:minmax(0,1fr) auto}
 html[data-layout="cards"] .g-mod>:nth-child(n+2):not(.is-strong){display:none}
-html[data-layout="cards"] .g-lim{--g:var(--av-sm) minmax(0,1fr) auto auto;grid-template-areas:"av name used of" "bar bar bar per"}
-html[data-layout="cards"] .g-lim>:first-child{grid-area:av}
-html[data-layout="cards"] .g-lim .row-title{grid-area:name}
-html[data-layout="cards"] .g-lim .u-bar{grid-area:bar;padding:var(--s-1) 0}
-html[data-layout="cards"] .g-lim .u-used{grid-area:used}
-html[data-layout="cards"] .g-lim .l-of{grid-area:of}
-html[data-layout="cards"] .g-lim .u-per{grid-area:per;text-align:right}
 html[data-layout="cards"] .g-utask{--g:minmax(0,1fr) 56px 44px}
 html[data-layout="cards"] .g-utask>:nth-child(2),html[data-layout="cards"] .g-utask>:nth-child(4),html[data-layout="cards"] .g-utask>:nth-child(5){display:none}
 html[data-layout="cards"] .cl-list li{grid-template-columns:48px minmax(0,1fr)}
@@ -355,19 +338,8 @@ html[data-layout="cards"] .fl-tools .search{flex:1 1 100%}
 html[data-layout="cards"] .g-fleet>.fl-more{margin-right:calc(var(--s-3) * -1)}
 .set-leaves{margin:0;white-space:normal;overflow-wrap:anywhere;font-size:var(--t-sm)}
 .row.set-link.is-selected{background:var(--selected)}
-.set-link .set-out{display:grid;margin-left:auto;color:var(--faint)}
-.set-link .set-out .ico{width:13px;height:13px;stroke-width:2}
-/* gap wave (Usage, History, Billing): runs, changes, billing days, the limit panel's figure and lines, the filter */
-.u-fig p{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2);margin:0}
-.u-fig b{font-size:var(--t-lg);font-weight:var(--w-strong)}
-.u-fig span{color:var(--muted)}
-.u-line{justify-content:space-between;min-width:0}
-.u-line .row-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.u-more{margin:0;padding:var(--s-1) 0;color:var(--muted);font-size:var(--t-sm)}
 .u-filter{display:grid;gap:var(--s-2);min-width:220px;max-width:calc(100vw - 32px)}
-html[data-layout="cards"] .g-line .row-title{white-space:normal;line-height:1.35}
 html[data-layout="cards"] .pk-settings .facts .fact:not(.set-sw),html[data-layout="cards"] .usage-page .facts .fact:not(.set-sw){grid-template-columns:132px minmax(0,1fr)}
-html[data-layout="cards"] .lim-cols{display:none}
 html[data-layout="cards"] .set-sw .opt{min-height:var(--tap);grid-template-columns:minmax(0,1fr) auto}
 html[data-layout="cards"] .set-sw-detail{margin-top:calc(var(--s-1h) * -1)}
 /* Page owners: the pages left on their defaults are one line that opens them */
@@ -377,7 +349,6 @@ html[data-layout="cards"] .set-sw-detail{margin-top:calc(var(--s-1h) * -1)}
 .set-defaults .fact-v{color:var(--muted)}
 /* a verb first on its line keeps the value column's edge */
 .fact-v>.verb:first-child{margin-left:calc(var(--s-2) * -1)}
-html[data-layout="cards"] .g-lim.is-pool .row-title{grid-area:av / av / name / name}
 /* a small number on a facts line: the field is as wide as the number (t-settings-people) */
 .set-num .field{width:72px}
 /* Usage: the chart's section stands on the page's edge, as the figures and the table do (more.js) */

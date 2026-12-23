@@ -59,9 +59,7 @@ html[data-layout="cards"] .perm-lede {
   margin-right: var(--s-5);
 }
 
-.perm-card-top,
-.perm-card-body,
-.perm-card-foot {
+.perm-card-top {
   padding: var(--s-3) var(--s-4);
 }
 
@@ -71,10 +69,6 @@ html[data-layout="cards"] .perm-lede {
   align-items: center;
   gap: var(--s-2);
   border-bottom: 1px solid var(--line);
-}
-
-.perm-card-foot {
-  border-top: 1px solid var(--line);
 }
 
 .perm-card-none {
@@ -201,13 +195,6 @@ html[data-layout="cards"] .perm-lede {
   align-items: center;
   gap: var(--s-2);
   flex-shrink: 0;
-}
-
-.perm-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-1);
 }
 
 .perm-note {

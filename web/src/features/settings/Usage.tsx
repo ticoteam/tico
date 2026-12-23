@@ -369,9 +369,12 @@ export function UsagePage({ search }: { search: UsageSearch }) {
         </>
       }
       chart={
-        <Section name="By day" target="setting:usage-days">
-          <DayChart where={where} />
-        </Section>
+        // no runs: nothing to draw, and By agent says so
+        t?.runs !== 0 && (
+          <Section name="By day" target="setting:usage-days">
+            <DayChart where={where} />
+          </Section>
+        )
       }
       widgets={
         <Section
