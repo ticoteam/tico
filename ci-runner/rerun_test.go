@@ -16,32 +16,39 @@ import (
 func TestOnlyALostMachinesRunIsStartedAgain(t *testing.T) {
 	const reclaimed = `[{"message":"The runner has received a shutdown signal. This can happen when"}]`
 	for name, c := range map[string]struct {
-		result, notes, conclusion string
-		attempt, newest           int
-		again                     bool
+		event, from, result, notes, conclusion string
+		lostIn, attempt, newest                int
+		again                                  bool
 	}{
-		"the machine was reclaimed":  {"failed", reclaimed, "failure", 1, 7, true},
-		"the tests failed":           {"failed", `[{"message":"Process completed with exit code 1."}]`, "failure", 1, 7, false},
-		"the job passed":             {"succeeded", reclaimed, "failure", 1, 7, false},
-		"the run was cancelled":      {"failed", reclaimed, "cancelled", 1, 7, false},
-		"the third attempt failed":   {"failed", reclaimed, "failure", 3, 7, false},
-		"a newer run of that branch": {"failed", reclaimed, "failure", 1, 8, false},
+		"the machine was reclaimed":  {"pull_request", "acme/app", "failed", reclaimed, "failure", 1, 1, 7, true},
+		"the tests failed":           {"pull_request", "acme/app", "failed", `[{"message":"Process completed with exit code 1."}]`, "failure", 1, 1, 7, false},
+		"the job passed":             {"pull_request", "acme/app", "succeeded", reclaimed, "failure", 1, 1, 7, false},
+		"the run was cancelled":      {"pull_request", "acme/app", "failed", reclaimed, "cancelled", 1, 1, 7, false},
+		"the third attempt failed":   {"pull_request", "acme/app", "failed", reclaimed, "failure", 3, 3, 7, false},
+		"a newer run of that branch": {"pull_request", "acme/app", "failed", reclaimed, "failure", 1, 1, 8, false},
+		"someone was quicker":        {"pull_request", "acme/app", "failed", reclaimed, "failure", 1, 2, 7, false},
+		"a deploy":                   {"push", "acme/app", "failed", reclaimed, "failure", 1, 1, 7, false},
+		"a fork's job":               {"pull_request", "someone/app", "failed", reclaimed, "failure", 1, 1, 7, false},
 	} {
 		var asked []string
 		looks := 0
 		answer := func(w http.ResponseWriter, text string) { _, _ = io.WriteString(w, text) }
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /repos/acme/app/actions/runs/7/jobs", func(w http.ResponseWriter, _ *http.Request) {
-			answer(w, `{"jobs":[{"id":1,"runner_name":"other"},{"id":2,"runner_name":"tico-1"}]}`)
+			answer(w, fmt.Sprintf(`{"jobs":[{"id":1,"runner_name":"other"},{"id":2,"runner_name":"tico-1","run_attempt":%d}]}`, c.lostIn))
 		})
 		mux.HandleFunc("GET /repos/acme/app/check-runs/2/annotations", func(w http.ResponseWriter, _ *http.Request) { answer(w, c.notes) })
 		mux.HandleFunc("GET /repos/acme/app/actions/runs/7", func(w http.ResponseWriter, _ *http.Request) {
 			status := "completed"
-			if looks++; looks == 1 {
+			switch looks++; looks {
+			case 1:
+				w.WriteHeader(http.StatusBadGateway) // it is asked again
+				return
+			case 2:
 				status = "in_progress"
 			}
-			answer(w, fmt.Sprintf(`{"id":7,"status":%q,"conclusion":%q,"run_attempt":%d,"workflow_id":3,"head_branch":"b","event":"push"}`,
-				status, c.conclusion, c.attempt))
+			answer(w, fmt.Sprintf(`{"id":7,"status":%q,"conclusion":%q,"run_attempt":%d,"workflow_id":3,"head_branch":"b","event":%q,"head_repository":{"full_name":%q},"repository":{"full_name":"acme/app"}}`,
+				status, c.conclusion, c.attempt, c.event, c.from))
 		})
 		mux.HandleFunc("GET /repos/acme/app/actions/workflows/3/runs", func(w http.ResponseWriter, _ *http.Request) {
 			answer(w, fmt.Sprintf(`{"workflow_runs":[{"id":%d}]}`, c.newest))
@@ -58,7 +65,7 @@ func TestOnlyALostMachinesRunIsStartedAgain(t *testing.T) {
 		}))
 		reruns := &Reruns{API: server.URL, Auth: func(context.Context) (string, error) { return "key", nil }, Log: slog.New(slog.DiscardHandler)}
 		job := &scaleset.JobCompleted{Result: c.result, RunnerName: "tico-1"}
-		job.OwnerName, job.RepositoryName, job.WorkflowRunID = "acme", "app", 7
+		job.OwnerName, job.RepositoryName, job.WorkflowRunID, job.EventName = "acme", "app", 7, c.event
 		reruns.Ended(t.Context(), job)
 		reruns.Ended(t.Context(), job) // GitHub said it twice
 		server.Close()

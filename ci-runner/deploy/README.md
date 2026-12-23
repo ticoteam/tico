@@ -14,8 +14,8 @@ Each company has its own user, `tico-ci-NAME`, and its own folder `/etc/tico-ci/
 
 The GitHub app is private to one organization, with no webhook. It needs the organization permission "Self-hosted runners"
 (read and write). With the repository permissions "Actions" (read and write) and "Checks" (read), the listener also starts
-a run's failed jobs again when AWS took back a Spot machine under one of them, up to twice. Without those two, such a job
-stays failed.
+a pull request's failed jobs again when AWS took back a Spot machine under one of them, up to twice. Without those two,
+such a job stays failed. Runs of forks, pushes and deploys are never started again.
 
 Companies can share an AWS account. `aws.owner` in `compute.json` is what keeps them apart: a service lists and ends only
 machines tagged `tico-owner` with its own name. Give each service its own, such as `NAME-ci`, and never change it while

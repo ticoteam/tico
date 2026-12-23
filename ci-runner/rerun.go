@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,7 +18,9 @@ import (
 )
 
 // Reruns starts a run's failed jobs again when a machine went away under one of them, as Spot machines do. A job that
-// failed by itself is left alone. The GitHub app needs two more permissions for it: actions (write) and checks (read).
+// failed by itself does not cause that, but when both kinds failed in one run, both are started again.
+// Only runs of pull requests from the repository itself count: a deploy is not safe to repeat, and a fork's job ends by
+// killing its own runner, which looks the same. The GitHub app needs two more permissions: actions (write), checks (read).
 //
 // What it waits for is only in memory: a run that ends while the listener restarts is not started again.
 type Reruns struct {
@@ -41,7 +44,7 @@ const (
 
 // Ended looks into a job that did not succeed, and starts its run's failed jobs again if its machine was lost.
 func (r *Reruns) Ended(ctx context.Context, job *scaleset.JobCompleted) {
-	if r == nil || job.RunnerName == "" || slices.Contains([]string{"succeeded", "canceled", "skipped"}, job.Result) {
+	if job.EventName != "pull_request" || job.RunnerName == "" || slices.Contains([]string{"succeeded", "canceled", "skipped"}, job.Result) {
 		return
 	}
 	if _, again := r.seen.LoadOrStore(job.RunnerName, true); again {
@@ -49,11 +52,11 @@ func (r *Reruns) Ended(ctx context.Context, job *scaleset.JobCompleted) {
 	}
 	repo := "/repos/" + job.OwnerName + "/" + job.RepositoryName
 	log := r.Log.With("repo", job.OwnerName+"/"+job.RepositoryName, "run", job.WorkflowRunID, "runner", job.RunnerName)
-	gone, err := r.machineLost(ctx, repo, job.WorkflowRunID, job.RunnerName)
+	attempt, err := r.machineLost(ctx, repo, job.WorkflowRunID, job.RunnerName)
 	if err != nil {
 		log.Warn("could not see why a job failed", "why", err)
 	}
-	if !gone {
+	if attempt == 0 {
 		return
 	}
 	run := fmt.Sprintf("%s/actions/runs/%d", repo, job.WorkflowRunID)
@@ -61,7 +64,7 @@ func (r *Reruns) Ended(ctx context.Context, job *scaleset.JobCompleted) {
 		return
 	}
 	defer r.runs.Delete(run)
-	why, err := r.again(ctx, repo, run)
+	why, err := r.again(ctx, repo, run, attempt)
 	if err != nil {
 		log.Warn("a machine was lost, and its run could not be started again", "why", err)
 	} else {
@@ -69,16 +72,18 @@ func (r *Reruns) Ended(ctx context.Context, job *scaleset.JobCompleted) {
 	}
 }
 
-func (r *Reruns) machineLost(ctx context.Context, repo string, run int64, runner string) (bool, error) {
+// machineLost gives the run's attempt that lost this machine, or 0 when the job failed by itself.
+func (r *Reruns) machineLost(ctx context.Context, repo string, run int64, runner string) (int, error) {
 	for page := 1; page <= 10; page++ {
 		var got struct {
 			Jobs []struct {
-				ID     int64  `json:"id"`
-				Runner string `json:"runner_name"`
+				ID      int64  `json:"id"`
+				Runner  string `json:"runner_name"`
+				Attempt int    `json:"run_attempt"`
 			} `json:"jobs"`
 		}
 		if err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s/actions/runs/%d/jobs?per_page=100&page=%d", repo, run, page), &got); err != nil {
-			return false, err
+			return 0, err
 		}
 		for _, job := range got.Jobs {
 			if job.Runner != runner {
@@ -87,42 +92,53 @@ func (r *Reruns) machineLost(ctx context.Context, repo string, run int64, runner
 			var notes []struct {
 				Message string `json:"message"`
 			}
-			if err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s/check-runs/%d/annotations", repo, job.ID), &notes); err != nil {
-				return false, err
+			if err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s/check-runs/%d/annotations?per_page=100", repo, job.ID), &notes); err != nil {
+				return 0, err
 			}
 			for _, note := range notes {
 				for _, words := range lost {
 					if strings.Contains(note.Message, words) {
-						return true, nil
+						return job.Attempt, nil
 					}
 				}
 			}
-			return false, nil
+			return 0, nil
 		}
 		if len(got.Jobs) < 100 {
 			break
 		}
 	}
-	return false, fmt.Errorf("the run has no job of this runner")
+	return 0, fmt.Errorf("the run has no job of this runner")
 }
 
 // again waits until the whole run has ended, because GitHub starts nothing again before that.
-func (r *Reruns) again(ctx context.Context, repo, path string) (string, error) {
+func (r *Reruns) again(ctx context.Context, repo, path string, attempt int) (string, error) {
 	ctx, done := context.WithTimeout(ctx, longestRun)
 	defer done()
+	type repository struct {
+		Name string `json:"full_name"`
+	}
 	type run struct {
-		ID         int64  `json:"id"`
-		Status     string `json:"status"`
-		Conclusion string `json:"conclusion"`
-		Attempt    int    `json:"run_attempt"`
-		Workflow   int64  `json:"workflow_id"`
-		Branch     string `json:"head_branch"`
-		Event      string `json:"event"`
+		ID         int64      `json:"id"`
+		Status     string     `json:"status"`
+		Conclusion string     `json:"conclusion"`
+		Attempt    int        `json:"run_attempt"`
+		Workflow   int64      `json:"workflow_id"`
+		Branch     string     `json:"head_branch"`
+		Event      string     `json:"event"`
+		From       repository `json:"head_repository"`
+		In         repository `json:"repository"`
 	}
 	var now run
 	for {
 		if err := r.call(ctx, http.MethodGet, path, &now); err != nil {
 			return "", err
+		}
+		if now.From.Name != now.In.Name {
+			return "the run is a fork's", nil
+		}
+		if now.Attempt != attempt {
+			return "the run was already started again", nil
 		}
 		if now.Status == "completed" {
 			break
@@ -154,13 +170,26 @@ func (r *Reruns) again(ctx context.Context, repo, path string) (string, error) {
 	return "its failed jobs were started again", nil
 }
 
+// call asks GitHub. A question that got no proper answer is asked twice more, but nothing is started twice.
 func (r *Reruns) call(ctx context.Context, method, path string, answer any) error {
-	token, err := r.Auth(ctx)
-	if err != nil {
-		return fmt.Errorf("sign in: %w", err)
+	for try := 1; ; try++ {
+		token, err := r.Auth(ctx)
+		if err != nil {
+			err = fmt.Errorf("sign in: %w", err)
+		} else {
+			err = ask(ctx, &r.http, method, r.API+path, token, answer)
+		}
+		if err == nil || errors.Is(err, errRefused) || method != http.MethodGet || try == 3 {
+			return err
+		}
+		if sleep(ctx, r.Wait); ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
-	return ask(ctx, &r.http, method, r.API+path, token, answer)
 }
+
+// errRefused is GitHub's no, such as a missing permission. Asking again gets the same answer.
+var errRefused = errors.New("refused")
 
 // ask makes one request to GitHub's API. The answer is read only into something that is not nil.
 func ask(ctx context.Context, client *http.Client, method, address, token string, answer any) error {
@@ -187,6 +216,9 @@ func ask(ctx context.Context, client *http.Client, method, address, token string
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(data, &no)
+		if response.StatusCode < 500 {
+			return fmt.Errorf("GitHub answered %d (%w): %s", response.StatusCode, errRefused, no.Message)
+		}
 		return fmt.Errorf("GitHub answered %d: %s", response.StatusCode, no.Message)
 	}
 	if answer == nil {

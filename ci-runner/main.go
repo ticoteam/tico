@@ -91,7 +91,7 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	reruns := &Reruns{API: config.api(), Auth: auth, Log: log, Wait: 30 * time.Second}
+	reruns := &Reruns{API: config.api(), Auth: auth, Log: log, Wait: time.Minute}
 
 	scalers := map[string]*Scaler{}
 	for _, set := range config.Sets {
