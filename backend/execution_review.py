@@ -719,6 +719,20 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                     )
                 )
                 continue
+            if c.execute("SELECT 1 FROM bots WHERE id=? AND state='archived'", (row['bot_id'],)).fetchone():
+                # An archived bot never runs again: its stopped run is let go, as its queued ones are (hold_unrunnable).
+                decided.append(
+                    self._decide(
+                        c,
+                        row,
+                        row['attempt_id'],
+                        'dismiss',
+                        'Its agent is archived; not resumed.',
+                        E.H.TICO_ACTOR,
+                        action='job.auto_reconcile',
+                    )
+                )
+                continue
             held = (
                 row['attempt_id']
                 and c.execute(
@@ -884,9 +898,11 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                             'reason': 'Repeated lease loss; waiting for the computer.',
                         },
                     )
-                E.settle_status(
-                    c, row['bot_id'], 'idle', 'Resuming is held after a second lost lease; waiting for the computer'
-                )
+                    # Said once, as the run is held: this sweep comes by every few seconds, and each status is a row in
+                    # the bot's history.
+                    E.settle_status(
+                        c, row['bot_id'], 'idle', 'Resuming is held after a second lost lease; waiting for the computer'
+                    )
                 continue
             if started > 1 and not facts['timeout'] and not facts['died'] and not resumed_held:
                 # Stopped twice the same way: not bad luck. Let it go and hand the cause to Agent Ops.

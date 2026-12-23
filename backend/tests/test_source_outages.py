@@ -266,6 +266,15 @@ def test_a_safe_lost_lease_resumes_once_then_waits_without_a_agent_ops_task(api,
         assert c.execute('SELECT count(*) FROM tasks').fetchone()[0] == 0
         assert 'second lost lease' in H.status(c, 'ops')['focus']
     assert get(api, 'bots/ops/execution-review')['jobs'] == []
+    said = "SELECT count(*) FROM events WHERE action='status.set' AND target='ops'"
+    with store.transaction() as c:
+        before = c.execute(said).fetchone()[0]
+        execution.auto_reconcile(c)
+        execution.auto_reconcile(c)
+        assert c.execute(said).fetchone()[0] == before  # said once, not at every pass of the sweep
+        c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
+        execution.auto_reconcile(c)  # an archived agent never runs again: its stopped run is let go
+        assert c.execute('SELECT state FROM jobs WHERE id=?', (first['job_id'],)).fetchone()[0] == 'canceled'
 
 
 def test_a_hundred_queued_notices_restore_as_one_carrier_with_their_history(api, monkeypatch):
