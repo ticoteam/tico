@@ -2,11 +2,12 @@ import { useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, type ReactNode } from 'react';
 import { useAction } from '@/actions';
+import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { FlowMark } from '@/kit/FlowMark';
 import { MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { fmtAge, fmtCount } from '@/lib';
+import { fmtCount } from '@/lib';
 import { Dashboard, PageMore, ReadFault, SidePanel } from '@/pagekinds';
 import { readPref, writePref } from '@/prefs';
 import { Face, Go, NameOf, PanelLink, usd } from './parts';
@@ -296,7 +297,7 @@ function StagePanel({ pipeline, stage, onClose }: { pipeline: Pipeline; stage: S
           <Go key={t.id} to={t.number != null ? `/tasks/${encodeURIComponent(pipeline.id)}/${t.number}` : `/task/${encodeURIComponent(t.id)}`} className="pt" data-target={`task:${t.number ?? t.id}`}>
             <span className="pt-mark">{mine(t) && <FlowMark size={10} />}</span>
             <span className="pt-title">{t.title}</span>
-            <span className="row-age">{t.stage_since ? fmtAge(t.stage_since) : ''}</span>
+            {t.stage_since ? <Ago at={t.stage_since} className="row-age" /> : <span className="row-age" />}
           </Go>
         ))}
         {next && (

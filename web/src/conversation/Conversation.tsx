@@ -23,6 +23,7 @@ import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type Fee
 import { Composer } from './Composer';
 import { readDraft, writeDraft } from './drafts';
 import { clock, dayKey, dayLabel } from './dates';
+import { useToday } from './useToday';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
 import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
@@ -236,7 +237,7 @@ interface Stream {
 }
 const NO_STREAM: Stream = { placed: [], attached: new Map(), log: false };
 
-function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null, stream: Stream = NO_STREAM): Item[] {
+function itemsOf(today: Date, rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null, stream: Stream = NO_STREAM): Item[] {
   const { placed, attached, log } = stream;
   const out: Item[] = [];
   const left = [...placed];
@@ -281,7 +282,7 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       day = d;
       const n = (met.get(d) ?? 0) + 1;
       met.set(d, n);
-      out.push({ k: 'day', key: n > 1 ? `day:${d}:${n}` : `day:${d}`, label: dayLabel(m.created_at), isNew: false });
+      out.push({ k: 'day', key: n > 1 ? `day:${d}:${n}` : `day:${d}`, label: dayLabel(m.created_at, today), isNew: false });
       last = null;
     }
     if (isNew(m)) {
@@ -489,7 +490,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     ...(lines?.length || alone.length ? placedOf(lines ?? [], alone, windowOf(own, timeline.dataUpdatedAt)) : []),
     ...feedIn(feed, own, !!timeline.hasNextPage),
   ].sort((a, b) => a.at - b.at);
-  const listed = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
+  const today = useToday();
+  const listed = itemsOf(today, rows, answering, myId, id, marks, comments, inline, { placed, attached, log: variant === 'task' });
   // the folded runs of finished tasks the person opened, by their rows' keys: a run stays open as a new finish joins it
   // and the oldest leaves the lists (its first row, and so its own key, changes); and Tico's quiet days, by their own
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
@@ -498,13 +500,13 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // a day the linked row opened stays open only until it is shut by hand
   const [shutDays, setShutDays] = useState<ReadonlySet<string>>(() => new Set());
   const items: Item[] = foldDone
-    ? foldDoneRuns(listed)
+    ? foldDoneRuns(listed, today)
     : reported
-      ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus) ?? '') ? focus : null)
+      ? foldQuietDays(reported, (key) => openRows.has(key), focus && !shutDays.has(quietDayOf(reported, focus, today) ?? '') ? focus : null, today)
       : listed;
   // a jump to a row in a folded day opens the day: whether it had to (the row is drawn a frame later)
   const openDayOf = useEffectEvent((row: string) => {
-    const day = reported && quietDayOf(reported, row);
+    const day = reported && quietDayOf(reported, row, today);
     if (!day || openRows.has(day)) return false;
     setOpenRows((was) => new Set(was).add(day));
     return true;
