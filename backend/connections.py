@@ -1,5 +1,5 @@
 """Connections: every way the outside world reaches this company, gathered for Tools (backend/api_tools.py
-`GET /api/v2/tool-index`, which replaced Library › Connections and its `/api/v2/connections`).
+`GET /api/v2/tool-index`, which replaced the Connections page and its `/api/v2/connections`).
 
 The sources gather rows from where each connection already lives: the Slack app, the GitHub App, the
 mailboxes the server reads, Tico addresses and numbers, the meeting importers, incoming webhooks (triggers), outgoing

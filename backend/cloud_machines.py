@@ -2186,7 +2186,7 @@ def _signin_asked(c, at):
 
 
 def signin_wake(c, settings):
-    """A person is signing a plan in (Settings > Models, backend/model_subscriptions.py `connect`) and no computer is
+    """A person is signing a plan in (Settings > Providers, backend/model_subscriptions.py `connect`) and no computer is
     online to run the sign-in: the shared machine is wanted for it (`facts`), made first if the company has none yet,
     for as long as the page keeps asking. Returns whether it is on its way: never out of credit, off a cloud company,
     after machines that never enrolled, once it is up (it is online and still cannot run the sign-in), or SIGNIN_START

@@ -1123,7 +1123,7 @@ def test_an_empty_claude_plan_list_is_neither_sent_nor_read(api, computers):
 def test_a_turns_model_week_shows_on_the_model_row_the_plans_read_named(api):
     """A turn's model-scoped weekly window (Claude Code's `seven_day_overage_included`, runner-rs claude.rs
     `rate_limit_windows`) is the week of one model: the first model-scoped limit the plan's last usage read listed
-    (`scoped_model`). Settings > Models shows that row at the turn's percentage while the turn is newer than the read,
+    (`scoped_model`). Settings > Providers shows that row at the turn's percentage while the turn is newer than the read,
     never as the plan's week, never on another model, and holds keep reading the read's own figure."""
     setup(api)
     company(api)

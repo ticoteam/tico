@@ -672,7 +672,7 @@ class HookRelay:
         return Periodic("hook_relay", self.one_pass, every=lambda: self.interval)
 
     def one_pass(self):
-        from . import system_routines as SR  # each pull is one run of Gateway webhooks (Settings > Routines)
+        from . import system_routines as SR  # each pull is one run of Gateway webhooks (Automations > Routines)
 
         SR.pass_of(self.store, "gateway_webhooks", self.tick)
 

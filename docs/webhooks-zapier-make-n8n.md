@@ -7,7 +7,7 @@ post to. This page connects them in both directions. The background is on [Webho
 
 ### In Tico
 
-Add an incoming webhook (Automations → Incoming webhooks), or:
+Add an incoming webhook (Automations → Routines → Webhooks), or:
 
 ```
 tico trigger create "Zapier orders" --id zapier-orders

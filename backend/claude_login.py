@@ -1018,7 +1018,7 @@ def near(meta: Row) -> bool:
 
 
 def reset_credits(meta: Row, since: datetime) -> Row | None:
-    """The plan's reset credits as Settings > Models shows them, from its last usage read (`usage_result`): each kind
+    """The plan's reset credits as Settings > Providers shows them, from its last usage read (`usage_result`): each kind
     of reset it can use, with how many and when the soonest of them expires. The read keeps one option per kind and
     expiry, so grants that have expired since the read are dropped one by one and the rest of their kind stays; None
     when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""

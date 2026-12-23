@@ -519,7 +519,7 @@ class SleepIdle:
         return Periodic("sleep_idle", self.one_pass, every=every, wait_first=True)
 
     def one_pass(self):
-        from . import system_routines as SR  # each look is one run of Sleep when idle (Settings > Routines)
+        from . import system_routines as SR  # each look is one run of Sleep when idle (Automations > Routines)
 
         SR.pass_of(self.store, "sleep_idle", self.tick)
 

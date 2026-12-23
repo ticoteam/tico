@@ -158,7 +158,7 @@ see [Meetings](meetings.md)), `release.published` and `strategy.published`. An e
 
 ## Webhooks
 
-An incoming webhook (Automations → Incoming webhooks) gives an address anything can POST to. An automation with a
+An incoming webhook (Automations → Routines → Webhooks) gives an address anything can POST to. An automation with a
 Webhook trigger runs on each call; add `filters` to the trigger (for example `webhook.type` is `invoice.paid`) to act on
 some calls only. Signatures, presets, the hourly limit, kept calls and **Run again** are on [Webhooks](webhooks.md).
 Recipes: [GitHub](webhooks-github.md), [Stripe](webhooks-stripe.md), [Zapier, Make and n8n](webhooks-zapier-make-n8n.md).

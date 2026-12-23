@@ -1,6 +1,6 @@
 """System routines (backend/system_routines.py): every built-in job in one registry, a run record per run with its result
 in words or a plain failure, and for a Decide job the route that answered, the fallback and this month's spend, read back
-by `GET /api/v2/system-routines` for Settings > Routines. Spec acceptance tests 1, 2, 10, 11 and 13; synthetic fixtures."""
+by `GET /api/v2/system-routines` for Automations > Routines. Spec acceptance tests 1, 2, 10, 11 and 13; synthetic fixtures."""
 
 from datetime import datetime, timedelta, timezone
 

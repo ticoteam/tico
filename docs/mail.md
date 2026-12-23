@@ -30,7 +30,7 @@ mailbox's message automations, notes bounces and feeds the Directory, then saves
 heard. A mailbox's first check starts its watch a day back. Catch-up lists at most 20,000 messages and processes those
 oldest first over as many passes as it takes. Older mail never starts a run. If the saved watch start is invalid,
 the watch starts again at the current time. A failed check keeps where it got to and
-shows why on Tools > the mailbox. A refused Google sign-in also asks its person to reconnect. The server also sends
+shows why on the mailbox's page in Library > Apps. A refused Google sign-in also asks its person to reconnect. The server also sends
 every queued email and carries out every automation mail action. A finished automation run keeps no message body or
 snippet.
 
@@ -553,7 +553,7 @@ This is what lets a team sign in on one domain and keep its Google Workspace on 
 `ana@acme.example` and that is the mailbox that the server watches and reads. Its calendar uses the same address.
 
 If the key cannot act for a mailbox's domain (Google answers `unauthorized_client`: no domain-wide delegation there), the server's
-mail watch keeps where it got to, records the reason on that mailbox (`check_error`, shown on Tools > the mailbox) and tries
+mail watch keeps where it got to, records the reason on that mailbox (`check_error`, shown on the mailbox's page in Library > Apps) and tries
 again 90 seconds later. Fix it by adding the delegation for that domain in the Google Workspace admin console, or by giving the
 message bot a mailbox on a domain the key covers. The mailbox clears on its own once a check succeeds.
 
@@ -692,8 +692,8 @@ The server's operator can set Tico's OAuth client in its environment, `TICO_GOOG
 ## Turning sending on
 
 Every email Tico sends goes through one server policy and a persisted queue: bot sends, automation replies and
-forwards, sends a person OK'd, calendar invitations, and the Assistant acting for a person. Configure it in **Settings >
-Inboxes > Settings > Email > Sending**. An inbox's own page shows its policy, bot overrides, **Waiting to send** with
+forwards, sends a person OK'd, calendar invitations, and the Assistant acting for a person. Configure it in **Library >
+Apps > More > Email settings**. An inbox's own page shows its policy, bot overrides, **Waiting to send** with
 Cancel, and the send audit.
 
 New senders start at **Ask first**, **Replies only**. For each setting, an explicit bot value overrides the inbox

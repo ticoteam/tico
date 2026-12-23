@@ -1407,7 +1407,7 @@ class Outside:
 
 
 def run_now(store: "Store", auth: "Auth", key: str) -> None:
-    """Run now (Settings > Routines) of a step a person controls: its block once, its outcome on its row. A failure is
+    """Run now (Automations > Routines) of a step a person controls: its block once, its outcome on its row. A failure is
     recorded, not raised."""
     step = CONTROLLED[key]
     from .scheduler import Scheduler

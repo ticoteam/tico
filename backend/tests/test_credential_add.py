@@ -203,7 +203,7 @@ def test_a_bot_replaces_only_its_own_key(api, monkeypatch):
 
 
 def test_a_bot_cannot_store_a_model_key_for_itself_and_is_pointed_at_paid_by(api, monkeypatch):
-    # An AI model key reaches an agent only as its Paid by (Settings > Agents), never as a key granted to the bot.
+    # An AI model key reaches an agent only as its Paid by (its Settings), never as a key granted to the bot.
     vault(api)
     _, attempt = turn(api)
     monkeypatch.setenv("OPENAI_API_KEY", SECRET)

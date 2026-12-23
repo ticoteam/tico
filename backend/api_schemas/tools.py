@@ -12,7 +12,7 @@ TOOL_STATUS = obj({'tone': {'enum': ['ok', 'wait', 'fail', 'run', 'idle']}, 'tex
 WEBSITE_WHO = obj({'subject': 's', 'kind': {'enum': ['person', 'bot']}, 'id': 's', 'name': 's', 'initials': 's'})
 
 
-# One row of an account's Who can use it: a person, a bot or (to an administrator) a granted group with its member count.
+# One row of an account's Who may use it: a person, a bot or (to an administrator) a granted group with its member count.
 # `via` names the granted groups a person or bot granted directly is also in.
 WEBSITE_ACCESS = obj(
     {

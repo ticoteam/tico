@@ -245,7 +245,7 @@ NOBODY = Identity("", "none")
 
 def standing(c, pid):
     """ "left" when marked as left on the roster (backend/app.py person_update, which also ended their tokens),
-    "off" when an owner or admin turned their sign-in off (Settings > Humans), else ""."""
+    "off" when an owner or admin turned their sign-in off (Settings > People), else ""."""
     # A page asks for the same few people on every task and message it checks, so the roster is decoded once a snapshot.
     return read_cache.value(c, ("auth.standings",), lambda: _standings(c), shared=True).get(pid, "")
 

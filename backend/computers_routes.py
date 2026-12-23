@@ -332,7 +332,7 @@ def start_removal(request: Request, deps: Injected, rid: str, body: M.RemovalSta
 
 
 # A signed-out computer login takes the key it is given again. Attaching a shared key (`credential`) is refused:
-# keys are given to computers in Settings > Models now.
+# keys are given to computers in Settings > Providers now.
 @router.post("/api/v2/computers/{rid}/shared-key")
 def use_shared_key(request: Request, deps: Injected, rid: str, body: M.SharedKeyUse):
     auth = deps.auth

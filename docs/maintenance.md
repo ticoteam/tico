@@ -74,7 +74,7 @@ The Learn and Dream steps are retired: Improve replaces them. Their past runs st
 
 ## Where to see it
 
-- Web: Automations › Maintenance. It is the first row of the list. Its screen has the run's schedule, the pause switch
+- Web: Automations > Routines > Maintenance. It is the first row of the list. Its screen has the run's schedule, the pause switch
   and the monthly cap, one row per step with its switch and How often, Run now, and a Runs tab with each
   step's line. Anyone signed in can read it; only an owner or an admin can change it.
 - API: `GET /api/v2/maintenance`, `PATCH /api/v2/maintenance`, `GET /api/v2/maintenance/runs`, `POST /api/v2/maintenance/run`.

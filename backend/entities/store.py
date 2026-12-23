@@ -2093,7 +2093,7 @@ def _list_detail(c: sqlite3.Connection, r: V.Reader, rows: Sequence[Row], shown:
 
 def type_counts(c: sqlite3.Connection, who: str) -> list[Row]:
     """How many entities of each contact type the reader sees, each stopping at COUNT_CAP and saying so: the Contacts
-    tabs and Settings › Contacts' types read it."""
+    tabs read it."""
     r = V.reader(c, who, need_sensitive=False)
     cl, cparams = V.clause(r)
     out: list[Row] = []

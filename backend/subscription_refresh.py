@@ -176,7 +176,7 @@ def report(c, runner, rid, body):
     return view(value)
 
 
-# A Claude plan's usage, read on demand (Settings > Models: the refresh button beside the plan).
+# A Claude plan's usage, read on demand (Settings > Providers: the refresh button beside the plan).
 #
 # The server asks one online computer that has the plan to read its week, and gives it the plan's setup-token for that one
 # read. A setup-token may only run prompts (Claude Code refuses it `/usage`), so the computer runs a one-line prompt on
@@ -209,7 +209,7 @@ def plan_reading(value):
 
 
 def plan_view(value):
-    """The plan's refresh as Settings > Models shows it: `state` ("requested", "succeeded", "failed", "unavailable",
+    """The plan's refresh as Settings > Providers shows it: `state` ("requested", "succeeded", "failed", "unavailable",
     "expired") and when it was asked; None when never asked."""
     request = (value or {}).get('request')
     if not request:

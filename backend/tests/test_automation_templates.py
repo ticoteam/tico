@@ -39,7 +39,7 @@ def set_templates(api, roles):
 
 
 def listed(api, name):
-    """A channel on the team's Slack list (Settings > Tools > Slack)."""
+    """A channel on the team's Slack list (Library > Apps > Slack)."""
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO slack_channels(key,name,created_at,updated_at) VALUES(?,?,?,?)",

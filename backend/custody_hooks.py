@@ -10,7 +10,7 @@ still makes its tables inert and a start still makes its schema's triggers. Each
 reaches a provider.
 
 - `key_sources(c, key_ids)`: the module's connections that still read one of these vault keys (backend/api_tools.py:
-  Who can use it, and the 409 `key_in_use` on a delete).
+  Who may use it, and the 409 `key_in_use` on a delete).
 - `rekey(c, plain, old, fresh)`: the vault rotation's step (backend/vault_rotate.py) for the fingerprints keyed with the
   vault's data key, in the rotation's transaction.
 - `dev_copy_kept`, `dev_copy_emptied`, `scrub_dev_copy(c, at)`: how a dev copy (backend/devcopy.py) classifies and makes

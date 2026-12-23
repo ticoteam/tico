@@ -632,7 +632,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import system_routines
 
             def recorded(key, work):
-                # One system routine's run, recorded for Settings > Routines (backend/system_routines.py).
+                # One system routine's run, recorded for Automations > Routines (backend/system_routines.py).
                 with system_routines.recording(store, key) as run:
                     work()
                     run.did("Done", quiet=True)
@@ -718,7 +718,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
                         logging.getLogger("tico.scheduler").error("Scheduler tick failed: %s", type(exc).__name__)
                 try:
-                    # Seconds between beats (Automations > Heartbeat), read each pass: 10 by default, 5 to 60.
+                    # Seconds between beats (Automations > Routines > Heartbeat), read each pass: 10 by default, 5 to 60.
                     await asyncio.wait_for(
                         stop.wait(), timeout=await workers.offload("scheduler", fenced(heartbeat.interval), store)
                     )

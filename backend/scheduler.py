@@ -155,7 +155,7 @@ FIXED = {
 
 
 def run_now(store, auth, key, actor):
-    """Run now (Settings > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
+    """Run now (Automations > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
     row when this returns (a failure is recorded, not raised). Returns whether
     background work started."""
     from .store import Problem
@@ -911,7 +911,7 @@ class Scheduler:
                     with locked("goal_colour:" + goal_id) as c:
                         G.refresh(c, [goal_id])
                 run.did("Done")
-        # The controlled jobs, each on its saved preset (Settings > Routines): goal asks and Books check.
+        # The controlled jobs, each on its saved preset (Automations > Routines): goal asks and Books check.
         for key, run in QUICK.items():
             if cfgs and self.due(key, at, cfgs, last):
                 run(self.store, self.execution.auth, at, failures)

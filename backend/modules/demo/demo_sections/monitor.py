@@ -1,4 +1,4 @@
-"""Settings › Monitor demo rows: one human query with a soft-refusal reply and one hard refusal."""
+"""Settings > Status > Monitor demo rows: one human query with a soft-refusal reply and one hard refusal."""
 
 import json
 

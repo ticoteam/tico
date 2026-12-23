@@ -1,4 +1,4 @@
-"""Settings > Computers > Tico AI Gateway (backend/gateway_connection.py), against a fake Gateway on localhost."""
+"""Settings > Providers > Tico Gateway (backend/gateway_connection.py), against a fake Gateway on localhost."""
 
 import json
 import logging

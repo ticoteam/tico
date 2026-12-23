@@ -59,7 +59,7 @@ class Slack(Protocol):
         ...
 
     def listing(self, c: Any) -> list[dict[str, Any]]:
-        """Every channel on the team's list (Settings > Tools > Slack), with its readers."""
+        """Every channel on the team's list (Library > Apps > Slack), with its readers."""
         ...
 
     def channel_map(self, c: Any, settings: Any) -> dict[str, dict[str, Any]]:

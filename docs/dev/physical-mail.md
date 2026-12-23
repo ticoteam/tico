@@ -152,7 +152,7 @@ so a failed one can be retried). An address's page shows its Form 1583 progress 
 owner or admin gives and removes Read on that address there), its automations and its letters (date, sender, kind,
 scan, the task it went to, status), with Retry on a failed one for an owner or admin. Library > Apps > More > Letter settings
 has the addresses with Get an address (owner or admin: state, kind, monthly and scan prices), Bring your own (the
-intake inbox), Who can use it (Read and Remove on all addresses) and Legal mail (who receives legal letters).
+intake inbox), Who may use it (Read and Remove on all addresses) and Legal mail (who receives legal letters).
 
 ## API, CLI and MCP
 

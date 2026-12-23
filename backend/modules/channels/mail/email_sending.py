@@ -1690,7 +1690,7 @@ def drain(store, auth, limit=20, budget=None):
                 try:
                     token = google_tokens.token(c, mailbox, "gmail", write=True)
                 except Problem as problem:
-                    # A failing key or a grant Google refused: the email waits; Tools > Settings > Email says why.
+                    # A failing key or a grant Google refused: the email waits; Library > Apps > More > Email settings says why.
                     # A grant that can only read, or no credential at all, can never send it: it fails.
                     gone = problem.code == "not_connected" and not google_tokens.covered(c, mailbox)
                     refused = problem if problem.code == "read_only" or gone else None
