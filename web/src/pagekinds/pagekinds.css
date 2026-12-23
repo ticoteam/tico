@@ -72,7 +72,8 @@ html[data-layout="cards"] .pk .page-tabs:not(.has-after) .docs{margin-right:calc
 
 /* ---------- body: rows hang their marks in the margin, so titles land on --page-x ---------- */
 .pk-body{padding:0 var(--s-3) var(--s-5) calc(var(--page-x) - var(--s-8))}
-.pk-body.is-empty{display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
+/* an empty state stands in the middle of its page */
+.pk-body:is(.is-empty,:has(>.empty)){display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
 /* What stands under a Section's name starts where the name does, on --page-x. The mock puts the body on the page margin
    less 12 and each block 12 in (finance.css .fin-body, .sec-head, .table cells, .chart-sec, .hbars). Here the body has
    no left padding, since rows hang their marks in the margin, so a table's first column and a chart block take the

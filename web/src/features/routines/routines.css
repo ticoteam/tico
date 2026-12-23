@@ -212,11 +212,6 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
   .rr .match-foot .verb{position:relative}
 }
 
-/* Routines with none of the company's own: the empty state fills the page and Built in sits at its foot (rules.js
-   routinesScreen, state empty) */
-.rr .pk-body:has(>.empty+.stage){display:flex;flex-direction:column}
-.rr .pk-body>.empty:has(+.stage){flex:1}
-
 /* a panel's facts: the label at the left, the value at the right (rules.js routinePanel .kv) */
 .pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3);padding-left:0;padding-right:0}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}

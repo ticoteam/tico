@@ -252,8 +252,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
    the task lists' hanging marks, which a tool's facts and rows do not have */
 .tools .tool-body .stage-head{padding-left:var(--s-2)}
 /* one label column for every fact; a row keeps its height whatever it holds */
-.tools .tool .fact{display:grid;grid-template-columns:128px minmax(0,1fr);justify-content:start;gap:0;height:var(--row);padding:0 var(--s-2);border-radius:var(--r-row)}
-.tools .tool .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
+.tools .tool .fact{display:grid;grid-template-columns:128px minmax(0,1fr);justify-content:start;gap:0;height:auto;min-height:var(--row);padding:0 var(--s-2);border-radius:var(--r-row)}
 .tools .tool .fact-v{min-width:0;max-width:100%;justify-self:start}
 .tools .tool .fact-t>.btn{padding:0;background:none} /* its words start where the other values do */
 .tools .tool .fact-t>.av{margin-right:var(--s-1h);vertical-align:middle}
@@ -331,8 +330,8 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .fv-side,.lib .sp-side{width:auto;border-left:0;border-top:1px solid var(--line);margin:0 var(--s-4);padding:var(--s-1h) 0 0}
   .lib .read-body .sp-side{margin:0}
   .lib :is(.fv-side,.sp-side) .facts .fact,.lib .fv-ver{height:44px}
-  .tools .tool .fact{grid-template-columns:112px minmax(0,1fr);height:auto;min-height:44px;padding-block:var(--s-1)}
-  .tools .tool .fact>span:first-child,.tools .tool .fact-t{white-space:normal;overflow-wrap:anywhere}
+  .tools .tool .fact{grid-template-columns:112px minmax(0,1fr);padding-block:var(--s-1)}
+  .tools .tool .fact-t{white-space:normal;overflow-wrap:anywhere}
   /* a file on the desk is read in the page's own scroll, its facts after it; a frame or a table keeps its own */
   .lib .pk-doc-body.is-framed:has(>.fv-desk){display:block}
   .lib .is-framed>.fv-desk{overflow:visible}
