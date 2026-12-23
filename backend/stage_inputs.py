@@ -285,7 +285,9 @@ def of(
         stage = _stage_name(conn, str(found["stage_id"]))
         line = f"{stage} was said done: {note}" if note else f"{stage} was said done, with no note"
         at = (str(found["entered_at"]), str(found["created_at"]))
-        earlier.append((at, {"kind": "done", "stage": stage, "by": found["by_id"], "line": line}))
+        entry: Row = {"kind": "done", "stage": stage, "by": found["by_id"], "line": line}
+        # A task that comes back round after round says the same each time: only the newest is handed on.
+        earlier = [pair for pair in earlier if pair[1] != entry] + [(at, entry)]
     out += [entry for _at, entry in sorted(earlier, key=lambda pair: pair[0])]
     out += _missing(conn, task, attached)
     if has_filed is False:
