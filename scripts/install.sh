@@ -687,6 +687,7 @@ run_local() {
     say "This install has no computer to run bots on yet: in the app, Settings > Computers > Add computer."
     say "Then connect $plans."
   fi
+  say "Check it any time: cd \"$DIR\" && ${DOCKER_HINT%docker}./scripts/tico-setup doctor"
   say "Add a domain and sign-in for your humans later: docs/install.md, \"Add a domain and sign-in later\"."
 }
 

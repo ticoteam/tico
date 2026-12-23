@@ -28,6 +28,8 @@ ENROLLMENTS_PATH = (
 COMPUTERS_PATH = (
     "/api/v2/operations"  # GET, owner auth: {"machines": [{label, last_seen_at, revoked_at}], "server_time"}
 )
+# GET, a person's auth: {"agents": [{bot, name, can_run, online, computer, problem, fix}]} (backend/health.py)
+AGENTS_RUN_PATH = "/api/v2/health/agents"
 ONLINE_SECONDS = 120  # a computer is online when the server heard from it this recently (backend/runner_online.py)
 
 HEALTH_PATH = "/healthz"
@@ -126,6 +128,7 @@ ENV_ORDER = (
 OWNER_LINK_PATH = "/auth/owner-link"
 DATA_DIR = "/data"
 DATABASE = DATA_DIR + "/hub.sqlite"
+LOCAL_OWNER_TOKEN = DATA_DIR + "/local-owner.token"  # docker/entrypoint.sh writes it on an install with no sign-in
 
 
 def profiles(front_door: str, updater: bool) -> str:

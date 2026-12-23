@@ -186,6 +186,21 @@ SCHEMAS.update(
                 "none and a rollback adds its own (the since query limits it)",
             },
         ),
+        "AgentRunnable": obj(
+            {
+                "bot": "s",
+                "name": "s",
+                "can_run": {
+                    "type": ["boolean", "null"],
+                    "description": "null when nothing says yet: no computer, an offline one, or a tool still installing",
+                },
+                "online": "b",
+                "computer": "n",
+                "problem": "s",
+                "fix": "s",
+            }
+        ),
+        "AgentsRunnable": obj({"agents": items(ref("AgentRunnable"))}),
         "HeartbeatStep": obj(
             {
                 "key": "s",

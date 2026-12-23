@@ -2591,3 +2591,22 @@ def read(request: Request, deps: Injected, since: str | None = None):
             {"update": {**hosted_updates.notice(c, settings), "history": ran}, "backup": replication.status()},
         )
         return {**response, "services": team_services(c, who, auth)}
+
+
+@router.get(
+    "/api/v2/health/agents",
+    **api_v2(
+        "Health",
+        "listAgentsRunnable",
+        "Whether each active agent the caller may read has a computer and a signed-in model to run on",
+        "AgentsRunnable",
+    ),
+)
+def agents_runnable(request: Request, deps: Injected):
+    from .readiness import agents
+
+    who = request.state.identity
+    _person(who)
+    with deps.store.read_transaction() as c:
+        access_to = deps.auth.bot_accesses(c, who)
+        return {"agents": agents(c, deps.settings, lambda bot: access_to.get(bot, {}).get("read", False))}

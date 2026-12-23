@@ -2,6 +2,7 @@
 
     can_run(c, bot, runtime, runner=None, harness="", model="") -> dict
     own_harness(c, bot, runtime) -> str       the bot's own harness for `runtime`, to pass as `harness`
+    agents(c, settings, readable) -> list     every active agent's verdict in short (GET /api/v2/health/agents)
 
 `runner` is a computer id (default: the computer the bot is on). The answer is judged from that computer's last
 heartbeat **for this bot** and its Paid by selection for the tool. With Paid by unset, the check uses the bot's
@@ -148,6 +149,40 @@ def own_harness(c, bot, runtime):
     as `harness`, the way the model picker passes the harness it offers."""
     harness = resolve_harness(_config(c, bot), runtime)
     return harness if runtime and runtime_of(harness) == runtime else ""
+
+
+def agents(c, settings, readable):
+    """Whether each active agent `readable` allows has something to run on, for `tico-setup doctor`: can_run on the
+    runtime and model it is set to. An agent with no provider to run on cannot run; one an external agent runs is left
+    out, as no computer check applies to it."""
+    record, out = providers.load(c, settings), []
+    for row in c.execute("SELECT id,display_name,slug FROM bots WHERE state='active' ORDER BY slug").fetchall():
+        bot = row["id"]
+        if not readable(bot):
+            continue
+        config = _config(c, bot)
+        runtime, model = providers.bot_choice(c, settings, config, record)
+        found = can_run(c, bot, runtime, harness=own_harness(c, bot, runtime), model=model)
+        if not found["applicable"]:
+            continue
+        if not runtime and found["computer"]:
+            found |= {
+                "can_run": False,
+                "problem": "No AI provider is chosen yet",
+                "fix": "Connect one in Settings > Providers",
+            }
+        out.append(
+            {
+                "bot": bot,
+                "name": row["display_name"] or row["slug"],
+                "can_run": found["can_run"],
+                "online": bool(found.get("online")),
+                "computer": (found["computer"] or {}).get("label"),
+                "problem": found.get("problem") or "",
+                "fix": found.get("fix") or "",
+            }
+        )
+    return out
 
 
 def _held(c, bot):

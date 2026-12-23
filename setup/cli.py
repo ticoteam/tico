@@ -25,7 +25,8 @@ def parser() -> argparse.ArgumentParser:
         nargs="?",
         choices=COMMANDS,
         default="run",
-        help="run (default): set up the server; runner: add a Linux computer that runs bots; doctor: re-run the checks; "
+        help="run (default): set up the server; runner: add a Linux computer that runs bots; doctor: re-run the checks "
+        "(on an install made with install.sh --local: Docker, the server, its computers and what each agent runs on); "
         "destroy: remove what setup created on AWS; backup-storage: from a laptop with AWS credentials, create the "
         "backup bucket and its key for a server that has none (then install with --backup existing); support: "
         "what scripts/install.sh runs when it fails, to offer sending the error to Tico support; owner-link: on a "

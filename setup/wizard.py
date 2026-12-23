@@ -24,6 +24,7 @@ from . import (
     dns as dnsmod,
     envfile,
     hosted,
+    local,
     owned,
     remote,
     route53,
@@ -59,6 +60,7 @@ class Deps:
     latest_release: Callable[[], str] = lambda: _latest_release()
     checkout_version: Callable[[], str] = lambda: checkout_version()
     server_release: Callable[[str], str] = lambda url: _server_release(url)
+    install_dir: Callable[[], Path] = lambda: Path(__file__).resolve().parent.parent
 
 
 def _local_compose() -> bytes | None:
@@ -1485,13 +1487,40 @@ def offer_support(io: IO, args, s: Settings, what: str, checks=(), error: str = 
 
 def show(io: IO, checks: list[verify.Check]) -> None:
     for c in checks:
-        io.say(f"  [{'ok' if c.ok else 'FAIL'}] {c.name}: {c.detail}")
+        io.say(f"  [{'FAIL' if not c.ok else 'ok' if c.checked else 'not checked'}] {c.name}: {c.detail}")
         if not c.ok and c.hint:
             io.say(f"         fix: {c.hint}")
 
 
+def _doctor_local(args, io: IO, deps: Deps, install: local.Install) -> int:
+    io.say(f"tico setup doctor for {install.url}")
+    checks, token = local.run_all(install, deps.local_shell())
+    show(io, checks)
+    if all(c.ok for c in checks):
+        return 0
+    if not any(c.name.startswith(("Computer", "Agent", "Owner")) for c in checks):
+        io.say("  Computers and agents were not checked: the server has to answer first.")
+    if not install.support:
+        return 1
+    # What the team called its computers and agents stays out of the request, as its own name does.
+    called = [c.name.partition(" ")[2] for c in checks if c.name.startswith(("Computer ", "Agent "))]
+    support.offer(
+        io,
+        "tico setup doctor (local install)",
+        checks,
+        domains=support.domains_of(install.owner_email),
+        secrets=[token],
+        names=[install.team, *called],
+        version=support.bundle_version(),
+        args=args,
+    )
+    return 1
+
+
 def doctor(args, io: IO, deps: Deps) -> int:
     domain = (args.domain or "").lower()
+    if not domain and (install := local.find(deps.install_dir())):
+        return _doctor_local(args, io, deps, install)
     if not domain:
         known = state.known_domains()
         if len(known) != 1:

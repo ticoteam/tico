@@ -10,27 +10,13 @@ import pytest
 
 from setup import cli, state, support, verify
 from setup.tests import fakes
-from setup.tests.fakes import CaptureIO
+from setup.tests.fakes import AnswerIO, CaptureIO
 
 ROOT = Path(__file__).resolve().parents[2]
 DOMAIN = "tico.acme.example"
 SECRET = "GOCSPX-supersecret-value"
 TICKET = {"ticket_id": "TK-ABCDEFGH", "secret": "s" * 32, "status": "open"}
 HQ = "https://hq.acme-support.example"
-
-
-class AnswerIO(CaptureIO):
-    """A terminal that answers `confirm` from a list, as IO.confirm reads a line."""
-
-    def __init__(self, confirms=(), answers=()):
-        super().__init__(interactive=True, answers=answers)
-        self.confirms, self.asked = list(confirms), []
-
-    def confirm(self, question, default=True):
-        self.asked.append(question)
-        self.shown = self.text  # what the person had read when asked
-        v = (self.confirms.pop(0) if self.confirms else "").strip().lower()
-        return default if not v else v.startswith("y")
 
 
 class Post:

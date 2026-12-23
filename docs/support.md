@@ -128,9 +128,10 @@ Background refresh preserves your draft, focus and scroll position.
   send" instead of asking questions. The check itself works with support off (`POST /api/v2/support/setup-check`, any
   signed-in person, once every 30 seconds each).
 - When the installer or `tico-setup doctor` fails at a terminal, it asks **Send this to Tico support? [y/N]**. Only a
-  `y` sends; with no terminal it never asks. Before asking it prints exactly what would be sent. On yes it asks for an optional email, then sends the failing checks and
+  `y` sends; with no terminal it never asks, and on an install made with `--local` `TICO_SUPPORT=off` in its `.env` turns
+  the question off too. Before asking it prints exactly what would be sent. On yes it asks for an optional email, then sends the failing checks and
   their fixes, the OS, architecture and Tico version as a request of kind `setup`, redacted with the diagnostics rules
-  (`backend/redaction.py`) plus the install's own domain, owner, team name, runner and ssh hosts, and the account name in home folders and ssh
+  (`backend/redaction.py`) plus the install's own domain, owner, team name, agent and computer names a local doctor lists, runner and ssh hosts, and the account name in home folders and ssh
   logins. It prints the
   request's number and a link, `https://updates.tico.team/support/TK-XXXXXXXX#s=...`, where replies show up and where you
   can answer or delete the request. The secret is after the `#`, so it never reaches a server log. `--no-support` or

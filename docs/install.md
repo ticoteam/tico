@@ -101,6 +101,10 @@ It prints a reusable private owner sign-in link. Keep it private: anyone with th
 Recover the token any time with `docker compose exec server cat /data/local-owner.token` in the install directory.
 Open the link in your browser: Tico's setup chat opens.
 
+If something does not work, `cd /opt/tico && sudo ./scripts/tico-setup doctor` (`cd ~/tico && ./scripts/tico-setup doctor`
+on a Mac) checks Docker, the server, whether each computer is connected and whether each agent has something to run on: a
+computer that is online, with its model signed in. It prints a fix for each failure. It needs Python 3 on the computer.
+
 - `--no-runner` installs the server alone. Bots run once you add a computer in **Settings > Computers > Add computer**.
 - Tico Support is on: the **?** chat reaches Tico's free setup and configuration help, and sends only what you submit
   ([PRIVACY.md](../PRIVACY.md)). `--support off` turns it off (`TICO_SUPPORT=off`).
@@ -486,7 +490,8 @@ Credentials never appear on the command line, in the plan, in logs or in the rep
 - **A port is in use.** The installer stops before changing anything; free the port or use `--tunnel`.
 - **Check again later:** `cd /opt/tico && sudo ./scripts/tico-setup doctor --domain tico.example.com` re-runs the checks
   with a fix for each failure. When a check fails, it offers to send the failures to Tico support and prints a link
-  where the reply shows up ([support.md](support.md#reach-us-from-anywhere)); `--no-support` skips the question.
+  where the reply shows up ([support.md](support.md#reach-us-from-anywhere)); `--no-support` skips the question. An
+  install made with `--local` has no domain: leave `--domain` out ([quick start](#quick-start-on-your-own-computer)).
 
 ### Automation
 
