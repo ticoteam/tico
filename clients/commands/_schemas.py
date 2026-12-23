@@ -24,7 +24,7 @@ def _s(description, **extra):
 
 TASK_ID = {
     "type": "string",
-    "description": "Task id: the full id, or 8+ leading characters (`short_id` in task list)",
+    "description": "Task number (`123`), full id, or its 8+ leading characters (`short_id` in task list)",
 }
 
 

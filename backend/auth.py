@@ -1811,10 +1811,10 @@ class Auth:
 
     def resolve_task(self, c, who, ident, visible=None, *, suggest=True):
         """The full task id for what a caller typed: the id itself, a unique prefix of at least
-        TASK_PREFIX_MIN characters, a task's number (`#18945`), or a refusal. Models copy a long
-        UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is only
-        suggested, never used; for the same reason bare digits, which a cut-short id can be, are
-        never read as a number. Only tasks `visible` (default: what this caller may read) are
+        TASK_PREFIX_MIN characters, a task's number (`#18945`, or `18945`: a shell drops a word that
+        starts with `#`, and digits too few to be a prefix can only be a number), or a refusal. Models
+        copy a long UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is
+        only suggested, never used. Only tasks `visible` (default: what this caller may read) are
         matched, so a refusal never names a task the caller cannot see."""
         self.task_snapshot(c)
         if not isinstance(ident, str) or not ident.strip():
@@ -1835,8 +1835,8 @@ class Auth:
                 found.append(row)
             return found
 
-        number = re.fullmatch(r"#(\d{1,18})", ident)
-        if number:
+        number = re.fullmatch(r"#?(\d{1,18})", ident)
+        if number and (ident[0] == "#" or len(ident) < TASK_PREFIX_MIN):
             rows = readable(
                 H._rows(
                     c.execute(
