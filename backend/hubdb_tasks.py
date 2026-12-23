@@ -2606,7 +2606,8 @@ def task_update(
             continue
         sets.append(f"{column}=:{column}")
         args[column] = value
-        H._task_event(conn, task_id, actor, field, row.get(column), value, note or "")
+        why = "" if field == "note" else note or ""  # a new note is the change itself, not its reason
+        H._task_event(conn, task_id, actor, field, row.get(column), value, why)
     if labels is not None:
         H._set_task_tags(conn, actor, task_id, labels, note or "")
         sets.append("updated_at=:updated_at")

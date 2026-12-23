@@ -34,8 +34,10 @@ __all__ = [
 
 
 HISTORY_SUBJECTS = ("task", "goal", "company")
+# An edit of the task's note was stored with the new note as its own reason too: it is given once, as `new`.
 TASK_EVENT_COLUMNS = (
-    "id, subject_id AS task_id, created_at, actor_id AS actor, kind AS field, old, new, note, action_id, via"
+    "id, subject_id AS task_id, created_at, actor_id AS actor, kind AS field, old, new, "
+    "CASE WHEN kind='note' AND note=new THEN '' ELSE note END AS note, action_id, via"
 )
 
 

@@ -13,7 +13,7 @@ def test_show_several_is_one_read(monkeypatch):
 
 def test_show_one_reads_the_task(monkeypatch):
     result = run_line(["task", "show", "T1"], monkeypatch)
-    assert ["GET", "tasks/T1"] in [call[:2] for call in result["http"]]
+    assert ["GET", "tasks/T1?view=detail"] in [call[:2] for call in result["http"]]
 
 
 def test_show_json_is_local_and_still_reads_the_task(monkeypatch):

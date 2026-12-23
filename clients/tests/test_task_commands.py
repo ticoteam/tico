@@ -505,6 +505,24 @@ def test_show_prints_its_lines_and_json_prints_the_task(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["task"]["version"] == 12
 
 
+def test_show_reads_the_comments_and_runs_only_when_they_can_be_printed(monkeypatch, capsys):
+    """The lines say nothing of them, and a busy task's are most of its answer: --json and --fields read the whole."""
+    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
+    api = Recorder(task=TASK)
+    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: api)
+
+    def asked(line, **main):
+        api.calls.clear()
+        assert remotecli.main(hubcli.parser().parse_args(["task", "show", "t_9f3a", *line]), **main) == 0
+        return [query for _, path, query in api.calls if path == "tasks/t_9f3a"]
+
+    assert asked([]) == [{"view": "detail"}]
+    assert asked(["--json"]) == [{}]
+    capsys.readouterr()
+    assert asked([], fields=["task.version"]) == [{}]
+    assert json.loads(capsys.readouterr().out) == {"task.version": 12}
+
+
 REFUSAL = APIError(
     "task_not_met",
     "Not moved. Not met: Checks pass (lint, unit).",
