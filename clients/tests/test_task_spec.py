@@ -90,3 +90,23 @@ def test_the_request_operation_id_is_sent(monkeypatch):
 )
 def test_each_command_calls_its_tool(monkeypatch, argv, tool):
     assert run_line(argv, monkeypatch)["tools"][0][0] == tool
+
+
+@pytest.mark.parametrize(
+    "tool, fields",
+    [
+        ("tico_task_comment", {"text": "Done."}),
+        ("tico_task_comment_edit", {"comment_id": "C1", "text": "Done now."}),
+        ("tico_task_comment_delete", {"comment_id": "C1"}),
+        ("tico_task_comment_withdraw", {"comment_id": "C1"}),
+    ],
+)
+def test_a_comments_answer_is_the_comment_not_the_whole_conversation(tool, fields):
+    from clients import hubtools
+
+    class Api:
+        def post(self, path, body=None, key=None, **_):
+            assert path.startswith("tasks/T1/comments")
+            return {"comment": {"id": "C1"}, "comments": [{"id": "C0"}, {"id": "C1"}], "woke": False}
+
+    assert hubtools.BY_NAME[tool]["fn"](Api(), {"id": "T1", **fields}) == {"comment": {"id": "C1"}, "woke": False}

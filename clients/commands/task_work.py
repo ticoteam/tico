@@ -32,6 +32,14 @@ from clients.commands._shared import (
 from clients.commands._requester import _as_person, _asked
 
 
+def _the_comment(answer):
+    """A comment's answer without the task's whole conversation, which the server sends back beside it: the caller wrote
+    one comment, and reads the rest with tico_task_show."""
+    if isinstance(answer, dict) and "comment" in answer:
+        return {k: v for k, v in answer.items() if k != "comments"}
+    return answer
+
+
 def _posted_file(api, path, name, data, key):
     """One file to a multipart route (a task's files): bytes as they are, up to the server's file limit."""
     import tempfile
@@ -398,7 +406,8 @@ def task_comment(api, args):
         )
         body["attachments"] = list(body.get("attachments") or []) + added
     links = s3links.apply(api, body, ("text",))
-    result = s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/comments", body, key=_key(args)), links)
+    result = _the_comment(_asked(api, args).post(f"tasks/{args['id']}/comments", body, key=_key(args)))
+    result = s3links.annotate(result, links)
     return {**result, "visuals_local": local} if local and isinstance(result, dict) else result
 
 
@@ -422,7 +431,8 @@ def task_comment_edit(api, args):
     if args.get("ok"):
         body["approval_id"] = args["ok"]
     links = s3links.apply(api, body, ("text",))
-    return s3links.annotate(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}", body, key=_key(args)), links)
+    result = _the_comment(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}", body, key=_key(args)))
+    return s3links.annotate(result, links)
 
 
 @tool(
@@ -433,7 +443,7 @@ def task_comment_edit(api, args):
     writes=True,
 )
 def task_comment_delete(api, args):
-    return api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/delete", {}, key=_key(args))
+    return _the_comment(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/delete", {}, key=_key(args)))
 
 
 @tool(
@@ -445,7 +455,7 @@ def task_comment_delete(api, args):
     writes=True,
 )
 def task_comment_withdraw(api, args):
-    return api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/withdraw", {}, key=_key(args))
+    return _the_comment(api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/withdraw", {}, key=_key(args)))
 
 
 @tool(
