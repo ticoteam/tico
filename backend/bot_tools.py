@@ -457,6 +457,18 @@ AGENT_SQL = "SELECT profile,last_seen_at,revoked_at FROM agents WHERE bot=?"
 REQUESTS_SQL = "SELECT * FROM bot_tool_requests WHERE bot=? AND state='pending' ORDER BY created_at,id"
 
 
+class _ConfigRepo(tuple[Any, ...]):
+    """STATE_CONFIG_SQL's row, to prime from the roster's wider one: read by place or by name, as SQLite's own is."""
+
+    __slots__ = ()
+
+    def __getitem__(self, key: Any) -> Any:
+        return tuple.__getitem__(self, {"config": 0, "repo": 1}[key] if isinstance(key, str) else key)
+
+    def keys(self) -> list[str]:
+        return ["config", "repo"]
+
+
 def prime_state(c, bots):
     """Each bot's configuration, computer or external profile, pending tool requests, held keys and mailboxes, read
     together for every bot's listing (per 500 bots, not a dozen reads per bot). Outside a snapshot nothing is kept."""
@@ -470,10 +482,12 @@ def prime_state(c, bots):
     prime_granted(c, ["bot:" + bot for bot in bots])
     agent_subscriptions.prime(c, bots)
     all_configs = {r["bot"]: r for r in cached_configs(c)}
-    prime(c, REPO_SQL, {(bot,): row for bot, row in all_configs.items()})  # a branch's repository is its original's
+    # Every bot's, not only `bots`': a branch's repository is its original's.
+    prime(c, REPO_SQL, {(bot,): read_cache.one_col("repo", row["repo"]) for bot, row in all_configs.items()})
+    stated = {bot: _ConfigRepo((row["config"], row["repo"])) for bot, row in all_configs.items()}
     for part in H.chunks(bots):
         marks = ",".join("?" * len(part))
-        prime(c, STATE_CONFIG_SQL, {(s,): all_configs.get(s) for s in part})
+        prime(c, STATE_CONFIG_SQL, {(s,): stated.get(s) for s in part})
         read_cache.prime_metadata(c, ["agent-tools:" + s for s in part])
         agents = {
             r["bot"]: r
@@ -490,11 +504,18 @@ def prime_state(c, bots):
         }
         prime(c, STATE_RUNNER_SQL, {(s,): runners.get(s) for s in part})
         # The same computers, for the subscription lookups each Model row may make.
-        prime(c, model_subscriptions.RUNNER_READINESS_SQL, {(r["id"],): r for r in runners.values()})
+        prime(
+            c,
+            model_subscriptions.RUNNER_READINESS_SQL,
+            {(r["id"],): read_cache.one_col("readiness", r["readiness"]) for r in runners.values()},
+        )
         prime(
             c,
             model_subscriptions.RUNNER_CAPABILITIES_SQL,
-            {(r["id"],): None if r["revoked_at"] else r for r in runners.values()},
+            {
+                (r["id"],): None if r["revoked_at"] else read_cache.one_col("capabilities", r["capabilities"])
+                for r in runners.values()
+            },
         )
         requests = {}
         for r in c.execute(
@@ -1225,25 +1246,30 @@ def reconcile(c, reported, complete=False):
     A listed entry closes its request to add it; an entry that is gone closes its request to remove it,
     once the report lists something (a runner from before the report lists nothing at all) or the
     request is ten minutes old."""
-    for bot in [row[0] for row in c.execute("SELECT DISTINCT bot FROM bot_tool_requests WHERE state='pending'")]:
-        if bot not in reported:
-            continue
-        raw = [entry for entry in reported[bot] or [] if isinstance(entry, dict)]
-        for request in _requests(c, bot):
-            listed = any(_same(entry, request["entry"]) for entry in raw)
+    if not reported:
+        return
+    stale, done = H.shift(H.now(), seconds=-600), []
+    for part in H.chunks(reported):
+        marks = ",".join("?" * len(part))
+        for request in c.execute(
+            f"SELECT id,bot,kind,entry,created_at FROM bot_tool_requests WHERE bot IN ({marks}) AND state='pending'",
+            part,
+        ):
+            wanted = H._json(request["entry"], {}) or {}
+            raw = [entry for entry in reported[request["bot"]] or [] if isinstance(entry, dict)]
+            listed = any(_same(entry, wanted) for entry in raw)
             if request["kind"] == "update":
-                settled = any(
-                    _same(entry, request["entry"]) and _changed(request["entry"], entry, as_reported=True)
-                    for entry in raw
-                )
+                settled = any(_same(entry, wanted) and _changed(wanted, entry, as_reported=True) for entry in raw)
             else:
                 settled = (
                     listed
                     if request["kind"] == "add"
-                    else (not listed and (complete or raw or request["created_at"] < H.shift(H.now(), seconds=-600)))
+                    else (not listed and (complete or raw or request["created_at"] < stale))
                 )
             if settled:
-                c.execute("UPDATE bot_tool_requests SET state='done' WHERE id=?", (request["id"],))
+                done.append(request["id"])
+    for part in H.chunks(done):
+        c.execute(f"UPDATE bot_tool_requests SET state='done' WHERE id IN ({','.join('?' * len(part))})", part)
 
 
 def close(c, who, bot, admins, auth):
@@ -1294,6 +1320,17 @@ def _admins(request: Request):
     return vault.admins if vault is not None else ()
 
 
+def _naming_tasks(value):
+    """(each part of an answer, at any depth, that names a task, that task's id)."""
+    if isinstance(value, dict):
+        if value.get("task_id"):
+            yield value, value["task_id"]
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _naming_tasks(item)
+
+
 router = api_routing.router()
 
 
@@ -1313,9 +1350,8 @@ def bot_tools(request: Request, bot: str, deps: Injected):
     auth.domain(who)
     from . import task_privacy as privacy
 
-    with store.read() as c:
-        # One snapshot for the whole answer: who may see what and the rows it shows agree, and each row is read once.
-        privacy.snapshot(c)
+    # One snapshot for the whole answer: who may see what and the rows it shows agree, and each row is read once.
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         auth.require_read(c, who, bot)  # a 404 for someone who cannot even see the bot
         if not H.bot(c, bot):
@@ -1326,19 +1362,12 @@ def bot_tools(request: Request, bot: str, deps: Injected):
         if near:
             result["tools"] += _choices(c, bot, result["tools"])
 
-        def redact(value):
-            if isinstance(value, dict):
-                tid = value.get("task_id")
-                if tid and not privacy.task_readable(c, who, H.task(c, tid)):
-                    value.pop("task_id", None)
-                    value.pop("pending", None)
-                for item in value.values():
-                    redact(item)
-            elif isinstance(value, list):
-                for item in value:
-                    redact(item)
-
-        redact(result)
+        named = list(_naming_tasks(result))
+        H.prime_tasks(c, [tid for _part, tid in named], with_tags=False)
+        for part, tid in named:
+            if not privacy.task_readable(c, who, H.task_untagged(c, tid)):
+                part.pop("task_id", None)
+                part.pop("pending", None)
         return result
 
 
