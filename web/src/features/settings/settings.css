@@ -218,6 +218,9 @@ html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .fl-tools .search{flex:0 1 300px;max-width:none}
 .fl-by{margin-left:auto;display:flex;align-items:center;gap:var(--s-2);flex:none;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 .g-fleet .row-cell{color:var(--ink-2)}
+/* a long name wraps, the row growing with it */
+html:not([data-layout="cards"]) .row.g-fleet{height:auto;min-height:var(--row);padding-block:var(--s-0)}
+html:not([data-layout="cards"]) .row.g-fleet>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
 /* a limit, a link to where it is changed */
 .fl-lim{display:flex;align-items:center;justify-self:end;height:var(--ctl-sm);margin:0 calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
 .fl-lim:hover{background:var(--well-2);color:var(--ink)}

@@ -40,6 +40,8 @@
 /* in a thread the card is a link, drawn in line with the timeline's cards: no lift, its files as chips */
 .askcard.is-link{display:block;margin:var(--s-1) 0 var(--s-0);background:none;box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);text-decoration:none}
 .askcard.is-link:hover{background:var(--hover)}
+/* it names the thing: a long name wraps rather than be cut, to three lines at most */
+.askcard.is-link .askcard-top .an-name{white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .askcard.is-link .askcard-top>.ico{width:14px;height:14px;color:var(--faint)}
 .askcard-what{margin-top:var(--s-1);color:var(--ink-2);line-height:var(--lh-read);overflow-wrap:anywhere}
 /* the subject of the email an OK sends, on the ask and on the email's own tab */
@@ -134,8 +136,6 @@
 
 :where(html[data-layout="cards"]){
   .answer.askcard.chat-ok{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3)}
-  /* a card in a chat names the thing: on a phone it wraps rather than be cut, to three lines at most */
-  .askcard.is-link .askcard-top .an-name{white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
   /* the thing takes the card's width (Send email to <name>, read whole), its subject and time under it, and Review & send
      with the rest on a line of their own below */
   .chat-ok-row{flex-wrap:wrap;row-gap:var(--s-1h)}

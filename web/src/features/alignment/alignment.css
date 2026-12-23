@@ -20,16 +20,16 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 /* the goals */
 .al .al-goals{display:flex;flex-direction:column;min-width:0;margin:0;padding:0;list-style:none}
 .al .al-goals[data-drop]{background:var(--hover);border-radius:var(--r-row)}
-.al .al-goal{display:flex;align-items:center;gap:var(--s-2);min-height:28px;padding:0 var(--s-1);border-radius:var(--r-row)}
+.al .al-goal{display:flex;align-items:center;gap:var(--s-2);min-height:28px;padding:var(--s-0) var(--s-1);border-radius:var(--r-row)}
 .al .al-goal:hover{background:var(--hover)}
 .al .al-goal.is-selected{background:var(--selected)}
 .al .al-goal[data-drop]{box-shadow:inset 0 2px 0 var(--focus)}
 .al .al-goal.is-drag{opacity:.5}
-.al .al-title{flex:1;min-width:0;padding:0;border:0;background:none;font-size:var(--t-base);color:var(--ink);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text}
+.al .al-title{flex:1;min-width:0;padding:0;border:0;background:none;font-size:var(--t-base);color:var(--ink);line-height:1.35;text-align:left;overflow-wrap:break-word;cursor:text}
 .al .al-title:disabled{cursor:default;color:var(--ink)}
 .al .al-title:focus-visible{border-radius:var(--r-chip)}
 .al .al-edit{flex:1;min-width:0;height:26px;padding:0 var(--s-1);border:0;border-radius:var(--r-chip);background:var(--well);font-size:var(--t-field);color:var(--ink);outline:var(--focus-ring)}
-.al .al-more{opacity:0}
+.al .al-more{margin-block:calc(-1 * var(--s-0));opacity:0}
 .al .al-goal:hover .al-more,.al .al-goal:focus-within .al-more,.al .al-more[aria-expanded="true"]{opacity:1}
 .al .al-add{display:flex;align-items:center;min-height:28px;padding:0 var(--s-1)}
 .al .al-add-btn{padding:0;border:0;background:none;font-size:var(--t-sm);color:var(--muted);cursor:pointer}
@@ -90,11 +90,11 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-head>span{min-width:0;padding-left:var(--s-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al .al-head>span:first-child{padding-left:0}
 .al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-2))}
-.al .al-who-link{display:flex;align-items:center;gap:var(--s-2);flex:1;min-width:0;height:28px;padding:0 var(--s-1h) 0 var(--s-1);margin-left:calc(-1 * var(--s-1));border-radius:var(--r-row);color:inherit;text-decoration:none}
+.al .al-who-link{display:flex;align-items:center;gap:var(--s-2);flex:1;min-width:0;min-height:28px;padding:0 var(--s-1h) 0 var(--s-1);margin-left:calc(-1 * var(--s-1));border-radius:var(--r-row);color:inherit;text-decoration:none}
 .al .al-who-link:hover{background:var(--hover)}
 .al .al-fold{flex:none;width:20px}
 .al .al-fold.is-folded svg{transform:rotate(-90deg)}
-.al .al-name{min-width:0;font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al .al-name{min-width:0;font-weight:var(--w-strong);line-height:1.35;overflow-wrap:break-word}
 .al .al-up{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px}
 .al .al-latest{position:relative;display:flex;align-items:center;gap:var(--s-1);flex:1;min-width:0;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-sm);white-space:nowrap;text-align:left;cursor:pointer}
 .al .al-latest:hover{background:var(--hover);color:var(--ink)}
@@ -175,7 +175,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 :root[data-layout="cards"] .al .al-add-quiet{width:auto;gap:var(--s-1);padding-right:var(--s-1);font-size:var(--t-sm)}
 :root[data-layout="cards"] .al .al-add-word{display:inline}
 :root[data-layout="cards"] .al .al-title{align-self:stretch}
-:root[data-layout="cards"] .al .al-who-link{height:36px}
+:root[data-layout="cards"] .al .al-who-link{min-height:36px}
 :root[data-layout="cards"] .al :is(button.al-dot,.al-add-quiet,.al-add-btn){position:relative}
 :root[data-layout="cards"] .al button.al-dot::before{content:"";position:absolute;inset:-13px -4px -13px -20px}
 :root[data-layout="cards"] .al .al-add-quiet::before{content:"";position:absolute;inset:-3px -11px}
