@@ -342,8 +342,9 @@ def test_the_log_is_installed_idempotently_and_follows_its_definitions(api, monk
 
 
 def test_a_task_link_rewritten_with_the_same_values_logs_nothing_and_a_change_to_any_column_logs_once(api):
-    """The link triggers fire on a real change to any column (read from the table), never on a rewrite with the same values:
-    a worktree heartbeat rewrote closed tasks' links every few minutes, and each write rebuilt every open board."""
+    """The link triggers fire on a real change to any column (read from the table), never on a rewrite with the same values
+    or on a new time stamp alone: a worktree heartbeat rewrote closed tasks' links every few minutes, a pull request read
+    again with the same answer moved its stamp, and each write rebuilt every open board."""
     store = api.app.state.store
     setup_attempt(api)
     task = post(api, "tasks", {"owner": "ben", "title": "Review the links", "body": "Please."})
@@ -369,8 +370,18 @@ def test_a_task_link_rewritten_with_the_same_values_logs_nothing_and_a_change_to
         ("tasks", "link"),
         ("runner", "worktrees"),
     }
+    assert logged("UPDATE task_links SET updated_at='2026-01-01T00:00:00+00:00' WHERE id='wt1'") == set()
+    # Any other link of the task is no news to the computer that holds its worktree.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at) VALUES('doc1',?,'doc','https://example.com/doc',?)",
+            (task["id"], H.now()),
+        )
+    assert logged("UPDATE task_links SET title='Notes', url='https://example.com/notes' WHERE id='doc1'") == {
+        ("tasks", "link")
+    }
     for column in columns:
-        if column in ("id", "task_id"):
+        if column in ("id", "task_id", "updated_at"):
             continue
         assert ("tasks", "link") in logged(f"UPDATE task_links SET {column}='x{column}' WHERE id='wt1'"), column
     # A pull request link is no worktree: the task still hears of it, the computers do not.

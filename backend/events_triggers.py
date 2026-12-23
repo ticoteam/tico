@@ -19,6 +19,7 @@ __all__ = [
     "_ASKED",
     "_task_parties",
     "_ANY_COLUMN",
+    "_NEWS",
     "FAN_CAP",
     "_NOT_CARRIER",
     "_fan",
@@ -97,6 +98,9 @@ def _task_parties(task: str) -> tuple[str, ...]:
 # A WHEN that is true when any column of its table changed. ensure() fills it in from PRAGMA table_info, so a
 # column added later is covered without a change here, and the trigger is rebuilt because its SQL changed.
 _ANY_COLUMN = "__any_column_changed__"
+# The same but for the row's own `updated_at`: a pull request read again with the same answer moves only that stamp (the
+# next read takes the oldest first, backend/github.py), and no page shows it.
+_NEWS = "__any_column_but_updated_at_changed__"
 
 
 FAN_CAP = 100  # more tasks than this in one change: one `bulk` row, and lists read in full
@@ -400,9 +404,9 @@ TRIGGERS: list[Trigger] = [
         + _needs("task", *("OLD." + p for p in _PARTIES), lists=("OLD.readers",)),
     ),
     ("changes_task_links_insert", "INSERT", "task_links", None, _row("tasks", "link", "NEW.task_id")),
-    # Only a write that changes a column: a rewrite with the same values wakes no stream (a worktree heartbeat did this
-    # every few minutes per closed task).
-    ("changes_task_links_update", "UPDATE", "task_links", _ANY_COLUMN, _row("tasks", "link", "NEW.task_id")),
+    # Only a write that says something new: a rewrite with the same values wakes no stream (a worktree heartbeat did this
+    # every few minutes per closed task), nor does one that only moves the row's time stamp.
+    ("changes_task_links_update", "UPDATE", "task_links", _NEWS, _row("tasks", "link", "NEW.task_id")),
     ("changes_task_links_delete", "DELETE", "task_links", None, _row("tasks", "link", "OLD.task_id")),
     # A relation (parent, related, duplicate, follow-up) changes how both ends show.
     (
