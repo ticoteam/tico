@@ -547,7 +547,8 @@ newest first, so a chat that draws a bot's first row says the latest:
  "code": "worktree_home|null", "until": "<a usage limit's reset>|null", "wake_id": "<its wake>",
  "retry_id": "<the stopped run, when retryable>|null", "retryable": false}
 ```
-- `cant_reply`: `detail` names the real cause in plain words, `fix` the one place a person fixes it (its label says
+- `cant_reply`: what stops the wake's own job, never the hold of another of the agent's jobs (one that waits only for a
+  running turn is `up_next`). `detail` names the real cause in plain words, `fix` the one place a person fixes it (its label says
   what it does: Switch model, Open Computers...), and `code` the claim's own code (backend/wait_reasons.py), so an
   agent reading its status gets the same words and the code. A plan at its usage limit reads "It hit its <plan> usage
   limit (resets <time in UTC>)" with `code` `payer_wait` or `cooling_off` and `until` its reset, which a person's
