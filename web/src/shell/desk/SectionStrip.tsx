@@ -5,7 +5,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { useStripSlot } from '@/shell/Sheet';
 import { useDrawnPath } from './drawn';
-import { useEndRoom } from './endRoom';
+import { BARE, useEndRoom } from './endRoom';
 import { sectionOf, sectionPageOf, type SectionPage } from './model';
 import { fitTabs, scrollTabFor } from './stripFit';
 
@@ -26,7 +26,7 @@ export function SectionStrip({ can = () => true }: SectionStripProps) {
   const pages = section?.pages.filter((k) => can(k.id)) ?? [];
   if (!section || pages.length < 2) return null;
   const open = sectionPageOf(sectionOf(path) === section ? path : drawn);
-  return <Row items={pages} open={open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
+  return <Row items={pages} open={open?.to} page={BARE.has(drawn) ? drawn : open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
 }
 
 const same = (a: readonly number[] | null, b: readonly number[] | null) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
@@ -35,7 +35,7 @@ const same = (a: readonly number[] | null, b: readonly number[] | null) => a ===
  * One row of the strip. On a computer the tabs that fit show and the rest go under "More" at the row's end, so no tab
  * is cut mid-word; the open one always shows. On a phone the row scrolls sideways and fades at the edge it runs off.
  */
-function Row({ items, open, label, cls }: { items: SectionPage[]; open: string | undefined; label: string; cls: string }) {
+function Row({ items, open, page, label, cls }: { items: SectionPage[]; open: string | undefined; page: string | undefined; label: string; cls: string }) {
   const cards = useCards();
   const slot = useStripSlot();
   const navigate = useNavigate();
@@ -45,7 +45,7 @@ function Row({ items, open, label, cls }: { items: SectionPage[]; open: string |
   const [shown, setShown] = useState<number[] | null>(null);
   const on = items.findIndex((k) => k.to === open);
   const key = items.map((k) => k.label).join('|');
-  useEndRoom(end, cards ? undefined : open);
+  useEndRoom(end, cards ? undefined : page);
 
   useLayoutEffect(() => {
     const el = row.current;

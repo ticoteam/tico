@@ -5,7 +5,7 @@ import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { useDrag, announce } from '@/kit/Drag';
 import { SettledSearch } from '@/kit/Field';
-import { useDelayed } from '@/kit/Skeleton';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Segmented } from '@/kit/Segmented';
@@ -20,15 +20,6 @@ import { allPlansQuery, COMPANY_PLAN_TARGET, PlanChip, type PlanRef } from './pl
 import type { AlignmentSearch } from './routing';
 import { UpdateDrawer } from './UpdateDrawer';
 import './alignment.css';
-
-function LoadingMates() {
-  const long = useDelayed(1000);
-  return (
-    <p className="al-none" role="status">
-      {long && 'Loading teammates'}
-    </p>
-  );
-}
 
 /* Alignment: the company's goals over the org chart, every teammate with their own goals on the left and their newest
    update on the right. Filters: My team or All, Yellow & red, Search. An update opens in a pop-up over the chart
@@ -170,7 +161,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             ))}
             {!shown.length &&
               (dirQuery.isPending && !dir ? (
-                <LoadingMates />
+                <SkeletonRows label="Loading teammates" />
               ) : dirQuery.isError && !dir ? (
                 <p className="al-none al-fault">
                   <span>Couldn&apos;t load teammates</span>

@@ -11,7 +11,7 @@ export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipel
   const open = useAction('tasks.open');
   const navigate = useNavigate();
   // blank, not another name, until the pipelines are read
-  const name = current === ALL_TASKS ? 'All tasks' : (pipelines.find((x) => x.id === current)?.name ?? (pipelines.length ? 'Tasks' : '\u00a0'));
+  const name = current === ALL_TASKS ? 'All tasks' : (pipelines.find((x) => x.id === current)?.name ?? (current && pipelines.length ? 'Tasks' : '\u00a0'));
   return (
     <Menu
       align="start"

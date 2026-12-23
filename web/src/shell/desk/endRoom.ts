@@ -8,7 +8,7 @@ const GUESS = 320;
 const FIRST = 1500;
 const ALL = 3000;
 /** The pages with no buttons of their own there: every tab that fits shows at once. */
-const BARE = new Set(['/company', '/company/usage', '/improve']);
+export const BARE = new Set(['/company', '/company/usage', '/improve', '/rules/links']);
 
 /** Keeps the room a page's buttons took here last while they load, so the strip's tabs do not go under More as they
     land (desk.css `--room`). */
