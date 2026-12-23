@@ -10,7 +10,7 @@
 //! it is no longer canceled, so a canceled or failed switch leaves the old login working), and lets the company's shared key sign a signed-out computer login in again.
 //! A computer login a person signed out stays signed out (signin.rs SIGNED_OUT_FILE).
 //!
-//! Connect (`connect`, Settings > Models) signs a plan in for a company subscription and leaves this computer's own login
+//! Connect (`connect`, Settings > Providers) signs a plan in for a company subscription and leaves this computer's own login
 //! as it was: the CLI prints a token, or writes its login in a home of its own. That one result goes to the server in its
 //! own request (`runner-logins/<id>/subscription`, backend/model_subscriptions.py) and is kept nowhere here. No line of a
 //! Connect's output is relayed, and its link and code are read only from what came before the token.

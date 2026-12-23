@@ -95,7 +95,7 @@ def _auto(c, settings, bot, authors):
         + (
             ": " + "; ".join(refused[:3])
             if refused
-            else ": enable an AI provider in Settings > Computers, or name one with --check-model"
+            else ": enable an AI provider in Settings > Providers, or name one with --check-model"
         ),
     )
 
@@ -126,7 +126,7 @@ def choose(c, settings, bot, spec, role, authors=()):
         raise CheckModelError(
             "check_model",
             f"{model} runs on the Tico AI Gateway, and this company's models choice keeps reviews and checks on "
-            "subscriptions: name a subscription model, or list it in Settings > Computers check models",
+            "subscriptions: name a subscription model, or add it to the check models",
         )
     row = models.get(model) or {}
     effort = str(row.get("default_effort") or "")

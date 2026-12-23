@@ -338,7 +338,7 @@ def check_runtime(r, entry, defaults):
     runtime = e.get("runtime")
     if not runtime or runtime == "default":
         # The registry names no runtime: the company's provider choice decides on the server.
-        r.warn("runtime: none in the registry; the bot runs on the company default (Settings > Computers)")
+        r.warn("runtime: none in the registry; the bot runs on the company default (Settings > Agents > Defaults)")
         return
     model = e.get("model", "default")
     effort = e.get("reasoning_effort", "default")

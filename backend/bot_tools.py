@@ -244,7 +244,7 @@ def _declared_tool(entry, used, label):
             "problem",
             problem
             or "Tico has no Google access for this bot's mailbox: mail and calendar run on the server, so connect Google in "
-            "Library > Tools > Email (Connect Workspace) and give the bot its mailbox",
+            "Library > Apps > More > Email settings and give the bot its mailbox",
         )
     elif credential == "missing":
         status, problem = "problem", problem or f"Credential missing on {label}"

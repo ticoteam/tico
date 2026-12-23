@@ -137,7 +137,7 @@ def trigger_rotate(api, args):
     "tico_trigger_sign",
     "Verify every call to a trigger. `secret` is the one the sender gave you; empty makes a new one, returned once. "
     "`off` stops checking. "
-    "Agent Ops asked by a person can't pass a secret on: they type it in Automations › Incoming webhooks.",
+    "Agent Ops asked by a person can't pass a secret on: they type it in Automations > Routines > Webhooks.",
     {
         **TRIGGER,
         "preset": {
@@ -273,7 +273,7 @@ def trigger_relay_delete(api, args):
 
 # `tico trigger ...` (clients/cli_spec.py): each leaf's flags come from its tool's schema.
 CLI = (
-    Group("trigger", "webhooks that start automations (Automations › Incoming webhooks)"),
+    Group("trigger", "webhooks that start automations (Automations > Routines > Webhooks)"),
     Command(
         "trigger list",
         "the triggers, with their addresses (no secrets) and 24-hour counts",
@@ -939,7 +939,7 @@ _HEADERS = (
 _EVENTS = Arg("events", action="store", nargs="+")
 
 WEBHOOK = (
-    Group("webhook", "outgoing webhooks: Tico posts events to an address you choose (Tools › Webhooks)"),
+    Group("webhook", "outgoing webhooks: Tico posts events to an address you choose (Library > Apps)"),
     Command(
         "webhook list",
         "the endpoints you may see, with 7-day delivered and failed counts",

@@ -559,9 +559,9 @@ def _refused(c, who, addr, need):
     words = {"draft": "write drafts in", "organize": "organize", "send": "send from"}[need]
     if mailbox_access.level(c, who, addr) == "read_write":
         raise Problem(
-            "forbidden", f"Tico may not {words} {addr}: it is off in Tools > Settings > Email > What Tico may do", 403
+            "forbidden", f"Tico may not {words} {addr}: it is off in Library > Apps > More > Email settings", 403
         )
-    raise Problem("forbidden", f"You may not {words} {addr} (Tools > {addr} > Who can use it)", 403)
+    raise Problem("forbidden", f"You may not {words} {addr} (Library > Apps > {addr} > Who may use it)", 403)
 
 
 def answered(c, addr, body):
@@ -879,9 +879,9 @@ def organize(request: Request, body: dict, deps: Injected):
     def access(c):
         if not mailbox_access.may(c, who, addr)["organize"]:
             if mailbox_access.level(c, who, addr) == "read_write":
-                reason = f"Tico may not organize {addr}: it is off in Tools > Settings > Email > What Tico may do"
+                reason = f"Tico may not organize {addr}: it is off in Library > Apps > More > Email settings"
             else:
-                reason = f"You may not organize {addr} (Tools > {addr} > Who can use it)"
+                reason = f"You may not organize {addr} (Library > Apps > {addr} > Who may use it)"
             raise Problem("forbidden", reason, 403)
         if not google_tokens.covered(c, addr):
             raise Problem("mailbox", "Live organizing needs Whole Workspace or Connect Google", 422)

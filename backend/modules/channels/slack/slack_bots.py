@@ -13,7 +13,7 @@ gateway: with it off, every route here answers 503 and says what to start.
     GET  /api/v2/slack/files/{id}    a file someone shared, downloaded by the gateway
 
 Every gate is here, not on the computer: the bot's `service: slack` entry (`read`, `post`, and its `channels` and `dms`
-scope), onboarding, the channel list (Settings > Tools > Slack: readers, posting on, an id), the length limit
+scope), onboarding, the channel list (Library > Apps > Slack: readers, posting on, an id), the length limit
 (slack_gateway.POST_CHARS), a recipient on the roster who may sign in, the org rule check on what is posted, and
 screening on what is read. The gateway refuses a channel shared outside the workspace (Slack Connect) for both, since
 only Slack can say. `channels: all` (or `"*"`) lets a bot read any channel the gateway can see; it widens reads only,
@@ -195,7 +195,7 @@ def may_read(c: Any, settings: Any, bot: str, allowed: set[str], ref: str, every
         raise Problem(
             "slack_scope",
             f"{bot_name(c, bot)} may not read {ref}. Its Slack channels are: {names}. An owner or admin can add it as a "
-            "reader (Settings > Tools > Slack, or ask Agent Ops).",
+            "reader (Library > Apps > Slack, or ask Agent Ops).",
             403,
         )
     return target
@@ -210,7 +210,7 @@ def postable(c: Any, settings: Any, ref: str) -> dict[str, Any]:
     if entry is None:
         raise Problem(
             "slack_channel",
-            f"{ref} is not on the Slack channel list. An owner or admin adds it in Settings > Tools > Slack.",
+            f"{ref} is not on the Slack channel list. An owner or admin adds it in Library > Apps > Slack.",
             403,
         )
     if not entry["post"]:

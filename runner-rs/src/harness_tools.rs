@@ -83,7 +83,7 @@ pub struct Login {
     /// Platforms (runner::platform, e.g. "darwin") where the CLI keeps this login in the system keychain rather than in
     /// `files`: a switch cannot sign in on the side there, so it is not offered.
     pub keychain: Vec<String>,
-    /// Connect (Settings > Models): the command that signs a plan in for a company subscription. Empty: not offered.
+    /// Connect (Settings > Providers): the command that signs a plan in for a company subscription. Empty: not offered.
     pub connect: Vec<String>,
     /// How Connect's result comes out: the command prints a token starting with this...
     pub connect_token: String,

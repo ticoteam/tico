@@ -182,7 +182,7 @@ def test_a_create_whose_answer_was_lost_is_this_companys_on_the_next_try_never_s
     connect(api)
     gh.lose_next_create_response = True  # GitHub made the repository; its answer never arrived
     assert make(api, passes=1) == [[]]
-    assert progress(api)["problem"], "Tools > GitHub says nothing about the create that failed"
+    assert progress(api)["problem"], "Library > Apps > GitHub says nothing about the create that failed"
     api.clock.forward(maker.LONGEST_WAIT)
     make(api)
     assert progress(api) == {"made": TEAM, "taken": 0, "waiting": 0, "problem": ""}

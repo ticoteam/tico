@@ -1281,7 +1281,7 @@ impl Repositories {
             .map_err(|e| msg(crate::gitcred::token_problem(&e, &full)))?;
         let token = text_of(&granted["token"]);
         if token.is_empty() {
-            return Err(msg(format!("Tico could not get a GitHub read token for {full}: the GitHub App gave none; check Settings > Tools > GitHub")));
+            return Err(msg(format!("Tico could not get a GitHub read token for {full}: the GitHub App gave none; check Library > Apps > GitHub")));
         }
         *token_out = token.clone();
         let covered = granted["repositories"]

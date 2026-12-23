@@ -1023,7 +1023,7 @@ class Vault:
             and not row['tool_id']
             and inferred in providers.MODEL_KEY_NAMES
         ):
-            raise Problem('subject', "Choose the key as the agent's Paid by in Settings > Agents", 422)
+            raise Problem('subject', "Choose the key as the agent's Paid by in its Settings", 422)
         if inferred and not row['env']:
             # Older name-only model keys gain a variable only when someone grants them.
             c.execute(

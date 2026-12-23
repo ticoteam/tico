@@ -50,7 +50,7 @@ INTRO_PAGES = 64
 
 def known(key: str) -> None:
     if key.startswith("assistant."):
-        raise Problem("forbidden", "Your Assistant's settings are set in Settings > General", 403)
+        raise Problem("forbidden", "Your Assistant's settings are set in Settings > Account", 403)
     if key not in KEYS:
         raise Problem("key", "No such preference", 422)
 

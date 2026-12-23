@@ -3218,7 +3218,7 @@ def health_findings(c, settings):
             "title": f"{share}% of rule checks went unchecked today",
             "detail": f"{s['unchecked_today']} of {total} bot outputs that rules apply to went out unchecked today "
             "(no decision model, the decisions monthly cap, the day's call cap, the deadline or an error).",
-            "fix": "Check the Tico AI Gateway key and the Monthly cap in Automations > Maintenance; the Rules page "
+            "fix": "Check the Tico AI Gateway key and the Monthly cap in Automations > Routines > Maintenance; the Rules page "
             "header shows what is left.",
         }
     ]

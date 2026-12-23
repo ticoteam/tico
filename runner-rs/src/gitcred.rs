@@ -28,7 +28,7 @@ pub const TOKENS_KEY: &str = "TICO_GITHUB_TOKENS";
 pub const OTHER_TOKEN_KEY: &str = "TICO_GITHUB_OTHER_TOKEN";
 pub const TURN_PATH_KEY: &str = "TICO_TURN_PATH";
 pub const REPOSITORY_KEY: &str = "TICO_GITHUB_REPOSITORY";
-pub const FAILED_HELPER: &str = "!f() { echo \"Tico: GitHub App token unavailable; check Settings > Tools > GitHub\" >&2; echo quit=true; }; f";
+pub const FAILED_HELPER: &str = "!f() { echo \"Tico: GitHub App token unavailable; check Library > Apps > GitHub\" >&2; echo quit=true; }; f";
 pub const STATIC_HELPER: &str =
     "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f";
 const GIT_MARGIN: f64 = 600.0;
@@ -498,7 +498,7 @@ pub fn token_problem(e: &ApiError, repository: &str) -> String {
     let why = if e.code == "github_repo_not_accessible"
         || (e.status == 409 && detail.contains("not reachable"))
     {
-        "the GitHub App is not installed on it or cannot reach it; add it to the App's repository access on GitHub, then check Settings > Tools > GitHub".to_string()
+        "the GitHub App is not installed on it or cannot reach it; add it to the App's repository access on GitHub, then check Library > Apps > GitHub".to_string()
     } else if e.status == 403 && detail.contains("organization") {
         format!("it is outside the connected GitHub organization ({detail})")
     } else if e.status != 0 {
@@ -969,7 +969,7 @@ pub fn missing_token_line(refused: &str) -> String {
         .take(300)
         .collect();
     if refused.is_empty() || refused == "no token" {
-        "Tico runner: no GitHub App token for this repository; check Settings > Tools > GitHub"
+        "Tico runner: no GitHub App token for this repository; check Library > Apps > GitHub"
             .to_string()
     } else {
         format!("Tico runner: no GitHub App token for this repository: {refused}")
@@ -1369,13 +1369,13 @@ mod tests {
     fn git_and_gh_show_the_hubs_reason_or_where_to_look() {
         assert_eq!(
             missing_token_line(""),
-            "Tico runner: no GitHub App token for this repository; check Settings > Tools > GitHub"
+            "Tico runner: no GitHub App token for this repository; check Library > Apps > GitHub"
         );
         assert_eq!(missing_token_line("no token"), missing_token_line(""));
         let said = missing_token_line(&no_token_reason(&withheld(), Some("Acme/emp-legal")));
         assert!(
             said.starts_with("Tico runner: no GitHub App token for this repository: Tico gives no GitHub token for Acme/emp-legal: Bot history")
-                && !said.contains("Settings > Tools"),
+                && !said.contains("Library > Apps"),
             "{said}"
         );
     }

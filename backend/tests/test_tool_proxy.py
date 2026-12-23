@@ -179,7 +179,7 @@ def test_a_token_works_only_for_its_tool_and_its_live_run(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=? WHERE subject='bot:ops'", (H.now(),))
     r = call(api, "GET", "api/v1/me/", token)
-    assert r.status_code == 403 and "Tools > Close CRM" in r.json()["error"]["detail"]
+    assert r.status_code == 403 and "Library > Apps > Close CRM" in r.json()["error"]["detail"]
     # The run ended: refused, and nothing more reached the vendor.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=NULL WHERE subject='bot:ops'")
@@ -574,14 +574,14 @@ def test_a_name_that_resolves_to_a_private_address_is_refused_and_nothing_is_sen
         ANSWERS["api.close.example"] = answer
         r = call(api, "GET", "api/v1/me/", token)
         assert r.status_code == 403 and r.json()["error"]["code"] == "tool_address", answer
-        assert "Change it on Tools > Close CRM" in r.json()["error"]["detail"]
+        assert "Change it in Library > Apps > Close CRM" in r.json()["error"]["detail"]
     assert vendor.seen == []
     with api.app.state.store.read() as c:
         assert [r["result"] for r in c.execute("SELECT result FROM tool_calls")] == ["refused"] * 4
     # A local name is refused by its spelling, before any lookup.
     from backend import tool_proxy
 
-    assert "Change it on Tools > Meta" in tool_proxy.address_problem("https://metadata.internal/", "Meta")
+    assert "Change it in Library > Apps > Meta" in tool_proxy.address_problem("https://metadata.internal/", "Meta")
 
 
 class Refusing:

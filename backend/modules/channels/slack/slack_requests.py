@@ -43,7 +43,7 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 NOISE_SUBTYPES = {"channel_join", "channel_leave", "group_join", "group_leave"}
 NOT_RUNNING = (
     "The Slack gateway is not answering, so Tico cannot reach Slack for bots. Start it: TICO_SLACK_GATEWAY_ENABLED=1 "
-    "and the slack profile in COMPOSE_PROFILES (docs/slack-gateway.md), with the tokens in Tools > Slack."
+    "and the slack profile in COMPOSE_PROFILES (docs/slack-gateway.md), with the tokens in Library > Apps > Slack."
 )
 HISTORY_REFUSALS = {
     "not_in_channel": {
@@ -444,7 +444,7 @@ def _file(gateway: Any, params: dict[str, Any], rid: str) -> dict[str, Any]:
         raise Refused(
             "files_scope",
             "Slack sent its sign-in page instead of the file: the Slack app needs the files:read scope "
-            "(connectors/slack-app-manifest.yaml); reinstall it and paste the new token in Tools > Slack",
+            "(connectors/slack-app-manifest.yaml); reinstall it and paste the new token in Library > Apps > Slack",
             502,
         )
     if status != 200:

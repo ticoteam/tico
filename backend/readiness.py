@@ -276,7 +276,7 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
             return verdict(
                 False,
                 "The Tico AI Gateway is not connected",
-                "Save the gateway key in Settings > Computers",
+                "Save the gateway key in Settings > Providers",
                 "#/settings",
             )
         # Only a computer that says it runs bots as their own user, or a cloud machine's trust group, runs a Tico turn
@@ -289,7 +289,7 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
             return verdict(
                 False,
                 label + " can't run Tico Gateway work (it needs Tico's Docker runner)",
-                "Sign in to Claude or ChatGPT in Settings > Computers, or add a Docker runner",
+                "Sign in to Claude or ChatGPT in Settings > Providers, or add a Docker runner",
                 "#/settings",
             )
         return verdict(

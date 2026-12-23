@@ -267,9 +267,7 @@ USER_AAD = b"tico-github-user-token:v1"
 # A kept installation token (github_installation_tokens) is sealed for its scope: a row moved to another scope opens none.
 TOKEN_AAD = b"tico-github-installation-token:v1:"
 ACCESS_MARGIN = 10 * 60  # a user token this close to its end is refreshed first
-NOT_AUTHORIZED = (
-    "Tico is not authorized to create repositories in the personal account yet: authorize Tico in Tools > GitHub"
-)
+NOT_AUTHORIZED = "Tico is not authorized to create repositories in the personal account yet: authorize Tico in Library > Apps > GitHub"
 
 # Replaced in tests with an httpx.MockTransport so nothing reaches the network.
 TRANSPORT = None
@@ -1775,7 +1773,7 @@ class GitHubApp:
             if personal and empty and not self.user_authorized():
                 detail = (
                     f"A person must act: Tico is not authorized to create repositories in {row['org']} yet, so "
-                    f"{row['org']}/{name} was not created. Authorize Tico in Tools > GitHub, or create it {how} "
+                    f"{row['org']}/{name} was not created. Authorize Tico in Library > Apps > GitHub, or create it {how} "
                     f"({found['create_url']})."
                 )
             else:
@@ -1927,8 +1925,8 @@ class GitHubApp:
             "github_repo_taken",
             f"No repository was made for {slug}: {repository} already exists on GitHub and this company did not make "
             f"it, so Tico leaves it alone and never pushes there. {slug} works from its computer as usual; its "
-            "history is not backed up to GitHub. If that repository is this company's, point the bot at it in "
-            "Settings > Agents; if it is another company's, connect a GitHub organization of your own.",
+            "history is not backed up to GitHub. If that repository is this company's, point the agent at it "
+            "in its Settings; if it is another company's, connect a GitHub organization of your own.",
             409,
         )
 
@@ -1966,7 +1964,7 @@ class GitHubApp:
         if account_kind(row) == PERSONAL and not self.user_authorized():
             return {
                 "status": "missing",
-                "detail": f"Tico is not authorized to create repositories in {row['org']} yet. Authorize Tico in Tools > GitHub first. No repository has been created.",
+                "detail": f"Tico is not authorized to create repositories in {row['org']} yet. Authorize Tico in Library > Apps > GitHub first. No repository has been created.",
             }
         return {"status": "available", "detail": "The connected installation currently has Administration: write."}
 
@@ -2587,7 +2585,7 @@ def _invalid_state():
 
 def _stale_return(request, service):
     """GitHub's return with a state that is used up or too old: a second return, Back to GitHub's Create page, or a
-    slow one. A browser lands on Tools > GitHub, which says which in one sentence (`again` when the App is already
+    slow one. A browser lands on Library > Apps > GitHub, which says which in one sentence (`again` when the App is already
     saved: nothing was changed, and a second App GitHub made on the way is never saved here); an agent gets the
     refusal."""
     if "text/html" not in request.headers.get("accept", ""):

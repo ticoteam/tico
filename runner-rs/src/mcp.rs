@@ -364,7 +364,7 @@ pub fn servers_for_run(
                 None => {
                     problems.push(format!(
                         "{service}: MCP server not passed. Tico holds its key, so it is reached through Tico, and its \
-                         address {} is not under {}'s API address{}. Set that address to the MCP server's in Tools > {}",
+                         address {} is not under {}'s API address{}. Set that address to the MCP server's in Library > Apps > {}",
                         text_of(&url),
                         tool.name,
                         if tool.base.is_empty() { String::new() } else { format!(" {}", tool.base) },
@@ -883,7 +883,7 @@ mod tests {
             problems[0].starts_with("linear: MCP server not passed. Tico holds its key"),
             "{problems:?}"
         );
-        assert!(problems[0].ends_with("in Tools > Linear"));
+        assert!(problems[0].ends_with("in Library > Apps > Linear"));
     }
 
     #[test]

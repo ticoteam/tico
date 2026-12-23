@@ -610,7 +610,7 @@ def migrate(c, tell=True):
             "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n"
             + "\n".join(lines)
             + more
-            + "\nChange one in Settings > Agents > Edit, or with `tico bot profile <bot> <name>`.",
+            + "\nChange one in the agent's Settings, or with `tico bot profile <bot> <name>`.",
         )
     return sum(len(v) for v in told.values())
 

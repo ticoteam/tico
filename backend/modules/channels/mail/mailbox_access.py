@@ -454,8 +454,8 @@ def action_refusal(c, owner, mailbox, action, args=None, *, queued=False):
     words = {"organize": "organize", "draft": "write drafts in", "send": "send from"}
     address = str(mailbox or "").strip().lower()
     if level(c, owner, mailbox) == "read_write":
-        return f"Tico may not {words[need]} {address}: it is off in Tools > Settings > Email > What Tico may do"
-    return f"the automation's owner may not {words[need]} {address} (Tools > {address} > Who can use it)"
+        return f"Tico may not {words[need]} {address}: it is off in Library > Apps > More > Email settings"
+    return f"the automation's owner may not {words[need]} {address} (Library > Apps > {address} > Who may use it)"
 
 
 # ---------------------------------------------------------------------------------------------------- changes

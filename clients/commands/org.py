@@ -976,7 +976,7 @@ SPEND = (
 )
 
 HISTORY = (
-    Group("history", "recent company changes and activity log (Settings > History > Log)"),
+    Group("history", "recent company changes and activity log (Settings > Status > History)"),
     Command(
         "history list",
         "pull recent changes (docs, pages, rules, automations, goals, tools, social) or activity",

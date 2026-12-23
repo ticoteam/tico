@@ -358,7 +358,7 @@ def runs_of(store, job):
 def a_real_pass_fails(app, periodic, table):
     """Two real passes of `periodic` (its own tick, on a thread, under the guard) against a store whose `table` is gone,
     so each fails where a broken database would fail it, and the first failure does not end the loop. Returns the system routines its failure recorded
-    (Settings > Routines keeps the last run of each; a quiet "Done" of a job that does not apply here is not kept)."""
+    (Automations > Routines keeps the last run of each; a quiet "Done" of a job that does not apply here is not kept)."""
     with app.state.store.transaction() as c:
         c.execute(f"ALTER TABLE {table} RENAME TO gone_{table}")
     periodic.rest = Script([], stop_at=3 if periodic.wait_first else 2)
@@ -378,7 +378,7 @@ def test_the_directory_ticks_at_once_then_every_minute_and_a_failure_goes_to_tel
     with monkeypatch.context() as patched:
         patched.setattr(app.state.directory, "tick", lambda record=False: calls.append(record))
         periodic.work()
-    assert calls == [True], "the server's own timer records its run (Settings > Routines)"
+    assert calls == [True], "the server's own timer records its run (Automations > Routines)"
     a_real_pass_fails(app, app.state.directory.periodic(telemetry), "registry_metadata")
     assert telemetry.captured == [("directory", "OperationalError")] * 2
 
@@ -552,7 +552,7 @@ def test_letters_sync_at_once_then_every_thirty_seconds_and_a_supplier_failure_i
         "Letters sync failed: OSError",
         "Letters sync failed: ValueError",
     ]
-    assert "letters" in failed_runs(app.state.store), "Settings > Routines shows the failed run"
+    assert "letters" in failed_runs(app.state.store), "Automations > Routines shows the failed run"
 
 
 def test_a_letters_pass_that_fails_any_other_way_ends_the_loop_as_before(app):

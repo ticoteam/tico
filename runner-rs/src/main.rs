@@ -344,7 +344,7 @@ fn profile_main(action: ProfileAction, config: &mut config::Config) -> i32 {
                     .next()
                     .unwrap_or_default();
                 let name = harness_tools::name_for(&runtime);
-                println!("{name} authenticates with an API key, not an interactive login: save {key} in Tools > Credentials and grant it to the bot. This profile's {name} sessions live in {}.", home.display());
+                println!("{name} authenticates with an API key, not an interactive login: save {key} in Library > Apps and grant it to the bot. This profile's {name} sessions live in {}.", home.display());
                 return 0;
             }
             if command.is_empty()

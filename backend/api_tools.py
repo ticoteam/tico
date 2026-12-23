@@ -364,11 +364,11 @@ def key_for(c, tool_id, subject):
     if not held:
         if _held(c, tool_id, subject):
             raise Problem(
-                "tool_access", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 403
+                "tool_access", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 403
             )
         raise Problem(
             "tool_access",
-            f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Tools > "
+            f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Library > Apps > "
             f"{tool['name']} > Who can use it",
             403,
         )
@@ -1392,7 +1392,7 @@ def _check_tool(store, vault, tool_id):
         elif not tool["base_url"] or not check_path_of(tool):
             raise Problem(
                 "check",
-                f"{tool['name']} has no check. Set its address and check path in Tools > {tool['name']} > Settings",
+                f"{tool['name']} has no check. Set its address and check path in Library > Apps > {tool['name']}",
                 409,
             )
         else:
@@ -1424,7 +1424,7 @@ def _check_tool(store, vault, tool_id):
     if not stored:
         if held:
             raise Problem("check", f"{tool['name']} holds only ids, no key to check", 409)
-        raise Problem("check", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 409)
+        raise Problem("check", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 409)
     results = [(key, *_check_one(tool, key, secret)) for key, secret in stored]
     stored = None  # the values leave scope before anything is written
     return _record_checks(store, tool_id, results)
@@ -1986,7 +1986,7 @@ def _key_at(c, tool_id, level, other_than=None, env=None):
 def _taken(tool, level):
     return Problem(
         "key_level",
-        f"{tool['name']} already has a {LEVEL_NAMES[level]} key. Replace its value in Tools > {tool['name']} > Keys",
+        f"{tool['name']} already has a {LEVEL_NAMES[level]} key. Replace its value in Library > Apps > {tool['name']}",
         409,
     )
 
@@ -2259,14 +2259,14 @@ def _set_level(c, who, vault, tool, tool_id, subject, level):
         )
         if target is None:
             raise Problem(
-                "tool_access", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 409
+                "tool_access", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 409
             )
     elif level == "read_write":
         target = next((k for k in keys if k["access_level"] == "read_write"), None)
         if target is None:
             raise Problem(
                 "tool_access",
-                f"{tool['name']} has no Read and write key. Add one in Tools > {tool['name']} > Keys",
+                f"{tool['name']} has no Read and write key. Add one in Library > Apps > {tool['name']}",
                 409,
             )
     for key in _keys(c, tool_id):
@@ -2290,7 +2290,9 @@ def _set_template_level(c, who, vault, tool, subject, level, keys):
             targets[key["env"]] = key
     if not targets:
         missing = "stored key" if level == "read" else "Read and write key"
-        raise Problem("tool_access", f"{tool['name']} has no {missing}. Add one in Tools > {tool['name']} > Keys", 409)
+        raise Problem(
+            "tool_access", f"{tool['name']} has no {missing}. Add one in Library > Apps > {tool['name']}", 409
+        )
     chosen = {k["id"] for k in targets.values()}
     for key in _keys(c, tool["id"]):
         if key["id"] not in chosen:

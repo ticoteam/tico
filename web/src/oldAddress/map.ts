@@ -247,6 +247,7 @@ export const ROWS: readonly Row[] = [
       const t = dec(tab);
       if (t === 'due' || t === 'automations') return '/company/routines';
       if (t === 'suggested') return at('/rules', { suggested: 1 });
+      if (t === 'defaults') return at('/rules', { panel: 'defaults' });
       return at('/rules', { scope: RULES_SCOPE[t] || null });
     },
   },
