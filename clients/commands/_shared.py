@@ -103,7 +103,7 @@ def _seen(args):
 def version_needed(task_id=None):
     """The refusal of a change sent without a version: what to add, and where the number is printed."""
     return (
-        f"Add --version N: the version you were last shown (`tico task show {task_id or '<id>'}` prints it, as do a "
+        f"Add --version N (`version` in a tool call): the version you were last shown (`tico task show {task_id or '<id>'}` prints it, as do a "
         "list row and your wake)."
     )
 
