@@ -544,9 +544,12 @@ def tasks(
             return sorted(found, key=lambda row: place[row["id"]])
 
         def trim_rows(rows):
-            if not links:
-                for row in rows:
+            for row in rows:
+                if not links:
                     row.pop("links", None)
+                # How many files a task has, not their names: hundreds on some, and half of the answer.
+                if "attachments" in row:
+                    row["files"] = len(row.pop("attachments"))
             # A board or a bot's task list polling many tasks needs neither their text nor their criteria.
             if brief:
                 for row in rows:

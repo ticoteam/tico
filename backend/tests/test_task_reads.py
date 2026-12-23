@@ -489,6 +489,19 @@ def test_links_false_leaves_out_each_rows_links_and_nothing_else(api):
         assert {k: v for k, v in lean.items() if k != "tasks"} == {k: v for k, v in whole.items() if k != "tasks"}
 
 
+def test_a_list_says_how_many_files_a_task_has_and_the_task_itself_names_them(api):
+    """Their names, up to hundreds a task, were half of every list answer, and no list shows them."""
+    row = post(api, "tasks", {"owner": "ana", "title": "Review the agenda", "body": "Please review."})
+    cursor = tasks(api, ACTIVE)["cursor"]
+    for name in ("agenda.txt", "notes.txt"):
+        post(api, f"tasks/{row['id']}/files", {"name": name, "text": "Notes"})
+    for query in (ACTIVE, f"{ACTIVE}&changed_after={cursor}", f"{ACTIVE}&ids={row['id']}"):
+        [listed] = [t for t in tasks(api, query)["tasks"] if t["id"] == row["id"]]
+        assert listed["files"] == 2 and "attachments" not in listed
+    named = get(api, f"tasks/{row['id']}")["task"]["attachments"]
+    assert sorted(file["name"] for file in named) == ["agenda.txt", "notes.txt"]
+
+
 def test_the_filter_list_is_what_the_route_declares(api):
     """LIST_FILTERS is kept by hand next to the handler; it must name exactly the route's query parameters."""
     from backend import task_list_routes
