@@ -210,7 +210,7 @@ def flush_wakes(c):
             burst = metadata(c, row["key"])
             if burst.get("due", "") > H.now():
                 continue
-            task = H.task(c, row["key"].split(":", 1)[1])
+            task = H.task_untagged(c, row["key"].split(":", 1)[1])
             live = bool(task and task["status"] == "open")
             if live and task:
                 # Through the engine: one keyed wake per part of the burst, a run only on the owner bot's turn.
@@ -353,7 +353,7 @@ def register_worktree_pr(c, pr):
     state = "merged" if pr.get("merged") else "closed" if pr.get("state") == "closed" else "open"
     for row in H._rows(
         c.execute(
-            "SELECT id,task_id,detail FROM task_links WHERE kind='worktree' AND lower(repo)=? AND branch=?",
+            "SELECT id,task_id,detail FROM task_links WHERE kind='worktree' AND repo=? COLLATE NOCASE AND branch=?",
             (repo.lower(), branch),
         )
     ):
@@ -535,8 +535,8 @@ def merged_by_tico(c, repo, number):
     """Tico's own merge call (or its dequeue) found the pull request merged: its base moved (`base_moved`), before the
     merge's webhook says so."""
     found = c.execute(
-        "SELECT json_extract(detail,'$.base_ref') FROM task_links WHERE kind='pr' AND lower(repo)=? AND number=? "
-        "AND json_extract(detail,'$.base_ref') IS NOT NULL LIMIT 1",
+        "SELECT json_extract(detail,'$.base_ref') FROM task_links WHERE kind='pr' AND repo=? COLLATE NOCASE "
+        "AND number=? AND json_extract(detail,'$.base_ref') IS NOT NULL LIMIT 1",
         (str(repo).lower(), int(number)),
     ).fetchone()
     if found:
@@ -831,7 +831,7 @@ def _settle_removal(c, link_id, pr):
     moved = pr.get("merged") or pr.get("state") != "open" or (bool(queue.get("head")) and head != queue["head"])
     if moved:
         return
-    task = H.task(c, link["task_id"])
+    task = H.task_untagged(c, link["task_id"])
     H._task_event(c, task["id"], H.TICO_ACTOR, "merge_queue_failed", None, f"{link['url']}@{head}", reason)
     if _engine_speaks(c, link["task_id"]):
         return
@@ -850,7 +850,7 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
     links = _links_for(c, url)
     merged = []  # the links this event merged for the first time (_merge_wakes)
     for link in links:
-        task = H.task(c, link["task_id"])
+        task = H.task_untagged(c, link["task_id"])
         if not task:
             continue
         state = (
@@ -1059,7 +1059,7 @@ def _merge_wakes(c, links, url):
     match = PR_LINK.match(url)
     pr_key = f"{match.group(1)}/{match.group(2)}#{match.group(3)}".lower() if match else url.lower()
     for link in links:
-        row = H.task(c, link["task_id"])
+        row = H.task_untagged(c, link["task_id"])
         if not row or not H.is_bot(row["owner_id"]) or row["status"] != "open" or _engine_speaks(c, row["id"]):
             continue
         key = "github-merge-wake:" + row["id"]
@@ -1618,7 +1618,7 @@ def apply_checks(c, link_id, head, checks, since=None):
     row = c.execute("SELECT * FROM task_links WHERE id=?", (link_id,)).fetchone()
     link = dict(row) if row else None
     detail = H._json(link.get("detail"), {}) or {} if link else {}
-    task = link and H.task(c, link["task_id"])
+    task = link and H.task_untagged(c, link["task_id"])
     if not checks or link is None or not task or link.get("state") != "open" or detail.get("head_sha") != head:
         return None
     if since is not None and link.get("updated_at") != since:
@@ -1742,7 +1742,7 @@ def pr_signal(c, event, payload):
     signal = _signal_of(payload)
     links = _signal_links(c, event, payload)
     for link in links:
-        task = H.task(c, link["task_id"])
+        task = H.task_untagged(c, link["task_id"])
         if not task:
             continue
         detail = H._json(link.get("detail"), {}) or {}
@@ -2032,7 +2032,7 @@ def _worktree_detail(service, repo, branch, change):
     with service.store.transaction() as c:
         for row in H._rows(
             c.execute(
-                "SELECT id,detail FROM task_links WHERE kind='worktree' AND lower(repo)=? AND branch=?",
+                "SELECT id,detail FROM task_links WHERE kind='worktree' AND repo=? COLLATE NOCASE AND branch=?",
                 (repo.lower(), branch),
             )
         ):
@@ -2394,7 +2394,7 @@ def push(c, payload):
         # (reconcile_worktree_prs), so nothing here calls GitHub inside the write and the push's checks run as usual.
         for link in H._rows(
             c.execute(
-                "SELECT id,detail FROM task_links WHERE kind='worktree' AND lower(repo)=? AND branch=?",
+                "SELECT id,detail FROM task_links WHERE kind='worktree' AND repo=? COLLATE NOCASE AND branch=?",
                 (repo.lower(), branch),
             )
         ):
@@ -2733,7 +2733,7 @@ def ship_deployed(c, settings, *, ancestry=None):
             item = f"Shipped: {link['title']} is in the running release {commit[:12]} {link['url']}"
             if fire_once(detail, item):
                 c.execute("UPDATE task_links SET detail=? WHERE id=?", (json.dumps(detail), link["id"]))
-                queue_wake(c, H.task(c, link["task_id"]), item)
+                queue_wake(c, H.task_untagged(c, link["task_id"]), item)
             evidence = {"release": commit, "url": link["url"]}
             if (repo.lower(), link["pr_sha"], commit) in (ancestry or ()):
                 evidence["ancestry"] = {
@@ -2827,7 +2827,7 @@ def _handle(headers, body, app: FastAPI, settings, store):
     # Most checks and statuses are on commits no task links (merge queue branches, main). One that matches nothing is
     # not recorded as taken either: sent again once its PR is linked, it counts.
     if event in PR_SIGNALS:
-        with store.read() as c:
+        with store.read_transaction() as c:
             if not _signal_matches(c, event, payload):
                 return {"ok": True, "tasks": 0}
     # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
