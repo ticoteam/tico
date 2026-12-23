@@ -4,7 +4,7 @@ import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
 import { aimWords, mentionText, rowsOf, timelineQuery, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
 import { isTico, TICO_NAME, unnamedWords } from '@/lib/actors';
-import { meQuery } from '@/data';
+import { directoryQuery, meQuery } from '@/data';
 import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
@@ -202,6 +202,8 @@ function useMessageInHash(): string | null {
 /** Whom the Comments box writes to (paradigms v3.2, composer token): a Reply to the newest loaded comment that asks
     the person and that they have not answered since, as "↩ QA: Which DSN should…"; else @ the task's owner, else its
     assignee, never the person themself; else none. */
+const noData = () => null;
+
 function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[]): Aim | null {
   const byId = useIdentities()?.byId;
   const asking = askingMe(rows, me);
@@ -231,5 +233,7 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   const hash = useMessageInHash();
   const named = ask && decisions.waiting.includes(ask) ? ask : null;
   const aim = useDefaultAim(t, me, rows);
-  return { lines, asks: decisions.rows, focus: named ?? hash, aim, drawn: decisions.drawn, pending: !settled };
+  // the box says whom it writes to once the directory names them
+  const { isPending: naming } = useQuery({ ...directoryQuery, select: noData });
+  return { lines, asks: decisions.rows, focus: named ?? hash, aim, drawn: decisions.drawn, pending: !settled || naming };
 }

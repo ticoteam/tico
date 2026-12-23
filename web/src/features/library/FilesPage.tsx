@@ -337,7 +337,7 @@ function FilesList({ search }: { search: FilesSearch }) {
   const kindName = KINDS.find(([k]) => k === kind)?.[1];
   const hasFilters = !!(kind || tag || linked || writer || stale || archived);
   const totalRows = fileRows.length + filteredDocRows.length + sourceRows.length;
-  const primaryPending = isExternalKind ? sources.isPending : isDocKind ? docsEnabled && docs.isPending : files.isPending;
+  const primaryPending = isExternalKind ? sources.isPending : isDocKind ? docsEnabled && docs.isPending : files.isPending || (!totalRows && ((docsEnabled && docs.isPending) || (sourcesEnabled && sources.isPending)));
   const primarySuccess = isExternalKind ? sources.isSuccess : isDocKind ? docs.isSuccess : files.isSuccess;
   const primaryFault = hideFiles || hideDocs || hideSources;
   const none = !totalRows && !hasFilters && !searching && primarySuccess;

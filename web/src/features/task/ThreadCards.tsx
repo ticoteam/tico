@@ -193,13 +193,20 @@ function EmailCard({ sub, send, chat }: { sub: TaskData; send: string; chat?: st
   const target = direct || !one ? sub : held;
   // Read once, for the page it opens only.
   const resolver = useTabs(target);
-  // Named once what it reads is in, never guessed first.
-  if ((matter && !read.isFetched) || (target && !resolver.settled)) return null;
+  // Named once what it reads is in, never guessed first: until then its room is kept, with nothing in it to read or press.
+  const waits = (matter && !read.isFetched) || (target && !resolver.settled);
   const slug = resolver.tabs.find((x) => x.email === send && (target === sub ? !x.wait : !!x.wait))?.slug;
   const to = target && slug ? tabAddress(target, slug) : one && matter ? matter.to : tabAddress(sub);
   const title = sendTitle(sub.title);
   const what = matter?.title ?? title?.subject ?? sub.title;
-  return <Card to={to} chat={chat} what={title?.to ? `${what}, to ${personOf(title.to)}` : what} />;
+  const card = <Card to={to} chat={chat} what={title?.to ? `${what}, to ${personOf(title.to)}` : what} />;
+  return waits ? (
+    <div className="askcard-room" inert aria-hidden="true">
+      {card}
+    </div>
+  ) : (
+    card
+  );
 }
 
 /** A file's kind as a chip names it: from its media type, else its name's ending ("PDF"). */

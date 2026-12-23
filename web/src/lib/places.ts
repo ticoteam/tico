@@ -108,18 +108,18 @@ export interface ListRow {
 
 /* The list beside an open task while it shows: its rows in the order drawn, `held` as they were when an answer was
    given on the open task. */
-let listed: { pipeline: string; open: string; rows: ListRow[]; held?: ListRow[] } | null = null;
+let listed: { pipeline: string; open: string; rows: ListRow[]; pending?: boolean; held?: ListRow[] } | null = null;
 
 /** The list beside an open task (its pipeline, or NEEDS_YOU; the open task as the address names it), as it draws its
-    rows in order (a folded stage's are not drawn); null while it does not show. */
-export function noteList(list: { pipeline: string; open: string; rows: ListRow[] } | null): void {
+    rows in order (a folded stage's are not drawn), `pending` until they are read; null while it does not show. */
+export function noteList(list: { pipeline: string; open: string; rows: ListRow[]; pending?: boolean } | null): void {
   const same = !!list && listed?.pipeline === list.pipeline && listed.open === list.open;
   listed = list && { ...list, ...(same && listed?.held && { held: listed.held }) };
   heard.forEach((on) => on());
 }
 
 /** How many rows the list beside the open task draws besides it (a phone's "N more"); undefined until it is read. */
-export const othersListed = (): number | undefined => (listed ? listed.rows.filter((r) => r.n !== listed!.open && r.id !== listed!.open).length : undefined);
+export const othersListed = (): number | undefined => (listed && !listed.pending ? listed.rows.filter((r) => r.n !== listed!.open && r.id !== listed!.open).length : undefined);
 
 /** An answer is being given on the open task: the row below it is the one below it now, wherever the answer moves it. */
 export const holdList = (): void => void (listed && (listed.held = listed.rows));

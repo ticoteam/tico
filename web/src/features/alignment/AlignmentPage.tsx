@@ -22,7 +22,7 @@ import { UpdateDrawer } from './UpdateDrawer';
 import './alignment.css';
 
 function LoadingMates() {
-  const long = useDelayed(400);
+  const long = useDelayed(1000);
   return (
     <p className="al-none" role="status">
       {long && 'Loading teammates'}

@@ -1,5 +1,7 @@
 /* ---------- the ask card (AskCard.tsx): one frame for every ask, the slim raised card of parts.css .answer ---------- */
 .answer.askcard{position:relative;padding:var(--s-2h) var(--s-2) var(--s-2) var(--s-3h)}
+/* a card still being read keeps its room (ThreadCards.tsx EmailCard) */
+.askcard-room{visibility:hidden}
 .askcard-top{display:flex;align-items:center;gap:var(--s-2);min-height:24px;padding-right:var(--s-1)}
 .askcard-top .an-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .askcard-top .askcard-note{flex-shrink:0;max-width:45%}

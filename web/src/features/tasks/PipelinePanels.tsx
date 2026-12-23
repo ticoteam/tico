@@ -24,6 +24,7 @@ import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Panel } from '@/kit/Panel';
 import { useCards } from '@/kit/Popover';
 import { Select, type SelectOption } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
@@ -530,7 +531,7 @@ function PipelineEditorPanel({
   } else if (!fresh && !rec.data) {
     body = (
       <section className="rail-sec">
-        {rec.isError ? <ReadFault what="Pipeline" reads={[rec]} inline /> : <p className="sf-none" role="status">Loading…</p>}
+        {rec.isError ? <ReadFault what="Pipeline" reads={[rec]} inline /> : <SkeletonRows />}
       </section>
     );
   } else if (shown) {
@@ -1310,7 +1311,7 @@ function StageEditorPanel({
   if (!rec.data) {
     body = (
       <section className="rail-sec">
-        {rec.isError ? <ReadFault what="Stage" reads={[rec]} inline /> : <p className="sf-none" role="status">Loading…</p>}
+        {rec.isError ? <ReadFault what="Stage" reads={[rec]} inline /> : <SkeletonRows />}
       </section>
     );
   } else if (!shown || !savedStage) {

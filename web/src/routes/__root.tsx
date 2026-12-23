@@ -541,7 +541,7 @@ function CallSideBeside({ room }: { room: string }) {
     pipeline's; the teammate `/team/<who>` names; and the open page's own. */
 function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: boolean } {
   const company = useCompanyName();
-  const { data: pipelines } = useQuery(pipelinesQuery);
+  const { data: pipelines, isPending } = useQuery(pipelinesQuery);
   const name = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined));
   const head = usePageName();
   // a call's title comes with its data, after the route has drawn: read from the call itself, not its head
@@ -551,7 +551,10 @@ function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: 
   // between two pages the name read is still the last page's
   const between = useRouterState({ select: (s) => s.status !== 'idle' });
   const names = { company, pipelines, who: name, page };
-  return { trail: trailOf(path, names), waits: between || trailWaits(path, names) };
+  // a pipeline whose name is not read yet still has its step, so a phone's Back to Tasks is there from the start
+  const step = isPending ? decodePart(/^(?:\/next)?\/tasks\/([^/]+)/.exec(path)?.[1] ?? '') : '';
+  const steps = step ? [{ id: step, name: '\u00a0' }] : pipelines;
+  return { trail: trailOf(path, { ...names, pipelines: steps }), waits: between || trailWaits(path, names) };
 }
 
 const isMatePath = (path = '') => /^(\/next)?\/team\/[^/]/.test(path);

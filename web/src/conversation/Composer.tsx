@@ -164,6 +164,8 @@ export interface ComposerProps {
   /** Whom it writes to, a chip at the start of the box (a task's Comments: "↩ QA: Which DSN should…", "@ro"); ×
       takes it away (`onDrop`). `at`: an @ token. */
   chip?: { text: string; at?: boolean; onDrop: () => void } | null;
+  /** Whom it writes to is still being read: no words in the empty box, which the chip would push along. */
+  waits?: boolean;
   /** Told the box's words as they are typed, and nothing once they are sent. */
   onText?: (text: string) => void;
   /** Out of sight for now, its words and files kept (another box is open over it). */
@@ -175,7 +177,7 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 
 /** Where you type. Enter sends, Shift+Enter breaks the line; the draft survives a reload. An @ opens the names of the
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
-export function Composer({ id, me, to, onSend, fill, label: own, attach = true, accept, takeFiles = withFiles, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
+export function Composer({ id, me, to, onSend, fill, label: own, attach = true, accept, takeFiles = withFiles, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, waits = false, onText, hidden = false }: ComposerProps) {
   const cards = useCards();
   const [text, setText] = useState(() => {
     const saved = readDraft(me, id);
@@ -482,7 +484,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           className="composer-text"
           rows={1}
           aria-label={label}
-          placeholder={hint}
+          placeholder={waits ? undefined : hint}
           value={text}
           readOnly={sending}
           onChange={(e) => type(e.target.value, e.target.selectionStart)}

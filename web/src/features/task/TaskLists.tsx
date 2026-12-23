@@ -98,10 +98,10 @@ function ListBody({ at, children, ...rest }: { at: string | undefined; children:
 }
 
 /** A list's rows as an answer goes on down them. */
-function useNoteRows(list: string, open: string, rows: ListRow[] | undefined) {
+function useNoteRows(list: string, open: string, rows: ListRow[] | undefined, pending = false) {
   useEffect(() => {
-    if (rows) noteList({ pipeline: list, open, rows });
-  }, [list, open, rows]);
+    if (rows) noteList({ pipeline: list, open, rows, pending });
+  }, [list, open, rows, pending]);
   useEffect(() => () => noteList(null), []);
 }
 
@@ -263,7 +263,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
     }
     return out;
   }, [stages, at, cut, failed]);
-  useNoteRows(pipeline, open, drawn);
+  useNoteRows(pipeline, open, drawn, !page && !failed);
   const name = p?.name ?? 'Tasks';
   const more = !ranks && cut && !!shown && shown.items.length < countOf(shown);
   const using = finding || !!filters.q || isFiltered(filters) || !!filters.sort;

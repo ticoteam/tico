@@ -7,20 +7,22 @@ const GUESS = 320;
 /** By when a page with buttons has drawn its first, and all of them. */
 const FIRST = 1500;
 const ALL = 3000;
+/** The pages with no buttons of their own there: every tab that fits shows at once. */
+const BARE = new Set(['/company', '/company/usage', '/improve']);
 
 /** Keeps the room a page's buttons took here last while they load, so the strip's tabs do not go under More as they
     land (desk.css `--room`). */
 export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | undefined) {
   useLayoutEffect(() => {
     const el = end.current;
-    if (!el || !page) return;
+    if (!el || !page || BARE.has(page)) return;
     const known = readPref<Record<string, number>>(ROOM, {})[page];
     const drop = () => {
       el.style.removeProperty('--room');
-      delete el.dataset.room;
+      el.removeAttribute('data-room');
     };
     el.style.setProperty('--room', `${known ?? GUESS}px`);
-    el.dataset.room = '';
+    el.setAttribute('data-room', '');
     const settle = () => {
       drop();
       const width = Math.ceil(el.getBoundingClientRect().width);

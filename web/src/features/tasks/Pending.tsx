@@ -17,7 +17,7 @@ export function TasksPending() {
   const { view } = useSearch({ strict: false }) as { view?: string };
   const { data: pipelines = [] } = useQuery(pipelinesQuery);
   const [saved] = usePref<'board' | 'list'>(`${VIEW_PREF}:${pipeline}`, 'board');
-  const page = { title: 'Tasks', crumb: <PipelinePick pipelines={pipelines} current={pipeline} />, path, className: 'tasks-page' };
+  const page = { title: pipelines.find((p) => p.id === pipeline)?.name ?? (pipelines.length || pipeline === ALL_TASKS ? 'Tasks' : '\u00a0'), crumb: <PipelinePick pipelines={pipelines} current={pipeline} />, path, className: 'tasks-page' };
   // All tasks is always a list
   return pipeline !== ALL_TASKS && (view ?? saved) === 'board' ? <Board {...page} state="loading" columns={null} stages={pipelines.find((p) => p.id === pipeline)?.stages.length} /> : <List {...page} state="loading" sections={null} />;
 }

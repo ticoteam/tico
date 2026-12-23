@@ -32,8 +32,13 @@ it('keeps the room a page’s buttons took last until they have landed', () => {
 });
 
 it('gives the room back sooner on a page with no buttons', () => {
-  const { getByTestId } = render(<End page="/usage" />);
+  const { getByTestId } = render(<End page="/library/skills" />);
   expect(getByTestId('end').style.getPropertyValue('--room')).toBe('320px');
   vi.advanceTimersByTime(1600);
+  expect(getByTestId('end').style.getPropertyValue('--room')).toBe('');
+});
+
+it('keeps no room on a page that never has buttons', () => {
+  const { getByTestId } = render(<End page="/company/usage" />);
   expect(getByTestId('end').style.getPropertyValue('--room')).toBe('');
 });

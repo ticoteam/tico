@@ -739,8 +739,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const tidiedCount = tidied?.items.length ?? 0;
   const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
   // short notes: beside the pager on a computer, a row over the card on a phone
+  const waiting = !current && !everyThread && !cards && !pages && read.isPending;
   const notes = (view || first?.scoring || reprioritizing || showTidied) && (
-    <div className="ibx-notes">
+    <div className={waiting ? 'ibx-notes is-waiting' : 'ibx-notes'}>
       {view && (
         <p className="ibx-view" role="status">
           {view}
@@ -787,7 +788,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               />
             )}
             {/* its place while the list is read: what stands after it does not move as it lands */}
-            {!current && !everyThread && !cards && !pages && read.isPending && (
+            {waiting && (
               <span className="ibx-pager is-waiting" aria-hidden="true">
                 <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled />
                 <span className="ibx-pager-btn">10 of 10</span>

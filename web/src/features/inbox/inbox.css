@@ -392,7 +392,8 @@
   gap: var(--s-1h);
 }
 /* where the person is in the feed, beside the title: ‹ 1 of N › */
-.ibx-pager.is-waiting {
+.ibx-pager.is-waiting,
+.ibx-notes.is-waiting {
   visibility: hidden;
 }
 .ibx-pager {
