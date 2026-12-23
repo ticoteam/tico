@@ -379,7 +379,7 @@ fn scan_windows(
 
 fn holds_match(m: &Needles, data: &[u8]) -> bool {
     m.is_match(String::from_utf8_lossy(data).as_bytes())
-        || (!data.is_ascii() && m.is_match(&data.iter().map(|&b| b as char).collect::<String>()))
+        || (!data.is_ascii() && m.is_match(data.iter().map(|&b| b as char).collect::<String>()))
 }
 
 /// What a file holds, including the Git binary heuristic and UTF-16 forms at any offset.
