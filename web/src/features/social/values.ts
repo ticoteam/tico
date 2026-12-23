@@ -55,11 +55,6 @@ export const httpsUrl = (value: unknown) => typeof value === 'string' && /^https
 
 export const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-export function dateLabel(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
-
 export function inputDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';

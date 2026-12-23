@@ -6,7 +6,7 @@ import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Markdown, parseDiff } from '@/kit/Markdown';
 import { Viewer } from '@/kit/Viewer';
-import { csvRows, delimiterOf, firstLines, isFolder, parseEml, parseIcs, parseVcf, stripAnsi, type FileKind } from '@/lib';
+import { csvRows, delimiterOf, firstLines, fmtCount, isFolder, parseEml, parseIcs, parseVcf, stripAnsi, type FileKind } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import './cards.css';
 
@@ -50,7 +50,6 @@ function bytesWord(n: number) {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
-const count = (n: number) => n.toLocaleString();
 
 const typeWord = (name: string) => /\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toUpperCase() ?? '';
 
@@ -107,7 +106,7 @@ function Face(p: FileCardProps) {
     if (!z) return <Lines text={p.size ? bytesWord(p.size) : ''} />;
     return (
       <div className="fcard-zip">
-        <b>{z.count === null ? bytesWord(z.total) : `${count(z.count)} ${z.count === 1 ? 'file' : 'files'}`}</b>
+        <b>{z.count === null ? bytesWord(z.total) : `${fmtCount(z.count)} ${z.count === 1 ? 'file' : 'files'}`}</b>
         {z.entries.slice(0, CARD_NAMES).map((e, i) => (
           <span key={i} className={isFolder(e) ? 'is-folder' : undefined}>
             {e.name}
@@ -296,12 +295,12 @@ export function FileWords({ text, truncated, total, ...p }: FileFullProps & Text
   if (p.kind === 'csv' || p.kind === 'tsv') {
     const all = csvRows(text, delimiterOf(p.kind), { max: FULL_ROWS + 2, partial: truncated });
     const rows = all.slice(0, FULL_ROWS + 1).map((r) => r.slice(0, FULL_CELLS));
-    if (all.length > FULL_ROWS + 1) cut = `First ${count(FULL_ROWS)} rows`;
+    if (all.length > FULL_ROWS + 1) cut = `First ${fmtCount(FULL_ROWS)} rows`;
     else if (all.some((r) => r.length > FULL_CELLS)) cut = `First ${FULL_CELLS} columns`;
     body = <Table rows={rows} className="fcard-full-table" />;
   } else {
     const [lines, more] = upTo(text, FULL_LINES);
-    if (more) cut = `First ${count(FULL_LINES)} lines`;
+    if (more) cut = `First ${fmtCount(FULL_LINES)} lines`;
     if (p.kind === 'diff') body = <Diff text={lines} wrap={p.wrap ?? false} />;
     else if (p.kind === 'markdown')
       body = (
@@ -336,7 +335,7 @@ function ZipFull(p: FileFullProps) {
           </li>
         ))}
       </ul>
-      {n > entries.length && <Cut shown={`First ${count(entries.length)} of ${count(n)}`} url={p.url} name={p.name} />}
+      {n > entries.length && <Cut shown={`First ${fmtCount(entries.length)} of ${fmtCount(n)}`} url={p.url} name={p.name} />}
     </div>
   );
 }
