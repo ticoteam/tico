@@ -94,7 +94,7 @@ describe('Settings › Changelog @s1068', () => {
     expect(within(newest).getByText('Change e1')).toBeTruthy();
     expect(within(newest).getByText('Fixed')).toBeTruthy();
     expect(within(newest).getByText('New')).toBeTruthy();
-    expect(within(newest).getByText('Mar 4')).toBeTruthy();
+    expect(within(newest).getByText(/^Mar 4/)).toBeTruthy(); // with its year once that is over
     const older = screen.getByRole('region', { name: '0.0.1' });
     expect(within(older).getByText('Change e3')).toBeTruthy();
     expect(within(older).queryByText('New')).toBeNull();
