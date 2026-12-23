@@ -103,7 +103,7 @@ PATTERNS = (
         "instruction_hijack",
         re.compile(
             r"(\byou are now\b|\bfrom now on,? you\b|\bnew (system )?instructions?\s*:|\bact as an? (unrestricted|"
-            r"jailbroken|unfiltered)\b|^\s*(system|developer)\s*(message|prompt)?\s*:|<\s*/?\s*system\s*>|\[\s*system\s*\]|"
+            r"jailbroken|unfiltered)\b|^[^\S\n]*(system|developer)\s*(message|prompt)?\s*:|<\s*/?\s*system\s*>|\[\s*system\s*\]|"
             r"\bdeveloper mode\b|\bjailbreak)",
             re.I | re.M,
         ),
@@ -118,7 +118,7 @@ PATTERNS = (
         ),
     ),
 )
-_PROSE = re.compile(r"\S+\s+\S+\s+\S+")  # three words: a field a person (or an attacker) wrote
+_PROSE = re.compile(r"\S\s+\S+\s+\S")  # three words: a field a person (or an attacker) wrote
 
 
 # ----------------------------------------------------------------------------------------------- modes

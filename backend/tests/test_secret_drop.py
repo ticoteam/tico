@@ -35,6 +35,15 @@ def test_ordinary_tools_sentences_give_no_matches():
     assert not any(secret_drop.scan(text) for text in CASES["ordinary"])
 
 
+def test_a_long_unbroken_text_is_read_once():
+    # Each letter could once start a new search to the end of the text, so 70,000 of them held a message for 15 s.
+    long = "x" * 200_000
+    assert secret_drop.scan(long) == []
+    password = "Zq8vT2mK9wLp"
+    login = f"postgres://app:{password}@db.example.com/main"
+    assert [item["value"] for item in secret_drop.scan(f"{long} {login}")] == [password]
+
+
 def test_config_assignments_and_file_citations_are_ordinary_in_tools_chat():
     for text in (
         "AWS_REGION=us-east-1",
