@@ -107,6 +107,7 @@ body.is-dragging .shell-place{pointer-events:none}
 .shell-recent-trail>.ico{flex:none;width:12px;height:12px;stroke-width:2;color:var(--faint)}
 /* a word is 17px tall: the press reaches past it, and nothing moves */
 .shell-trail>a{padding-block:var(--s-1h);margin-block:calc(-1 * var(--s-1h))}
+.shell-trail.is-waiting{visibility:hidden}
 .shell-trail>a:hover{color:var(--ink)}
 .shell-trail>[aria-current]{color:var(--ink-2)}
 .shell-trail>.ico{flex:none;width:12px;height:12px;stroke-width:2;color:var(--faint)}

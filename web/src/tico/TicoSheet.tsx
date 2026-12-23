@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CatchBoundary, useLocation, type ErrorComponentProps } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState } from 'react';
 // the folded parts alone: the chat's code (its messages, Markdown and composer) loads with TicoChat
-import { MessageBones } from '@/conversation/Bones';
+import { ChatBones } from '@/conversation/Bones';
 import { ticoRoomQuery } from '@/conversation/queries';
 import { TicoDot } from '@/conversation/TicoDot';
 import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip } from '@/conversation/VisibilityChip';
@@ -245,7 +245,7 @@ function TicoSheetBody() {
         {/* on a phone, who the thread pings, under its title: a face opens your chat with them over this card */}
         {phone && chatting && shown && <ThreadFaces />}
         {owed ? (
-          <Suspense fallback={<MessageBones label="Loading setup" />}>
+          <Suspense fallback={<ChatBones label="Loading setup" />}>
             <SetupChat />
           </Suspense>
         ) : power?.available === false ? (
@@ -276,7 +276,7 @@ function TicoSheetBody() {
         ) : room.data ? (
           <>
             <TicoDot id={room.data} />
-            <MessageBones label="Loading Tico" />
+            <ChatBones label="Loading Tico" />
           </>
         ) : fault ? (
           // The grey fault and why, then the one way out (the kit's empty-state row).
@@ -299,7 +299,7 @@ function TicoSheetBody() {
             <Fault label="Tico has no chat yet" />
           </div>
         ) : (
-          <MessageBones label="Loading Tico" />
+          <ChatBones label="Loading Tico" />
         )}
       </div>
       {phone?.picker && (chatting || sheetUp) && createPortal(

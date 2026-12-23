@@ -120,8 +120,8 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .rec.is-col .copy-pick{height:var(--ctl-sm);margin:0 0 0 var(--s-1)}
 
 /* ---------- a secret shown once; who can reach a teammate ---------- */
-.once{display:block;padding:var(--s-2h) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-family:var(--font-code);font-size:var(--t-sm);overflow-wrap:anywhere;user-select:all}
-.lvl{display:grid;gap:var(--s-1h);margin:0;padding:0;border:0;min-width:0}
+:is(code,a).once{display:block;padding:var(--s-2h) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-family:var(--font-code);font-size:var(--t-sm);overflow-wrap:anywhere;user-select:all}
+fieldset.lvl{display:grid;gap:var(--s-1h);margin:0;padding:0;border:0;min-width:0}
 
 /* ---------- sign-ins on a computer (mates.css .plan) ---------- */
 .plan{grid-template-columns:24px 184px minmax(0,1fr) auto 168px 36px;column-gap:0}
@@ -130,8 +130,8 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .plan .row-pills{padding:0 var(--s-3)}
 .plan-use{display:flex;align-items:center;gap:var(--s-2h);min-width:0}
 .plan-use .num{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.meter{width:52px;height:4px;flex:none;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden}
-.meter i{display:block;height:100%;border-radius:var(--r-pill);background:var(--ink-2)}
+.plan .meter{width:52px;height:4px;flex:none;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden}
+.plan .meter i{display:block;height:100%;border-radius:var(--r-pill);background:var(--ink-2)}
 .plan.is-off .plan-name,.plan.is-off .plan-use{color:var(--muted);opacity:.6}
 
 /* ---------- the page answers to its own width, not the window's ----------

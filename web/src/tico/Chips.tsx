@@ -57,7 +57,7 @@ export function TicoChips({ room }: { room: string }) {
   // What is new is the Inbox's main list (GET /api/v2/inbox/count): it waits for the first page to open, as the
   // menu's counts do.
   const opened = useRouterState({ select: (s) => s.resolvedLocation !== undefined });
-  const { data: news = 0 } = useQuery({ ...inboxCountQuery, enabled: opened, select: (d) => d.main });
+  const { data: news = 0, isPending } = useQuery({ ...inboxCountQuery, enabled: opened, select: (d) => d.main });
   const answering = useAnswering(room);
   // Catch up remembers what it caught up on; the page's own asks are remembered for that page only.
   const [caught, setCaught] = useState(0);
@@ -67,9 +67,11 @@ export function TicoChips({ room }: { room: string }) {
   const playing = useSyncExternalStore(subscribe, nowShown, nowShown)?.key;
   const own = intro && intro !== playing ? [SHOW_ME] : [];
   const chips = [...chipsFor(path, news > 0 && news !== caught), ...own].filter((c) => !done.includes(c.text));
+  // Catch up goes first: the row shows once it is known whether it is there
+  const waits = isPending && chips.includes(NEEDS);
   if (answering || !chips.length) return null;
   return (
-    <div className="qchips">
+    <div className={waits ? 'qchips is-waiting' : 'qchips'}>
       {chips.map((c) => (
         <button
           key={c.text}

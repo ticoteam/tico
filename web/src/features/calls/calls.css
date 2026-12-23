@@ -210,17 +210,17 @@
 .cv-month-scroll{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
 .cv-month{min-height:100%;min-width:var(--wide,0);display:grid;grid-template-columns:repeat(var(--days),minmax(0,1fr));padding:0 var(--s-4) var(--s-3)}
 .mh{padding:var(--s-2) var(--s-2) var(--s-1h);font-size:var(--t-xs);color:var(--muted)}
-.cv-month .mc{position:relative;min-width:0;display:flex;flex-direction:column;padding:var(--s-1h) var(--s-1);border-top:1px solid var(--line);border-left:1px solid var(--line)}
-.cv-month .mc:nth-child(7n+1){border-left-color:transparent}
-.cv-month[style*="--days: 5"] .mc:nth-child(7n+1){border-left-color:var(--line)}
-.cv-month .mc>:not(.mc-add,.mc-n){position:relative}
-.cv-month .mc-add{position:absolute;inset:0;width:100%;border:0;padding:0;background:none;cursor:pointer}
-.cv-month .mc-add:hover{background:var(--hover)}
-.mc-n{position:relative;align-self:flex-start;padding:0 var(--s-1);margin-bottom:var(--s-1);font-size:var(--t-sm);line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ink-2);pointer-events:none}
-.mc.is-past .mc-n{color:var(--muted)}
-.mc.is-out .mc-n{color:var(--faint)}
-.mc.is-today::before{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;border-radius:var(--r-key);background:var(--ink)}
-.mc.is-today .mc-n{color:var(--ink);font-weight:var(--w-title)}
+.cv-c{position:relative;min-width:0;display:flex;flex-direction:column;padding:var(--s-1h) var(--s-1);border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.cv-c:nth-child(7n+1){border-left-color:transparent}
+.cv-month[style*="--days: 5"] .cv-c:nth-child(7n+1){border-left-color:var(--line)}
+.cv-month .cv-c>:not(.cv-c-add,.cv-c-n){position:relative}
+.cv-month .cv-c-add{position:absolute;inset:0;width:100%;border:0;padding:0;background:none;cursor:pointer}
+.cv-month .cv-c-add:hover{background:var(--hover)}
+.cv-c-n{position:relative;align-self:flex-start;padding:0 var(--s-1);margin-bottom:var(--s-1);font-size:var(--t-sm);line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ink-2);pointer-events:none}
+.cv-c.is-past .cv-c-n{color:var(--muted)}
+.cv-c.is-out .cv-c-n{color:var(--faint)}
+.cv-c.is-today::before{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;border-radius:var(--r-key);background:var(--ink)}
+.cv-c.is-today .cv-c-n{color:var(--ink);font-weight:var(--w-title)}
 
 /* ---------- List: the days, an event a line; then the meetings that were ---------- */
 .cl-d{display:grid;grid-template-columns:76px minmax(0,1fr);padding:var(--s-2) var(--s-2);border-top:1px solid var(--line)}

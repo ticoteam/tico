@@ -206,7 +206,7 @@ vi.mock('@/features/team/routing', () => ({
   whoHref: (a: { id: string }) => `/team/${a.id.slice(a.id.indexOf(':') + 1)}`,
   groupsQuery: q('groups', []),
   teammateAccessQuery: () => q('team-access', null),
-  validateTeamSearch: (s: { add?: unknown }) => (s.add === 'pick' ? { add: 'pick' } : {}),
+  validateTeamSearch: (s: { add?: unknown; tab?: unknown }) => ({ ...(s.add === 'pick' && { add: 'pick' }), ...(s.tab === 'settings' && { tab: 'settings' }) }),
 }));
 vi.mock('@/features/threads/exports', () => ({
   ChatSheet: () => <p>a teammate chat</p>,
@@ -264,7 +264,7 @@ vi.mock('@/actions/run', async (orig) => {
 const MAYA = { id: 'human:maya', kind: 'person', name: 'Maya Okafor' };
 const QA = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa', team: 'Engineering' };
 // the directory knows each teammate by their full id and their bare one, as buildDirectory does
-const people = (...actors: { id: string }[]) =>
+const people = (...actors: { id: string; kind?: string; name?: string }[]) =>
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.id.slice(a.id.indexOf(':') + 1), a]])) });
 
 function show(at: string, browser = false, opened?: (p: { pipeline: string; task: string; tab?: string }) => ReactNode) {
@@ -461,6 +461,150 @@ describe('the root', () => {
     expect(await screen.findByRole('navigation', { name: 'Alignment pages' })).toBeTruthy();
     expect(screen.queryByText('Accounts')).toBeNull();
     expect(document.querySelector('.pk-head')).toBeNull();
+  });
+
+  it('on a phone, a page on its way out keeps its own Back, or its lack of one, until the next page is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar', component: () => <List title="Calendar" path="/calendar" sections={<p>Friday</p>} /> });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', loader: () => loading, component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/calendar'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('Friday');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => void router.navigate({ href: '/tasks/eng/rules' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng/rules'));
+      expect(screen.getByText('Friday')).toBeTruthy();
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, an index page still loading has its own head, not the Back of the page it came from', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const page = (words: string) => () => <List title="Calendar" path="/calendar" sections={<p>{words}</p>} />;
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar/', loader: () => loading, pendingComponent: page('Loading days'), component: page('Friday') });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/tasks/eng/rules'] }),
+        defaultPendingMs: 0,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/calendar' }));
+      await screen.findByText('Loading days');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('Friday');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until the page gone to is there, their own page never showing in between', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({ getParentRoute: () => root, path: '/team/$who', component: () => <main><h1>Their page</h1></main> });
+      const slow = createRoute({ getParentRoute: () => root, path: '/slow', loader: () => loading, component: () => <main><h1>Slow page</h1></main> });
+      const router = createRouter({
+        routeTree: root.addChildren([mate, slow]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/slow' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/slow'));
+      expect(document.querySelector('.phone[data-split]')).toBeTruthy();
+      await act(async () => open());
+      await screen.findByText('Slow page');
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeNull());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until another teammate’s view is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      people(MAYA, QA, { id: 'human:omar', kind: 'person', name: 'Omar Reyes' });
+      const over = () => document.querySelector('.ph-split-name')?.textContent;
+      const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({
+        getParentRoute: () => root,
+        path: '/team/$who',
+        loader: ({ params }) => (params.who === 'human:omar' ? loading : undefined),
+        component: function View() {
+          return <main><h1>{mate.useParams().who}</h1></main>;
+        },
+      });
+      const router = createRouter({
+        routeTree: root.addChildren([mate]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(over()).toBe('QA Owner'));
+      await waitFor(() => expect(card()).toBe('chat'));
+      await act(async () => void router.navigate({ href: '/team/human:omar?tab=settings' }));
+      await waitFor(() => expect(decodeURIComponent(router.state.location.pathname)).toBe('/team/human:omar'));
+      expect(over()).toBe('QA Owner');
+      // the part of the page the next address asks for is not the last teammate's
+      expect(card()).toBe('chat');
+      await act(async () => open());
+      await screen.findByText('human:omar');
+      await waitFor(() => expect(over()).toBe('Omar Reyes'));
+      await waitFor(() => expect(card()).toBe('none'));
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
   });
 
   it('a page that loads waits under its strip as it will stand: its tab’s name, no head of its own', async () => {
@@ -821,7 +965,7 @@ describe('the root', () => {
     // the desk's rail: no company pick, no Settings; Help at its foot
     expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: /^Tico support/ })).toBeTruthy();
+    expect(await within(nav).findByRole('button', { name: /^Tico support/ })).toBeTruthy();
     // the title bar: the company with its wheel over the rail, search, then the trail and you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
     expect(within(title).getByRole('navigation', { name: 'Breadcrumb' }).closest('.shell-title-end')).toBeTruthy();
@@ -1362,6 +1506,9 @@ describe('the browser tab’s title', () => {
     expect(document.title).toBe('Strategy - Tico');
     act(() => showPageName('Plan'));
     expect(document.title).toBe('Plan - Tico');
+    // a head whose name is not read yet holds a blank
+    act(() => showPageName('\u00a0'));
+    expect(document.title).toBe('Tico');
   });
 });
 

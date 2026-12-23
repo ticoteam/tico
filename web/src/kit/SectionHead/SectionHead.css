@@ -14,9 +14,10 @@
 .sec-fold[aria-expanded="false"]>.ico{transform:rotate(-90deg)}
 .sec-name.is-2 .sec-fold{gap:var(--s-1h)}
 .stage.is-folded .stage-head{position:static}
-/* a phone names its sections small and quiet, with no fold chevron while open (phone-list-dark: "On deck 3") */
+/* a phone names its sections small and quiet, with no fold chevron while open (phone-list-dark: "On deck 3");
+   it keeps its room, so what stands beside the name does not move as it folds */
 html[data-layout="cards"] :is(.stage-head,.col-head) .sec-name{font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink-2)}
-html[data-layout="cards"] :is(.stage-head,.col-head) .sec-fold[aria-expanded="true"]>.ico{display:none}
+html[data-layout="cards"] :is(.stage-head,.col-head) .sec-fold[aria-expanded="true"]>.ico{visibility:hidden}
 .stage-head>.sec-sum{min-width:0;flex:0 100 auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm);line-height:var(--lh-tight);font-variant-numeric:tabular-nums}
 /* On a phone the fold answers a 44px tap without growing: its hit area reaches 8px above and below. */
 :where(html[data-layout="cards"]){

@@ -5,7 +5,7 @@
 /* ---------- sections and the reading text the shared kit leaves to the page ---------- */
 .lib .sec{padding:var(--s-1) 0 var(--s-2)}
 .lib .sec+.sec{border-top:1px solid var(--line)}
-.lib .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lib .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
 .lib .read{overflow-wrap:anywhere}
 .lib .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h)}
 .lib .read-by b{color:var(--ink);font-weight:var(--w-strong)}
@@ -133,7 +133,6 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 .sg-bar{flex-wrap:wrap;row-gap:var(--s-1)}
 .sg-bar .btn.is-on{background:var(--hover)}
 .sg-hint{color:var(--on-scrim);opacity:.8;white-space:nowrap}
-.fv-signed{color:var(--muted);white-space:nowrap}
 .sg-layer{position:absolute;inset:0}
 .sg-layer.is-armed{cursor:crosshair}
 .sg-mark{position:absolute;display:flex;cursor:move;touch-action:none;outline:1px dashed transparent;outline-offset:2px}

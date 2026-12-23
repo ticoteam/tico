@@ -69,7 +69,6 @@
 .org>.tree-node:first-child::before{top:0}
 .org>.tree-node:last-child::before{bottom:auto;height:15px}
 .org>.tree-node>.tree-line::before{content:"";position:absolute;left:-8px;top:15px;width:7px;border-top:1px solid var(--line)}
-.ca-src{flex:none;border-top:1px solid var(--line);padding:var(--s-1) 0 var(--s-1h);display:grid;gap:calc(var(--s-0) / 2)}
 /* a Threads row (pass 7): face, title, one quiet mark, then its age or the Dot; Archive on hover, or a swipe */
 /* clip, not hidden: a scroll container's least height is 0, so in the Threads list's grid, once it runs past its sheet,
    every row was squeezed below its 30px; a clip still keeps a swiped row and its Archive inside the line */
@@ -85,9 +84,8 @@
 .cr.is-swiped>.tree-row{transform:translateX(-84px)}
 .cr-swipe{position:absolute;right:0;top:0;bottom:0;width:80px;border:0;border-radius:var(--r-row);background:var(--well-2);color:var(--ink);font:inherit;font-size:var(--t-xs);display:grid;place-items:center;align-content:center;gap:calc(var(--s-0) / 2);cursor:pointer}
 .cr-swipe .ico{width:15px;height:15px}
-.ca-src .grp{width:100%;border:0;background:none;font:inherit;cursor:pointer;text-align:left}
-.ca-src .grp .faces{margin-left:auto}
-.ca-arch{border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
+.ca-arch .faces{margin-left:auto}
+.ca-arch{width:100%;border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
 .grp{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2);font-weight:var(--w-strong)}
 .grp:hover{background:var(--nav-hover)}
 .grp.is-active{background:var(--selected);color:var(--ink)}
@@ -98,6 +96,9 @@
 /* Tico's chips, over its box: what to ask about the open page. */
 .qchips{display:flex;flex-wrap:wrap;gap:var(--s-2);transition:opacity var(--dur-enter) var(--ease),display var(--dur-enter) allow-discrete}
 @starting-style{.qchips{opacity:0}}
+/* they land with the messages, all at once */
+.chat-body:is([aria-busy],[aria-hidden])~.chat-foot .qchips{display:none;transition:none}
+.qchips.is-waiting{visibility:hidden}
 /* scrolled up in the chat (Conversation's data-up), the asks fade away; at the end they come back. Typing, or the person's
    own press or Tab into the box (Composer's data-in), hides them at once; leaving the box empty brings them back. */
 .chat-foot[data-up] .qchips{display:none;opacity:0;transition:opacity var(--dur-leave) var(--ease-in),display var(--dur-leave) allow-discrete}

@@ -98,10 +98,10 @@ function ListBody({ at, children, ...rest }: { at: string | undefined; children:
 }
 
 /** A list's rows as an answer goes on down them. */
-function useNoteRows(list: string, open: string, rows: ListRow[] | undefined) {
+function useNoteRows(list: string, open: string, rows: ListRow[] | undefined, pending = false) {
   useEffect(() => {
-    if (rows) noteList({ pipeline: list, open, rows });
-  }, [list, open, rows]);
+    if (rows) noteList({ pipeline: list, open, rows, pending });
+  }, [list, open, rows, pending]);
   useEffect(() => () => noteList(null), []);
 }
 
@@ -208,7 +208,7 @@ const taskTo = (pipeline: string | null | undefined, n: string) => (pipeline ? `
    in as it opened, or the one picked since; it changes only when another task opens or the person picks. */
 function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: string; stage?: string; end?: ReactNode }) {
   const needs = useNeedsYou();
-  const { data: pipes } = useQuery(pipelinesQuery);
+  const { data: pipes, isPending: naming } = useQuery(pipelinesQuery);
   const p = pipes?.find((x) => x.id === pipeline);
   // every task's change, as its board follows them: a move into the stage shown lands here too
   useFollow({ allTasks: true });
@@ -263,7 +263,8 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
     }
     return out;
   }, [stages, at, cut, failed]);
-  useNoteRows(pipeline, open, drawn);
+  // with no pipeline to read (none by that name, or their list failed) nothing more is coming
+  useNoteRows(pipeline, open, drawn, (naming || !!p) && !page && !ranked && !failed);
   const name = p?.name ?? 'Tasks';
   const more = !ranks && cut && !!shown && shown.items.length < countOf(shown);
   const using = finding || !!filters.q || isFiltered(filters) || !!filters.sort;

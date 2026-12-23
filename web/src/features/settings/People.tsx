@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
+import { meQuery } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -10,7 +11,7 @@ import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
-import { Line, Verb, act, useFaces } from './parts';
+import { HeldPlace, Line, Verb, act, useFaces } from './parts';
 import { accessQuery, type AccessFull, type Added, type AccessPerson, type RetiredRuleOverride } from './queries';
 
 /* What People could do in the old app (ui/app/settings-people.ts) and the first pass left out: who can join, the
@@ -19,7 +20,10 @@ import { accessQuery, type AccessFull, type Added, type AccessPerson, type Retir
 /** The People section's head button: only for owners and admins. */
 export function AddPersonButton() {
   const access = useQuery({ ...accessQuery, retry: false });
+  const owner = useQuery(meQuery).data?.role === 'owner';
   const v = access.data as AccessFull | undefined;
+  // the owner's button keeps its place while the list is read, so the search beside it stays put
+  if (access.isLoading && owner) return <HeldPlace>Add person</HeldPlace>;
   return v && Array.isArray(v.people) && (v.you === 'owner' || v.you === 'admin') ? <AddPerson v={v} /> : null;
 }
 

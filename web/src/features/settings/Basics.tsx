@@ -76,7 +76,7 @@ export function General() {
     <>
       <Section name="Company" target="setting:company">
         <Facts label="Company">
-          {access.data?.you === 'owner' && c ? <CompanyName name={c.company_name} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
+          {c && (access.data?.you === 'owner' || access.isLoading) ? <CompanyName name={c.company_name} waits={!access.data} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
           {access.isLoading && <Line label="Icon" target="setting:icon">…</Line>}
           {access.data && <TeamIcon owner={access.data.you === 'owner'} />}
           {c?.public_url && (

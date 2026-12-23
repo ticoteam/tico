@@ -7,7 +7,7 @@ export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './ai
 export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
-export { MessageBones } from './Bones';
+export { ChatBones, MessageBones } from './Bones';
 export { ChatFault, chatGone } from './ChatFault';
 export { SessionLine, type Session } from './Session';
 export { StatusDots, useDoneLines } from './StatusDots';

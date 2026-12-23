@@ -1,4 +1,5 @@
 import { createFileRoute, redirect } from '@tanstack/react-router';
+import { TasksPending } from '@/features/tasks/exports';
 import { ALL_TASKS, pipelinesQuery, tasksHome } from '@/features/tasks/routing';
 
 /* Tasks opens a list: the one opened last (a pipeline, or All tasks), else General, else the first pipeline. An old
@@ -14,5 +15,6 @@ export const Route = createFileRoute('/tasks/')({
     if (home === ALL_TASKS) throw redirect({ to: '/tasks/all', state, search: shell as never, replace: true });
     throw redirect({ to: '/tasks/$pipeline', params: { pipeline: home }, state, search: shell as never, replace: true });
   },
+  pendingComponent: TasksPending,
   component: () => null,
 });

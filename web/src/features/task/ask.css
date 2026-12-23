@@ -1,5 +1,7 @@
 /* ---------- the ask card (AskCard.tsx): one frame for every ask, the slim raised card of parts.css .answer ---------- */
 .answer.askcard{position:relative;padding:var(--s-2h) var(--s-2) var(--s-2) var(--s-3h)}
+/* a card still being read keeps its room (ThreadCards.tsx EmailCard) */
+.askcard-room{visibility:hidden}
 .askcard-top{display:flex;align-items:center;gap:var(--s-2);min-height:24px;padding-right:var(--s-1)}
 .askcard-top .an-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .askcard-top .askcard-note{flex-shrink:0;max-width:45%}
@@ -40,6 +42,8 @@
 .askcard.is-link:hover{background:var(--hover)}
 .askcard.is-link .askcard-top>.ico{width:14px;height:14px;color:var(--faint)}
 .askcard-what{margin-top:var(--s-1);color:var(--ink-2);line-height:var(--lh-read);overflow-wrap:anywhere}
+/* the subject of the email an OK sends, on the ask and on the email's own tab */
+.ap-subj{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow-wrap:anywhere}
 /* A rule's or an outbound action's OK binds every field it shows: each is shown whole, wrapped, never cut short. */
 .askcard-rule .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .askcard-values{margin:var(--s-1) 0 0;padding-left:var(--s-3)}

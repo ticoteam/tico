@@ -18,6 +18,7 @@ import { faultHides } from '@/pagekinds';
 import { ChatFault, chatGone } from './ChatFault';
 import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
+import { useLanded } from './useLanded';
 import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
 import { clock, dayKey, dayLabel } from './dates';
@@ -87,12 +88,16 @@ export interface ConversationProps {
   below?: (m: ChatMessage) => ReactNode;
   /** false: the person may read but not write here (an archived, closed or meeting thread): no box. */
   canPost?: boolean;
+  /** Who may write here is still being read: no box yet, its room kept. */
+  boxPending?: boolean;
   /** While `canPost` is false, the one muted line in the box's place that says why ("Archived · read only"). */
   readOnly?: string | null;
   /** The box's own words in place of "Message …": a person's own task, which they write on, not to themself. */
   compose?: string;
   /** Not the thread's own messages, drawn among them by time (a team's updates, through `card`): no reply, no rating. */
   extra?: ChatMessage[];
+  /** `extra` or `asks` still being read: the messages wait a moment for them as the chat first loads (useLanded). */
+  extraPending?: boolean;
   /** Tico's feed: lines that are not messages at all, drawn among them by time (a day's group, a hold with Fix), each
       one quiet line in its day's place that never opens a day of its own. Typed here and nowhere read from a message,
       so no stored message's refs can draw one. */
@@ -409,13 +414,15 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, toDm, onMoved, foot, card, below, canPost: mayPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, toDm, onMoved, foot, card, below, canPost: mayPost = true, boxPending = false, readOnly, compose, extra, extraPending = false, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
   const myId = me?.id;
   const timeline = useInfiniteQuery(timelineQuery(id, view));
   const hide = faultHides(timeline);
+  // the box and its starters need me: they land with the messages, not after
+  const laid = useLanded(id, !timeline.isPending, extraPending || !myId);
   const data = hide ? undefined : timeline.data;
   // nobody writes in a chat that is gone
   const canPost = mayPost && !(hide && chatGone(timeline.error));
@@ -691,7 +698,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const { fetchNextPage } = timeline;
   // Listened for once the first page is in (the list is drawn then, even for an empty page with older ones behind
   // it): a jump that waited for this chat pages back from there.
-  const drawn = !!data;
+  const drawn = laid && !!data;
   const pagesDrawn = useRef(0);
   const pageCount = data?.pages.length ?? 0;
   useLayoutEffect(() => {
@@ -1007,7 +1014,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   );
 
   // Bones while the first page loads; a read that failed says why (the box stays, unless the chat is gone).
-  const body = timeline.isPending ? (
+  const body = !laid && !hide ? (
     <MessageBones />
   ) : hide ? (
     <ChatFault read={timeline} />
@@ -1019,7 +1026,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
 
   // Jump to latest floats over the messages, centred above the box; it rides the foot's top edge.
   const footer = (
-    <footer className="chat-foot" data-dock data-up={where.up || undefined} data-posting={canPost || undefined} ref={footRef}>
+    <footer className="chat-foot" data-dock data-up={where.up || undefined} data-posting={canPost || boxPending || undefined} ref={footRef}>
       <div className={!hide && where.far ? 'jump is-on' : 'jump'}>
         <IconButton icon="chevdown" label={!hide && fresh ? `Jump to latest, ${fresh} new` : 'Jump to latest'} onClick={toLatest} />
         {!hide && fresh > 0 && (
@@ -1030,7 +1037,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       </div>
       {foot}
       {canReply && replyTo && myId && <Replying q={quoteFrom(replyTo)} me={myId} onDrop={() => setReplying(null)} />}
-      {myId && canPost && empty && (
+      {myId && canPost && laid && empty && (
         <div className="qchips">
           {starters!.map((words) => (
             <button key={words} type="button" className="qchip" onClick={() => setFill({ text: words.replace(/…$/, ' '), blank: true, box: boxId })}>
@@ -1046,7 +1053,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           {readOnly}
         </p>
       )}
-      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide ? undefined : commentChip} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
+      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide || !laid ? undefined : commentChip} waits={aiming && !laid && !hide} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
       {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
           files, for after); words only */}
       {!hide && myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}

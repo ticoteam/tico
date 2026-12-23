@@ -4,6 +4,7 @@
 :root[data-layout="cards"] .qchips>.qchip{flex:none;white-space:nowrap}
 
 .desk-tico .chat-foot{padding-bottom:var(--s-5)}
+.desk-tico .chat-foot[data-posting]{min-height:calc(52px + var(--s-1) + var(--s-5))}
 .desk-tico .chat-foot .composer{min-height:52px;padding:var(--s-1) var(--s-2) var(--s-1) var(--s-4);border-radius:var(--r-pane);box-shadow:var(--lift-1);border:1px solid var(--line-strong);transition:border-color var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
 .desk-tico .chat-foot .composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .desk-tico .qchips .qchip{transition:transform var(--dur) var(--spring),background var(--dur) var(--ease)}

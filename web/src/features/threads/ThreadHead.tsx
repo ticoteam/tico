@@ -96,7 +96,8 @@ export function ThreadHead({ id }: { id: string }) {
 
 /** The task the thread belongs to: its code and stage ("E604 Build"), from the task's own read. */
 function TaskChip({ task }: { task: string }) {
-  const { data } = useQuery(taskDetailQuery(task));
+  const { data, isPending } = useQuery(taskDetailQuery(task));
+  if (isPending) return null;
   const code = data?.label || (data?.number != null ? `#${data.number}` : 'Task');
   return (
     <Link className="ab-chip" to="/task/$task" params={{ task }} data-target={`task:${task}`}>
