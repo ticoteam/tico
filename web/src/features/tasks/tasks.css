@@ -13,6 +13,11 @@ div.tk-end{height:1px}
 
 /* a row's or a card's "⋯": shown under a pointer and on focus, over the row's right end */
 .tk-item{position:relative}
+/* a long stage's cards are placed out of flow: each brings the space under it that the column's own gap gives a short one's */
+.col-cards .vl-space{margin-bottom:calc(-1 * var(--s-1h))}
+.col-cards .vl-item{padding-bottom:var(--s-1h)}
+html[data-layout="cards"] .col-cards .vl-space{margin-bottom:calc(-1 * var(--s-2))}
+html[data-layout="cards"] .col-cards .vl-item{padding-bottom:var(--s-2)}
 /* unseen, it takes no press: a tap at a card's corner opens the card, never a menu nobody could see */
 .tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0;pointer-events:none}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}

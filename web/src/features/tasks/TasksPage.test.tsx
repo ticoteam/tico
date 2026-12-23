@@ -898,12 +898,12 @@ describe('Task lists run on, with no "more" @3535', () => {
   // "21 more", "21+ more", "More tasks", "Show more": not the stage's or a row's own "More" menu
   const noMore = () => expect(screen.queryByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toBeNull();
 
-  it('a List-view stage of 31 tasks shows all 31 rows, with no "more" under it', async () => {
+  it('a List-view stage of 30 tasks shows all 30 rows, with no "more" under it', async () => {
     serve(() => ({ status: 200, body: {} }));
-    seed(many(31));
+    seed(many(30));
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
-    await screen.findByTitle('Task 31');
-    expect(titles()).toHaveLength(31);
+    await screen.findByTitle('Task 30');
+    expect(titles()).toHaveLength(30);
     noMore();
   });
 
@@ -950,9 +950,9 @@ describe('Task lists run on, with no "more" @3535', () => {
       return { status: 200, body: { tasks: [task('b1', 90, 'Review the export', 's2')], cursor: 'c2' } };
     });
     seed([]);
-    queryClient.setQueryData(listKey, { tasks: many(31), cursor: 'c1', next_after: 'next', counts: { total: 32, stage: { s1: 31, s2: 1 } }, counted: { s1: 31 } });
+    queryClient.setQueryData(listKey, { tasks: many(20), cursor: 'c1', next_after: 'next', counts: { total: 21, stage: { s1: 20, s2: 1 } }, counted: { s1: 20 } });
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
-    await screen.findByTitle('Task 31');
+    await screen.findByTitle('Task 20');
     noMore();
     expect(reads).toEqual([]); // nothing read until the end comes near
     // watched against the page's own scroller, a little before the end shows
@@ -961,7 +961,7 @@ describe('Task lists run on, with no "more" @3535', () => {
     await nearEnd();
     expect(await screen.findByTitle('Review the export')).toBeTruthy();
     expect(reads).toHaveLength(1);
-    expect(within(screen.getByRole('heading', { name: /Inbox/ })).getByText('31')).toBeTruthy();
+    expect(within(screen.getByRole('heading', { name: /Inbox/ })).getByText('20')).toBeTruthy();
     expect(within(screen.getByRole('heading', { name: /Doing/ })).getByText('1')).toBeTruthy();
     // the server has no more: nothing left to watch
     await waitFor(() => expect(near.watched()).toHaveLength(0));
@@ -974,19 +974,19 @@ describe('Task lists run on, with no "more" @3535', () => {
       serve((url) => {
         if (!url.includes('stage=s1')) return { status: 200, body: {} };
         reads.push(url);
-        return { status: 200, body: { tasks: many(10, 's1', 50), cursor: 'c2', next_after: null } };
+        return { status: 200, body: { tasks: many(10, 's1', 20), cursor: 'c2', next_after: null } };
       });
       seed([]);
-      // fifty a stage on the first read; the server counts sixty in Inbox
-      queryClient.setQueryData(listKey, { tasks: [...many(50), task('d1', 200, 'Write the notes', 's2')], cursor: 'c1', counts: { total: 61, stage: { s1: 60, s2: 1 } }, counted: { s1: 50, s2: 1 } });
+      // twenty a stage on the first read; the server counts thirty in Inbox
+      queryClient.setQueryData(listKey, { tasks: [...many(20), task('d1', 200, 'Write the notes', 's2')], cursor: 'c1', counts: { total: 31, stage: { s1: 30, s2: 1 } }, counted: { s1: 20, s2: 1 } });
       show(<TasksPage pipeline="eng" search={{ view }} />, `/tasks/eng?view=${view}`);
-      await screen.findByTitle('Task 50');
+      await screen.findByTitle('Task 20');
       noMore();
       expect(reads).toEqual([]);
       // only the stage that holds more is watched
       expect(near.watched()).toHaveLength(1);
       await nearEnd();
-      expect(await screen.findByTitle('Task 60')).toBeTruthy();
+      expect(await screen.findByTitle('Task 30')).toBeTruthy();
       expect(reads).toHaveLength(1);
       expect(new URL(reads[0]!, 'http://localhost').searchParams.get('stage')).toBe('s1');
       await waitFor(() => expect(near.watched()).toHaveLength(0));

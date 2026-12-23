@@ -42,11 +42,14 @@ export function useDrag(options: DragOptions) {
     };
     // The zones take drops only while this element drags.
     let zones = () => {};
+    let dragging = false;
+    let gone = () => {};
 
     const off = draggable({
       element: el,
       canDrag: () => !press.touch && !press.control,
       onGenerateDragPreview: () => {
+        dragging = true;
         // before the browser draws the preview, so it draws it lifted
         el.classList.add('is-drag');
         const { zones: selector, takes } = latest.current;
@@ -64,15 +67,22 @@ export function useDrag(options: DragOptions) {
         zones = () => {};
         const zone = location.current.dropTargets[0]?.element;
         if (zone) latest.current.drop(zone, el);
+        dragging = false;
+        gone();
       },
     });
-    return () => {
+    const clean = () => {
       off();
       zones();
       zones = () => {};
       el.classList.remove('is-drag');
       mark(null);
       el.removeEventListener('pointerdown', down);
+    };
+    return () => {
+      // a long list stops drawing the row being dragged once it scrolls away: its drop still counts
+      if (dragging) gone = clean;
+      else clean();
     };
   }, []);
 }
