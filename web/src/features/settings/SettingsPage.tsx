@@ -1,7 +1,7 @@
 import { useQueries, useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { configQuery, selfHosted } from '@/data';
+import { configQuery, meQuery, selfHosted } from '@/data';
 import { ModulesSettings } from '@/features/modules/exports';
 import { IssueSyncSettings } from '@/features/sync/exports';
 import { AddAgentButton } from '@/features/team/exports';
@@ -11,14 +11,15 @@ import { Link as To } from '@/kit/Link';
 import { Segmented } from '@/kit/Segmented';
 import { isComposing } from '@/lib/keyboard';
 import { Section, Settings, SkRows, StateBody } from '@/pagekinds';
+import { readPref, writePref } from '@/prefs';
 import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { AddPersonButton } from './People';
-import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, firstTry, mainQuery, topReads } from './main';
+import { AddComputer, Agents, BILLING, Computers, Monitor, Providers, SocialSettings, firstTry, mainQuery, topReads } from './main';
 import { findPlaces, type Place } from './find';
 import { HeldPlace, NO_ACCESS, isForbidden, useAdmin, useAdminAccess } from './parts';
-import { gatewayQuery, type MonitorSearch } from './queries';
+import { accessQuery, gatewayQuery, type MonitorSearch } from './queries';
 import { companyLinkQuery } from './serverLink';
 import { NAV, sectionName, type SectionId, type StatusView } from './sections';
 import './settings.css';
@@ -60,15 +61,23 @@ const HEAD: Partial<Record<SectionId, ReactNode>> = {
   ),
 };
 
-/** A company's own server lists Billing once it is linked to its Tico company or connected to Tico Gateway, and not before
-    that is known. Only an owner or admin may read the link. */
+/** A company's own server lists Billing once it is linked to its Tico company or connected to Tico Gateway. Until that is
+    known, as this device knew it last, so the rows under it do not move down. Only an owner or admin may read the link. */
 function useBilling(): boolean {
   const { data: config } = useQuery(configQuery);
+  const me = useQuery(meQuery);
   const own = selfHosted(config);
   const admin = useAdmin();
-  const { data: link } = useQuery({ ...companyLinkQuery, enabled: own && admin });
-  const { data: gateway } = useQuery({ ...gatewayQuery, retry: false, enabled: own });
-  return !!config && (!own || !!link?.company || !!gateway?.connected);
+  const access = useQuery({ ...accessQuery, retry: false, enabled: own && !!me.data && me.data.role !== 'owner' });
+  const link = useQuery({ ...companyLinkQuery, enabled: own && admin });
+  const gateway = useQuery({ ...gatewayQuery, retry: false, enabled: own });
+  const listed = !!config && (!own || !!link.data?.company || !!gateway.data?.connected);
+  const answered = (r: { isSuccess: boolean; error: unknown }) => r.isSuccess || isForbidden(r.error);
+  const known = listed || (own && answered(gateway) && (admin ? answered(link) : answered(access)));
+  useEffect(() => {
+    if (known && listed !== readPref<boolean | null>(BILLING, null)) writePref(BILLING, listed);
+  }, [known, listed]);
+  return known ? listed : readPref(BILLING, false);
 }
 
 function Nav({ current }: { current: SectionId }) {

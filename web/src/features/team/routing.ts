@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { redirect } from '@tanstack/react-router';
-import { directoryQuery } from '@/data';
+import { directoryQuery, firstRead, inTime, meQuery } from '@/data';
+import { flowCountStatusQuery, flowQuery } from '@/features/tasks/routing';
 import { ADD_STEPS, TABS, type AddStep, type Tab } from './tabs';
 import { bareId, resolveWho, SEAT_PREFIX } from './model';
 import { agentReposQuery, agentsQuery, computersQuery, dreamQuery, groupsQuery, instructionsQuery, latestUpdateQuery, openTasksQuery, peopleQuery, seatAgentQuery, showsPins, sidebarPinsQuery, slackQuery, taskTabsQuery } from './queries';
@@ -28,6 +29,15 @@ export function validateTeamSearch(raw: Record<string, unknown>): TeamSearch {
     onto it when the link asked for it. */
 export const teamAddress = (team: string, add?: AddStep) => ({ to: '/' as const, search: { team, ...(add ? { add } : {}) } });
 
+/** Which of an agent's tasks wait on the person (Needs you's count says), then its list when it does not hold one of
+    them yet: the list names their rows. */
+async function waitsNamed(qc: QueryClient, tasks: Promise<{ tasks: readonly { id: string }[] }>): Promise<unknown> {
+  const [open] = await Promise.all([tasks, firstRead(qc, flowCountStatusQuery)]);
+  const waits = new Set(qc.getQueryData(flowCountStatusQuery.queryKey)?.taskIds);
+  const named = new Set(qc.getQueryData(flowQuery.queryKey)?.items.map((it) => it.id));
+  return open.tasks.some((t) => waits.has(t.id) && !named.has(t.id)) ? qc.prefetchQuery(flowQuery) : undefined;
+}
+
 /** `/team/<who>`'s first paint: who it is, then the one read the page it opens on draws. A failed read is the router's
     fault page (no access on a 403, as a person's Slack is for anyone but them and the owner). A team's address goes
     home, with the team shown in the menu. */
@@ -48,16 +58,18 @@ export async function loadWho(qc: QueryClient, who: string, tab: Tab | undefined
       void qc.prefetchQuery(agentReposQuery(slug));
       return Promise.all([qc.ensureQueryData(agentsQuery), qc.ensureQueryData(groupsQuery)]);
     }
-    // Latest update and Dream are above its tasks: started with them, never waited for.
-    void qc.prefetchQuery(latestUpdateQuery(slug));
-    void qc.prefetchQuery(dreamQuery(slug));
-    // Its sidebar, then its pins when a read of it shows any, started with its tasks but never waited for: a slow one
-    // never holds the page (a failed read: the default, and no pins).
+    // What is above its tasks, or says which part each is in, is waited for a moment with them, so nothing drawn moves:
+    // the latest update and Dream, its sidebar (then its pins, when a read of it shows any), and what waits on whom. A
+    // slow one never holds the page, and a failed one is no wait.
+    const tasks = qc.ensureQueryData(openTasksQuery(found.actor.id));
     const key = taskTabsQuery(slug).queryKey;
-    void qc.prefetchQuery(taskTabsQuery(slug)).then(() =>
-      qc.getQueryState(key)?.status === 'success' && showsPins(qc.getQueryData(key)?.widgets) ? qc.prefetchQuery(sidebarPinsQuery(slug)) : undefined,
+    const drawn = (qc.getQueryState(key)?.status ?? 'pending') !== 'pending';
+    const sidebar = qc.prefetchQuery(taskTabsQuery(slug)).then(() =>
+      qc.getQueryState(key)?.status === 'success' && showsPins(qc.getQueryData(key)?.widgets) ? firstRead(qc, sidebarPinsQuery(slug)) : undefined,
     );
-    return qc.ensureQueryData(openTasksQuery(found.actor.id));
+    const above = Promise.all([firstRead(qc, latestUpdateQuery(slug)), firstRead(qc, dreamQuery(slug)), drawn || sidebar, firstRead(qc, meQuery), waitsNamed(qc, tasks)]);
+    await Promise.all([tasks, inTime(above, 1500)]);
+    return tasks;
   }
   if (found?.kind === 'person' && tab === 'settings') return Promise.all([qc.ensureQueryData(peopleQuery), qc.ensureQueryData(groupsQuery)]);
   if (found?.kind === 'person' && tab === 'slack') return qc.ensureQueryData(slackQuery(bareId(found.actor.id)));

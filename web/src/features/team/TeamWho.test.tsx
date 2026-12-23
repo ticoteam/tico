@@ -4,7 +4,7 @@ import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
@@ -285,13 +285,15 @@ describe('Loading a teammate', () => {
     queryClient.removeQueries({ queryKey: agentsQuery.queryKey });
     // an agent's page: its open tasks, and with them its sidebar's order and what is above the tasks
     const first = await read('ana');
-    await waitFor(() => expect(first).toHaveLength(4));
+    await waitFor(() => expect(first).toHaveLength(5));
     expect(first).toEqual(
       expect.arrayContaining([
         expect.stringContaining('/api/v2/tasks?owner=bot%3A0190-ana&status=open'),
         '/api/v2/bots/ana/task-tabs',
         expect.stringContaining('/api/v2/updates?bot=ana'),
         '/api/v2/bots/ana/dream',
+        // which of them wait on the person: those have their own part
+        expect.stringContaining('/api/v2/needs-you?count=true'),
       ]),
     );
     // its Settings: who may change it, and the parts that sit above others
@@ -314,7 +316,9 @@ describe('Loading a teammate', () => {
     await waitFor(() => expect(reads).toContain('/api/v2/places/bot%3Aana'));
   });
 
-  it('opens an agent while a read of its sidebar or pins stalls: neither holds the page', async () => {
+  it('opens an agent while a read of its sidebar or pins stalls: neither holds the page for more than a moment', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     queryClient.removeQueries({ queryKey: ['team', 'tabs'] });
     queryClient.removeQueries({ queryKey: ['team', 'pins'] });
     const sidebar = { bot: '0190-ana', tabs: [], widgets: [{ id: 'page:f1', hidden: false, height: null }], saved: true, can_edit: true, personal: false, updated_at: null, updated_by: null };
@@ -322,7 +326,9 @@ describe('Loading a teammate', () => {
       serve((u) => (u.includes(stall) ? new Promise<Reply>(() => {}) : u.endsWith('/bots/ana/task-tabs') ? ok(sidebar) : undefined));
       let state = 'held';
       void loadWho(queryClient, 'ana', undefined).then(() => (state = 'opened'));
-      await act(async () => {});
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1400)));
+      expect(state).toBe('held');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(100)));
       return state;
     };
     expect(await opened('/bots/ana/task-tabs')).toBe('opened');
@@ -341,6 +347,20 @@ describe('Loading a teammate', () => {
     await act(async () => {});
     expect(reads).toContain('/api/v2/bots/ana/task-tabs');
     expect(reads).not.toContain('/api/v2/places/bot%3Aana');
+  });
+
+  it("waits for what names an agent's tasks that wait on you, and reads that list only when one does", async () => {
+    const needs = (ids: string[]) => {
+      queryClient.removeQueries({ queryKey: ['flow'] });
+      serve((u) => (u.includes('needs-you?count=true') ? ok({ count: ids.length, flow_count: ids.length, task_ids: ids }) : u.includes('/api/v2/tasks?owner=') ? ok({ tasks: [{ id: 't1', title: 'Pay', number: 1 }], next_cursor: null }) : undefined));
+      queryClient.removeQueries({ queryKey: ['tasks'] });
+      return loadWho(queryClient, 'ana', undefined);
+    };
+    const list = () => reads.filter((u) => u.includes('/api/v2/needs-you') && !u.includes('count=true'));
+    await needs(['t9']);
+    expect(list()).toHaveLength(0);
+    await needs(['t1']);
+    expect(list()).toHaveLength(1);
   });
 
   it('opens an agent, and draws it, when the groups cannot be read; an old team address still needs them', async () => {

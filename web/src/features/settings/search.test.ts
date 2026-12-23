@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { loadAllActions, registry } from '@/actions';
 import { configQuery, meQuery, queryClient } from '@/data';
+import { writePref } from '@/prefs';
 import { hitScore } from '@/search/results';
 import { findPlaces, SETTINGS } from './find';
-import { accessQuery, gatewayQuery } from './queries';
+import { BILLING } from './main';
+import { accessQuery } from './queries';
 import { settingsSearch } from './search';
-import { companyLinkQuery } from './serverLink';
 
 // Read with node's fs (web's browser tsconfig intentionally leaves @types/node out).
 const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as {
@@ -71,9 +72,9 @@ describe('settings search', () => {
     const found = async () => (await settingsSearch.find('billing', sig())).length;
     queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme' } as never);
     expect(await found()).toBe(1);
-    queryClient.setQueryData(gatewayQuery.queryKey, { connected: false } as never);
+    writePref(BILLING, false);
     expect(await found()).toBe(0);
-    queryClient.setQueryData(companyLinkQuery.queryKey, { company: { name: 'Acme' } } as never);
+    writePref(BILLING, true);
     expect(await found()).toBe(1);
   });
 

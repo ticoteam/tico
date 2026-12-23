@@ -1,7 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { refusal, run } from '@/actions';
-import { meQuery, useDirectory, useFace, useWorking, type Directory } from '@/data';
+import { useDirectory, useFace, useMyId, useWorking, type Directory } from '@/data';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { OwnerButton } from '@/kit/OwnerButton';
 import { toast } from '@/kit/Toast';
@@ -17,9 +16,8 @@ export function useNameOf(): (actor: string) => string | undefined {
   return (actor) => names?.[actor];
 }
 
-export function useMe(): string | undefined {
-  return useQuery(meQuery).data?.id;
-}
+/** You, for what is shown (a thread is named by the others in it); what is sent waits for `meQuery` itself. */
+export const useMe = useMyId;
 
 /** The thread's one name, as every place shows it. */
 export function useTitle(t: Thread | undefined): string {

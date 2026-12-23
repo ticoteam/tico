@@ -1,15 +1,17 @@
 import type { FetchQueryOptions, QueryClient } from '@tanstack/react-query';
 import { lazyRouteComponent, type AsyncRouteComponent } from '@tanstack/react-router';
-import { configQuery, directoryQuery, meQuery } from '@/data';
+import { configQuery, directoryQuery, firstRead, inTime, meQuery, selfHosted } from '@/data';
 import { agentsQuery, computersQuery } from '@/features/team/routing';
 import { modulesQuery } from '@/features/modules/routing';
 import { placeMonitorsQuery } from '@/features/routines/routing';
 import { syncConnectionsQuery } from '@/features/sync/routing';
+import { readPref } from '@/prefs';
 import {
   accessQuery,
   billingQuery,
   changelogQuery,
   cloudMachinesQuery,
+  gatewayQuery,
   healthQuery,
   historyQuery,
   monitorQuery,
@@ -19,6 +21,7 @@ import {
   subscriptionsQuery,
 } from './queries';
 import type { SectionId, StatusView } from './sections';
+import { companyLinkQuery } from './serverLink';
 
 const loadFleet = () => import('./Agents');
 export const Agents = lazyRouteComponent(loadFleet, 'Agents');
@@ -47,6 +50,22 @@ export const loadSection = (qc: QueryClient, section: SectionId, statusView: Sta
   for (const q of topReads(section, statusView)) void qc.prefetchQuery(q as FetchQueryOptions<unknown, Error, unknown, readonly unknown[]>);
   for (const part of fleetParts[section] ?? []) void part.preload?.();
 };
+
+/** Whether this device last knew Billing to be in the section list (SettingsPage.tsx useBilling). */
+export const BILLING = 'settings-billing.v1';
+
+/** The first time on a device, what says whether Billing is in the section list, for a moment at most: the list opens with
+    it, and no row under it moves. After that the list opens as it was, and nothing waits. */
+export function firstMenu(qc: QueryClient): Promise<unknown> | undefined {
+  if (readPref<boolean | null>(BILLING, null) !== null) return undefined;
+  const read = async () => {
+    const [config, me] = await Promise.all([qc.ensureQueryData(configQuery), qc.ensureQueryData(meQuery)]);
+    if (!selfHosted(config)) return;
+    const admin = async () => me.role === 'owner' || ['owner', 'admin'].includes((await qc.ensureQueryData({ ...accessQuery, retry: false })).you ?? '');
+    await Promise.all([firstRead(qc, { ...gatewayQuery, retry: false }), admin().then((yes) => (yes ? firstRead(qc, companyLinkQuery) : undefined))]);
+  };
+  return inTime(read().catch(() => undefined), 1500);
+}
 
 /** The reads behind what a section draws above its other parts. They are asked for with its main read, and the body waits
     for their first answer, so no part is pushed down as it is read or pressed. A read that fails holds nothing back. */

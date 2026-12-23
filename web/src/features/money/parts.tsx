@@ -3,7 +3,7 @@ import { Fragment, useCallback, useState, type MouseEvent, type ReactNode } from
 import { refusal, registry } from '@/actions';
 import { ApiError } from '@/api/client';
 import { runIn } from '@/actions/run';
-import { useFace } from '@/data';
+import { useFace, useNaming } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { useCards } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
@@ -120,10 +120,11 @@ export function Ptrace({ name, sub, fig }: { name: string; sub: string; fig: str
 /** A teammate's face and name in a table cell (finance.js `who`). */
 export function Who({ id }: { id: string }) {
   const face = useFace(id);
+  const naming = useNaming();
   return (
     <span className="who-cell">
       <Avatar {...face} size={22} />
-      <span>{face.name}</span>
+      <span>{naming ? '' : face.name}</span>
     </span>
   );
 }

@@ -4,7 +4,7 @@ import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
 import { aimWords, mentionText, rowsOf, timelineQuery, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
 import { isTico, TICO_NAME, unnamedWords } from '@/lib/actors';
-import { directoryQuery, meQuery, useNaming } from '@/data';
+import { directoryQuery, meQuery, useMyId, useNaming } from '@/data';
 import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
@@ -103,7 +103,8 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
 
 /** The task's history (task.events) as Comments draws it: R3 lines and R4 bundles of what happened inside the loaded
     messages' time (`windowOf`), split by those messages; none while no message is loaded. */
-function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string | undefined): StreamLine[] {
+function useLines(t: TaskData, rows: ChatMessage[], readAt: number): StreamLine[] {
+  const me = useMyId();
   const names = useIdentities()?.byId;
   const naming = useNaming();
   const name: NameOf = (actor) => {
@@ -225,7 +226,7 @@ export function useCommentRows(t: TaskData, thread: string | null, onAsking: (as
   const { tabs, settled, files } = useTabs(t);
   const timeline = useInfiniteQuery({ ...timelineQuery(thread ?? ''), enabled: !!thread });
   const rows = rowsOf(timeline.data);
-  const lines = useLines(t, rows, timeline.dataUpdatedAt, me);
+  const lines = useLines(t, rows, timeline.dataUpdatedAt);
   const open = (slug: string, rid?: string) => void navigate({ to: tabAddress(t, slug) as never, search: { ...(rid && { ask: rid }), ...(session && { session }) } as never });
   const reviewing = useReviewing();
   const decisions = decisionRows(t, me, tabs, settled, files.data, reviewing, open, onAsking);

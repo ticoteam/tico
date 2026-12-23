@@ -14,8 +14,9 @@ export const meQuery = queryOptions({
 
 const MY_ID = 'my-id.v1';
 
-/** Your actor id, to lay out a page by. Until /me is read, the one this device read here last, so your own page and a
-    teammate's open in their own shape. A guess until then: what is read or sent waits for `meQuery` itself. */
+/** Your actor id, to lay out a page by and to say "You". Until /me is read, the one this device read here last, so your
+    own page and a teammate's open in their own shape, and your name never shows first and then turns into "You". A guess
+    until then: what is read or sent waits for `meQuery` itself. */
 export function useMyId(): string | undefined {
   const { data: id } = useQuery({ ...meQuery, select: (me) => me.id });
   useEffect(() => {

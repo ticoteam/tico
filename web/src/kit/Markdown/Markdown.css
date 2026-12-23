@@ -8,6 +8,11 @@
   narrow chat scrolls the table sideways instead of squeezing each column to a letter */
 .md-table .table td{color:var(--ink-2)}
 .md-table .table td:first-child{color:var(--ink)}
+.md-table .md-mid{text-align:center}
+.md-task{list-style:none}
+.md-box{display:inline-grid;place-items:center;width:14px;height:14px;margin:0 var(--s-1) 0 calc(-1 * var(--s-4) - var(--s-0));border-radius:var(--r-key);color:var(--on-fill);box-shadow:inset 0 0 0 1.5px var(--faint);vertical-align:-2px}
+.md-box.is-on{background:var(--fill);box-shadow:none}
+.md-box .ico{width:10px;height:10px;stroke-width:3.5}
 /* A chat's code and tables carry their one tool at the top corner, under the pointer (always there on a phone):
    Copy, or Expand to the full-screen layer (kit/Viewer). */
 .md-block{position:relative}

@@ -1,9 +1,10 @@
 import { configQuery, meQuery, queryClient, selfHosted } from '@/data';
+import { readPref } from '@/prefs';
 import { defineSearch } from '@/search/define';
 import { HITS } from '@/search/helpers';
 import { findPlaces, placeTitle } from './find';
-import { accessQuery, gatewayQuery } from './queries';
-import { companyLinkQuery } from './serverLink';
+import { BILLING } from './main';
+import { accessQuery } from './queries';
 
 /** Whether to offer what only an admin may change. From what this browser has read: nobody is asked while one types, and
     until something else asked, it is offered (its section says who it is for). */
@@ -13,12 +14,9 @@ function maybeAdmin(): boolean {
   return queryClient.getQueryData(meQuery.queryKey)?.role === 'owner' || you === 'owner' || you === 'admin' || (!you && !access?.error);
 }
 
-/** Whether to offer Billing: not once this browser has read that a company's own server has neither Tico Gateway nor a
-    Tico company (Settings' own list leaves it out the same way). */
+/** Whether to offer Billing: as Settings' own list had it last on this device, and offered before that is known. */
 function maybeBilling(): boolean {
-  if (!selfHosted(queryClient.getQueryData(configQuery.queryKey))) return true;
-  const gateway = queryClient.getQueryData(gatewayQuery.queryKey);
-  return !gateway || !!gateway.connected || !!queryClient.getQueryData(companyLinkQuery.queryKey)?.company;
+  return !selfHosted(queryClient.getQueryData(configQuery.queryKey)) || readPref(BILLING, true);
 }
 
 /* Cmd+K: a Settings section or one setting, by name ("billing", or "settings" for all of them) or by what else it is

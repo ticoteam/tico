@@ -8,11 +8,12 @@ import { ActionsRoot } from '@/actions';
 import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
 import { hold } from '@/data/held';
 import { Toasts } from '@/kit/Toast';
+import { readPref, writePref } from '@/prefs';
 import { Route as settingsRoute } from '@/routes/settings.$section';
 import { Providers } from './Providers';
 import { run } from '@/actions/run';
 import { Account, General, People, Security } from './Basics';
-import { loadSection } from './main';
+import { BILLING, firstMenu, loadSection } from './main';
 import { AddPersonButton } from './People';
 import {
   accessQuery,
@@ -188,6 +189,38 @@ describe('Settings', () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(listed);
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
+  });
+
+  it('lists Billing at once where this device last knew it listed, and takes it out only once that is known to be over', async () => {
+    let answer = () => {};
+    const known = new Promise<void>((resolve) => (answer = resolve));
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return known.then(() => ok(ALONE));
+      if (url === '/api/v2/providers/gateway') return known.then(() => ok({ connected: false }));
+      return url.startsWith('/api/v2/billing') ? ok({ state: 'no_gateway' }) : undefined;
+    });
+    queryClient.setQueryData(['config'], CONFIG);
+    writePref(BILLING, true);
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    expect(await screen.findByRole('link', { name: 'Billing' })).toBeTruthy();
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Billing' })).toBeNull());
+    expect(readPref(BILLING, true)).toBe(false);
+  });
+
+  it('waits for what says so the first time on a device, and never after', async () => {
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return ok(LINKED);
+      if (url === '/api/v2/providers/gateway') return ok({ connected: false });
+      return url.startsWith('/api/v2/billing') ? ok({ state: 'no_gateway' }) : undefined;
+    });
+    queryClient.setQueryData(['config'], CONFIG);
+    await firstMenu(queryClient);
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    await screen.findByRole('link', { name: 'General' });
+    expect(screen.getByRole('link', { name: 'Billing' })).toBeTruthy();
+    expect(readPref(BILLING, false)).toBe(true);
+    expect(firstMenu(queryClient)).toBeUndefined();
   });
 
   it('asks nothing of the company link for a member, who may not read it', async () => {
