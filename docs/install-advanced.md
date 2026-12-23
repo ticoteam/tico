@@ -125,6 +125,7 @@ it takes no new work and exits once nothing runs, interrupting what is left afte
 ```
 python3 -m setup doctor --domain tico.example.com            # re-runs the checks, with a fix for each failure
 python3 -m setup doctor --domain tico.example.com --runner   # also checks the runners set up from this computer
+sudo ./scripts/tico-setup doctor                             # in the folder of an install made with install.sh --local
 ```
 
 ## Paste cloud-init by hand

@@ -377,6 +377,7 @@ def test_a_dir_with_a_space_installs_locally_is_quoted_and_refused_for_the_wizar
     r = install(stack, *LOCAL, "--dir", str(folder))
     assert r.returncode == 0, r.stdout + r.stderr
     assert f'Recover the sign-in token: cd "{folder}" && docker compose exec server cat' in r.stdout
+    assert f'cd "{folder}" && ./scripts/tico-setup doctor' in r.stdout
     # An older TICO_TAG is moved to this release by pin_tag, every other line kept.
     env = folder / ".env"
     env.write_text(env.read_text().replace("TICO_TAG=v0.6.452", "TICO_TAG=v0.6.451"))
