@@ -265,10 +265,12 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .lib .fact-n{color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
 /* who may use it, its keys, recent use: one row shape; what can change sits at the right */
 .tools .wrow,.tools .arow,.tools .urow{display:flex;gap:var(--s-2h)}
-.tools .wrow .row-title,.tools .arow .row-title,.tools .urow .row-title{flex:1}
+.tools .wrow .row-title,.tools .arow .row-title{flex:1}
+.tools .urow .row-title{flex:1 1 40%}
 /* the name is read before why it does not work */
 .tools .wrow .row-title{flex:1 1 auto}
 .tools .wrow>.pill{flex:0 99999 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tools .wrow>.dd{flex:none}
 .tools .lvl{display:inline-flex;align-items:center;gap:var(--s-1);flex:none;padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-sm);white-space:nowrap}
 .tools .lvl .ico{width:14px;height:14px;stroke-width:1.8;color:var(--faint)}
 .tools .row:hover .lvl .ico{color:var(--muted)}
@@ -277,8 +279,18 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .row-title.is-code{font-family:var(--font-code);font-size:var(--t-xs);color:var(--ink-2)}
 .tools .urow-lead{display:grid;flex:none;color:var(--muted)}
 .tools .urow-lead .ico{width:14px;height:14px;stroke-width:1.8}
-.tools .urow .row-ctx{flex:none;padding-right:0}
+.tools .urow .row-ctx{flex:0 1 auto;padding-right:0}
 .tools .urow .pill{flex:none}
+/* in a narrow column a use takes two lines: what happened and when, then where, how it went and who */
+.tools .tool-body{container:tool / inline-size}
+@container tool (max-width:480px){
+  .tools .urow{flex-wrap:wrap;row-gap:0;height:auto;min-height:var(--row);padding-block:var(--s-1h)}
+  .tools .urow .row-title{flex-basis:calc(100% - 14px - 44px - 2*var(--s-2h))}
+  .tools .urow .row-age{order:1}
+  .tools .urow>:not(.urow-lead,.row-title,.row-age){order:2}
+  .tools .urow-lead+.row-title+:not(.row-age){margin-left:calc(14px + var(--s-2h))}
+  .tools .urow>:is(.av,.av-dot){margin-left:auto}
+}
 .tools button.urow{width:100%;border:0;background:none;text-align:left}.lib .stage-more{display:flex;align-items:center;width:100%;height:var(--row);padding:0 var(--s-2);border:0;background:none;color:var(--muted);font-size:var(--t-sm);border-radius:var(--r-row);text-align:left}
 .lib .stage-more[aria-busy="true"]{animation:rest var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
 .lib .stage-more:hover{background:var(--hover);color:var(--ink)}
