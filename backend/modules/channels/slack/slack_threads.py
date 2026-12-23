@@ -1601,8 +1601,9 @@ class Bridge:
         lines = [f"*{G.slack_escape(self.author_name(c, msg.get('sender_id')))}* · via Tico"]
         if prefix:
             lines.append(G.slack_escape(prefix))
-        lines.append(G.slack_escape(msg.get("body") or ""))
-        return "\n".join(lines)[: G.POST_CHARS]
+        body = G.clip(msg.get("body"))
+        lines.append(G.slack_text(body, G.slack_names(c, body), self.settings.public_url))
+        return "\n".join(lines)
 
     def send_one(self, link, d):
         """One delivery, after the local check: a narrowed audience, a removed member or an inactive link stops it here,
