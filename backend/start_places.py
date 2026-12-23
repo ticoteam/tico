@@ -116,6 +116,14 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
     return None
 
 
+def disk_full(c, runner_id):
+    """Whether this computer takes no new turn because its disk is almost full (cloud_machines.disk_holds_claims). The
+    claim says so to the computer, not of a bot's job: whatever tells a person why work waits asks here."""
+    from .cloud_machines import DISK_HELD, claim_status
+
+    return claim_status(c, runner_id)[0] == DISK_HELD
+
+
 def memory_holds(mem, was_held):
     """Whether a memory reading (percent) holds new starts: at MEM_HOLD_AT or more, or between the two bars while the
     computer is already held (`runner_states.memory_hold`, set by performance.ingest in reading order)."""
@@ -700,7 +708,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     }
     statuses = performance.load_statuses(c, runner_ids)
     asleep = resting(c)
-    holds = {}  # a computer's hold, asked once and only for a computer with queued work
+    holds = {}  # a computer's hold and its code, asked once and only for a computer with queued work
     labels = {}  # a computer's label, read once
 
     def asleep_words(bot):
@@ -888,8 +896,10 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             continue
         if not why:
             if rid not in holds:
-                holds[rid] = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
-            why = holds[rid][0] if holds[rid] else ''
+                hold = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
+                full = not hold and disk_full(c, rid)
+                holds[rid] = (phrase('disk_full'), 'disk_full') if full else (hold[0] if hold else '', '')
+            why, code = holds[rid]
         if why:
             add(rid, why, count, oldest, code, home)
         else:

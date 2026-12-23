@@ -776,6 +776,13 @@ def _waiting(
     # Bots on a cloud machine (backend/cloud_machines.py): one stopped for want of work is not offline.
     from .cloud_machines import GOING, STALE, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
 
+    full_disks: dict[Any, bool] = {}
+
+    def disk_full(runner_id: Any) -> bool:  # one read per computer, however many of its bots wait
+        if runner_id not in full_disks:
+            full_disks[runner_id] = bool(cast(Any, start_places).disk_full(c, runner_id))
+        return full_disks[runner_id]
+
     on_cloud = cast(Any, homes)(c)
 
     def queue_reasons(runner_id: Any, slug: Any, ignore_refusals: Any = ()) -> Any:
@@ -948,8 +955,11 @@ def _waiting(
                 if where[0] in updating
                 else "restarting"
                 if where[0] in restarting
-                else refused or "slow"
+                else refused or ("disk_full" if idle and disk_full(where[0]) else "slow")
             )
+            if reason == "disk_full":
+                for group in row["queue_reasons"]:
+                    group["reason"] = "disk_full" if group["reason"] == "slow" else group["reason"]
             # A job its task's snooze holds waits on purpose: it starts when the snooze ends (Run now and Wake end it).
             # It is Work queueing, as on a sleeping cloud machine, never a stuck bot. So is one a setup draft holds
             # until its person's Send (backend/setup_drafts.py).

@@ -644,13 +644,13 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
     elif not shown and (places > int(reg.get("keys") or 1) or (reg.get("fp") and reg["fp"] != showing)):
         # More places, or the places, severity or fix the task shows changed (one place swapped for another): said on
         # the task, quietly, before a person's close can acknowledge it.
-        said = "Also on" if places > int(reg.get("keys") or 1) else "Now on"
         noun = "place" if places == 1 else "places"
+        more = places > int(reg.get("keys") or 1)
+        said = f"Also on {places} {noun} now" if more else f"Now on {places} {noun}"
         if _comment(
             c,
             task["id"],
-            f"{said} {places} {noun} now (last seen {day_time(now)}): {rows[0]['title']}.\n\n{where}\n\nFix:\n"
-            f"{rows[0]['fix']}",
+            f"{said} (last seen {day_time(now)}): {rows[0]['title']}.\n\n{where}\n\nFix:\n{rows[0]['fix']}",
             wake=False,
         ):
             shown = True
