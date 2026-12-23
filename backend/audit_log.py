@@ -56,7 +56,9 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
     sql, args = "SELECT * FROM audit_log WHERE 1=1", []
     if versions:
         sql += " AND (json_extract(after,'$.version') IS NOT NULL OR json_extract(before,'$.version') IS NOT NULL)"
-    for column, value in (("object", obj), ("actor", actor)):
+    # One object has a few dozen rows and one person up to half a million, so with both the unary plus keeps the page off
+    # the actor's index: until that index had statistics the planner preferred it (1 to 30 s for one object's history).
+    for column, value in (("object", obj), ("+actor" if obj else "actor", actor)):
         if value:
             sql += f" AND {column}=?"
             args.append(value)

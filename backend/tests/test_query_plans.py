@@ -1145,6 +1145,14 @@ class TestAuditPage:
         page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
         assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_actor (actor=?)"), found
 
+    def test_a_persons_changes_to_one_object_are_found_by_the_object(self, c):
+        from backend import audit_log
+
+        who = Identity("human:ana", "human")
+        found = retention_plans(c, lambda: audit_log.rows(c, obj="goal:g1", actor="human:ana", who=who))
+        page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
+        assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_object (object=?)"), found
+
     @pytest.mark.parametrize(
         "actor, seek",
         [
