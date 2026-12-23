@@ -164,7 +164,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone[data-split]{grid-template-rows:calc(var(--sat) + 52px) minmax(0,1fr) auto auto auto}
 .phone[data-split]>.ph-split{grid-row:1;grid-column:1;height:calc(var(--sat) + 52px);z-index:calc(var(--z-chat) + 1);display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--sat) var(--s-3) 0;background:var(--raised);border-bottom:1px solid var(--line)}
 .phone[data-split]>.ph-split .ph-split-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;flex:1}
-.phone[data-split]>.ph-split .ph-split-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
+.phone[data-split]>.ph-split .ph-split-name{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:break-word;line-height:var(--lh-tight);font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
 .phone[data-split]>.ph-split .ph-split-seg{flex:none;display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:var(--r-ctl);background:var(--well);border:1px solid var(--line)}
 .phone[data-split]>.ph-split .ph-split-tab{position:relative;display:inline-grid;place-items:center;width:40px;height:30px;padding:0;border:0;border-radius:calc(var(--r-ctl) - 2px);background:none;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .phone[data-split]>.ph-split .ph-split-tab>.ico{width:16px;height:16px}

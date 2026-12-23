@@ -75,7 +75,7 @@ export function CompanyDefaults() {
           <div key={item.key} className="perm-kv">
             <div className="perm-row-main">
               <span className="perm-row-name">{item.label}</span>
-              <span className="perm-row-sub is-wrap">{item.detail}</span>
+              <span className="perm-row-sub">{item.detail}</span>
             </div>
             {d ? (
               <Switch

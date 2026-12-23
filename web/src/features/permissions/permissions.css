@@ -138,22 +138,13 @@ html[data-layout="cards"] .perm-lede {
 .perm-row-name {
   font-weight: var(--w-strong);
   color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .perm-row-sub {
   font-size: var(--t-sm);
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.perm-row-sub.is-wrap,
-.perm-row-name.is-wrap {
-  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .perm-row-go {
