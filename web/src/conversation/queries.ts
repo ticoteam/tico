@@ -11,7 +11,7 @@ import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
 import type { FromPage } from '@/shell/pageOwner';
-import { keepUnsentWords } from './Composer';
+import { keepUnsentWords } from './drafts';
 import type { BotWait, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
 
 const PAGE = 50;
@@ -516,7 +516,7 @@ const failedRows = new Map<string, ChatMessage[]>();
 const unsentListeners = new Set<() => void>();
 const NONE: ChatMessage[] = [];
 
-/* The sends whose words are kept in this browser too (Composer.tsx keepUnsentWords): one that failed, until it is sent,
+/* The sends whose words are kept in this browser too (drafts.ts keepUnsentWords): one that failed, until it is sent,
    and one with no answer after STUCK_MS. */
 const STUCK_MS = 15_000;
 const stuck = new Set<string>();

@@ -6,7 +6,8 @@ import { directoryQuery, queryClient, type Actor, type Directory } from '@/data'
 import { setOfflineSlot, useOfflineSlot } from '@/kit/OfflineBar';
 import { closeKeyboard } from '@/lib/keyboard';
 import { Toasts } from '@/kit/Toast';
-import { Composer, readDraft } from './Composer';
+import { Composer } from './Composer';
+import { readDraft } from './drafts';
 
 const ME = 'human:me';
 const actors: Actor[] = [
