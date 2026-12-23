@@ -21,7 +21,7 @@ BOTS = re.compile(r"\bFROM bots\b")
 ASK = "Only a credential administrator can {}. Ask Ana, Ben"
 STORE_WHY = "Only a credential admin, or someone who manages this bot, can store credentials for it. Ask Ana, Ben"
 OWNER_WHY = "The Tools Owner holds none of the keys it connects: give the level to the bot that needs it"
-ITSELF_WHY = "An agent never gives itself access: a person adds it under Who can use it"
+ITSELF_WHY = "An agent never gives itself access: a person adds it under Who may use it"
 
 # (who, resource, subject, action, the refusal's words or None when allowed). "tools" is no tool in particular, "crm" one
 # with a key of Ana's ("crm key"), "cara key" a key Cara stored for ops, which she manages; product-design owns the page.

@@ -216,7 +216,7 @@ def test_read_only_level_and_company_switch_are_rechecked_before_each_write(api,
         row = mailbox_access._row(c, SHARED)
         mailbox_access.grant(c, "human:ana", row["id"], "person", "cara", "read")
     result = organize(api, "cara-test", expected=403, mailbox=SHARED, action="archive", ids=["m1"])
-    assert "Who can use it" in result["error"]["detail"] and not live["calls"]
+    assert "Who may use it" in result["error"]["detail"] and not live["calls"]
     with api.app.state.store.transaction() as c:
         mailbox_access.grant(c, "human:ana", row["id"], "person", "cara", "read_write")
     organize(api, "cara-test", mailbox=SHARED, action="archive", ids=["m1"])
@@ -229,7 +229,7 @@ def test_read_only_level_and_company_switch_are_rechecked_before_each_write(api,
     before = len(live["calls"])
     for token in ("cara-test", assistant_token):
         result = organize(api, token, expected=403, mailbox=SHARED, action="archive", ids=["m1"])
-        assert "What Tico may do" in result["error"]["detail"]
+        assert "Email settings" in result["error"]["detail"]
     assert len(live["calls"]) == before
 
 

@@ -56,7 +56,7 @@ can see the tool, changes it (`set_audience`, event `tool.audience_changed`); a 
 list. The proxy follows grants alone, so it keeps working for whoever can use the tool.
 
 A Finance connection (`fin_connections.credential_ref`, backend/modules/finance/finance) that reads one of a tool's keys shows under
-Who can use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
+Who may use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
 it reads a key, deleting that key or its tool (or the vault's credential) is a 409 `key_in_use`; replacing its value
 is fine.
 
@@ -369,7 +369,7 @@ def key_for(c, tool_id, subject):
         raise Problem(
             "tool_access",
             f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Library > Apps > "
-            f"{tool['name']} > Who can use it",
+            f"{tool['name']} > Who may use it",
             403,
         )
     level = max((level for _key, level in held), key=RANK.get)
@@ -854,7 +854,7 @@ def _module_sources(c, key_ids):
 
 
 def finance_rows(c, tool_id):
-    """Who can use it, Finance's part: one row while a Finance connection (fin_connections, on installs with Finance)
+    """Who may use it, Finance's part: one row while a Finance connection (fin_connections, on installs with Finance)
     reads one of the tool's keys, at Read and write when that is the Read and write key, last used at its last sync.
     Read-only here: it goes when the source is disconnected."""
     keys = {k["id"]: k for k in _keys(c, tool_id)}
