@@ -331,14 +331,22 @@ def message_redact(api, args):
     return api.post(f"messages/{args['message_id']}/redact", body)
 
 
+# What a waiting task's row says: which task, where it stands, who asked and by when.
+WAITING_TASK = ("id", "number", "title", "status", "stage_id", "requester_id", "due_at", "updated_at", "version")
+
+
 @tool(
     "tico_message_list",
-    "Messages and notices waiting for you: the newest 100 messages and your first 100 open "
-    "tasks; more_messages or more_tasks says more are waiting. Mark messages read to reach older ones.",
+    "Messages and notices waiting for you: the newest 100 messages and your first 100 open tasks, "
+    "one short row each (tico_task_show gives a task in full); more_messages or more_tasks says more "
+    "are waiting. Mark messages read to reach older ones.",
     {},
 )
 def inbox(api, args):
-    return api.get("messages", unread="1")
+    waiting = api.get("messages", unread="1")
+    waiting.pop("notices", None)  # each one is in `messages` already, as kind `notice`
+    waiting["tasks"] = [{name: task.get(name) for name in WAITING_TASK} for task in waiting.get("tasks") or []]
+    return waiting
 
 
 @tool(
