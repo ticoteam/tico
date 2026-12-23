@@ -189,7 +189,7 @@ CASES = {
         lambda r: _stage(r).update(on_enter={"file_into": "nowhere"}, requirements=[{"kind": "linked_done"}]),
         "Intake files into a pipeline that does not exist",
     ),
-    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The Manager must be a bot or a person"),
+    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The Manager must be an agent or a person"),
     "a rubric that is not text": (
         lambda r: _req(r).update(kind="page", settings={"rubric": 5}),
         "What the Decision model checks on Intake must be text.",
