@@ -463,6 +463,72 @@ describe('the root', () => {
     expect(document.querySelector('.pk-head')).toBeNull();
   });
 
+  it('on a phone, a page on its way out keeps its own Back, or its lack of one, until the next page is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar', component: () => <List title="Calendar" path="/calendar" sections={<p>Friday</p>} /> });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', loader: () => loading, component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/calendar'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('Friday');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => void router.navigate({ href: '/tasks/eng/rules' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng/rules'));
+      expect(screen.getByText('Friday')).toBeTruthy();
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until the page gone to is there, their own page never showing in between', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({ getParentRoute: () => root, path: '/team/$who', component: () => <main><h1>Their page</h1></main> });
+      const slow = createRoute({ getParentRoute: () => root, path: '/slow', loader: () => loading, component: () => <main><h1>Slow page</h1></main> });
+      const router = createRouter({
+        routeTree: root.addChildren([mate, slow]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/slow' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/slow'));
+      expect(document.querySelector('.phone[data-split]')).toBeTruthy();
+      await act(async () => open());
+      await screen.findByText('Slow page');
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeNull());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
   it('a page that loads waits under its strip as it will stand: its tab’s name, no head of its own', async () => {
     const access = createRoute({ getParentRoute: () => root, path: '/permissions', loader: () => new Promise<void>(() => {}), pendingComponent: PagePending, component: () => null });
     const router = createRouter({

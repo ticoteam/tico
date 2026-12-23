@@ -50,6 +50,7 @@ import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
+import { useCards } from '@/kit/Popover';
 import { Toasts, toast } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { readAgainFailed, startLive, useLiveStatus } from '@/live';
@@ -96,6 +97,7 @@ import {
   type OrgNode,
   type TrailPart,
 } from '@/shell';
+import { useDrawnPath } from '@/shell/desk/drawn';
 import { noteTeammate } from '@/shell/desk/Team';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
@@ -290,7 +292,7 @@ function App() {
   const panel = usePagePanelOpen();
 
   const at = {
-    path: useLocation({ select: (l) => l.pathname }),
+    path: useFramePath(),
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
     // a watch open on Listening is named on its page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
@@ -319,6 +321,7 @@ function App() {
   const pagePart = !!teamTab;
   useNotePlaces();
   const { trail, waits } = useTrailParts(at.path, who);
+  const pageTrail = usePageTrail(trail);
   useRecentHere(trail, me.data?.id);
   // a task open over the page (`?task=`, lib/taskAddress): the task modal, over whatever page is under it
   const taskOpen = useLocation({ select: (l) => !!openOf(l.search as Record<string, unknown>) });
@@ -479,7 +482,7 @@ function App() {
           }
           side={side}
           panel={panel ? <PanelHost /> : undefined}
-          trail={trail}
+          trail={pageTrail}
           marks={{
             inbox: <InboxCount />,
             chat: activeChat?.startsWith('thread:') ? <ThreadMark id={chatWho} /> : <ChatFace id={chatWho} />,
@@ -549,6 +552,27 @@ function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: 
   const between = useRouterState({ select: (s) => s.status !== 'idle' });
   const names = { company, pipelines, who: name, page };
   return { trail: trailOf(path, names), waits: between || trailWaits(path, names) };
+}
+
+const isMatePath = (path = '') => /^(\/next)?\/team\/[^/]/.test(path);
+
+/** The address the frame is arranged for: the open one. On a phone a teammate's chat, which covers their page, stays
+    until the page being gone to is there: put down at the tap, it would show their page in between. */
+function useFramePath(): string {
+  const path = useLocation({ select: (l) => l.pathname });
+  const drawn = useRouterState({ select: (s) => (s.status === 'idle' ? '' : (s.matches.at(-1)?.pathname ?? '')) });
+  const phone = useCards();
+  return phone && isMatePath(drawn) && !isMatePath(path) ? drawn : path;
+}
+
+/** The trail of the page that is drawn: while the next page loads, the last one still shows, and its head keeps its own
+    (a phone's Back would come or go beside a title that is about to leave). */
+function usePageTrail(trail: TrailPart[]): TrailPart[] {
+  const drawn = useDrawnPath();
+  const leaving = useRouterState({ select: (s) => s.status !== 'idle' && s.location.pathname.replace(/^\/next(?=\/|$)/, '') !== drawn });
+  const [kept, setKept] = useState(trail);
+  if (!leaving && JSON.stringify(kept) !== JSON.stringify(trail)) setKept(trail);
+  return leaving ? kept : trail;
 }
 
 /** Recent views (data/recentViews.ts): whose list it is, which view is open, and each view the person opens, noted as

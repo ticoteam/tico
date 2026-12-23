@@ -77,7 +77,7 @@
 .rr .fact-t:has(>.rr-addr){white-space:normal}
 .rr .fact-t>.av{margin-right:var(--s-1h);vertical-align:middle}
 .rr .rr-once{display:grid;gap:var(--s-2);justify-items:start}
-.rr-form{display:grid;gap:var(--s-3)}
+.rr-form{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3)}
 /* an Only if: its pickers on one line under When, wrapping on a phone */
 .rr-only{display:flex;flex-wrap:wrap;align-items:end;gap:var(--s-2)}
 /* a run its Only if skipped: dim, its reason on hover */
@@ -270,7 +270,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 
 /* ---------- Rules dialogs: a rule, Add rule, Defaults and the constitution open over the table ---------- */
 .rr.modal-wide .rail-sec{padding:0;border-bottom:0}
-.rr.modal-wide .rr-dlg-body{display:grid;gap:var(--s-4);min-width:0}
+.rr.modal-wide .rr-dlg-body{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-4);min-width:0}
 .rr.modal-wide .rr-dlg-tools{display:flex;align-items:center;gap:var(--s-1)}
 .rr.modal-wide .rr-aside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) 0;margin:0 auto 0 calc(-1 * var(--s-2))}
 .rr.modal-wide .rr-dlg-tools+.rr-aside{margin-left:0}

@@ -342,5 +342,5 @@ html[data-layout="cards"] .tasks-page .card.is-line:not(.is-arch) .card-mark:has
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
 /* each row leads with its chevron, the open stage's too; an empty stage has nothing to open, so its name lines up past it */
 html[data-layout="cards"] .tasks-page .col-head .sec-fold>.ico{order:-1}
-html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{display:inline-block}
+html[data-layout="cards"] .tasks-page .col-head .sec-fold[aria-expanded="true"]>.ico{visibility:visible}
 html[data-layout="cards"] .tasks-page .col.is-fold .sec-name:not(:has(.sec-fold)){display:flex;align-items:center;gap:var(--s-2);padding-left:calc(var(--s-1h) + 12px + var(--s-2))}
