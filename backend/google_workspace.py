@@ -1,6 +1,6 @@
-"""Tools > Settings > Email, the Workspace connection: one service-account key for the whole Workspace, kept on this server.
+"""Library > Apps > More > Email settings, the Workspace connection: one service-account key for the whole Workspace, kept on this server.
 
-An admin makes the key once (scripts/google-setup.sh, or a key file uploaded in Tools > Settings > Email). The key is sealed
+An admin makes the key once (scripts/google-setup.sh, or a key file uploaded in Library > Apps > More > Email settings). The key is sealed
 (vault.cipher, context `google-workspace:<id>`) and never leaves the server. For one
 mailbox and one service the server signs a JWT with the key, impersonating that mailbox, and gets an access token
 (`mint`). The key covers mailboxes on the Workspace's domain (`covers`).
@@ -61,7 +61,7 @@ MEET_SCOPE = "https://www.googleapis.com/auth/meetings.space.created"
 MEET_SCOPES = {"meet": [MEET_SCOPE]}
 # A space that cannot exist: Google answering it as missing proves the Meet API took the token (`_probe_meet`).
 MEET_PROBE = "https://meet.googleapis.com/v2/spaces/tico-scope-check-0"
-# What Tico may do in Google beyond reading (Tools > Settings > Email), one JSON row in registry_metadata. Each is on until an
+# What Tico may do in Google beyond reading (Library > Apps > More > Email settings), one JSON row in registry_metadata. Each is on until an
 # admin turns it off. Organize mail and Send mail both need gmail.modify (Google has no narrower scope Tico uses), so
 # Send mail is also held in Tico: off, no bot sends (backend/modules/channels/mail/mailbox_access.py, backend/modules/channels/mail/email_sending.py).
 PERMISSIONS_KEY = "google_permissions"
@@ -485,7 +485,7 @@ def forget_tokens():
 
 def oauth_client(c, settings):
     """Tico's Google OAuth client for Connect Google: (client_id, client_secret, 'env' | 'settings'), or None.
-    The server's environment wins; otherwise the client an admin pasted into Tools > Settings > Email."""
+    The server's environment wins; otherwise the client an admin pasted into Library > Apps > More > Email settings."""
     if settings.google_oauth_client_id and settings.google_oauth_client_secret:
         return settings.google_oauth_client_id, settings.google_oauth_client_secret, "env"
     found = c.execute("SELECT client_id, secret_sealed FROM google_oauth_clients WHERE singleton=1").fetchone()
@@ -974,7 +974,7 @@ class OAuthClientBody(M.Contract):
 
 
 def _view(row):
-    """A key row as Tools > Settings > Email shows it: never the key, its sealed text or its key id."""
+    """A key row as Library > Apps > More > Email settings shows it: never the key, its sealed text or its key id."""
     if row is None:
         return None
     return {
@@ -1109,7 +1109,7 @@ def team_statuses(c, after=""):
 
 
 def wire(app: FastAPI) -> None:
-    """Tools > Settings > Email's Workspace routes. Installed after credentials.wire, so the vault is there to seal with.
+    """Library > Apps > More > Email settings' Workspace routes. Installed after credentials.wire, so the vault is there to seal with.
     None of them goes through `mutate`: each one checks its own rights (an admin, or a setup code)."""
     use_vault(app.state.vault)
 
@@ -1133,7 +1133,7 @@ def _upload(store, settings, raw, code, who):
             _bad_code(now)
             raise Problem(
                 "setup_code",
-                "That setup code is not valid. Run the setup command again from Tools > Settings > Email.",
+                "That setup code is not valid. Run the setup command again from Library > Apps > More > Email settings.",
                 401,
             )
         payload = _parse_upload(raw)
@@ -1145,7 +1145,7 @@ def _upload(store, settings, raw, code, who):
         if row["generation"] < _newest(c):
             raise Problem(
                 "superseded",
-                "A newer setup command was made. Run the newest one from Tools > Settings > Email.",
+                "A newer setup command was made. Run the newest one from Library > Apps > More > Email settings.",
                 409,
             )
         if not _consume_code(c, row["code_hash"], stamp):
@@ -1159,7 +1159,7 @@ router = api_routing.router()
 
 @router.get(GOOGLE_PATH)
 def workspace_status(request: Request, deps: Injected):
-    """Tools > Settings > Email for whoever is signed in: the Workspace key, a replacement waiting, the OAuth client, and
+    """Library > Apps > More > Email settings for whoever is signed in: the Workspace key, a replacement waiting, the OAuth client, and
     whether this person's own mailbox is covered by the key (`me` is null for anyone who is not a person here)."""
     store = deps.store
     settings = store.settings
@@ -1222,7 +1222,7 @@ def reads_team(c, who, admins):
 
 @router.get(PEOPLE_PATH)
 def team_google(request: Request, deps: Injected, after: str = ""):
-    """Tools > Settings > Email's team list, for an admin, Agent Ops and the Tools Owner (`reads_team`): each person
+    """Library > Apps > More > Email settings' team list, for an admin, Agent Ops and the Tools Owner (`reads_team`): each person
     with a mailbox, and whether it is connected (`connected`, `none`, `pending`, `failing`, or `workspace` when the
     Workspace key covers it). A page at a time: `after` is the `next` of the page before."""
     store = deps.store
@@ -1305,7 +1305,7 @@ def keep_key(request: Request, deps: Injected):
             _bad_code(now)
             raise Problem(
                 "setup_code",
-                "That setup code is not valid. Run the setup command again from Tools > Settings > Email.",
+                "That setup code is not valid. Run the setup command again from Library > Apps > More > Email settings.",
                 401,
             )
         used = _epoch(row["used_at"]) if row["used_at"] else None

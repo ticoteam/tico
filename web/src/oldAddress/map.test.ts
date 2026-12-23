@@ -68,6 +68,7 @@ const CASES: [old: string, now: string | null][] = [
   ['#/rules/stages', '/rules?scope=pipelines'],
   ['#/rules/due', '/company/routines'],
   ['#/rules/suggested', '/rules?suggested=1'],
+  ['#/rules/defaults', '/rules?panel=defaults'],
   ['#/products', '/company/products'],
   ['#/products/cleaning', '/company/products?panel=cleaning'],
   ['#/library/skills', '/library/skills'],

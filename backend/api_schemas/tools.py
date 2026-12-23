@@ -229,7 +229,7 @@ SCHEMAS['ApiTool'] = obj(
                 ),
                 {'type': 'null'},
             ],
-            'description': 'A remote MCP server (Tools > Add > MCP server): its address, how it signs in, who signed '
+            'description': 'A remote MCP server (Library > Apps): its address, how it signs in, who signed '
             'in, and the tools its last check listed; null for an API tool',
         },
         'everyone_reads': obj({'on': 'b', 'enforceable': 'b'})

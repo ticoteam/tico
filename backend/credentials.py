@@ -1023,7 +1023,7 @@ class Vault:
             and not row['tool_id']
             and inferred in providers.MODEL_KEY_NAMES
         ):
-            raise Problem('subject', "Choose the key as the agent's Paid by in Settings > Agents", 422)
+            raise Problem('subject', "Choose the key as the agent's Paid by in its Settings", 422)
         if inferred and not row['env']:
             # Older name-only model keys gain a variable only when someone grants them.
             c.execute(
@@ -1746,9 +1746,9 @@ def grant(request: Request, cid: str, body: CredentialGrant, deps: Injected):
                     raise Problem(
                         'forbidden',
                         f"Giving {body.subject} the stored credential {name} is the person's own tap in Tools: "
-                        'open the key and add them under Who can use it',
+                        'open the key and add them under Who may use it',
                         403,
-                        extra={'fix': 'Add them under Who can use it', 'link': '#/tools/keys?show=credentials'},
+                        extra={'fix': 'Add them under Who may use it', 'link': '#/tools/keys?show=credentials'},
                     )
                 return propose(
                     c,

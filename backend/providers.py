@@ -877,7 +877,7 @@ class NoProvider(ProviderError):
         super().__init__(
             "no_provider",
             f"{what} has no runtime or model and the company has no default. Choose "
-            "which AI providers you use and a default model in Settings > Computers "
+            "which AI providers you use and a default model in Settings > Providers "
             "(or run `tico-computer env create ... --providers ...` / set TICO_ENABLED_PROVIDERS).",
             409,
         )

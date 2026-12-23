@@ -1448,7 +1448,7 @@ def auto_disable(c, now=None):
                 H.TICO_ACTOR,
                 f"Webhook {hook['name']} was turned off",
                 f"Every attempt to reach it failed for {DISABLE_DAYS} days, so Tico stopped sending. "
-                f"Fix the address, then turn it on in Tools › Webhooks or `tico webhook enable {hook['id']}`; "
+                f"Fix the address, then turn it on in Library > Apps or `tico webhook enable {hook['id']}`; "
                 f"Tico then offers to send again what it held back.",
                 hook["created_by"],
                 question=f"Can you fix webhook {hook['name']}'s address and turn it on?",

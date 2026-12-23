@@ -40,7 +40,9 @@ def require_trigger(c, event):
     from . import triggers
 
     if event and event.startswith(triggers.EVENT) and not triggers.exists(c, event):
-        raise ValueError(f"No trigger {event[len(triggers.EVENT) :]}; add it in Automations › Incoming webhooks first")
+        raise ValueError(
+            f"No trigger {event[len(triggers.EVENT) :]}; add it in Automations > Routines > Webhooks first"
+        )
 
 
 ROUTINE = "json_extract(flow, '$.source.kind')='routine' AND json_extract(flow, '$.source.id')=?"

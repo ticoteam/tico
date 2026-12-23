@@ -214,7 +214,7 @@ class Inbound:
         if self.off:
             raise Problem(
                 'inbound_unconfigured',
-                'Tico addresses and numbers are not connected. Ask your owner to set them up in Tools > Settings > Email.',
+                'Tico addresses and numbers are not connected. Ask your owner to set them up in Library > Apps > More > Email settings.',
                 409,
             )
         try:
@@ -842,7 +842,7 @@ class Inbound:
         return loops.Periodic('inbound', self.one_pass, every=15)
 
     def one_pass(self):
-        # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with them off
+        # Each pass is one run of Inbound mail (Automations > Routines), on a server whose timers run; a copy with them off
         # (a rehearsal, the tests) still keeps its retention, unrecorded.
         from . import system_routines as SR
 

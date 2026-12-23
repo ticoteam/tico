@@ -730,8 +730,8 @@ def _bot_checks(c, settings=None):
                     f"{label} stopped on a usage limit and has no fallback model",
                     f"{n} turn(s) of {label} stopped on a subscription or spend limit in the last 24 hours, "
                     "and the agent has no fallback model to finish them on.",
-                    f"Agent Ops: give {label} a fallback model on another provider (Settings > Agents > {label} > "
-                    "Fallback), or raise its limit if the team chose one.",
+                    f"Agent Ops: give {label} a fallback model on another provider (Fallback, "
+                    "in its Settings), or raise its limit if the team chose one.",
                 )
                 | _rest(_bot_wait(hits[bot]))
             )

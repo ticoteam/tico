@@ -18,7 +18,7 @@ use crate::profiles::{self, Profile};
 use crate::signin::{self, SignIn};
 use crate::util::text_of;
 
-pub const NO_RUNTIME: &str = "No AI provider is chosen: the owner picks providers and a default model in Settings > Computers";
+pub const NO_RUNTIME: &str = "No AI provider is chosen: the owner picks providers and a default model in Settings > Providers";
 
 /// `run` in `env` (a profile's homes) when given. Err(true) is a timeout, Err(false) a command that did not start.
 async fn run_env(

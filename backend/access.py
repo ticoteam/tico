@@ -204,7 +204,7 @@ BOT_ACCESS = "bot_access"
 BOT_ACCESS_NOTICE = "bot_access_notice"
 RETIRED_LISTS = ("private_owners", "routing_permissions", "dispatch_permissions")
 RETIRED_NOTICE = (
-    "hub-access.yaml private/routing lists are no longer used; agents are now Open; set access in Settings > Agents"
+    "hub-access.yaml private/routing lists are no longer used; agents are now Open; set access in each agent's Settings"
 )
 
 

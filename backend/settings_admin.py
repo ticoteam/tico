@@ -581,7 +581,7 @@ class SettingsAdmin:
         if not choice:
             raise Problem(
                 "model",
-                "Choose a Team default in Settings > Computers"
+                "Choose a company default in Settings > Agents > Defaults"
                 if not body.model
                 else "Choose one of the supported models",
                 422,

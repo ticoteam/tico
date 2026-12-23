@@ -489,7 +489,7 @@ def pick(conn: Any, who: Any, site: str) -> Picked:
             return _picked(tool, account)
     raise Problem(
         "no_account",
-        f"You have no account on {tools[0]['name']}; ask an admin to share one in Tools > {tools[0]['name']}.",
+        f"You have no account on {tools[0]['name']}; ask an admin to share one in Library > Apps > {tools[0]['name']}.",
         403,
     )
 

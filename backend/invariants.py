@@ -201,7 +201,7 @@ CHECKS = (
         "sign_in_held",
         "Provider sign-in failing",
         "A bot is held because its runs keep failing to sign in to its model provider.",
-        "The bot's model key or login (Settings > Computers); a fixed key releases the bot on its next try.",
+        "The bot's model key or login (Settings > Providers); a fixed key releases the bot on its next try.",
         "owner",
         sign_in_held,
     ),

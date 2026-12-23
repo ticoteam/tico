@@ -42,7 +42,7 @@ so there is no public receiver and no signing secret. What it does, in order, fo
    applied to the stored row: message automations hear it, and bots read it through their Slack
    routes. A reply in a thread a bot already has a conversation in goes through step 3 at once.
    A channel linked to a thread goes to the bridge (`backend/modules/channels/slack/slack_threads.py`); a read-only link
-   (the channels bots read, Settings > Tools > Slack) is stored and routed as well.
+   (the channels bots read, Library > Apps > Slack) is stored and routed as well.
 
 It never runs a bot turn and never loads an employee's secrets; the tokens it holds are the one
 Slack app's, read by `backend.config.slack_credentials`. Kill switch: `TICO_SLACK_GATEWAY_ENABLED`.
@@ -2414,14 +2414,14 @@ def main(argv=None, make_slack=None):
             _when_free(stopping, "Slack start-up", store.initialize)
             stored = _when_free(
                 stopping, "Slack token load", slack_app.load, store
-            )  # sealed in the vault by Tools > Slack (backend/modules/channels/slack/slack_app.py)
+            )  # sealed in the vault by Library > Apps > Slack (backend/modules/channels/slack/slack_app.py)
             if stored:
                 credentials = stored
         if not credentials["bot_token"] or not credentials["app_token"]:
             if not wait:
-                LOG.error("No Slack tokens: paste them in Tools > Slack or set TICO_SLACK_SECRET_ARN")
+                LOG.error("No Slack tokens: paste them in Library > Apps > Slack or set TICO_SLACK_SECRET_ARN")
                 return 1
-            LOG.info("No Slack tokens yet; paste them in Tools > Slack")
+            LOG.info("No Slack tokens yet; paste them in Library > Apps > Slack")
             if _sleep(stopping, 15):
                 continue
             return 0

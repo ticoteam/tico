@@ -178,7 +178,7 @@ def gateway_view(request: Request, deps: Injected):
 
 @router.get("/api/v2/gateway")
 def gateway_overview(request: Request, deps: Injected):
-    """The Tico Gateway card on Settings > Models: the connection (with spend against the cap for the owner), the picks the bots use, the
+    """The Tico Gateway card on Settings > Providers: the connection (with spend against the cap for the owner), the picks the bots use, the
     models and the services."""
     store = deps.store
     auth = deps.auth
@@ -224,7 +224,7 @@ def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.search(base, key, body.query, body.max_results, header)
@@ -258,7 +258,7 @@ def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.fetch(base, key, body.url, body.max_tokens, header)
@@ -292,7 +292,7 @@ def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.digest(base, key, body.items, body.focus, body.style, header)
@@ -328,7 +328,7 @@ def gateway_images(request: Request, body: M.GatewayImage, deps: Injected):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     _video_budget_refusal(store, telemetry, who, "images")
@@ -378,7 +378,7 @@ def _gateway_for(store, vault, settings, who):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Computers",
+            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
             409,
         )
     return key, base, header

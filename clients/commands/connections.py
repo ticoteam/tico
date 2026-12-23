@@ -110,7 +110,7 @@ def _github_view(app, repos=None):
             {
                 "key": "not_authorized",
                 "detail": "Tico is not authorized to create repositories in this personal account.",
-                "fix": "Tools > GitHub > Authorize, as the Owner",
+                "fix": "Library > Apps > GitHub > Authorize, as the Owner",
             }
         )
     if app.get("callback_url"):

@@ -77,7 +77,7 @@ def test_the_theme_is_found_but_has_no_request_to_plan():
 def test_find_lists_members_add_bots_and_keys_with_its_place_and_class(api):
     found = get(api, "settings/catalog?q=keys")["settings"]
     rule = next(s for s in found if s["key"] == "team.rules.members_add_bots_and_keys")
-    assert rule["class"] == "confirm" and rule["where"].startswith("Settings >")
+    assert rule["class"] == "confirm" and rule["where"].startswith("Alignment >")
     assert rule["card"].endswith(ENTRY("team.rules.members_add_bots_and_keys").card)
     # Retired rules and old names are not settings to find or set any more (cleared in Settings, not set).
     sql_keys = {s["key"] for s in get(api, "settings/catalog?q=sql")["settings"]}
@@ -93,8 +93,7 @@ def test_a_cloud_machine_size_is_found_by_its_words_and_named_for_a_bot_opens_th
     for words in ("size", "xlarge", "bigger machine", "more room"):
         keys = [s["key"] for s in get(api, "settings/catalog?q=" + words)["settings"]]
         assert {"bot.cloud_machine", "cloud.shared_machine"} <= set(keys), words
-    # Named for a bot (its Size row is on the bot's own Settings, Computer), the link opens that page; a search with no
-    # bot named opens Settings > Bots, whose bot editor holds the same rows.
+    # Named for an agent, the link opens that agent's own Settings; a search with none named opens the list of them.
     own = get(api, "settings/catalog/bot.cloud_machine?bot=ops")["setting"]
     assert own["card"].endswith("#/bot/ops/settings")
     assert get(api, "settings/catalog/bot.cloud_machine")["setting"]["card"].endswith("#/settings/bots")

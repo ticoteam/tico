@@ -91,7 +91,7 @@ FREE_SLOTS = 50
 WORK_STARTS, WORK_ENDS, WORK_DAYS = "08:00", "18:00", "mon,tue,wed,thu,fri"
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NO_LINKS: Row = {"thread": None, "meeting": None, "task": None, "automation": None, "attempt": None}
-COMPANY_OFF = "Changing calendars is off for this company (Tools > Google > What Tico may do)"
+COMPANY_OFF = "Changing calendars is off for this company (Library > Apps > More > Email settings)"
 
 
 # ----------------------------------------------------------------------------- bodies

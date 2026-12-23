@@ -632,7 +632,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             raise Problem('github_repo', 'Choose a repository in the connected account or organization', 422)
         existing = c.execute('SELECT enabled,bot_repo FROM repositories WHERE full_name=?', (name,)).fetchone()
         if legacy and not team_list and (not existing or not existing['enabled']):
-            raise Problem('github_repo', 'Ask an Owner or admin to tick it in Settings > General › Repositories', 422)
+            raise Problem('github_repo', 'Ask an Owner or admin to tick it in Settings > General > Repositories', 422)
         previous = {r['full_name'].lower(): r['access'] for r in before['chosen']}
         bot_repo = name.split('/')[1].lower().startswith('bot-') or any(
             str(repo_of(r[0], org) or '').lower() == name.lower() for r in c.execute('SELECT repo FROM bot_config')
@@ -663,7 +663,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             ):
                 raise Problem(
                     'forbidden',
-                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General › Repositories',
+                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General > Repositories',
                     403,
                 )
             # Left out, a grant keeps its setting while it stays write.
@@ -694,10 +694,10 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             ):
                 raise Problem(
                     'forbidden',
-                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General › Repositories',
+                    'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General > Repositories',
                     403,
                 )
-            # One since unticked in Settings > General › Repositories may keep its tick or lose it, never gain one.
+            # One since unticked in Settings > General > Repositories may keep its tick or lose it, never gain one.
             if value and name.lower() not in reach and name.lower() not in all_was[flag]:
                 raise Problem(
                     'github_repo', name + ' is not one of the ticked repositories All ticked repos reaches', 422
@@ -760,7 +760,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
         ):
             raise Problem(
                 'forbidden',
-                'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General › Repositories',
+                'Only an Owner or admin lets a bot ' + verb + ', themselves in Settings > General > Repositories',
                 403,
             )
     save_extra_repos(
@@ -1380,7 +1380,7 @@ def repository_health(service):
     note_github_token(
         service.store,
         '; '.join(missing) or None,
-        'Refresh Settings > General › Repositories or check the GitHub App installation.',
+        'Refresh Settings > General > Repositories or check the GitHub App installation.',
     )
 
 
@@ -1856,20 +1856,20 @@ def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
             raise Problem(
                 'confirm_required',
                 'That lets a bot run workflows, edit workflow files or create product '
-                'repositories: the person confirms it in Settings > General › Repositories',
+                'repositories: the person confirms it in Settings > General > Repositories',
                 403,
             )
         if gains:
             raise Problem(
                 'forbidden',
                 'Only an Owner or admin lets a bot run workflows, edit workflow files or '
-                'create product repositories, themselves in Settings > General › Repositories',
+                'create product repositories, themselves in Settings > General > Repositories',
                 403,
             )
         raise Problem(
             'forbidden',
             'This takes ' + describe_stopped(result) + ' away from ' + name + '; a person '
-            'who manages it makes that change in Settings > General › Repositories',
+            'who manages it makes that change in Settings > General > Repositories',
             403,
         )
 

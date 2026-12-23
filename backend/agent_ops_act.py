@@ -616,7 +616,7 @@ def _place(path):
         what = "its repository access" if parts[2:3] == ["repositories"] else "its settings"
         return "#/bot/" + slug + "/more", slug, what
     if parts[0] == "repositories":
-        return "#/settings/general/set-repos", "", "Settings > General › Repositories"
+        return "#/settings/general/set-repos", "", "Settings > General > Repositories"
     if parts[0] == "tasks" and len(parts) > 1 and parts[1]:
         return "#/task/" + parts[1], "", "the task"
     if parts[0] == "credentials":
@@ -639,9 +639,7 @@ def mail_settings_hint(bot, slug=""):
     return (
         "A person who manages "
         + bot
-        + " turns its mail sending on in Settings > Agents > "
-        + bot
-        + " > Mail sending, or with `tico bot mail "
+        + " turns its mail sending on in its Settings, or with `tico bot mail "
         + (slug or bot)
         + " --send`"
     )
@@ -674,7 +672,7 @@ def fix(path, code, status, acting, names, base=""):
         # request lends it: say who gives that access.
         text = (
             "The task's bot needs write access to that repository: an owner or admin gives it in Settings > "
-            "General › Repositories; then Agent Ops can add the worktree itself"
+            "General > Repositories; then Agent Ops can add the worktree itself"
         )
         link = "#/settings/general/set-repos"
     elif code == "on_behalf_of":

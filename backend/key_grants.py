@@ -122,7 +122,7 @@ def _tool(c: Any, ref: object, exact: bool = False) -> Any:
     else:
         row = c.execute("SELECT * FROM tools WHERE id=? OR lower(name)=lower(?) LIMIT 1", (ref, ref)).fetchone()
     if not row:
-        raise Problem("proposal", f"No tool {ref or '(none)'} in Tools. Add it in Tools > Add first", 422)
+        raise Problem("proposal", f"No tool {ref or '(none)'} in Library > Apps. Add it there first", 422)
     return row
 
 

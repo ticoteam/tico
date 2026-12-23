@@ -77,7 +77,7 @@ def add_parsers(sub):
         "token",
         help="your personal API tokens (list, create, revoke)",
         description="Your personal API tokens. A token lists and revokes its person's own tokens; making one "
-        "takes a signed-in browser (Settings > Computers > API tokens), so a token cannot extend its own life.",
+        "takes a signed-in browser (Settings > Account > API tokens), so a token cannot extend its own life.",
     ).add_subparsers(dest="sub")
     s = token.add_parser("list", help="your tokens; never a secret. --all: everyone's (owner, admins; browser)")
     s.set_defaults(fn="token list")
