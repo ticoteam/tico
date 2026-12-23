@@ -8,15 +8,15 @@ import { Empty } from '@/kit/Empty';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
+import { fmtCount, fmtWhen } from '@/lib';
 import { newId } from '@/lib/ids';
 import { zones } from '@/lib/zones';
 import { Section } from '@/pagekinds';
 import { OutsideLink, ReadBody } from './parts';
 import { analyticsQuery, saveSlots, slotsQuery } from './queries';
-import { dateLabel, decodeHtmlEntities, errorMessage, obj, platformName, rows, text, timezone } from './values';
+import { decodeHtmlEntities, errorMessage, obj, platformName, rows, text, timezone } from './values';
 
-const number = new Intl.NumberFormat();
-const metric = (value: unknown) => typeof value === 'number' ? number.format(value) : '—';
+const metric = (value: unknown) => typeof value === 'number' ? fmtCount(value) : '—';
 
 function Metrics() {
   const read = useQuery(analyticsQuery);
@@ -107,7 +107,7 @@ function WeeklySchedule({ admin }: { admin: boolean }) {
         <span className="row-title social-grow">{DAYS[slot.day_of_week]?.label}</span>
         <span>{slot.time}</span>
       </Row>) : <Empty title="No weekly slots set" />}
-      {!!read.data?.next_slots.length && <p className="social-muted">Next slot {dateLabel(read.data.next_slots[0] ?? '')}</p>}
+      {!!read.data?.next_slots.length && <p className="social-muted">Next slot {fmtWhen(read.data.next_slots[0] ?? '')}</p>}
     </ReadBody>
     {editing && read.data && <SlotsDialog data={read.data} onClose={() => setEditing(false)} />}
   </Section>;

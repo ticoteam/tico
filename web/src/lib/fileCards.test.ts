@@ -221,7 +221,7 @@ describe('calendar invites', () => {
   it('shows an all-day event by its days, its last one the day before DTEND, alarms skipped', () => {
     const ics = (end: string) =>
       `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Offsite\r\nDTSTART;VALUE=DATE:20261201\r\nDTEND;VALUE=DATE:${end}\r\nBEGIN:VALARM\r\nSUMMARY:Alarm\r\nLOCATION:nowhere\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
-    const day = (d: number) => new Date(2026, 11, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    const day = (d: number) => new Date(2026, 11, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
     expect(parseIcs(ics('20261202'))).toEqual({ title: 'Offsite', when: day(1), where: '' });
     expect(parseIcs(ics('20261204'))?.when).toBe(`${day(1)} – ${day(3)}`);
   });

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
-import { fmtDate } from '@/lib';
+import { fmtDate, fmtWhen } from '@/lib';
 import { copyText } from '@/lib/clipboard';
 import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useFace } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
@@ -574,7 +574,7 @@ function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) =
     toast({ text: r.did ?? 'Synced', kind: 'done' });
     if ((r.out as DirectorySynced | undefined)?.applied) setPreview(null);
   };
-  const last = v.last.at ? `${v.last.ok === false ? 'Failed' : 'Synced'}, ${new Date(v.last.at).toLocaleString('en-US')}` : 'Never';
+  const last = v.last.at ? `${v.last.ok === false ? 'Failed' : 'Synced'}, ${fmtWhen(v.last.at)}` : 'Never';
   return (
     <Section name="Directory sync" defaultOpen={!!v.source} target="setting:directory-sync">
       <Facts label="Directory sync">

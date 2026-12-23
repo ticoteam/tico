@@ -6,10 +6,11 @@ import { Field } from '@/kit/Field';
 import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
+import { fmtWhen } from '@/lib';
 import { Section } from '@/pagekinds';
 import { DeliveryFeedback, ReadBody, useSocialSend } from './parts';
 import { inboxQuery, type InboxKind } from './queries';
-import { dateLabel, decodeHtmlEntities, deliveryProblem, displayState, httpUrl, obj, platformName, rows, text } from './values';
+import { decodeHtmlEntities, deliveryProblem, displayState, httpUrl, obj, platformName, rows, text } from './values';
 
 const KINDS = [
   { value: 'comments', label: 'Comments' },
@@ -65,7 +66,7 @@ function itemText(item: Record<string, unknown>) {
 function InboxTime({ item }: { item: Record<string, unknown> }) {
   const date = text(item.createdAt, item.createdTime, item.created_at, item.created, item.lastMessageAt, item.timestamp,
     item.publishedAt, item.updatedTime);
-  const label = dateLabel(date);
+  const label = fmtWhen(date);
   return label ? <time dateTime={date}>{label}</time> : null;
 }
 
