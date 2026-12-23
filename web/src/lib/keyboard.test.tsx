@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { keepPlace, ringOnceUsed, showField, watchKeyboard } from './keyboard';
+import { hasOpenModal, keepPlace, ringOnceUsed, showField, watchKeyboard } from './keyboard';
 
 /** A scroller `room` high over `all` of content, with a field `at` that far down it. */
 function page(room: number, all: number, at: number) {
@@ -86,4 +86,18 @@ describe('the focus ring on a page just opened', () => {
     window.dispatchEvent(new Event(first));
     expect(document.documentElement.dataset.untouched).toBeUndefined();
   });
+});
+
+it('gives keyboard priority only to dialogs that can still receive input', () => {
+  const layer = document.createElement('div');
+  layer.innerHTML = '<div role="dialog"><button>Close</button></div>';
+  document.body.append(layer);
+  try {
+    expect(hasOpenModal()).toBe(true);
+    layer.setAttribute('inert', '');
+    expect(hasOpenModal()).toBe(false);
+    expect(hasOpenModal(layer.querySelector('button'))).toBe(false);
+  } finally {
+    layer.remove();
+  }
 });

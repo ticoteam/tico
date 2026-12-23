@@ -121,9 +121,10 @@ export const OPEN_MODAL_SELECTOR = `.vw, ${OPEN_DIALOG_SELECTOR}`;
 
 /** Whether a modal matching `selector` is open (or contains `target`). */
 export function hasOpenModal(target?: EventTarget | null, selector = OPEN_MODAL_SELECTOR): boolean {
+  const active = `:is(${selector}):not([inert], [inert] *)`;
   return (
-    (target instanceof Element && !!target.closest(selector)) ||
-    (typeof document !== 'undefined' && !!document.querySelector(selector))
+    (target instanceof Element && !!target.closest(active)) ||
+    (typeof document !== 'undefined' && !!document.querySelector(active))
   );
 }
 
