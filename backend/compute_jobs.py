@@ -22,7 +22,7 @@ from fastapi import Query, Request
 from pydantic import Field
 
 from . import api_routing, blobs as B, cloud_machines as CM, hubdb_pools as pools, performance, pool_scheduler
-from . import runner_online
+from . import runner_online, start_places
 from . import task_privacy as privacy
 from .api_answers.compute_jobs import ComputeJob, ComputeJobList, ComputeOutput
 from .api_contract import api_v2
@@ -177,6 +177,7 @@ def room(c, pid, at):
             {
                 "id": m["id"],
                 "disk": m["disk"],
+                "disk_busy": start_places.disk_busy(m),
                 "cpu": sample.get("cpu_pct") or 0,
                 "turns": sample.get("running_turns") or 0,
                 "total": sample.get("mem_total") or 0,
@@ -253,7 +254,7 @@ def place(c, pid):
             if why != job["reason"]:
                 c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
             continue
-        best = min(fits, key=lambda m: (m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
+        best = min(fits, key=lambda m: (m["disk_busy"], m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
         c.execute(
             "UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,reason='' WHERE id=?",
             (best["id"], now, job["id"]),

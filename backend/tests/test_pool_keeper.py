@@ -3,6 +3,7 @@
 import pytest
 
 from backend import cloud_machines as CM, cloud_machines_bases as bases, pool_keeper as PK, pool_scheduler as scheduler
+from backend import start_places
 from backend.tests.helpers.api import get, headers, post, runner
 from backend.tests.helpers.cloud_machines import (
     cloud,  # noqa: F401 - the fixture
@@ -230,3 +231,34 @@ def test_it_takes_an_agent_off_a_sleeping_machine_but_never_sends_one_there(clou
     look(cloud, decides)
     assert where(api) == studio["runner_id"]
     assert {a["name"] for a in decides.read[0][1]["agents"].values()} == {"ops"}
+
+
+def test_a_busy_disk_makes_a_computer_full_but_holds_no_start(cloud):
+    api = cloud.api
+    studio, spare = two(api, "ops", guidance="")
+
+    def disk(io, second):
+        at = int(cloud.at[0]) // 60 * 60 + second
+        reading = {"at": at, "cpu": 10, "mem_total": 16 << 30, "mem_used": 4 << 30, "io_psi": io}
+        post(api, "runners/performance", {"samples": [reading]}, studio["token"])
+        with api.app.state.store.read() as c:
+            m = scheduler.fleet(c, pid, cloud.at[0])[studio["runner_id"]]
+            assert start_places.computer_hold(c, m["id"], cloud.at[0], row=m) is None
+            return scheduler.has_capacity(c, m)
+
+    with api.app.state.store.read() as c:
+        pid = c.execute("SELECT pool_id FROM bot_pools WHERE bot='ops'").fetchone()[0]
+    assert [disk(io, n) for n, io in enumerate((49, 73, 30, 24, 30, 73, None))] == [
+        True,
+        False,
+        False,
+        True,
+        True,
+        False,
+        True,
+    ]
+    disk(73, 8)
+    decides = Decides("ops", "spare")
+    look(cloud, decides)
+    assert where(api) == spare["runner_id"]
+    assert [c["disk_busy"] for c in decides.read[0][1]["computers"].values()] in ([True, False], [False, True])

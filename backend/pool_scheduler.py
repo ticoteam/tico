@@ -274,6 +274,7 @@ def has_capacity(c, m, status=None):
     rid = m["id"]
     return (
         not start_places.computer_hold(c, rid, row=m, status=status)
+        and not start_places.disk_busy(m)
         and not start_places.ready_waiting(c, rid)
         and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
         and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)

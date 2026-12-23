@@ -1892,6 +1892,8 @@ class PerformanceSample(_Sampled):
     mem_used: Bytes | None = None
     # Linux PSI memory pressure (`some avg10`, 0..100); absent on macOS and older runners.
     mem_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    # Linux PSI disk pressure (`full avg300`, 0..100): how much of five minutes all work waited for the disk.
+    io_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     swap_total: Bytes | None = None
     swap_used: Bytes | None = None
     # Raw swap for the simple load reading; macOS omits diagnostic swap because its total grows with use.

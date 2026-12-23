@@ -82,6 +82,19 @@ def test_the_least_busy_computer_with_room_runs_it_and_its_files_come_back(api):
     assert beat(api, idle)["compute_jobs"] == []
 
 
+def test_a_job_prefers_a_computer_whose_disk_is_not_busy_but_takes_one_that_is(api):
+    slow, idle = pool(api, "slow", "idle")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runner_states SET memory_hold=4 WHERE runner_id=?", (slow["runner_id"],))
+    sample(api, slow)
+    sample(api, idle, turns=12, cpu=60)
+    ask(api)
+    assert beat(api, slow)["compute_jobs"] == [] and len(beat(api, idle)["compute_jobs"]) == 1
+    sample(api, idle, cpu=99)
+    ask(api)
+    assert len(beat(api, slow)["compute_jobs"]) == 1
+
+
 def test_a_job_waits_with_its_reason_until_a_computer_has_room(api):
     (only,) = pool(api, "only")
     first, second = ask(api, memory_gb=6), ask(api, memory_gb=6)
