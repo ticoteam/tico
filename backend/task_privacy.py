@@ -1667,19 +1667,22 @@ _ASKERS = (
     "AND a.undone_at IS NULL AND a.answer NOT IN ('give', 'again'))) AS askers"
 )
 STATUS_TASK_SELECT = STATUS_TASK_COLUMNS.replace(",askers", "," + _ASKERS)
+# A finished task's asks count for nothing (`status` reads askers of open tasks alone), so none are looked up.
+STATUS_TASK_NO_ASKERS = STATUS_TASK_COLUMNS.replace(",askers", ",'[]' AS askers")
 
 
 def status_tasks_sql(match):
     """A bot's tasks `status` reads, `match` being `=?` or `IN (...)` and bound four times. Each part is one
     index: OR-ing owner and requester made SQLite read every task the bots ever had, finished ones included,
     to test status and privacy columns stored past the bodies; a busy team's page spent most of a second there."""
-    live = "status IN (%s)" % ",".join("'%s'" % s for s in H.ACTIVE_STATUSES)
+    active = ",".join("'%s'" % s for s in H.ACTIVE_STATUSES)
     return (
-        f"SELECT {STATUS_TASK_SELECT} FROM tasks WHERE owner_id{match} AND {live} "
-        f"UNION SELECT {STATUS_TASK_SELECT} FROM tasks WHERE requester_id{match} AND {live} "
+        f"SELECT {STATUS_TASK_SELECT} FROM tasks WHERE owner_id{match} AND status IN ({active}) "
+        f"UNION SELECT {STATUS_TASK_SELECT} FROM tasks WHERE requester_id{match} AND status IN ({active}) "
+        # The finished private ones: none is among the live ones above, so there is nothing to deduplicate.
         # `+` keeps the few private tasks on their own index (tasks_private_status), not the owner's every task.
-        f"UNION SELECT {STATUS_TASK_SELECT} FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0 "
-        f"AND (+owner_id{match} OR +requester_id{match})"
+        f"UNION ALL SELECT {STATUS_TASK_NO_ASKERS} FROM tasks INDEXED BY tasks_private_status WHERE private IS NOT 0 "
+        f"AND status NOT IN ({active}) AND (+owner_id{match} OR +requester_id{match})"
     )
 
 
