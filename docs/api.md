@@ -170,7 +170,8 @@ Whatever the credential, the caller is a human on your roster and sees what that
 only files, updates and closes tasks, such as your product's backend, uses a service key instead,
 `Authorization: Bearer tico_sk_...`: it is no one on your roster and reaches `POST /api/v2/inbound/tasks` and nothing
 else ([service-keys.md](service-keys.md)). A booking page uses one of scope `availability`, which reads open times and books
-([availability.md](availability.md)).
+([availability.md](availability.md)). A system that reads the bookings made uses one of scope `bookings`, which only
+lists them ([service-keys.md](service-keys.md#bookings-keys)).
 A person's skills helper holds a device token, `Authorization: Bearer tico_sd_...`: it is that person, but reaches only
 the skills marketplace, its zips and the helper's two reports ([skills.md](skills.md#peoples-claude-code)).
 

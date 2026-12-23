@@ -134,8 +134,8 @@ tico availability update acme-demo --caller service:<website key id> --caller se
 
 It reaches `GET /api/v2/availability/{slug}/bookings` only, on endpoints whose `callers` list it, archived ones
 included; any other endpoint answers `404`, and every other route `403`. It gets what the endpoint's owner reads there:
-each booking's times, host, status and what the rules said, and the guest's name, email, answers and `context`. Keep it
-on a server.
+each booking's times, host, status, live meeting link (`meet_url`) and what the rules said, and the guest's name, email,
+answers and `context`. Keep it on a server.
 
 ## What a person sees
 
@@ -157,8 +157,9 @@ as made by Tico.
   not found with the new one, so close those tasks first, or let people close them.
 - Tasks are filed by Tico itself, so a key does not carry its maker's access: it can give work to any active bot and any
   person on the roster. Keep it as you would any credential with that reach.
-- The audit log has every key made (`service_key.create`), every call (`service_key.use`, with the `key` and the task)
-  and every revocation (`service_key.revoke`). A call the task rules refuse (a request's wording, an inactive bot) is
+- The audit log has every key made (`service_key.create`), every call a tasks key makes (`service_key.use`, with the
+  `key` and the task) and every revocation (`service_key.revoke`). For the other keys it has the updates they start and
+  the bookings they make, move or cancel; a read, so all a bookings key does, only sets the key's `last_used_at`. A call the task rules refuse (a request's wording, an inactive bot) is
   recorded as a refusal under the key.
 - A key made with a personal token stops with that token, so a leaked token leaves no key behind. Keys made signed in,
   and keys made before this rule, last until revoked.
