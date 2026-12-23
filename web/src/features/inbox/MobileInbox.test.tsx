@@ -869,7 +869,7 @@ describe('mobile Inbox high-risk contracts', () => {
     await waitFor(() => expect(screen.queryByRole('menuitem', { name: '5 min' })).toBeNull());
     expect(container.querySelector('.ibx-mob-name')?.textContent).toBe('You');
     expect(screen.getByRole('textbox', { name: 'Reply in chat' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Mark read' }).className).not.toContain('btn-primary');
+    expect(screen.getByRole('button', { name: 'Mark read' }).className).not.toContain('btn-fill');
 
     // Snooze writes mark and advances to Mail where shortcuts disappear.
     fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
