@@ -77,6 +77,20 @@ export function keepPlace(el: Element | null, panned: boolean): () => void {
   };
 }
 
+/** A page opened at a dialog puts focus in it before anyone has touched the page, and the browser rings that as if a key
+    had. The rings wait (tokens.css) for the first key or press. */
+export function ringOnceUsed(): void {
+  const page = document.documentElement;
+  page.dataset.untouched = '';
+  const used = () => {
+    delete page.dataset.untouched;
+    window.removeEventListener('keydown', used, true);
+    window.removeEventListener('pointerdown', used, true);
+  };
+  window.addEventListener('keydown', used, true);
+  window.addEventListener('pointerdown', used, true);
+}
+
 let closing = false;
 
 /** True while the iPhone app closes the keyboard (closeKeyboard): a field that saves when it loses focus checks this

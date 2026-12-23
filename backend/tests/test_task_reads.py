@@ -595,13 +595,15 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
     assert lookup([*page, private]).status_code == 422
 
 
-def test_contacts_names_rechecks_an_expiring_finance_grant(api, time_machine):
+def test_contacts_names_rechecks_an_expiring_finance_grant(api, monkeypatch):
     from backend.modules.finance.finance import actions as finance
+    from backend.modules.finance.finance import context as finance_context
     from backend.modules.finance.finance.store import contacts, ledger
     from backend.tests.helpers.finance_fixtures import AT, OWNER, act, spend
 
-    time_machine.move_to(AT, tick=False)
+    at = AT
     until = "2026-10-15T13:00:00.000000Z"
+    monkeypatch.setattr(finance_context, "now", lambda: at)
     with api.app.state.store.transaction() as c:
         finance.setup(c, OWNER, AT)
         vendor = contacts.create(c, ledger.book(c).id, {"name": "Acme Vendor", "kind": "vendor"}, AT, OWNER)
@@ -615,7 +617,7 @@ def test_contacts_names_rechecks_an_expiring_finance_grant(api, time_machine):
         return post(api, "entities/names", {"ids": [vendor]}, token="cara-test")["names"]
 
     assert names() == {vendor: "Acme Vendor"}
-    time_machine.move_to(until, tick=False)
+    at = until
     assert names() == {}
 
 

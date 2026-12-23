@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -26,31 +27,45 @@ type Account struct {
 
 var system = scaleset.SystemInfo{System: "tico-ci-runner", Subsystem: "listener"}
 
-func (a Account) connect() (*scaleset.Client, error) {
+// connect gives the client for scale sets, and what signs in to the rest of GitHub's API.
+func (a Account) connect() (*scaleset.Client, func(context.Context) (string, error), error) {
 	if a.TokenFile != "" {
 		data, err := os.ReadFile(a.TokenFile)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
-			GitHubConfigURL: a.URL, PersonalAccessToken: strings.TrimSpace(string(data)), SystemInfo: system,
+		token := strings.TrimSpace(string(data))
+		client, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
+			GitHubConfigURL: a.URL, PersonalAccessToken: token, SystemInfo: system,
 		})
+		return client, func(context.Context) (string, error) { return token, nil }, err
 	}
 	data, err := os.ReadFile(a.KeyFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, errors.New("the GitHub App's key file is not PEM")
+		return nil, nil, errors.New("the GitHub App's key file is not PEM")
 	}
 	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, errors.New("the GitHub App's key file is not a GitHub key")
+		return nil, nil, errors.New("the GitHub App's key file is not a GitHub key")
 	}
-	return scaleset.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
+	app := &scaleset.SignerJWTProvider{ClientID: a.ClientID, Signer: key}
+	client, err := scaleset.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
 		GitHubConfigURL: a.URL, InstallationID: a.InstallationID, SystemInfo: system,
-	}, &scaleset.SignerJWTProvider{ClientID: a.ClientID, Signer: key})
+	}, app)
+	return client, installationToken(a.api(), a.InstallationID, app), err
+}
+
+// api is where the rest of GitHub's API is: on github.com, or on a company's own GitHub server.
+func (a Account) api() string {
+	at, err := url.Parse(a.URL)
+	if err != nil || at.Host == "github.com" || at.Host == "www.github.com" {
+		return "https://api.github.com"
+	}
+	return "https://" + at.Host + "/api/v3"
 }
 
 // Fleet is one scale set at GitHub: the runners of one size.

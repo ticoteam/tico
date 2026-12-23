@@ -439,6 +439,8 @@ _CTX_PARTS = {
     "roster": lambda ctx: G._roster(ctx.c),
     "configs": lambda ctx: G._configs(ctx.c),
     "people": lambda ctx: ctx["roster"].get("people") or [],
+    # Reversed: the first of two entries with one id names it.
+    "person_names": lambda ctx: {p["id"]: p.get("name") or p["id"] for p in reversed(ctx["people"])},
     "groups": lambda ctx: {gid: g.get("name") or gid for gid, g in (ctx["roster"].get("org_groups") or {}).items()},
     "bots": lambda ctx: {r["id"]: r["display_name"] or r["slug"] for r in _bot_rows(ctx.c)},
     "bot_slugs": lambda ctx: {r["slug"]: r["id"] for r in _bot_rows(ctx.c)},
@@ -472,10 +474,7 @@ def _ctx(c):
 
 
 def _person_name(ctx, pid):
-    for p in ctx["people"]:
-        if p["id"] == pid:
-            return p.get("name") or pid
-    return pid
+    return ctx["person_names"].get(pid, pid)
 
 
 def _scope_view(ctx, scope, *, flags=True):
@@ -803,7 +802,8 @@ def _cite(c, auth, who, cite, memo=None):
     denied = page_ref_denials(c, auth, who, cite)
     if "A deleted page" in denied.values():
         return {"removed": True, "label": "A deleted page"}
-    row = c.execute("SELECT * FROM bot_files WHERE id=?", (cite.get("file_id"),)).fetchone()
+    fid, cited = cite.get("file_id"), (memo or {}).get("cited", {})  # a list's cited files, read at once (_prime_cites)
+    row = cited[fid] if fid in cited else c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
     if not _cite_visible(c, auth, who, row, memo if memo is not None else {}):
         return {"hidden": True}
     return {
@@ -812,6 +812,25 @@ def _cite(c, auth, who, cite, memo=None):
         "section": cite.get("section"),
         "quote": cite.get("quote"),
     }
+
+
+def _prime_cites(c, rows, memo):
+    """Read together what `_cite` reads for each of these rules: the cited files (None for one that is gone), and the
+    pages and tombstones the cites name. `_cite` still decides each cite."""
+    from . import files as F
+
+    cites = [r["cite"] for r in rows if r.get("cite")]
+    ids = sorted({cite["file_id"] for cite in cites if cite.get("file_id")})
+    if not ids:
+        return
+    found = c.execute(
+        f"SELECT id, bot_id, scope, task_id, conversation_id FROM bot_files WHERE id IN {F.ANY_OF}",
+        (json.dumps(ids),),
+    ).fetchall()
+    memo.setdefault("cited", {}).update({**dict.fromkeys(ids), **{r["id"]: r for r in found}})
+    pages = F.page_references(cites, c)
+    F.deleted_page_refs(c, pages)
+    F.prime_visible(c, [*found, *F.page_rows(c, pages).values()])
 
 
 def _readable_task(c, auth, who, task_id, ctx=None):
@@ -871,11 +890,13 @@ def _bound_view(c, auth, who, row, ctx):
     return {"bound": True, "clerk_task": readable[task]}
 
 
-def view(c, auth, who, row, ctx, dues=None, quote=True):
+def view(c, auth, who, row, ctx, dues=None, quote=True, dues_filtered=False):
     """A rule as the caller reads it. `quote=False` is what a write stores: the cite is re-read after the write, so a
-    replayed response never carries a quote its file no longer lets the caller see."""
+    replayed response never carries a quote its file no longer lets the caller see. `dues_filtered`: `dues` holds only
+    dates the caller may read already (`_renderer` checks its chunk's at once)."""
     dues = dues if dues is not None else D.views(c, D.live_rows(c, [row["id"]]))
-    dues = D.readable(c, auth, who, dues)  # a date of a task only to that task's readers
+    if not dues_filtered:
+        dues = D.readable(c, auth, who, dues)  # a date of a task only to that task's readers
     reviewer = None
     if row["reviewer"]:
         reviewer = {"id": row["reviewer"], "name": _person_name(ctx, row["reviewer"])}
@@ -2134,16 +2155,20 @@ def _list_rules(c, auth, who, args):
 
 
 def _renderer(c, auth, who, ctx):
-    """Rows to views, with their due dates read once for the chunk."""
+    """Rows to views, with their due dates and cited files read once for the chunk."""
 
     def render(chunk):
-        dues = D.due_rows(c, [r["id"] for r in chunk])
+        live = D.due_rows(c, [r["id"] for r in chunk])
+        dues = {}
+        for due in D.readable(c, auth, who, [d for found in live.values() for d in found]):
+            dues.setdefault(due["rule_id"], []).append(due)
+        _prime_cites(c, chunk, ctx.setdefault("cite_memo", {}))
         suggested = [r["id"] for r in chunk if r["status"] == "suggested"]
         bound = bound_tasks(c, suggested)
         H.prime_tasks(c, bound.values(), with_tags=False)  # their read checks read each task row once, no tags
         ctx.setdefault("bound", {}).update(bound)
         ctx.setdefault("bound_read", set()).update(suggested)
-        return [view(c, auth, who, r, ctx, dues.get(r["id"], [])) for r in chunk]  # view hides a task's dates
+        return [view(c, auth, who, r, ctx, dues.get(r["id"], []), dues_filtered=True) for r in chunk]
 
     return render
 
@@ -2221,10 +2246,10 @@ def teammate_rules(c, auth, who):
     }
 
 
-def _shown_proofs(c, auth, who, marks, memo):
+def _shown_proofs(c, auth, who, marks, memo, files=None, emails=None):
     """Marks with each proof as the caller reads it (rule_due.proof_view): a file or email they cannot open loses its
-    ref."""
-    return [{**m, "proof": D.proof_view(c, auth, who, m.get("proof"), memo)} for m in marks]
+    ref. `files` and `emails` are what rule_due.proof_rows read for a whole list."""
+    return [{**m, "proof": D.proof_view(c, auth, who, m.get("proof"), memo, files, emails)} for m in marks]
 
 
 def _shown_due(c, auth, who, due, memo=None):
@@ -2245,7 +2270,7 @@ def due_list(c, auth, who, args):
         raise Problem("validation", "Status is " + ", ".join(D.STATUSES), 422)
     ctx = _ctx(c)
     active = {r["id"]: r for r in _active(c)}
-    rows = []
+    rows, shown = [], []
     memo = {}
     live = D.readable(c, auth, who, [r for r in D.live_rows(c) if r["rule_id"] in active])
     for found in D.views(c, live):
@@ -2254,6 +2279,9 @@ def due_list(c, auth, who, args):
         today = D.local_today(found["timezone"])
         if found["status"] != "overdue" and D.parse_date(found["due_on"]) > today + timedelta(days=horizon):
             continue
+        shown.append(found)
+    files, emails = D.proof_rows(c, [m for found in shown for m in found["history"]])
+    for found in shown:
         rule = active[found["rule_id"]]
         manage = may_manage(c, auth, who, rule["who"], ctx)
         rows.append(
@@ -2277,7 +2305,7 @@ def due_list(c, auth, who, args):
                 "task_days": found["task_days"],
                 "status": found["status"],
                 "open": found["open"],
-                "history": _shown_proofs(c, auth, who, found["history"], memo),
+                "history": _shown_proofs(c, auth, who, found["history"], memo, files, emails),
                 "can_edit": manage,
                 "can_satisfy": manage or who.actor == found["owner"],
             }
@@ -2477,7 +2505,7 @@ class RuleSourceCreate(Contract):
 def _fresh(store, auth, who, rule_id):
     """The rule as the caller reads it now: its cite is checked against the file's access on this request, even when the
     write's response was replayed from the idempotency cache."""
-    with store.read() as c:
+    with store.read_transaction() as c:
         return view(c, auth, who, _get(c, rule_id), _ctx(c))
 
 
@@ -2507,7 +2535,7 @@ def rules_counts(request: Request, deps: Injected):
     constitution (a completed company's start makes it: onboarding.complete_company)."""
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return counts(c, auth, request.state.identity)
 
 
@@ -2533,7 +2561,7 @@ def rules_due(
     store = deps.store
     auth = deps.auth
     args = {"next": next, "status": status, "cursor": cursor, "limit": limit}
-    with store.read() as c:
+    with store.read_transaction() as c:
         return due_list(c, auth, request.state.identity, args)
 
 
@@ -2552,7 +2580,7 @@ def rules_by_teammate(request: Request, deps: Injected):
     it (only those with one). `can_edit` says whether the caller may change a rule."""
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return teammate_rules(c, auth, request.state.identity)
 
 
@@ -2595,7 +2623,7 @@ def rules_list(
         "cursor": cursor,
         "limit": limit,
     }
-    with store.read() as c:
+    with store.read_transaction() as c:
         return _list_rules(c, auth, request.state.identity, args)
 
 
@@ -2654,7 +2682,7 @@ def rule_due_show(request: Request, due_id: str, deps: Injected):
     and removed rows stay in the chain, so their satisfied occurrences stay in reach."""
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return due_show(c, auth, request.state.identity, due_id)
 
 
@@ -2667,7 +2695,7 @@ def rules_show(request: Request, rule_id: str, deps: Injected):
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         auth.domain(who)
         return view(c, auth, who, _get(c, rule_id), _ctx(c))
 
@@ -2714,7 +2742,7 @@ def rules_history(
     read, as summaries. Each is a page: pass `versions_next` as `versions_cursor`, `holds_next` as `holds_cursor`."""
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return history(c, auth, request.state.identity, rule_id, versions_cursor, holds_cursor)
 
 
@@ -2879,7 +2907,7 @@ def rule_sources_list(request: Request, deps: Injected, cursor: str | None = Non
     store = deps.store
     auth = deps.auth
     auth.domain(request.state.identity)
-    with store.read() as c:
+    with store.read_transaction() as c:
         rows = ES.rule_sources(c)
     page, nxt = _page(rows, cursor, _limit(limit))
     return {"sources": page, "next_cursor": nxt}
@@ -2923,7 +2951,7 @@ def bot_rules_show(
     auth = deps.auth
     who = request.state.identity
     cursors = {"internal": internal_cursor, "external": external_cursor}
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         return bot_rules(c, auth, who, bot, cursors, _limit(limit, BOT_LIST_MAX, BOT_LIST_MAX))
 

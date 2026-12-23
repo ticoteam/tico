@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { queryClient } from '@/data/query-client';
 import { startVitals } from '@/data/vitals';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
-import { closeKeyboard } from '@/lib/keyboard';
+import { closeKeyboard, ringOnceUsed } from '@/lib/keyboard';
 import { openFileLink } from '@/conversation/fileLinkClick';
 import { appHref, router } from '@/router';
 // after the router, so the modules load in the order the router's own imports give them
@@ -34,6 +34,7 @@ function AppLink({ href, onClick, ...rest }: LinkProps) {
 setLinkComponent(AppLink);
 // the desktop preload marks the page before the first paint; a page it marked late is marked here
 markDesktop();
+ringOnceUsed();
 
 // before anything draws: the app's own files failing (a release) are recovered here, whatever part fails
 startRecovery(router);

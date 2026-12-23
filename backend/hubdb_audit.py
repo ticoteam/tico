@@ -12,9 +12,9 @@ moved ones too) through `_H()` when it runs, so a test that patches `H.event` pa
 
 import contextlib
 import contextvars
+import functools
 import logging
 from contextlib import contextmanager
-from collections.abc import Callable
 from typing import Any, NoReturn, cast
 
 from . import sources
@@ -262,10 +262,16 @@ def hook(conn: Any, type: Any, subject: Any, data: Any, actor: Any, revision: An
     try:
         from . import automations
 
-        # An automation hears of a private task only when its owner reads it, as a webhook endpoint's owner does.
-        hears: Callable[[Any], Any] | None = (
-            (lambda row: H._automation_hears(conn, row.get("owner_id"), subject)) if H.task(conn, subject) else None
-        )
+        @functools.cache
+        def private() -> bool:
+            row = H.task_untagged(conn, subject)
+            return bool(row and H.task_private(conn, row))
+
+        # An automation hears of a private task only when its owner reads it, as a webhook endpoint's owner does. Asked
+        # only of an automation the event matches, so the task is read then, once.
+        def hears(row: Any) -> Any:
+            return not private() or H._automation_hears(conn, row.get("owner_id"), subject)
+
         cast(Any, automations).on_event(conn, type, subject, data, actor, access=hears)
     except Exception:
         logging.getLogger(H.__name__).warning("automations did not hear %s", type, exc_info=True)
@@ -276,7 +282,7 @@ def _automation_hears(conn: Any, owner: Any, task_id: Any):
     `task_id`: always for a company task; for a private one, only when the owner reads it (webhooks.view_for). A group
     stands for no one, so it hears of no private task."""
     H = _H()
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row or not H.task_private(conn, row):
         return True
     kind, _, ident = str(owner or "").partition(":")
@@ -290,7 +296,7 @@ def _automation_hears(conn: Any, owner: Any, task_id: Any):
 
 def _task_facts(conn: Any, task_id: Any, actor: Any, **more: Any) -> dict[str, Any]:
     H = _H()
-    row: dict[str, Any] = H.task(conn, task_id) or {}
+    row: dict[str, Any] = H.task_untagged(conn, task_id) or {}
     return {
         "id": task_id,
         "title": row.get("title"),
