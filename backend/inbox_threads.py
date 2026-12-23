@@ -48,6 +48,7 @@ from datetime import timezone
 import itertools
 import json
 
+from . import read_cache
 from . import teammate_access
 from . import thread_rail as R
 from . import threads as T
@@ -59,7 +60,6 @@ LINE_MAX = 240
 LINE_TRIES = 5  # newest messages of a root read for its line: first non-watcher message the person may read
 BOT_ROOTS_EACH = 5  # roots one bot alone raised that one Inbox lists
 BOT_ROOTS = 20  # roots bots alone raised that one Inbox lists, all bots together
-RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
 INBOX_MAX_AGE_DAYS = 45  # unpinned, unsnoozed threads older than this stay out of Inbox by default
 FINISHED_TASK_STATUSES = ("done", "closed")
 
@@ -225,24 +225,34 @@ def _is_task_started(refs):
     return isinstance(data, dict) and bool(data.get("task_started"))
 
 
+def _newest_messages(c, newest):
+    """The live newest message of each root of `newest` ({root id: the seq of its newest message}), as rows ("root",
+    "sender_id", "notice": one Tico or an agent wrote, "task_id": the task it is about, hubdb.MESSAGE_TASK_SQL). Each
+    seq is read once a snapshot, so the rules that ask about the same roots share one read."""
+    by_seq = {seq: rid for rid, seq in newest.items() if seq}
+    kept = read_cache.value(c, "inbox.newest_messages", dict, shared=True)
+    for part in H.chunks(sorted(by_seq.keys() - kept.keys())):
+        kept.update((seq, []) for seq in part)
+        for r in c.execute(
+            # By seq: never by sender (messages_from_kind), which would read every message a person ever wrote.
+            "SELECT m.seq, COALESCE(cv.root_id, cv.id) AS root, m.sender_id, "
+            "(m.kind='notice' AND m.sender_id NOT LIKE 'human:%') AS notice, "
+            f"CASE WHEN json_valid(m.refs) THEN {H.MESSAGE_TASK_SQL} ELSE cv.task_id END AS task_id "
+            "FROM messages m INDEXED BY messages_seq CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+            "WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.seq IS NOT NULL AND m.deleted_at IS NULL",
+            (json.dumps(part),),
+        ):
+            kept[int(r["seq"])].append(r)
+    return [r for seq, rid in by_seq.items() for r in kept[seq] if r["root"] == rid]
+
+
 def _notice_last(c, newest):
     """The roots of `newest` ({root id: its activity, the seq of its newest message}) whose newest message is a notice
     Tico or an agent wrote: a "Started task" notice in a chat with an agent, an agent's Update in its Home. Such a root
     is read on its thread or the agent's page and never raised in the Inbox (`items`), until someone writes in it. The
     caller asks only about roots bots alone raised (`_raisers`): never one a person raised, that @s the person or that
     they pinned."""
-    by_seq = {seq: rid for rid, seq in newest.items() if seq}
-    out = set()
-    for part in H.chunks(sorted(by_seq)):
-        for r in c.execute(
-            "SELECT m.seq, COALESCE(s.root_id, s.id) AS root FROM messages m CROSS JOIN conversations s "
-            "ON s.id=m.conversation_id WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.kind='notice' "
-            "AND m.sender_id NOT LIKE 'human:%' AND m.deleted_at IS NULL",
-            (json.dumps(part),),
-        ):
-            if by_seq.get(int(r["seq"])) == r["root"]:
-                out.add(r["root"])
-    return out
+    return {r["root"] for r in _newest_messages(c, newest) if r["notice"]}
 
 
 def _mine_last(c, me, newest):
@@ -250,19 +260,7 @@ def _mine_last(c, me, newest):
     message `me` wrote: their own words, or an agent's or their Assistant's posted as them (its sender is theirs). The
     caller leaves out the roots the person pinned; an @ of them anywhere in the root is no exception: it is older than
     their word, which counts as their answer (or it is their own)."""
-    by_seq = {seq: rid for rid, seq in newest.items() if seq}
-    out = set()
-    for part in H.chunks(sorted(by_seq)):
-        for r in c.execute(
-            # By seq: never by sender (messages_from_kind), which would read every message the person ever wrote.
-            "SELECT m.seq, COALESCE(s.root_id, s.id) AS root FROM messages m INDEXED BY messages_seq CROSS JOIN "
-            "conversations s ON s.id=m.conversation_id WHERE m.seq IN (SELECT value FROM json_each(?)) "
-            "AND m.seq IS NOT NULL AND m.sender_id=? AND m.deleted_at IS NULL",
-            (json.dumps(part), me),
-        ):
-            if by_seq.get(int(r["seq"])) == r["root"]:
-                out.add(r["root"])
-    return out
+    return {r["root"] for r in _newest_messages(c, newest) if r["sender_id"] == me}
 
 
 def _thread_newest(c, ats):
@@ -545,26 +543,19 @@ def _opened(c, ids):
 def _raisers(c, v, roots, opened, seen):
     """{root id: (the bot that alone raised it, when)} of `roots`. What raises a root is its open @s, replies and asks
     of the reader (`opened`: {root id: [(message id, sender, created_at)]}, each already checked) and the new messages
-    of its open subtree past the reader's mark (thread_reads._subtree_unread_sql), the newest RAISER_TRIES of a person's
-    and RAISER_TRIES of anyone else's, through the thread and per-message check (`seen`, as
+    of its open subtree past the reader's mark (thread_reads._subtree_unread_sql), the newest of a person's and of
+    anyone else's (thread_rail.RAISER_TRIES of each), through the thread and per-message check (`seen`, as
     thread_rail._readable_rows) until one settles the root: never a message the reader already read, nor one they may
     not read. A bot alone raised it when none of those is a person's and the newest is that bot's; `when` is that
     message's time. Also the roots a person (not the reader) raised."""
     found = {rid: list(opened.get(rid, ())) for rid in roots}
     need_sql = [rid for rid, raised in found.items() if not any(H.is_human(s) and s != v.actor for _, s, _ in raised)]
-    rows = []
-    for part in H.chunks(need_sql):
-        unread_sql, args = T._subtree_unread_sql(c, v, part)
-        rows += [
-            dict(r)
-            for r in c.execute(
-                f"WITH unread AS ({unread_sql}) SELECT root, id, conversation_id, plain, sender_id, created_at FROM ("
-                "SELECT u.root, u.id, u.thread AS conversation_id, u.plain, m.sender_id, m.created_at, ROW_NUMBER() "
-                "OVER (PARTITION BY u.root, m.sender_id LIKE 'human:%' ORDER BY m.created_at DESC, m.id DESC) AS k "
-                "FROM unread u CROSS JOIN messages m ON m.id=u.id) WHERE k<=:tries",
-                {**args, "tries": RAISER_TRIES},
-            )
-        ]
+    kept = R.kept_raisers(c, v) or {}  # what the walk read of these roots beside its own count
+    rows = [r for rid in need_sql for r in kept.get(rid, ())]
+    for part in H.chunks([rid for rid in need_sql if rid not in kept]):
+        unread_sql, args = T._subtree_unread_sql(c, v, part, senders=True)
+        found_rows = c.execute(f"WITH unread AS ({unread_sql}) {R.UNREAD_RAISERS}", {**args, "tries": R.RAISER_TRIES})
+        rows += [R.raiser_row(r) for r in found_rows]
     # Other people's first, then the rest, each newest first: one readable message of a person's settles its root, and
     # without one the newest readable of the rest does, so the check stops at the first that passes.
     rows.sort(key=lambda r: (str(r["created_at"] or ""), str(r["id"])), reverse=True)
@@ -612,8 +603,6 @@ def left_out(cards):
 
 def _finished_tasks(c, task_ids):
     """Task ids in `task_ids` that are finished (done or closed): their task threads never appear in Inbox."""
-    from . import read_cache
-
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return set()
@@ -699,26 +688,13 @@ def _about_finished(c, newest):
     """The roots of `newest` ({root id: its activity, the seq of its newest message}) whose newest message is about a
     task that is Done or closed (hubdb.MESSAGE_TASK_SQL: its refs' task, else its thread's). The caller asks only about
     roots agents alone raised (`_raisers`), never one a person raised or the reader pinned."""
-    by_seq = {seq: rid for rid, seq in newest.items() if seq}
-    out = set()
-    for part in H.chunks(sorted(by_seq)):
-        for r in c.execute(
-            "SELECT m.seq, COALESCE(cv.root_id, cv.id) AS root FROM messages m CROSS JOIN conversations cv "
-            "ON cv.id=m.conversation_id CROSS JOIN tasks t ON t.id="
-            f"(CASE WHEN json_valid(m.refs) THEN {H.MESSAGE_TASK_SQL} ELSE cv.task_id END) "
-            "WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.deleted_at IS NULL "
-            f"AND t.status IN ({_in(FINISHED_TASK_STATUSES)})",
-            (json.dumps(part),),
-        ):
-            if by_seq.get(int(r["seq"])) == r["root"]:
-                out.add(r["root"])
-    return out
+    rows = _newest_messages(c, newest)
+    finished = _finished_tasks(c, [r["task_id"] for r in rows])
+    return {r["root"] for r in rows if str(r["task_id"]) in finished}
 
 
 def _task_owners(c, task_ids):
     """{task_id: owner_id} for `task_ids`: used to tell when a reader is not the task's active owner."""
-    from . import read_cache
-
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return {}
@@ -886,6 +862,7 @@ def items(
     if marked_roots is not None or (marked is None and held is None):
         spared = {*pinned, *snoozes, *(marked_roots or ()), *flags[0], *on_tasks}
         walk_settled = _walk_settler(c, settled, spared, modes, cutoff_dt)
+    R.kept_raisers(c, v, keep=True)
     walk = R._walk(c, v, flags, include_held=False, settled=walk_settled)
     # `settled` kept a finished task's root for any @ in `unchecked`; only one with an @ the reader may not read can
     # still leave, even where an earlier @ of theirs is readable.
@@ -996,6 +973,21 @@ def items(
             it["person"] = _person_waits(it["row"], raised[it["row"]["id"]], by_people, me)
         listed = [it for it in listed if not it["stale"] or it["person"]]
         task_owners = _task_owners(c, [it["row"].get("task_id") for it in listed if it["row"].get("task_id")])
+        # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`). A
+        # mentions-mode card's version is its @, which is not the person's: a task's thread reads its root's newest
+        # message, a channel the newest of the @'s own Slack thread (`_thread_newest`).
+        unpinned = [it for it in listed if it["row"]["id"] not in pinned]
+        channels = {
+            it["row"]["id"] for it in unpinned if it["row"]["id"] in mention_seq and not it["row"].get("task_id")
+        }
+        newest = {it["row"]["id"]: it["newest"] for it in unpinned if it["row"]["id"] not in channels}
+        newest.update(
+            _thread_newest(
+                c, {it["row"]["id"]: int(it["activity"] or 0) for it in unpinned if it["row"]["id"] in channels}
+            )
+        )
+        # Asked before the two rules below: their roots are among these, so they find each newest message read.
+        mine = _mine_last(c, me, newest)
         notices = _notice_last(
             c,
             {
@@ -1018,20 +1010,6 @@ def items(
                 and not it["row"].get("task_id")
             },
         )
-        # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`). A
-        # mentions-mode card's version is its @, which is not the person's: a task's thread reads its root's newest
-        # message, a channel the newest of the @'s own Slack thread (`_thread_newest`).
-        unpinned = [it for it in listed if it["row"]["id"] not in pinned]
-        channels = {
-            it["row"]["id"] for it in unpinned if it["row"]["id"] in mention_seq and not it["row"].get("task_id")
-        }
-        newest = {it["row"]["id"]: it["newest"] for it in unpinned if it["row"]["id"] not in channels}
-        newest.update(
-            _thread_newest(
-                c, {it["row"]["id"]: int(it["activity"] or 0) for it in unpinned if it["row"]["id"] in channels}
-            )
-        )
-        mine = _mine_last(c, me, newest)
         for it in listed:
             rid = it["row"]["id"]
             it["bot"] = bots.get(rid)
@@ -1306,8 +1284,6 @@ def attention(c, v):
     the oldest is when a sub-thread holds it; the roots a write held for their review would land in; and their unread
     DMs, but a DM with one bot and no one else, whose bot's row in Team counts it (threads.bot_dm_unread). Each copy is
     the caller's."""
-    from . import read_cache
-
     v = R._viewer(v)
     found = read_cache.value(c, ("inbox_threads.attention", v.auth, v.who), lambda: _attention(c, v), shared=True)
     return {root: dict(fields) for root, fields in found.items()}

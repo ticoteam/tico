@@ -455,21 +455,22 @@ def _many_deliveries(c: Any, v: Any):
     return v._many_deliveries
 
 
-def _subtree_unread_sql(c: Any, v: Any, root_ids: Any):
+def _subtree_unread_sql(c: Any, v: Any, root_ids: Any, *, senders: bool = False):
     """(SQL, args) for unread candidates in these roots' open subtrees. The human half seeks messages_thread_human from
     each thread's mark. The bot half reaches the reader's delivered bot posts one of two ways. Most readers have a few
     hundred deliveries at most, and it walks them all. A reader with thousands (MANY_DELIVERIES) would pay for all of
     them on every chunk of roots, so for them it seeks each unread thread's messages past its mark (messages_thread_seq)
     and probes each one's delivery to this reader. Either way the thread is the message's own, never the delivery's copy
     of it, and plain bot history is not scanned to discover it is not unread. A delivery is unique per (message,
-    recipient), and the halves are disjoint, so UNION ALL counts each once."""
+    recipient), and the halves are disjoint, so UNION ALL counts each once. `senders` adds each message's sender_id and
+    created_at, from the row the read already holds."""
     T = _T()
     mark, subtree = T._subtree_mark(c, v), T._SUBTREE.format(me=":me")
     args = {"me": v.actor, **{f"root{i}": root for i, root in enumerate(root_ids)}}
     marks = ",".join(f":root{i}" for i in range(len(root_ids)))
     columns = (
         "SELECT s.root_id AS root, s.id AS thread, s.last_unread_seq, m.id, m.seq, "
-        "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
+        "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain " + (", m.sender_id, m.created_at " if senders else "")
     )
     where = f"s.root_id IN ({marks}) AND {T._SUBTREE_OPEN} AND s.last_unread_seq>{mark} AND m.seq>{mark}"
     delivered = f"m.sender_id NOT LIKE 'human:%' AND {where} AND {T.unread_message_sql(me=':me', delivery='d')}"

@@ -30,6 +30,7 @@ CATCH_UP_CLIP = 500  # a message too big for what is left of the page goes witho
 CATCH_UP_READS = 5  # batches of candidate messages one item reads whole, at most
 CATCH_UP_HIDDEN = 2000  # messages that can hide, read whole in one walk to prove each root has a new one to show
 CATCH_UP_COUNTED = 2000  # messages that can hide, read whole to count the new messages of the items one load shows
+RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
 COUNT_ROUNDS = 4  # rounds `_count_exact` shares CATCH_UP_COUNTED over, at most
 CATCH_UP_SCAN = 1000  # roots one Catch up looks at, over all its pages
 CATCH_UP_BATCH = 100  # roots read and checked together
@@ -702,27 +703,59 @@ def _mentioned(c, v, seen, known=(), settled=None):
     return set(_first_readable(c, v, _by_root(rows), seen))
 
 
+# Two reads of `unread` (thread_reads._subtree_unread_sql), in the same columns so one statement can hold both: what
+# each sub-thread holds, and (of `senders` rows) each root's newest RAISER_TRIES of a person's and of anyone else's.
+UNREAD_THREADS = (
+    "SELECT root, thread, plain, n, oldest, NULL AS id, NULL AS sender_id, NULL AS created_at FROM ("
+    "SELECT root, thread, SUM(plain) AS plain, COUNT(*) AS n, "
+    "MIN(CASE WHEN NOT plain OR thread IN (SELECT value FROM json_each(:legacy)) "
+    "THEN printf('%020d',seq)||id END) AS oldest, "
+    "ROW_NUMBER() OVER (PARTITION BY root ORDER BY last_unread_seq DESC) AS k "
+    "FROM unread GROUP BY thread) WHERE k<=:cap"
+)
+UNREAD_RAISERS = (
+    "SELECT root, thread, plain, NULL AS n, NULL AS oldest, id, sender_id, created_at FROM ("
+    "SELECT root, thread, plain, id, sender_id, created_at, ROW_NUMBER() OVER (PARTITION BY root, "
+    "sender_id LIKE 'human:%' ORDER BY created_at DESC, id DESC) AS k FROM unread) WHERE k<=:tries"
+)
+
+
+def raiser_row(r):
+    """One UNREAD_RAISERS row as the read checks take a message (`_readable_rows`)."""
+    return {**{k: r[k] for k in ("root", "id", "plain", "sender_id", "created_at")}, "conversation_id": r["thread"]}
+
+
+def kept_raisers(c, v, keep=False):
+    """{root id: its UNREAD_RAISERS rows} that `_unread_groups` read beside its own in this snapshot, or None when none
+    are kept. `keep` starts keeping them: only the Inbox asks who raised a root, so Catch up never pays for them."""
+    values = read_cache.cache(c)
+    if values is None:
+        return None
+    key = ("rail.unread_raisers", v.actor)
+    return values.setdefault(key, {}) if keep else values.get(key)
+
+
 def _unread_groups(c, v, roots):
     """({root id: new messages the reader surely may read}, {root id: {thread id: messages that can hide}}, {thread id:
     the oldest message in it that can hide}) for these roots' open subtrees: subtree_summaries' unread, through the
     thread check for each sub-thread (at most CATCH_UP_THREADS a root). A plain message counts here in SQL; a restricted
     one, or any in a migrated Home, can hide and waits for the per-message check (`_hidden_window`)."""
     legacy = T._legacy_homes(c)
-    groups = []
+    groups, raisers = [], kept_raisers(c, v)
     for part in H.chunks(list(roots)):
-        unread_sql, args = T._subtree_unread_sql(c, v, part)
-        groups += [
-            dict(r)
-            for r in c.execute(
-                f"WITH unread AS ({unread_sql}) SELECT root, thread, plain, n, oldest FROM ("
-                "SELECT root, thread, SUM(plain) AS plain, COUNT(*) AS n, "
-                "MIN(CASE WHEN NOT plain OR thread IN (SELECT value FROM json_each(:legacy)) "
-                "THEN printf('%020d',seq)||id END) AS oldest, "
-                "ROW_NUMBER() OVER (PARTITION BY root ORDER BY last_unread_seq DESC) AS k "
-                "FROM unread GROUP BY thread) WHERE k<=:cap",
-                {**args, "legacy": json.dumps(sorted(legacy)), "cap": CATCH_UP_THREADS},
-            )
-        ]
+        if raisers is None:
+            unread_sql, args = T._subtree_unread_sql(c, v, part)
+            sql = f"WITH unread AS ({unread_sql}) {UNREAD_THREADS}"
+        else:
+            unread_sql, args = T._subtree_unread_sql(c, v, part, senders=True)
+            sql = f"WITH unread AS MATERIALIZED ({unread_sql}) {UNREAD_THREADS} UNION ALL {UNREAD_RAISERS}"
+            raisers.update({root: [] for root in part})  # a root with nothing unread is answered too
+        args |= {"legacy": json.dumps(sorted(legacy)), "cap": CATCH_UP_THREADS, "tries": RAISER_TRIES}
+        for r in c.execute(sql, args):
+            if r["n"] is None:
+                raisers[r["root"]].append(raiser_row(r))
+            else:
+                groups.append(r)
     found, _ = T.read_threads(c, v, [g["thread"] for g in groups if g["thread"] != g["root"]])
     if found:
         task_privacy.prime_rooms(c, list(found))
@@ -883,6 +916,7 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     maybe_new_ids = sorted(set(flagged) | set(T.maybe_unread_roots(c, v)))
     if not maybe_new_ids:
         return
+    to_viewer_ids = thread_views.to_viewer_ids(c, v)
     args = {
         "me": v.actor,
         "flagged": json.dumps(flagged),
@@ -890,7 +924,7 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
         "maybe_new": json.dumps(maybe_new_ids),
         "mentions": json.dumps(sorted(mentions)),
         "history": json.dumps(history),
-        "to_viewer": json.dumps(sorted(thread_views.to_viewer_ids(c, v))),
+        "to_viewer": json.dumps(sorted(to_viewer_ids)),
         **extra,
     }
     by_person, to_viewer = T.unread_terms(c, v)
@@ -909,14 +943,16 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     # The reader's own roots with something new, before the readable check: building it reads what they may see, which a
     # reader with nothing new never needs. Each term is asked once a root here, and never again as the walk orders them.
     # `mine` goes first: most candidates are other people's tasks, and `new` looks for a message in every thread of one.
-    if settled is None:
-        args["maybe_new"] = _passing(c, [mine, unmuted, new], args)
-    else:  # asked of the reader's own roots alone, and before `new`, which costs far more a root than what it reads
-        own = json.loads(_passing(c, [mine, unmuted], args))
-        args["maybe_new"] = json.dumps(sorted(set(own) - settled(own)))
-        if args["maybe_new"] != "[]":
-            args["maybe_new"] = _passing(c, [new], args)
-    if args["maybe_new"] == "[]":
+    own = set(json.loads(_passing(c, [mine, unmuted], args)))
+    if settled is not None:  # before `new`, which costs far more a root than what it reads
+        own -= settled(sorted(own))
+    # All of `new` but a person's message is already read above: only a root those sets leave open looks for one.
+    passed = own & (to_viewer_ids.difference(history) | set(flagged))
+    unsure = own.difference(passed, history)
+    if unsure:
+        passed.update(json.loads(_passing(c, [new], {**args, "maybe_new": json.dumps(sorted(unsure))})))
+    args["maybe_new"] = json.dumps(sorted(passed))
+    if not passed:
         return
     args["maybe_new"] = _passing(c, [T.readable_sql(c, v, "r", per_row=True)], args)
     if args["maybe_new"] == "[]":
