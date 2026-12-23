@@ -582,7 +582,7 @@ human whose own chat message started its current run**, checked with that human'
 
 For unfinished work, Agent Ops can create a continuation task with `tico task create --request-id <originating message id>`.
 The server checks that the request came from the human's own Agent Ops chat and keeps that human as requester.
-Progress with `tico task update <id> --brief --note "..."` stays on the task; chat still shows its link and status.
+Progress with `tico task update <id> --note "..."` stays on the task; chat still shows its link and status.
 
 Every Agent Ops tool uses the requester's rights by default. A human's chat or task uses that human's full rights.
 A task lends its human requester's rights only when Agent Ops has owned it since it was filed or the requester moved it

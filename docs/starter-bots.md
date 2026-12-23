@@ -165,8 +165,7 @@ sends nothing.
 
 ## Adding your own
 
-Copy the nearest template and keep the card fields above; give it a job title and an icon from Material Symbols, then
-run `scripts/build-icon-font.py` so the icon is in the UI's font. `clients/tests/test_catalog.py` checks every template:
-the 150 line limit, a first sentence of the summary that fits the setup line, a declared but paused routine, an example
-that names the fictional team and no `send`, `write`, `modify` or `delete` verb in `tools:`. The card's
-`first_routine.title` must be the title of the routine in `bot.yaml`.
+Copy the nearest template and keep the card fields above; give it a job title and an icon from Material Symbols.
+`clients/tests/test_catalog.py` checks every template: the 150 line limit, a first sentence of the summary that fits the
+setup line, a declared but paused routine, an example that names the fictional team and no `send`, `write`, `modify` or
+`delete` verb in `tools:`. The card's `first_routine.title` must be the title of the routine in `bot.yaml`.

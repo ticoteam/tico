@@ -415,7 +415,7 @@ def _agent_ops_only(conn: Any, actor: Any, target: Any):
         actor,
         "agent-ops-only",
         "The Health Monitor gives its fixes to Agent Ops, not to a person: file it with "
-        "`tico task create --owner botops` (or hand a task to it with `tico task update <id> --owner botops`), and "
+        "`tico task create --owner botops` (or hand a task to it with `tico task reassign <id> botops`), and "
         "Agent Ops decides who to ask",
     )
 

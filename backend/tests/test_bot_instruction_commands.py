@@ -14,6 +14,7 @@ and Needs-you line is run through the real CLI (hubcli.main, remotecli, hubtools
 refusal the CLI makes on its own (its "usage" answers) fails here. Nothing is sent to a server."""
 
 import argparse
+import ast
 import contextlib
 import io
 import json
@@ -22,8 +23,8 @@ from pathlib import Path
 
 import pytest
 
-from backend.tests.helpers.assistant_template_commands import argv_of, commands_in, parse_error, variants
-from clients import hubcli, remotecli
+from backend.tests.helpers.assistant_template_commands import COLUMN, argv_of, commands_in, parse_error, variants
+from clients import cli_plumbing, hubcli, remotecli
 
 ROOT = Path(__file__).resolve().parents[2]
 # Where a bot reads the commands it runs: policies, the templates (AGENTS.md, playbooks, skills, knowledge), the shared
@@ -57,18 +58,60 @@ def cases():
 
 
 def doc_cases():
-    """(where, line, text, argv) for each command quoted in docs/ (not docs/history, the record of what was). Docs write
-    commands in tables and lists (`goal list` / `kpi list` in one span), so they are held only to names the CLI has."""
-    out = []
+    """(where, line, text) for each command quoted in docs/ (not the plans and the records of what was)."""
     for path in sorted((ROOT / "docs").rglob("*.md")):
         where = str(path.relative_to(ROOT))
-        if where.startswith("docs/history/"):
+        if not where.startswith(("docs/dev/", "docs/history/")):
+            yield from ((where, number, text) for number, text in commands_in(path))
+
+
+def message_cases():
+    """(where, line, text) for each command quoted in what the server and the CLI say: a refusal, a notice, a help."""
+    for folder in ("backend", "clients"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            source = "" if {"tests", "migrations"} & set(path.parts) else path.read_text(encoding="utf-8")
+            if "`tico " not in source:
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.JoinedStr):
+                    said = "".join(v.value if isinstance(v, ast.Constant) else "1" for v in node.values)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    said = node.value
+                else:
+                    continue
+                for match in SPAN.finditer(said):
+                    yield str(path.relative_to(ROOT)), node.lineno, " ".join(match.group(1).split())
+
+
+def unknown_flags(argv, parser):
+    """The flags on the line that its command does not take. A line that stops at a group names no command to check."""
+    leaf = parser
+    for word in argv:
+        groups = next((a.choices for a in leaf._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if groups is None:
+            break
+        if word not in groups:
+            return []
+        leaf = groups[word]
+    taken = [flag for action in leaf._actions for flag in action.option_strings]
+    named = re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", " ".join(argv))
+    return [flag for flag in named if not any(known.startswith(flag) for known in taken)]
+
+
+def test_every_flag_quoted_in_the_docs_and_the_messages_is_one_its_command_takes():
+    """A refusal that names a flag the command does not have sends a bot round in circles."""
+    parser = hubcli.parser()
+    failures, checked = [], 0
+    for where, number, text in [*doc_cases(), *message_cases()]:
+        argv = argv_of(COLUMN.split(text, maxsplit=1)[0].replace("[", "").replace("]", ""))
+        if not argv or argv == ["\x00unbalanced quotes"]:
             continue
-        for number, text in commands_in(path):
-            argv = argv_of(text)
-            if argv and argv != ["\x00unbalanced quotes"]:
-                out.append((where, number, text, argv))
-    return out
+        argv, _profile, _fields = cli_plumbing.split_globals(argv)
+        argv, _renamed = hubcli.rename_argv(argv)
+        checked += 1
+        failures += [f"{where}:{number}: `{text}` has no {flag}" for flag in unknown_flags(argv, parser)]
+    assert checked > 500
+    assert not failures, "\n".join(failures)
 
 
 def mention(argv):

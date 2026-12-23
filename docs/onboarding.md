@@ -440,9 +440,9 @@ shipped and this one does not keeps working: its stored template reads as no car
   `reasoning_effort`, `icon`, `kind` (`helper` on a card that serves one human and sits outside the team chart),
   `prerequisites` and, for a starter, `onboarding`, `first_routine`, `approval_required` and `example_output`. The
   retired team builder's fields (`pack`, `lead`, `group`, `tags`, `suggest`, `team_templates`, `pains`,
-  `recommend_when`) are accepted on an older card and read by nothing. After a new `icon`, run
-  `python3 scripts/build-icon-font.py`. A card with a `first_routine` and an `onboarding` list is a **starter**: Create
-  parks it (`needs_setup`), so its `onboarding` playbook must end with `tico bot setup-done`.
+  `recommend_when`) are accepted on an older card and read by nothing. A card with a `first_routine` and an
+  `onboarding` list is a **starter**: Create parks it (`needs_setup`), so its `onboarding` playbook must end with
+  `tico bot setup-done`.
 - Everything else in the folder is the repository the bot starts from: `AGENTS.md`,
   `bot.yaml`, `playbooks/`, `knowledge/`, `memory/`, `.env.example`, `.gitignore`.
 - `{{company_name}}`, `{{app_name}}`, `{{assistant_name}}` and `{{bot_name}}` are filled in every
