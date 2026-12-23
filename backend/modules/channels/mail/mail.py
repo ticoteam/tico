@@ -22,7 +22,7 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from backend import gmail_live, google_tokens, google_workspace, routines
+from backend import gmail_live, google_tokens, google_workspace, read_cache, routines, row_clock
 from backend import api_routing
 from backend.deps import Injected
 from . import inbox_mail, mail_compose, mailbox_access
@@ -297,19 +297,37 @@ def live_message_public(mailbox, item, domains, body=False):
 CONNECTIONS = {"workspace": "workspace", "personal": "personal"}  # google_workspace.authority: anything else is none
 
 
-def mailbox_view(c, address, people, who, auth, box=None):
-    row = c.execute("SELECT person_id,checked_at,check_error FROM mailboxes WHERE address=?", (address,)).fetchone()
-    person = routines.person_for_mailbox(address, mailbox_access.person_mailboxes(c, people), people)
+def _mailbox_facts(c, addresses, people, who, auth):
+    """What mailbox_view reads of these addresses, each table once however many there are. `agents` holds the inbox bots
+    this caller may read, archived ones left out, each with its instructions row or None."""
+    person_boxes = mailbox_access.person_mailboxes(c, people)
+    persons = {address: routines.person_for_mailbox(address, person_boxes, people) for address in addresses}
+    rows, agents = {}, {}
+    for part in H.chunks(addresses):
+        marks = ",".join("?" * len(part))
+        sql = f"SELECT address,person_id,checked_at,check_error FROM mailboxes WHERE address IN ({marks})"
+        rows.update((row["address"], row) for row in c.execute(sql, part))
+    bots = {p["inbox_bot"] for p in persons.values() if p and p.get("inbox_bot")} if who.role != "bot" else ()
+    if bots:
+        states = {row["id"]: row["state"] for row in read_cache.rows(c, row_clock.BOTS)}
+        live = sorted(bot for bot in bots if states.get(H.actor_id(bot), "archived") != "archived")
+        agents = {bot: None for bot, level in auth.bot_accesses(c, who, live).items() if level["read"]}
+    for part in H.chunks(list(agents)):
+        marks = ",".join("?" * len(part))
+        sql = f"SELECT bot,updated_at,length(content) AS size FROM mail_agent_instructions WHERE bot IN ({marks})"
+        agents.update((row["bot"], row) for row in c.execute(sql, part))
+    key, live_grants = google_workspace.active(c), google_workspace._live_mailboxes(c)
+    return SimpleNamespace(persons=persons, rows=rows, agents=agents, key=key, live_grants=live_grants)
+
+
+def mailbox_view(c, address, people, who, auth, box=None, preloaded=None):
+    """One mailbox as the caller sees it. `preloaded`: _mailbox_facts of a list this address is in."""
+    facts = preloaded or _mailbox_facts(c, [address], people, who, auth)
+    row, person = facts.rows.get(address), facts.persons[address]
     bot = (person or {}).get("inbox_bot") or ""
-    bot_row = H.bot(c, bot) if bot and who.role != "bot" else None
-    bot = bot if bot_row and bot_row["state"] != "archived" and auth.bot_access(c, who, bot)["read"] else ""
-    instructions = (
-        c.execute(
-            "SELECT updated_at,length(content) AS size FROM mail_agent_instructions WHERE bot=?", (bot,)
-        ).fetchone()
-        if bot
-        else None
-    )
+    bot = bot if bot in facts.agents else ""
+    instructions = facts.agents.get(bot)
+    authority = google_workspace._decide(str(address or "").strip().lower(), facts.key, facts.live_grants)
     return {
         "address": address,
         "person_id": (person or {}).get("id") or (row["person_id"] if row else None),
@@ -326,7 +344,7 @@ def mailbox_view(c, address, people, who, auth, box=None):
         # What the caller may do here, and which credential the server reads it with (none: nothing can).
         "level": (box or {}).get("level") or mailbox_access.level(c, who, address),
         "may": (box or {}).get("may") or mailbox_access.may(c, who, address),
-        "connection": CONNECTIONS.get(google_workspace.authority(c, address), "none"),
+        "connection": CONNECTIONS.get(authority, "none"),
     }
 
 
@@ -979,7 +997,8 @@ def mailboxes(request: Request, deps: Injected):
     with store.read_transaction() as c:
         people = roster(c)
         boxes = mailbox_access.mailboxes_for(c, who)
-        return {"mailboxes": [mailbox_view(c, box["address"], people, who, auth, box) for box in boxes]}
+        facts = _mailbox_facts(c, [box["address"] for box in boxes], people, who, auth) if boxes else None
+        return {"mailboxes": [mailbox_view(c, box["address"], people, who, auth, box, facts) for box in boxes]}
 
 
 @router.get("/api/v2/mail/agent")

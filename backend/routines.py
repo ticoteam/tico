@@ -325,24 +325,14 @@ def message_bot_mailboxes(c, roster=None):
     [{"address", "person_id", "bot", "declared"}]. The address is the bot's declared mailbox, and the
     person's own email only when the bot declares none. People who left (hidden) and archived bots are
     skipped, and so is a mailbox that two bots share (listed once)."""
+    from . import read_cache, row_clock
+
     roster = roster if roster is not None else _roster(c)
     people = [p for p in (roster or {}).get("people") or [] if p.get("inbox_bot") and not p.get("hidden")]
-    # The bots and their declarations are read together, a fixed number of statements however long the roster is.
-    named = sorted({p["inbox_bot"] for p in people})
-    states, configs = {}, {}
-    for start in range(0, len(named), 500):
-        part = named[start : start + 500]
-        ids = sorted({H.actor_id(bot) for bot in part})
-        marks = ",".join("?" * len(ids))
-        states.update((r["id"], r["state"]) for r in c.execute(f"SELECT id,state FROM bots WHERE id IN ({marks})", ids))
-        marks = ",".join("?" * len(part))
-        configs.update(
-            (r["bot"], r["config"])
-            for r in c.execute(
-                f"SELECT bc.bot AS bot, {BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot IN ({marks})",
-                part,
-            )
-        )
+    # Every bot's row and declaration, as the snapshot shares them: no statement of its own once they are read.
+    named = {p["inbox_bot"] for p in people}
+    states = {r["id"]: r["state"] for r in read_cache.rows(c, row_clock.BOTS)} if named else {}
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c, named)} if named else {}
     out, seen = [], set()
     for person in people:
         bot = person["inbox_bot"]

@@ -244,7 +244,7 @@ def _owns(row, address, pid, email):
 
 
 def _live_bot(c, bot_id):
-    found = c.execute("SELECT state FROM bots WHERE id=?", (bot_id,)).fetchone()
+    found = read_cache.one(c, "SELECT state FROM bots WHERE id=?", (bot_id,))  # asked for each of its mailboxes
     return bool(found) and found["state"] != "archived"
 
 
@@ -341,12 +341,14 @@ def mailboxes_for(c, who, min_level="read"):
                     for row in c.execute("SELECT * FROM mailboxes WHERE kind='shared' ORDER BY address"):
                         add(row["address"], dict(row))
         if p.kind in ("person", "bot"):
-            for row in c.execute(
-                "SELECT m.* FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id "
+            granted = c.execute(
+                "SELECT a.level AS grant_level, m.* FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id "
                 "WHERE a.grantee_type=? AND a.grantee_id=? ORDER BY m.address",
                 (p.kind, p.id),
-            ):
-                add(row["address"], dict(row))
+            ).fetchall()
+            facts.grants = {(row["id"], p.kind, p.id): row["grant_level"] for row in granted}
+            for row in granted:
+                add(row["address"], {key: row[key] for key in row.keys() if key != "grant_level"})
     except sqlite3.OperationalError:
         pass  # a database without the tables yet: only a person's own email
     own = _addr((facts.person(p.id) or {}).get("email")) if p.kind == "person" else ""
