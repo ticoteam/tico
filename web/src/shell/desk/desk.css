@@ -47,8 +47,7 @@
 .desk-mode.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
 .desk-mode.is-on>.ico{color:var(--ink)}
 .desk-mode:focus-visible{outline-offset:var(--focus-gap-in)}
-.desk-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
-.desk-n.is-quiet{background:var(--well-2);color:var(--muted)}
+.nav-n.is-quiet{background:var(--well-2);color:var(--muted)}
 @media (hover:hover) and (pointer:fine){
   .desk-mode:not(.is-on):hover{color:var(--ink);background:var(--nav-hover)}
 }
