@@ -317,5 +317,5 @@ export function dayLabel(day: string, now = new Date()): string {
   const diff = Math.round((today.getTime() - d.getTime()) / 864e5);
   if (diff === 0) return 'Today';
   if (diff === 1) return 'Yesterday';
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
 }

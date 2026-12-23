@@ -118,7 +118,7 @@ button.ab-people{display:flex;align-items:center;border:0;background:none;paddin
 .lr-body{padding:var(--s-1) 0 0 calc(var(--page-x) - var(--s-2))}   /* its words in line with the title: rows start 8px in */
 .lr-sec+.lr-sec{margin-top:var(--s-4)}
 .lr-sec .stage-head{padding-left:var(--s-2)}
-.lr-row{display:grid;grid-template-columns:minmax(0,1fr) var(--av-sm) 64px 28px;column-gap:var(--s-3);align-items:start;min-height:var(--row);padding:var(--s-1h) var(--s-1) var(--s-1h) var(--s-2);border-radius:var(--r-row)}
+.lr-row{display:grid;grid-template-columns:minmax(0,1fr) var(--av-sm) minmax(64px,max-content) 28px;column-gap:var(--s-3);align-items:start;min-height:var(--row);padding:var(--s-1h) var(--s-1) var(--s-1h) var(--s-2);border-radius:var(--r-row)}
 .lr-row:hover{background:var(--hover)}
 .lr-row.is-on{background:var(--selected)}
 .lr-text{line-height:22px;max-width:68ch;text-wrap:pretty}
@@ -128,7 +128,7 @@ button.ab-people{display:flex;align-items:center;border:0;background:none;paddin
 .lr-row:hover .lr-more,.lr-more:focus-within,.lr-more:has([aria-expanded="true"]){opacity:1}
 a.lr-row{color:inherit}
 :where(html[data-layout="cards"]){
-  .lr-row{grid-template-columns:minmax(0,1fr) var(--av-sm) 52px var(--ctl-sm);padding:calc(var(--s-2) + 3px) var(--s-2)}
+  .lr-row{grid-template-columns:minmax(0,1fr) var(--av-sm) minmax(52px,max-content) var(--ctl-sm);padding:calc(var(--s-2) + 3px) var(--s-2)}
   .lr-more{height:var(--ctl-sm);margin:calc((var(--ctl-sm) - var(--av-sm)) / -2) 0}
   .lr-more{opacity:1}
 }

@@ -8,7 +8,7 @@ import { SettledSearch } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { OwnerButton as KitOwnerButton } from '@/kit/OwnerButton';
 import { toast } from '@/kit/Toast';
-import { chatAddress } from '@/lib';
+import { chatAddress, fmtStamp } from '@/lib';
 
 /** Each id form the directory answers (`bot:<slug>`, a bare id...) to its actor's id and name only, for `useDirectory`:
     an agent's status line does not draw the page again. */
@@ -273,8 +273,7 @@ export function More({ onClick, children }: { onClick: PressHandler<HTMLButtonEl
 export const validAt = (at: string | null | undefined) => (at && !Number.isNaN(Date.parse(at)) ? at : undefined);
 
 /** "Tue, Nov 17, 4:20 PM" */
-export const when = (at: string | null | undefined) =>
-  validAt(at) ? new Date(at!).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+export const when = (at: string | null | undefined) => fmtStamp(at);
 
 /** The text as it reads under the page's title: a first "# heading" that only repeats the title (or its start, as
     "Docs sweep findings" under "Docs sweep findings, 2026-11-16") is left out, as the mock's docs start with their

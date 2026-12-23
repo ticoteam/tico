@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
+import { fmtDate } from '@/lib';
 import { copyText } from '@/lib/clipboard';
 import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useFace } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
@@ -720,8 +721,8 @@ function Tokens() {
           {live.map((t) => (
             <div key={t.id} className="row g-tok" data-target={`token:${t.id}`} title={t.label}>
               <span className="row-title">{t.label}</span>
-              <span className="row-cell">{new Date(t.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
-              <span className="row-cell">{t.last_used_at ? new Date(t.last_used_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Never'}</span>
+              <span className="row-cell">{fmtDate(t.created_at)}</span>
+              <span className="row-cell">{t.last_used_at ? fmtDate(t.last_used_at) : 'Never'}</span>
               <span className="hl-act">
                 <Verb quiet onClick={() => setRevoking({ id: t.id, label: t.label })}>
                   Revoke
