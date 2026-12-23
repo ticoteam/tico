@@ -86,7 +86,7 @@ def prime_metadata(c: Any, keys: Iterable[str]) -> None:
     for row in c.execute(
         'SELECT value,key FROM registry_metadata WHERE key IN (' + ','.join('?' * len(wanted)) + ')', wanted
     ):
-        found[(row[1],)].append(row)
+        found[(row[1],)].append(one_col('value', row[0]))
     prime_rows(c, METADATA, found)
 
 
@@ -178,6 +178,28 @@ def one_col(name: str, value: Any) -> Any:
     row = _OneColumn((value,))
     row.name = name
     return row
+
+
+class _ProjectedRow(tuple[Any, ...]):
+    cols: tuple[str, ...]
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            if key not in self.cols:
+                raise IndexError("No item with that key")  # as sqlite3.Row answers
+            key = self.cols.index(key)
+        return tuple.__getitem__(self, key)
+
+    def keys(self) -> list[str]:
+        return list(self.cols)
+
+
+def projected(row: Any, cols: tuple[str, ...]) -> Any:
+    """The row SQLite answers for a SELECT of just `cols`, to `prime` from a batch's wider row (one_col for several
+    columns). A batch also selects the key it groups by, which would move every column a caller reads by place."""
+    kept = _ProjectedRow(row[col] for col in cols)
+    kept.cols = cols
+    return kept
 
 
 def prime(c: Any, statement: str, found: Mapping[tuple[Any, ...], Any]) -> None:
