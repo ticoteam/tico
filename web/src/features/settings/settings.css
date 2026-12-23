@@ -100,7 +100,7 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-cred{--g:minmax(0,1fr) 96px 96px 96px}
 /* a narrow pane gives the credit's name the room its figures leave */
 @container page (max-width:640px){
-  .g-cred{--g:minmax(0,1fr) 76px 76px 52px}
+  .g-cred{--g:minmax(0,1fr) 76px 76px 84px}
 }
 .g-bots{--g:16px var(--av-sm) minmax(96px,1fr) 176px 124px 44px 140px 48px}
 .g-ret{--g:minmax(0,1fr) auto}

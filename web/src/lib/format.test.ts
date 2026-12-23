@@ -46,6 +46,16 @@ describe('fmtAge (ui/app/format.ts:60 ago)', () => {
     expect(fmtAge(value, now)).toBe(want);
   });
 
+  it('leaves the year out for half a year either way, so a row reads the same across New Year', () => {
+    const january = new Date(2027, 0, 6, 10);
+    expect(fmtAge(at(2026, 11, 23, 9), january)).toBe('Dec 23');
+    expect(fmtAge('2026-12-23', january)).toBe('Dec 23');
+    expect(fmtAge(at(2026, 6, 8, 9), january)).toBe('Jul 8');
+    expect(fmtAge(at(2026, 6, 6, 9), january)).toBe('Jul 6, 2026');
+    expect(plain(fmtAge(at(2027, 0, 6, 9), at(2026, 11, 23)))).toBe('Wed, Jan 6, 9:00 AM');
+    expect(fmtDate(at(2026, 11, 23, 9), january)).toBe('Dec 23, 2026');
+  });
+
   it('says when, for a time ahead (format.ts:65, 56)', () => {
     expect(plain(fmtAge(at(2026, 10, 19, 15, 0), now))).toBe('Today, 3:00 PM');
     expect(plain(fmtAge(at(2026, 10, 24, 9, 30), now))).toBe('Tue, Nov 24, 9:30 AM');
