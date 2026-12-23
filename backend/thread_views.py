@@ -559,13 +559,24 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
         if target and refs.get("turn_id") and place.get("audience") in T.PERSONAL_AUDIENCES:
             target = None
         wanted[item["id"]] = target or place.get("parent_message_id")
-    found = T._rows_by_id(c, "SELECT * FROM messages WHERE id IN (%s)", set(wanted.values()) - {None})
+    from . import read_cache, task_privacy
+
+    # Read into the snapshot when backed by read_cache, so the restricted ones' checks below read none of them again.
+    if any(wanted.values()) and getattr(c, "read_cache", None) is not None:
+        cast(Any, task_privacy).snapshot(c)
+
+    def _read_messages(ids: Any) -> dict[Any, Any]:
+        if cast(Any, read_cache).cache(c) is not None:
+            return {mid: dict(m) for mid, m in H.prime_messages(c, ids).items()}
+        return T._rows_by_id(c, H.MESSAGE_SQL.replace("id=?", "id IN (%s)"), set(ids) - {None})
+
+    found = _read_messages(wanted.values())
     carried: dict[Any, Any] = {}
     for mid, m in found.items():
         refs = cast(Any, H)._json(m.get("refs"), {}) or {}
         if m.get("sender_id") == H.TICO_ACTOR and isinstance(refs, dict) and cast(Any, refs).get("carries"):
             carried[mid] = refs["carries"]
-    sources = T._rows_by_id(c, "SELECT * FROM messages WHERE id IN (%s)", set(carried.values()))
+    sources = _read_messages(carried.values())
     for mid, source in carried.items():
         if mid in found:
             found[mid] = sources.get(source) or {}

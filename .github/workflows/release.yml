@@ -488,7 +488,7 @@ jobs:
       ${{ !cancelled() && needs.validated.result == 'success'
       && (needs.release.result == 'success' || needs.release.result == 'skipped')
       && needs.validated.outputs.dry_run != 'true' }}
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -544,7 +544,7 @@ jobs:
       ${{ !cancelled() && needs.electron-changes.result == 'success'
       && (needs.release.result == 'success' || needs.release.result == 'skipped')
       && (needs.electron.result == 'success' || needs.electron.result == 'skipped') }}
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64', github.run_id) }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: write   # uploads the Electron files to the published release
       issues: write     # posts a notice on the release-train issue if desktop asset upload fails
