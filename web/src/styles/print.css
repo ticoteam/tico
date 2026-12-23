@@ -11,7 +11,7 @@
   .vl-space{height:auto!important}
   .vl-item{position:static!important;transform:none!important}
   /* over a page, a dialog or an open task is the page */
-  body:has(>.dialog-stack)>#root,.kit-scrim,.vw-bar,.tmd>.tmd-list{display:none!important}
+  body:has(>.dialog-stack)>#root,.kit-scrim,.vw-bar,.tmd>:is(.tmd-list,.tmd-tab){display:none!important}
   .kit-viewport{position:static!important;display:block!important;padding:0!important}
   .vw-body>.tmd{display:block!important}
   :is(h1,h2,h3){break-after:avoid}
