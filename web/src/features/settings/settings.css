@@ -7,6 +7,11 @@
 /* so do Billing's figures and History's tools, which stand on a whole page's edge elsewhere */
 .set-body :is(.pk-figs,.u-tools){padding-left:var(--s-2)}
 html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
+/* beside the section list each figure is as wide as its words, so a balance is never cut */
+@container page (min-width:481px) and (max-width:640px){
+  .pk .set-body .pk-figs{grid-template-columns:auto auto minmax(0,1fr);padding-right:var(--s-2)}
+  .set-body .pk-figs>.widget{container-type:normal}
+}
 
 /* the thin line between groups of sections */
 .set-gap{height:1px;margin:calc(var(--s-2) - 1px) var(--s-2);background:var(--line)}
@@ -63,7 +68,7 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.6fr) 62px 48px}
 .g-person:has(.row-age>.verb){--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
 /* a narrow pane gives the email its own line, as a phone does */
-@container page (max-width:520px){
+@container page (max-width:640px){
   .tbl-head.g-person{display:none}
   .row.g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen";height:var(--row-2);align-content:center}
   .g-person>:first-child{grid-area:av}
@@ -84,6 +89,10 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-hl:where(:has(.hl-act)) .hl-act{justify-content:flex-start}
 .g-door{--g:minmax(0,1fr) 120px}
 .g-cred{--g:minmax(0,1fr) 96px 96px 96px}
+/* a narrow pane gives the credit's name the room its figures leave */
+@container page (max-width:640px){
+  .g-cred{--g:minmax(0,1fr) 76px 76px 52px}
+}
 .g-bots{--g:16px var(--av-sm) minmax(96px,1fr) 176px 124px 44px 140px 48px}
 .g-ret{--g:minmax(0,1fr) auto}
 .g-host{--g:minmax(0,1fr) 118px 72px}

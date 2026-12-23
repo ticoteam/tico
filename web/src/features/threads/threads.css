@@ -28,6 +28,8 @@
 
 /* ---------- the list of threads ---------- */
 .tl-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto minmax(24px,auto)}      /* room for "99+" */
+/* a contact has no count: its age stands at the edge, and the number has the room */
+.tl-row.is-contact{grid-template-columns:var(--av-sm) minmax(0,1fr) auto}
 .tl-catch{margin-bottom:calc(var(--s-1) + 1px);position:relative}
 .tl-catch::after{content:"";position:absolute;left:12px;right:6px;bottom:-3px;height:1px;background:var(--line)}
 /* the rows are a virtual list: it is the scroller inside the column, under the Catch up row */
