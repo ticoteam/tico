@@ -127,8 +127,12 @@ class Aws:
     now: Callable[[], float] = time.time
     clock: Callable[[], float] = time.monotonic
     settle_seconds: int = 60
+    spot_ec2: Any = field(default=None, repr=False)
     _image_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
     _price_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _spot_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _spot_pending: dict[str, float] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _spot_retry_at: dict[tuple[str, str], float] = field(default_factory=dict, init=False, repr=False, compare=False)
     _deadline: local = field(default_factory=local, init=False, repr=False, compare=False)
     _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
@@ -145,10 +149,14 @@ class Aws:
             read_timeout=8,
             retries={"mode": "standard", "total_max_attempts": 2},
         )
+        # InsufficientInstanceCapacity can be a 5xx. Let placement choose another
+        # pool after a definite shortage. A transport failure still needs inventory.
+        single = config.merge(Config(retries={"mode": "standard", "total_max_attempts": 1}))
         return cls(
             boto3.client("ec2", region_name=setup.region, config=config),
             boto3.client("pricing", region_name="us-east-1", config=config),
             setup,
+            spot_ec2=boto3.client("ec2", region_name=setup.region, config=single),
         )
 
     def price(self, profile: str, resources: Resources) -> Quote | None:
@@ -196,24 +204,85 @@ class Aws:
             return Started(machine_id=str(oldest.machine_id))
         if not image:
             return Refused(reason="bad_setup")
-        for attempt, (type_, subnet) in enumerate(islice(_spread(types, self.setup.subnets), MOST_TRIES)):
+        if market == SPOT:
+            # A second caller may race the inventory becoming consistent. Never
+            # replan across zones during settlement: a different zone has a different
+            # ClientToken. The durable ledger only polls after an unknown start.
+            with self._spot_lock:
+                now = self.now()
+                self._spot_pending = {key: end for key, end in self._spot_pending.items() if end > now}
+                if request_id in self._spot_pending:
+                    return Unknown()
+                self._spot_pending[request_id] = math.inf
+        result = None
+        try:
+            result = self._launch(request_id, market, types, prices, image, need, data)
+            return result
+        finally:
+            if market == SPOT:
+                with self._spot_lock:
+                    if isinstance(result, Refused):
+                        del self._spot_pending[request_id]
+                    else:
+                        self._spot_pending[request_id] = self.now() + self.settle_seconds
+
+    def _launch(
+        self,
+        request_id: str,
+        market: Market,
+        types: list[str],
+        prices: dict[str, int],
+        image: str,
+        need: Need,
+        data: str,
+    ) -> Started | Refused | Unknown:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        client = self.spot_ec2 if market == SPOT and self.spot_ec2 is not None else self.ec2
+        choices = self._choices(request_id, market, types)
+        for attempt, (type_, subnet) in enumerate(islice(choices, MOST_TRIES)):
             if self.clock() >= self._deadline.until:
                 return Refused(reason="no_room" if attempt else "busy")
             rate = _rate(prices[type_], need) if type_ in prices else None
             try:
-                found = self.ec2.run_instances(
+                found = client.run_instances(
                     **self._request(request_id, market, type_, subnet, image, need, data, rate)
                 )
             except ClientError as error:
                 if error.response.get("ResponseMetadata", {}).get("RetryAttempts"):
                     return Unknown()  # the first call may have worked, even on a subsequent shortage
                 if _code(error) in NO_ROOM:
+                    if market == SPOT and _code(error) == "InsufficientInstanceCapacity":
+                        self._avoid((type_, subnet), self.now() + 300)
                     continue
                 return _refusal(error)
             except BotoCoreError:
                 return Unknown()
             return Started(machine_id=found["Instances"][0]["InstanceId"])
         return Refused(reason="no_room")
+
+    def _choices(self, request_id: str, market: str, types: list[str]) -> Iterable[tuple[str, str]]:
+        """Spread first attempts across zones without changing the quoted set of types.
+
+        The launch ID is random and stable across retries. A recently interrupted
+        type in one subnet remains a last resort. An unrelated zone stays eligible.
+        """
+        subnets = self.setup.subnets
+        if market != SPOT:
+            return _spread(types, subnets)
+        offset = int.from_bytes(hashlib.sha256(request_id.encode()).digest()[:8], "big") % len(subnets)
+        rotated = subnets[offset:] + subnets[:offset]
+        now = self.now()
+        with self._spot_lock:
+            retry_at = self._spot_retry_at.copy()
+        # Prefer a healthy zone for the same cheapest type before paying for a different type.
+        first = next((i for i, subnet in enumerate(rotated) if retry_at.get((types[0], subnet), 0) <= now), 0)
+        rotated = rotated[first:] + rotated[:first]
+        return sorted(_spread(types, rotated), key=lambda pair: retry_at.get(pair, 0) > now)
+
+    def _avoid(self, pair: tuple[str, str], until: float) -> None:
+        with self._spot_lock:
+            self._spot_retry_at[pair] = max(self._spot_retry_at.get(pair, 0), until)
 
     def machines(self) -> list[Instance]:
         from botocore.exceptions import BotoCoreError, ClientError
@@ -273,6 +342,18 @@ class Aws:
     def _instance(self, found: dict[str, Any]) -> Instance:
         tags = {tag["Key"]: tag["Value"] for tag in found.get("Tags", [])}
         state, began = STATES.get(found["State"]["Name"], "stopping"), found["LaunchTime"].timestamp()
+        # Reuse the existing owner-scoped inventory. A user-initiated shutdown
+        # says nothing about spare capacity. Never extend a dated event on every scan.
+        if (
+            found.get("InstanceLifecycle") == SPOT
+            and found.get("StateReason", {}).get("Code")
+            in ("Server.SpotInstanceTermination", "Server.SpotInstanceShutdown")
+            and found.get("SubnetId") in self.setup.subnets
+        ):
+            pair = (found["InstanceType"], found["SubnetId"])
+            ended = _ended(found.get("StateTransitionReason", ""))
+            retry_at = ended + 3600 if ended else self.now() + 300
+            self._avoid(pair, retry_at)
         charge = None
         if state == "stopped" and tags.get(RATE_TAG, "").isdecimal():
             ended = _ended(found.get("StateTransitionReason", "")) or min(self.now(), began + self._most_seconds())
