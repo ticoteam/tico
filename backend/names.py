@@ -23,33 +23,36 @@ from .openapi_v2 import matches_stable_path
 from . import fast_json, read_cache
 import re
 
-ACTOR_KEYS = (
-    "owner_id",
-    "requester_id",
-    "sender_id",
-    "recipient_id",
-    "actor_id",
-    "status_by_id",
-    "decided_by_id",
-    "owner",
-    "requester",
-    "actor",
-    "author",
-    "reports_to",
-    "status_by",
-    "proposed_by",
+ACTOR_KEYS = frozenset(
+    (
+        "owner_id",
+        "requester_id",
+        "sender_id",
+        "recipient_id",
+        "actor_id",
+        "status_by_id",
+        "decided_by_id",
+        "owner",
+        "requester",
+        "actor",
+        "author",
+        "reports_to",
+        "status_by",
+        "proposed_by",
+    )
 )
 # Keys whose actor ids go into `actors` only, with no `_name` beside them: a task's waits and requirements name who
 # they wait on (`who`), who asked (`asked_by`) and who answered (`by`), and `tico task show` prints those names; a
 # pipeline names its manager (`manager_id`), who may hold no stage of it.
-LISTED_KEYS = ("who", "asked_by", "by", "manager_id")
+LISTED_KEYS = frozenset(("who", "asked_by", "by", "manager_id"))
+ALL_ACTOR_KEYS = ACTOR_KEYS | LISTED_KEYS
 ID = re.compile(r"\b(human|bot):([A-Za-z0-9._-]*[A-Za-z0-9_])")
 # Tico support in a session a person opened (backend/modules/support/support_access.py): no roster row, always this name.
 SUPPORT_ACTOR, SUPPORT_NAME = "human:tico-support", "Tico support"
 # Tico itself, stored as `keeper` (hubdb_core.TICO_ACTOR; `bot:keeper` on older rows): no roster row, and a person never
 # reads the stored id, so every answer that names an actor names it "Tico" (web/src/lib/actors.ts reads the same).
-TICO_ACTORS = ("keeper", "bot:keeper")
-FIXED_NAMES = {SUPPORT_ACTOR: SUPPORT_NAME, **dict.fromkeys(TICO_ACTORS, "Tico")}
+TICO_ACTORS = frozenset(("keeper", "bot:keeper"))
+FIXED_NAMES = {SUPPORT_ACTOR: SUPPORT_NAME, "keeper": "Tico", "bot:keeper": "Tico"}
 TICO_FROM = re.compile(r"^New task from keeper: ")
 
 
@@ -74,7 +77,9 @@ def slack_sender(sender, refs):
 
 
 def _is_id(value):
-    return isinstance(value, str) and (value in TICO_ACTORS or ID.fullmatch(value) is not None)
+    if not isinstance(value, str):
+        return False
+    return value in TICO_ACTORS or value.startswith(("human:", "bot:")) and ID.fullmatch(value) is not None
 
 
 # Values json writes as themselves. Any other (a tuple, a set, a model, a datetime) is written by jsonable_encoder,
@@ -91,7 +96,7 @@ def _collect(node, found, notices):
         for key, value in node.items():
             if not isinstance(key, str):
                 plain = False
-            if (key in ACTOR_KEYS or key in LISTED_KEYS) and _is_id(value):
+            if key in ALL_ACTOR_KEYS and _is_id(value):
                 found.add(value)
             elif key in LIST_NAMES and isinstance(value, list):
                 found.update(v for v in value if _is_id(v))
