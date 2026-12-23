@@ -1472,29 +1472,29 @@ def test_every_linux_job_runs_on_github_first_and_on_our_own_machines_only_behin
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
         workflow = yaml.safe_load(path.read_text())
         events = workflow.get("on", workflow.get(True))  # YAML 1.1 reads a bare `on` key as true
-        from_pr = {"pull_request", "pull_request_target"} & set([events] if isinstance(events, str) else events)
+        events = set([events] if isinstance(events, str) else events)
         for job_name, job in workflow["jobs"].items():
             runner = str(job.get("runs-on", ""))
             where = (path.name, job_name)
             if "runs-on=" not in runner:
                 continue
             switched.add(path.name)
-            choice, _, own = runner.partition(" || format('runs-on={0}/")
+            before, _, own = runner.partition(" || format('runs-on={0}/")
             assert own, where
+            # Then Tico's own CI pool, and RunsOn only while the pool is off. The pool takes these files on main only.
+            choice, _, pool = before.partition(" || vars.TICO_CI_POOL == 'true' && ")
+            assert "'tico-public-" in pool and events == {"workflow_dispatch"}, where
+            assert path.name == "remote-run.yml" or pool.startswith("github.ref == 'refs/heads/main' && "), where
             assert choice.startswith(
                 ("${{ vars.TICO_CI_HOSTED != 'false' && ", "${{ (vars.TICO_CI_HOSTED != 'false' ")
             ), where
             assert "'ubuntu-24.04'" in choice and ("arm64" not in own or "'ubuntu-24.04-arm'" in choice), where
-            assert (
-                not from_pr or "(vars.TICO_CI_HOSTED != 'false' || github.event_name == 'pull_request') && " in choice
-            ), where
             for step in job.get("steps", []):
                 if "/opt/ghc" in str(step.get("run", "")):
                     assert step.get("if") == "runner.environment == 'github-hosted'", where
-    assert switched == {"ci.yml", "main-red.yml", "release.yml", "remote-run.yml", "self-host-ci.yml"}
+    assert switched == {"ci.yml", "main-red.yml", "remote-run.yml"}
     remote = yaml.safe_load((ROOT / ".github/workflows/remote-run.yml").read_text())["jobs"]["run"]["runs-on"]
     assert remote.startswith("${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || ")
-    # Then Tico's own CI pool, and RunsOn only while the pool is off.
     pool = "|| vars.TICO_CI_POOL == 'true' && format('tico-public-{0}cpu-x64', inputs.cpus) || format('runs-on="
     assert pool in remote
 

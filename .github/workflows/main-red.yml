@@ -61,7 +61,7 @@ jobs:
   bisect:
     needs: alarm
     if: needs.alarm.outputs.bisect == 'true'
-    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     timeout-minutes: 30
     env:
       PYTHONUNBUFFERED: '1'

@@ -424,7 +424,7 @@ def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only
 
 
 def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_the_switch_is_off():
-    """Every part runs on GitHub-hosted runners. TICO_CI_HOSTED=false moves them to RunsOn, except an incremental
+    """Every part runs on GitHub-hosted runners. TICO_CI_HOSTED=false moves them to our own, except an incremental
     validation's python and browser parts, which need no large disk or Docker images."""
     ci, _ = _workflow("ci.yml")
     jobs = ci["jobs"]
