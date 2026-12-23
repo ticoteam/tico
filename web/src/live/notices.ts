@@ -237,7 +237,7 @@ const PUSH_AFTER_MS = 5000;
 async function keepPush(): Promise<void> {
   const who = myId();
   const g = noticeGen;
-  if (who && canPush() && (await turnedOn(who)) && g === noticeGen) await takePush();
+  if (who && (await turnedOn(who)) && g === noticeGen) await takePush();
 }
 
 /** Once, as the stream starts. */
@@ -248,7 +248,7 @@ export function installNotices(): void {
     const g = noticeGen;
     queue = queue.then(() => onNeeds(batch, g)).catch(() => undefined);
   });
-  setTimeout(() => void keepPush().catch(() => undefined), PUSH_AFTER_MS);
+  if (canPush()) setTimeout(() => void keepPush().catch(() => undefined), PUSH_AFTER_MS);
   queryClient.getQueryCache().subscribe((e) => {
     if (e.type === 'updated' && e.action.type === 'success' && e.query.queryHash === RINGING) onRinging(e.query.state.data as CallRinging | undefined);
   });
