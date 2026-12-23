@@ -340,7 +340,7 @@ def test_cli_tool_for_marks_the_actual_tool_for_task_show_and_bot_repos():
         for req in client.opener.calls
     ]
     assert seen == [
-        ("/api/v2/tasks/T1", "cli:tico_task_show"),
+        ("/api/v2/tasks/T1?view=detail", "cli:tico_task_show"),
         ("/api/v2/tasks?ids=T1%2CT2", "cli:tico_task_show_many"),
         ("/api/v2/me", "cli:tico_bot_repos_get"),
         ("/api/v2/bots/builder/repositories", None),
