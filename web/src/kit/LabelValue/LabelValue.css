@@ -24,6 +24,10 @@ button.fact{width:100%;border:0;background:none;font-family:inherit;font-size:in
    cannot sit inside it) */
 .fact-more{display:flex;align-items:center;gap:var(--s-1)}
 .fact-more>.fact{flex:1;min-width:0}
+/* on a phone, a button that would squeeze the value to a word's width goes under it, at the line's end */
+html[data-layout="cards"] .fact-more:has(>.btn){flex-wrap:wrap;padding-bottom:var(--s-1h)}
+html[data-layout="cards"] .fact-more:has(>.btn)>.fact{flex-basis:240px}
+html[data-layout="cards"] .fact-more>.btn{margin-left:auto}
 /* a pick on a line reads as its value: ink at the body size, its chevron as the picker's (settings-general-dark) */
 .facts .fact-v>.dd{font-size:var(--t-base)}
 .facts .fact-v>.dd:not(.is-same){color:var(--ink)}

@@ -449,6 +449,13 @@ describe('The menu\'s Threads list @s156', () => {
     expect(mail.closest('.cr')?.querySelector('.cr-arch')).toBeTruthy();
   });
 
+  it('says there are no threads yet, once they are read, over Archived', async () => {
+    serve((url) => (url.includes('/api/v2/threads') ? ok({ threads: [], next_cursor: null }) : ok()));
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    expect(await screen.findByText('No threads yet')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Archived/ })).toBeTruthy();
+  });
+
   it('reads Archived only once it is pointed at or opened, and says when there are none', async () => {
     serve((url) => (url.includes('/threads/archived') ? ok({ threads: [], next_cursor: null }) : ok()));
     queryClient.setQueryData(threadKeys.list, seeded());

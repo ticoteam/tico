@@ -288,6 +288,12 @@ describe('One routine', () => {
     }
   });
 
+  it('says so when it has not run yet', async () => {
+    record(nothing);
+    queryClient.setQueryData(runsQuery('r1').queryKey, []);
+    expect(within(await openRoutine()).getByText('Not run yet')).toBeTruthy();
+  });
+
   it('lists its last runs and runs it now @s528', async () => {
     const sent = record((url, method) => (method === 'POST' && url.endsWith('/automations/r1/run') ? ok({ run: { id: 'run2', status: 'queued', steps: null } }) : nothing()));
     queryClient.setQueryData(runsQuery('r1').queryKey, [{ id: 'run1', automation_id: 'r1', status: 'failed', started_at: '2026-11-18T07:00:00Z', error: 'Ran out of time', steps: null, version: 1 }] as never);
@@ -429,6 +435,7 @@ describe('Built in', () => {
     queryClient.setQueryData(maintenanceQuery.queryKey, m);
     queryClient.setQueryData(maintenanceRunsQuery.queryKey, []);
     const p = await builtIn('maintenance', 'Maintenance');
+    expect(within(within(p).getByRole('heading', { name: /Last runs/ }).parentElement!).getByText('Not run yet')).toBeTruthy();
     const fixed = within(p).getByRole('switch', { name: 'Check records' }) as HTMLButtonElement;
     expect(fixed.hasAttribute('data-disabled') || fixed.getAttribute('aria-disabled') === 'true' || fixed.disabled).toBe(true);
     fireEvent.click(within(p).getByRole('switch', { name: 'Tidy memory' }));
