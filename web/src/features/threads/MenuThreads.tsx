@@ -62,7 +62,8 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
   ].sort((a, b) => b.at - a.at);
   const gone = ((hideArchived ? undefined : archived.data)?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t) && !t.assistant);
   // Archived takes its place once the rows over it are in: drawn sooner, each list that arrives would push it down.
-  const reading = list.isLoading || mailboxes.isLoading || texts.isLoading || inboxes.some((x) => !x);
+  // A read that failed once has had its turn: Archived stays while it is tried again.
+  const reading = [list, mailboxes, texts].some((r) => r.isLoading && !r.isFetched) || inboxes.some((x) => !x);
   const swipe = (key: string) => (on: boolean) => setSwiped(on ? key : null);
 
   return (
@@ -158,7 +159,7 @@ function inboxStore(named: string) {
         const state = queryClient.getQueryState<{ pages: InboxPage[] }>(mailFindQuery(box).queryKey);
         if (!state) return undefined;
         const page = faultHides({ isError: state.status === 'error', error: state.error, data: state.data }) ? undefined : state.data?.pages[0];
-        return page ?? (state.status === 'error' || state.fetchStatus === 'paused' ? NO_INBOX : undefined);
+        return page ?? (state.errorUpdateCount > 0 || state.fetchStatus === 'paused' ? NO_INBOX : undefined);
       });
       const last = held;
       if (last && pages.every((p, i) => p === last.pages[i])) return last.inboxes;

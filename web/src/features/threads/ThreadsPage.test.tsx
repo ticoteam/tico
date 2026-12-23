@@ -479,6 +479,25 @@ describe('The menu\'s Threads list @s156', () => {
     expect(await screen.findByRole('button', { name: /Archived/ })).toBeTruthy();
   });
 
+  it('keeps Archived while a texts or mailbox read that failed is tried again', async () => {
+    let again = false;
+    serve((url) => {
+      if (url.includes('/mail/mailboxes')) return ok({ mailboxes: [{ address: 'ops@acme.example', connection: 'direct' }] });
+      if (url.includes('/inbound/messages') || url.includes('/mail/')) return again ? new Promise<Reply>(() => {}) : { status: 403, body: { detail: 'no' } };
+      return ok();
+    });
+    queryClient.setQueryData(threadKeys.list, seeded());
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    const fold = await screen.findByRole('button', { name: /Archived/ });
+    again = true;
+    const before = calls.length;
+    act(() => {
+      void queryClient.refetchQueries({ predicate: (q) => q.state.status === 'error' });
+    });
+    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(before + 2));
+    expect(screen.getByRole('button', { name: /Archived/ })).toBe(fold);
+  });
+
   it('shows a rename at once and takes it back when the server refuses it', async () => {
     let refuse!: () => void;
     serve((_url, method) => (method === 'PATCH' ? new Promise<Reply>((r) => (refuse = () => r({ status: 403, body: { detail: 'no' } }))) : ok()));
