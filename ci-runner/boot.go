@@ -42,6 +42,14 @@ sleep 60
 pkill -INT -x Runner.Listener
 `
 
+// growDisk gives the job the whole disk its runner set asks for. The image's own file system is 30 GB, and nothing in the
+// image makes it larger. It takes about 7 seconds, so it runs beside the job's start; growing a disk in use is safe.
+const growDisk = `#!/bin/bash
+root=$(findmnt -no SOURCE /)
+growpart "/dev/$(lsblk -no PKNAME "$root")" "${root##*[!0-9]}"
+resize2fs "$root"
+`
+
 // bootScript runs as root on a new machine: one job as the user runner, then the machine is gone. The provider adds the
 // deadline that ends a machine whose script hangs. The image has GitHub's runner in /home/runner and Docker installed.
 func bootScript(config string) (string, error) {
@@ -55,7 +63,10 @@ cat > /opt/end-runner.sh <<'END'
 ` + endRunner + `END
 cat > /opt/on-reclaim.sh <<'END'
 ` + onReclaim + `END
-chmod 755 /opt/no-forks.sh /opt/end-runner.sh /opt/on-reclaim.sh
+cat > /opt/grow-disk.sh <<'END'
+` + growDisk + `END
+chmod 755 /opt/no-forks.sh /opt/end-runner.sh /opt/on-reclaim.sh /opt/grow-disk.sh
+/opt/grow-disk.sh &
 /opt/on-reclaim.sh &
 usermod -aG docker runner
 systemctl start docker
