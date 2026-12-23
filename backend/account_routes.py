@@ -28,8 +28,9 @@ MANIFEST = {
     "scope": "/",
     "display": "standalone",
     "orientation": "any",
-    "theme_color": "#172221",
-    "background_color": "#172221",
+    # The dark page ground, as the page's own theme-color (web/index.html): opening the app does not flash another.
+    "theme_color": "#0B0B0B",
+    "background_color": "#0B0B0B",
     "icons": [
         {"src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
         {"src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},

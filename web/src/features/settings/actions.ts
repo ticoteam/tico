@@ -2,7 +2,7 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import type { Ctx } from '@/actions';
 import { refused, run } from '@/actions/run';
-import { clearHeld, forgetRecentViews, meQuery } from '@/data';
+import { clearHeld, endPush, forgetRecentViews, meQuery, takePush } from '@/data';
 import { desktopApp, tellDesktopSigningOut } from '@/desktop';
 import { agentsQuery, computersQuery, moveAgentWithFeedback, routeTo } from '@/features/team/routing';
 import { setMotionChoice } from '@/motion';
@@ -181,7 +181,11 @@ export const setNotice = defineAction({
   title: 'Change a notification',
   kind: 'change',
   input: z.strictObject({ field: z.enum(['notify_browser', 'email_digest'] as const), on: z.boolean() }),
-  run: (ctx, { field, on }) => setMyNotice(myId(ctx), field, on),
+  run: async (ctx, { field, on }) => {
+    await setMyNotice(myId(ctx), field, on);
+    // The switch is the person's; this browser's part follows it, and one that cannot take push still notifies while open.
+    if (field === 'notify_browser') void (on ? takePush() : endPush()).catch(() => undefined);
+  },
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: ({ field }) => setting(field),
 });
@@ -208,6 +212,9 @@ export const setAssistantInboxTidy = defineAction({
   target: () => setting('assistant_inbox_tidy'),
 });
 
+/** Signing out waits this long at most for the server to stop ringing this browser. */
+const PUSH_END_MS = 1500;
+
 export const signOut = defineAction({
   id: 'settings.signOut',
   title: 'Sign out',
@@ -217,6 +224,7 @@ export const signOut = defineAction({
   // the desktop app hears first, so it drops the person's count and small call window before the page leaves
   run: async () => {
     await tellDesktopSigningOut();
+    await Promise.race([endPush().catch(() => undefined), new Promise((done) => setTimeout(done, PUSH_END_MS))]);
     clearHeld();
     // nothing of the person's is left on this device: their Recent views go (data/recentViews.ts)
     forgetRecentViews();

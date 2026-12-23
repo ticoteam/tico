@@ -2,6 +2,8 @@
 address from when it lived at /next sent on to the same page without it."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -204,6 +206,17 @@ def test_the_service_worker_installed_at_the_root_gets_the_build_s_for_its_updat
     assert worker.headers["content-type"] == "text/javascript; charset=utf-8"
     assert worker.headers["cache-control"] == "private, no-cache"
     assert web.get("/sw.js").status_code == 401
+
+
+def test_the_page_links_the_manifest_and_icons_the_server_sends_so_a_browser_can_install_tico(api):
+    """Each address in web/index.html is one the server answers: the build does not check them (`vite-ignore`)."""
+    page = (Path(__file__).parents[2] / "web" / "index.html").read_text()
+    links = dict(re.findall(r'<link rel="(manifest|icon|apple-touch-icon)"[^>]*? href="([^"]+)"[^>]*vite-ignore', page))
+    assert set(links) == {"manifest", "icon", "apple-touch-icon"}
+    for address in links.values():
+        assert api.get(address, headers=AUTH).status_code == 200, address
+    for icon in api.get(links["manifest"], headers=AUTH).json()["icons"]:
+        assert api.get(icon["src"], headers=AUTH).status_code == 200, icon
 
 
 def test_without_a_build_the_page_is_a_404_and_the_old_page_is_gone(api, tmp_path):
