@@ -539,3 +539,43 @@ def test_budget_auto_expires_only_when_both_windows_have_room(api, monkeypatch):
         )
     ready(api, machine, ["ops"])
     assert claim(api, machine)
+
+
+def test_an_agent_working_at_its_limit_is_told_about_once_not_at_every_stop(api, monkeypatch):
+    """TIDY's agent at 12 runs an hour: each run that aged out let it go, the next one stopped it again half a minute
+    later, and its operator got a Needs-you item every time, 125 in two weeks."""
+    machine = setup(api, monkeypatch, tasks=8)
+    post(api, "settings/turn-budgets", {"turns_per_hour": 2})
+    first = "2026-10-24T12:00:00.000000Z"
+
+    def run_until_stopped(when):
+        at(monkeypatch, api, when)
+        with api.app.state.store.transaction() as c:
+            turn_budgets.release_due(c)
+        ready(api, machine, ["ops"])
+        ran = 0
+        while job := claim(api, machine):
+            complete(api, machine, job)
+            ran += 1
+        assert get(api, "bots/ops/budget")["held"]
+        return ran
+
+    def told():
+        with api.app.state.store.read() as c:
+            items = c.execute("SELECT status FROM tasks WHERE title LIKE '%runs in the last hour' ORDER BY number")
+            stops = c.execute("SELECT count(*) FROM holds WHERE kind='runaway' AND holdable_id='ops'").fetchone()[0]
+            return [row["status"] for row in items], stops
+
+    complete(api, machine, claim(api, machine))
+    assert run_until_stopped(H.shift(first, minutes=20)) == 1
+    assert told() == (["open"], 1)
+    # The first run is an hour old: one more may start, and the next stop goes on from the last.
+    assert run_until_stopped(H.shift(first, minutes=61)) == 1
+    assert run_until_stopped(H.shift(first, minutes=81)) == 1
+    assert told() == (["closed"], 3)
+    # It has stayed under its limit for a whole hour since: a stop now is news.
+    at(monkeypatch, api, H.shift(first, minutes=142))
+    with api.app.state.store.transaction() as c:
+        turn_budgets.release_due(c)
+    assert run_until_stopped(H.shift(first, minutes=203)) == 2
+    assert told() == (["closed", "open"], 4)
