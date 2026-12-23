@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { queryClient } from '@/data/query-client';
 import { startVitals } from '@/data/vitals';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
+import { showCutText } from '@/lib/cutText';
 import { closeKeyboard, ringOnceUsed } from '@/lib/keyboard';
 import { openFileLink } from '@/conversation/fileLinkClick';
 import { appHref, router } from '@/router';
@@ -35,6 +36,7 @@ setLinkComponent(AppLink);
 // the desktop preload marks the page before the first paint; a page it marked late is marked here
 markDesktop();
 ringOnceUsed();
+showCutText();
 
 // before anything draws: the app's own files failing (a release) are recovered here, whatever part fails
 startRecovery(router);
