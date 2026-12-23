@@ -336,7 +336,8 @@ pub struct Settings {
     /// The task's worktrees in other repos the session may work in (Claude `--add-dir`; others ignore it).
     pub add_dirs: Vec<String>,
     /// The turn's staged company skills folder (crate::company_skills::stage): Codex loads its skills as the app
-    /// server's extra skill root. Claude reads the same folder through `add_dirs`.
+    /// server's extra skill root, Antigravity through its session's `additionalDirectories` and pi with `--skill`.
+    /// Claude reads the same folder through `add_dirs`.
     pub company_skills: Option<String>,
     /// The bot's own MCP servers from bot.yaml, this harness's transports only (crate::perbot::mcp_for_run).
     pub mcp_servers: Vec<Value>,
