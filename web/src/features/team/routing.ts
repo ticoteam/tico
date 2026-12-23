@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { redirect } from '@tanstack/react-router';
 import { directoryQuery, firstRead, inTime, meQuery } from '@/data';
-import { flowCountStatusQuery, flowQuery, needsYouIds } from '@/features/tasks/routing';
+import { flowCountStatusQuery, flowQuery } from '@/features/tasks/routing';
 import { ADD_STEPS, TABS, type AddStep, type Tab } from './tabs';
 import { bareId, resolveWho, SEAT_PREFIX } from './model';
 import { agentReposQuery, agentsQuery, computersQuery, dreamQuery, groupsQuery, instructionsQuery, latestUpdateQuery, openTasksQuery, peopleQuery, seatAgentQuery, showsPins, sidebarPinsQuery, slackQuery, taskTabsQuery } from './queries';
@@ -29,12 +29,13 @@ export function validateTeamSearch(raw: Record<string, unknown>): TeamSearch {
     onto it when the link asked for it. */
 export const teamAddress = (team: string, add?: AddStep) => ({ to: '/' as const, search: { team, ...(add ? { add } : {}) } });
 
-/** Which of an agent's tasks wait on the person, then, when any does, what names their rows. */
+/** Which of an agent's tasks wait on the person (Needs you's count says), then its list when it does not hold one of
+    them yet: the list names their rows. */
 async function waitsNamed(qc: QueryClient, tasks: Promise<{ tasks: readonly { id: string }[] }>): Promise<unknown> {
-  const [open] = await Promise.all([tasks, qc.getQueryData(flowQuery.queryKey) ? undefined : firstRead(qc, flowCountStatusQuery)]);
-  const flow = qc.getQueryData(flowQuery.queryKey);
-  const ids = new Set(flow ? needsYouIds(flow) : qc.getQueryData(flowCountStatusQuery.queryKey)?.taskIds);
-  return open.tasks.some((t) => ids.has(t.id)) ? firstRead(qc, flowQuery) : undefined;
+  const [open] = await Promise.all([tasks, firstRead(qc, flowCountStatusQuery)]);
+  const waits = new Set(qc.getQueryData(flowCountStatusQuery.queryKey)?.taskIds);
+  const named = new Set(qc.getQueryData(flowQuery.queryKey)?.items.map((it) => it.id));
+  return open.tasks.some((t) => waits.has(t.id) && !named.has(t.id)) ? qc.prefetchQuery(flowQuery) : undefined;
 }
 
 /** `/team/<who>`'s first paint: who it is, then the one read the page it opens on draws. A failed read is the router's
@@ -62,7 +63,7 @@ export async function loadWho(qc: QueryClient, who: string, tab: Tab | undefined
     // slow one never holds the page, and a failed one is no wait.
     const tasks = qc.ensureQueryData(openTasksQuery(found.actor.id));
     const key = taskTabsQuery(slug).queryKey;
-    const drawn = !!qc.getQueryData(key);
+    const drawn = (qc.getQueryState(key)?.status ?? 'pending') !== 'pending';
     const sidebar = qc.prefetchQuery(taskTabsQuery(slug)).then(() =>
       qc.getQueryState(key)?.status === 'success' && showsPins(qc.getQueryData(key)?.widgets) ? firstRead(qc, sidebarPinsQuery(slug)) : undefined,
     );

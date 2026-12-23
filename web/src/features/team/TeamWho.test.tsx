@@ -349,6 +349,20 @@ describe('Loading a teammate', () => {
     expect(reads).not.toContain('/api/v2/places/bot%3Aana');
   });
 
+  it("waits for what names an agent's tasks that wait on you, and reads that list only when one does", async () => {
+    const needs = (ids: string[]) => {
+      queryClient.removeQueries({ queryKey: ['flow'] });
+      serve((u) => (u.includes('needs-you?count=true') ? ok({ count: ids.length, flow_count: ids.length, task_ids: ids }) : u.includes('/api/v2/tasks?owner=') ? ok({ tasks: [{ id: 't1', title: 'Pay', number: 1 }], next_cursor: null }) : undefined));
+      queryClient.removeQueries({ queryKey: ['tasks'] });
+      return loadWho(queryClient, 'ana', undefined);
+    };
+    const list = () => reads.filter((u) => u.includes('/api/v2/needs-you') && !u.includes('count=true'));
+    await needs(['t9']);
+    expect(list()).toHaveLength(0);
+    await needs(['t1']);
+    expect(list()).toHaveLength(1);
+  });
+
   it('opens an agent, and draws it, when the groups cannot be read; an old team address still needs them', async () => {
     queryClient.removeQueries({ queryKey: groupsQuery.queryKey });
     serve((u) => (u.endsWith('/api/v2/groups') ? { status: 500, body: { error: { code: 'internal', detail: 'Boom' } } } : undefined));
