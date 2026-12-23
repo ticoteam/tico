@@ -110,3 +110,56 @@ def test_a_comments_answer_is_the_comment_not_the_whole_conversation(tool, field
             return {"comment": {"id": "C1"}, "comments": [{"id": "C0"}, {"id": "C1"}], "woke": False}
 
     assert hubtools.BY_NAME[tool]["fn"](Api(), {"id": "T1", **fields}) == {"comment": {"id": "C1"}, "woke": False}
+
+
+@pytest.mark.parametrize(
+    "tool, fields, kept",
+    [
+        ("tico_task_move", {"to": "next"}, ()),
+        ("tico_task_done", {"note": "Shipped."}, ()),
+        ("tico_task_update", {"title": "Ship it"}, ()),
+        ("tico_task_snooze", {"why": "Waiting on the vendor"}, ()),
+        ("tico_task_unsnooze", {}, ()),
+        ("tico_task_answer", {"requirement": "r-1", "value": "ok"}, ()),
+        ("tico_task_relate", {"task": "T2"}, ("relations",)),
+        ("tico_task_link", {"url": "https://example.com/pr/1"}, ("links",)),
+        ("tico_task_attach", {"req": "Spec page", "page": "page:file-1"}, ("attachments",)),
+    ],
+)
+def test_a_changes_answer_leaves_out_the_tasks_lists_it_did_not_touch(tool, fields, kept):
+    from clients import hubtools
+
+    lists = {
+        "attachments": [{"id": "file-1"}],
+        "links": [{"id": "l-1"}],
+        "relations": {"parent": None, "after": ["T3"]},
+    }
+
+    class Api:
+        def get(self, path, **_):
+            return {"actor": "bot:finance", "role": "bot"} if path == "me" else {"task": {"version": 3}}
+
+        def post(self, path, body=None, key=None, **_):
+            assert path.startswith("tasks/T1")
+            return {"task": {"id": "T1", "status": "active", **lists}}
+
+    task = hubtools.BY_NAME[tool]["fn"](Api(), {"id": "T1", "version": 3, **fields})["task"]
+    left = [name for name in lists if name not in kept]
+    assert task == {
+        "id": "T1",
+        "status": "active",
+        **{name: lists[name] for name in kept},
+        "left_out": f"{', '.join(left)}: tico task show has them",
+    }
+
+
+def test_a_changes_answer_with_nothing_to_leave_out_is_as_the_server_sent_it():
+    from clients.commands._shared import changed_task
+
+    for answer in (
+        {"task": {"id": "T1", "attachments": [], "links": [], "relations": {"parent": None, "after": []}}},
+        {"task": {"id": "T1"}},
+        {"tasks": ["T1", "T2"]},
+        None,
+    ):
+        assert changed_task(answer) is answer

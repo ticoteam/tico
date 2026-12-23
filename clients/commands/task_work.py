@@ -26,6 +26,7 @@ from clients.commands._shared import (
     _uploaded,
     _visuals,
     ambiguous_page,
+    changed_task,
     document_attachment,
     text_file,
 )
@@ -540,7 +541,7 @@ def task_label(api, args):
     pack='core',
 )
 def task_link(api, args):
-    return _asked(api, args).post(
+    result = _asked(api, args).post(
         f"tasks/{args['id']}/links",
         {
             "url": args["url"],
@@ -551,6 +552,7 @@ def task_link(api, args):
         },
         key=_key(args),
     )
+    return changed_task(result, "links")
 
 
 @tool(
@@ -706,7 +708,7 @@ def task_attach(api, args):
         for field in ("note", "changed", "answered", "add"):
             if args.get(field):
                 body[field] = args[field]
-        return _asked(api, args).post(f"tasks/{args['id']}/pages", body, key=_key(args))
+        return changed_task(_asked(api, args).post(f"tasks/{args['id']}/pages", body, key=_key(args)), "attachments")
     if not args.get("name"):
         raise ValueError("Say the file's name (name), or attach a page with req and page")
     body = {"name": args["name"]}
