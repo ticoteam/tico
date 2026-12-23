@@ -91,6 +91,39 @@ def test_a_busy_disk_takes_no_agent_back_from_a_running_machine_only_from_a_slee
     assert where(api) == byo["runner_id"]
 
 
+def test_work_spreads_onto_a_rented_computer_that_never_pauses_and_stays_there(cloud):
+    api = cloud.api
+    pid = pool(api)
+    own = add(api, pid)
+    rented = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    host(api, pid, own, "ops", "finance")
+    report(api, own, 70, "ops", "finance")
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,state,created_at,started_at,finished_at) "
+            "SELECT 'turn-'||value,value,'completed',?1,?1,?2 FROM json_each('[\"ops\",\"finance\"]')",
+            (CM.stamp(cloud.at[0] - 7200), CM.stamp(cloud.at[0] - 60)),
+        )
+
+    def gentle():
+        with cloud.store.transaction() as c:
+            return scheduler.balance(c, cloud.execution, cloud.at[0], {"gentle"}, True)
+
+    gentle()
+    assert where(api) == where(api, "finance") == own["runner_id"], "One that pauses costs more when it is used"
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, always_on=1)
+    gentle()
+    assert sorted((where(api), where(api, "finance"))) == sorted((own["runner_id"], rented["runner_id"]))
+    before = where(api)
+    report(api, rented, 70, "ops", "finance")
+    cloud.at[0] += scheduler.RECLAIM_GAP + bases.SETTLED_FOR
+    report(api, own, 70, "ops", "finance")
+    report(api, rented, 70, "ops", "finance")
+    gentle()
+    assert where(api) == before, "Nothing calls an agent back from a computer that costs the same idle"
+
+
 def test_reclaim_paces_clones_and_skips_recent_moves(cloud):
     api = cloud.api
     pid = pool(api)

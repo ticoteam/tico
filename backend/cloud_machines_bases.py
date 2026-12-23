@@ -368,7 +368,9 @@ def gentle_moves(c: Any, at: Any):
     )
 
 
-def spread(c, at, made, disks, candidates, load, pid):
+def spread(c, at, made, disks, candidates, load, pid, always=False):
+    """The gentle moves among computers `made`. Turn time is evened only when turns waited for a place in the last day,
+    or `always`: a computer can be slowed by its disk long before a turn waits."""
     from . import cloud_machines_pressure as pressure
 
     CM = _CM()
@@ -389,7 +391,8 @@ def spread(c, at, made, disks, candidates, load, pid):
         if targets and (bots := candidates(source)):
             found.append((bots[0], source, targets[0], "disk_spread"))
     hour = int(at // 3600)
-    if len(made) < 2 or not any(b["sat"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24):
+    waited = always or any(b["sat"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24)
+    if len(made) < 2 or not waited:
         return found
     busy = {k: load(k) for k in made}
     source = max(made, key=lambda k: (busy[k], -made.index(k)))

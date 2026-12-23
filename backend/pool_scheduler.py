@@ -82,6 +82,12 @@ def compatible(member, bot, config):
     )
 
 
+def steady(m):
+    """Whether work here costs nothing more: the Pool's own computer, or a rented one that is running and never pauses.
+    Work spreads over these alike, so an idle one is used before another is overloaded."""
+    return not m["tier"] or bool(m["online"] and m["cloud"]["always_on"])
+
+
 def available(c, m):
     if m["revoked_at"] or m["draining"]:
         return False
@@ -125,7 +131,7 @@ def ranked(c, bot, members, at):
         # A busy home can still queue work. Prefer an open place on an already
         # running machine, without waking a paid machine for a transient spike.
         busy = m["id"] in loads and not has_capacity(c, m, loads[m["id"]])
-        return not m["online"], busy, m["tier"]
+        return not m["online"], busy, not steady(m)
 
     # A placement runs inside a write transaction. Only tied candidates need the
     # expensive turn history, and each bot contributes to just one computer.
@@ -382,7 +388,7 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                     changed = True
                     if execution:
                         CM.put_meta(c, bases.MOVED_KEY + key, str(at))
-            elif m["tier"] and not guided:
+            elif not steady(m) and not guided:
                 # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
                 byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
                 if byo:
@@ -401,8 +407,8 @@ def gentle(c, execution, members, targets, pid, at):
         isinstance(change, dict) and isinstance(change.get("at"), (float, int)) and at - change["at"] < bases.GENTLE_GAP
     ) or any(m["draining"] or not m["id"] for m in members.values()):
         return False
-    for tier in (0, 1):
-        keys = [m["key"] for m in targets if m["tier"] == tier]
+    for even in (True, False):
+        keys = [m["key"] for m in targets if steady(m) == even]
         if len(keys) < 2:
             continue
         moves = bases.spread(
@@ -413,6 +419,7 @@ def gentle(c, execution, members, targets, pid, at):
             lambda k: [r["bot"] for r in movable(c, members[k], "gentle", at)],
             lambda k: sum(bases.turn_minutes(c, hosted(c, members[k]), at).values()),
             pid,
+            even,
         )
         for bot, source, target, _ in moves:
             if transfer(c, execution, members[source], [members[target]], "gentle", at, bot):

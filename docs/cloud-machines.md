@@ -35,7 +35,8 @@ settings behind it.
 ### Using your computers with cloud capacity
 
 For a new Pool assignment, Tico looks for compatible online machines with disk space and room to start work.
-It prefers your computers when they have room. If they are busy, a Tico machine that is already running can
+It prefers your computers when they have room. A Tico machine that is running and **Always on** counts as one of
+them, since it costs the same idle: idle agents move, one every six hours, until the turn time is about even. If they are busy, a Tico machine that is already running can
 take the assignment. When all online choices are busy, Tico queues on one of them before waking a sleeping
 machine. With no suitable online machine, it can wake a configured Tico machine.
 
@@ -43,8 +44,8 @@ For agents that already have a home, [overflow](#overflow-computers) checks each
 can run at home can prepare on an idle worker, but it cannot trigger a launch or hide a busy home’s queue.
 If capacity returns before the launch, the wait resets. A disconnected computer follows a different rule.
 After ten minutes offline, a published agent with eligible queued work can move to another machine in its
-Pool. On recovery, Tico moves eligible idle agents back from paid machines at most once per receiving
-computer every 30 minutes, subject to disk space and capacity.
+Pool. On recovery, Tico moves eligible idle agents back from paid machines that can pause at most once per
+receiving computer every 30 minutes, subject to disk space and capacity.
 
 ## Machine status
 
