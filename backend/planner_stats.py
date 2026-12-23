@@ -132,10 +132,12 @@ def misjudged(c: sqlite3.Connection) -> set[str]:
 
 
 def _rows(c: sqlite3.Connection, name: str, index: str | None = "") -> tuple[str | None, int] | None:
-    """The table's row count in its statistics, and the statistic it came from: the table's own row (no index) or a
-    whole-table index's, never a partial index's (which counts only its rows). `index` reads that statistic only; "",
-    the first such. None when there is none."""
-    whole = {None, *(str(row[1]) for row in c.execute(f"PRAGMA index_list({_quote(name)})") if not row[4])}
+    """The table's row count in its statistics, and the statistic it came from: the table's own row (no index), a
+    whole-table index's or a WITHOUT ROWID table's primary key's, never a partial index's (which counts only its rows).
+    `index` reads that statistic only; "", the first such. None when there is none."""
+    # ANALYZE names a WITHOUT ROWID table's primary key as the table, where index_list says sqlite_autoindex_<name>_1.
+    # No index can take a table's name, so that is never a partial index.
+    whole = {None, name, *(str(row[1]) for row in c.execute(f"PRAGMA index_list({_quote(name)})") if not row[4])}
     for idx, stat in c.execute("SELECT idx, stat FROM sqlite_stat1 WHERE tbl=? ORDER BY idx", (name,)):
         if idx not in whole or index != "" and idx != index:
             continue
