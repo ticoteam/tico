@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Reac
 import { refusalFor } from '@/actions';
 import { haptic } from '@/desktop';
 import { toast } from '@/kit/Toast';
-import { meQuery, queryClient, useActorIdentity, useFace, type ActorIdentity } from '@/data';
+import { directoryQuery, meQuery, queryClient, useActorIdentity, type ActorIdentity } from '@/data';
 import { DidLine } from '@/kit/DidLine';
 import { Link } from '@/kit/Link';
 import { useFollow, type TimelineView } from '@/live';
@@ -548,9 +548,9 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // message or by itself; an ask with nothing to answer from, its message's
   const askItem = (a: StreamAsk) => (a.message && attached.get(a.message) === a && !a.node ? a.message : `ask:${a.key}`);
   const mate = useActorIdentity(actor);
-  const known = !useFace(actor).blank;
+  const naming = useQuery({ ...directoryQuery, select: () => true }).isPending;
   // never a stand-in word for someone: their name, else what they are; nothing while that is still being read
-  const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor && !known ? '' : actor?.startsWith('bot:') ? 'Agent' : 'Person'));
+  const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor && naming ? '' : actor?.startsWith('bot:') ? 'Agent' : 'Person'));
   const here = useHerePage();
   const at = from === undefined ? here : from;
   // the Agent bar's box keeps its draft by its agent, not by the thread it shows (which may change under it)

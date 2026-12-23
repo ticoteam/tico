@@ -89,6 +89,13 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 @container page (width < 760px){
   .money .table .num{padding-right:var(--s-2);padding-left:0}
   /* a name longer than its column goes on to a second line, the row growing with it */
+  /* Transactions: the date on one line, a source's longest word whole */
+  .money .table:has(col.t-src) :is(th,td):not(:first-child){padding-left:var(--s-1h)}
+  .money .table:has(col.t-src) :is(th,td):not(:last-child){padding-right:var(--s-1h)}
+  .money .table:has(col.t-src) col.t-date{width:19cqw}
+  .money .table:has(col.t-src) col.t-line{width:20cqw}
+  .money .table:has(col.t-src) col.t-src{width:16cqw}
+  .money .tx-name>span:first-child{white-space:normal}
   .money .table td:is(.t-name,.t-words){padding-block:var(--s-1);white-space:normal;overflow-wrap:break-word;line-height:1.35}
 }
 
