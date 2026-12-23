@@ -50,6 +50,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
+from . import flight
 from . import gateway_connection
 from . import gateway_tiers
 from . import inbox_marks
@@ -1767,7 +1768,8 @@ def get_inbox(
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
     if quick and cursor is None and not refresh:
         return _quick(store, auth, who, me, lane, section, size, vault=vault)
-    prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
+    with flight.part("mail_fetch"):
+        prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
     asked_clarity: list[inbox_cache.Wanted] = []
     pre_cands: list[inbox_rewrite.Candidate] = []
     cand_by_ref: dict[str, inbox_rewrite.Candidate] = {}
@@ -1848,9 +1850,8 @@ def get_inbox(
                     store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault, budget=rewrite_budget
                 )
 
-        apply(
-            built,
-            inbox_cache.rank(
+        with flight.part("decide_wait"):
+            ranking = inbox_cache.rank(
                 store,
                 me,
                 rules["rules"],
@@ -1859,8 +1860,8 @@ def get_inbox(
                 check=check,
                 on_verdict=on_verdict,
                 include_clarity=rewrite_on,
-            ),
-        )
+            )
+        apply(built, ranking)
         fold(store, auth, who, me, built, engine)
         clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
         with store.read_transaction() as c:
