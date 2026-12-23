@@ -77,7 +77,8 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(root) = root else {
         return Ok(vec![]);
     };
-    let mut child = std::process::Command::new("git")
+    let env = crate::safegit::clean_environment(&crate::env::process_environment());
+    let mut child = std::process::Command::new(crate::safegit::program(&env))
         .args(crate::safegit::args(root))
         .args([
             "rev-parse",
@@ -86,9 +87,7 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
             "--git-common-dir",
         ])
         .env_clear()
-        .envs(crate::safegit::clean_environment(
-            &crate::env::process_environment(),
-        ))
+        .envs(&env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
