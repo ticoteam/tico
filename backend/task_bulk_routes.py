@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from .store import H
@@ -51,7 +52,12 @@ BULK_CAP = 200
 
 
 def _bulk_select(auth, task_filters, task_idents, c, who, f):
-    """The ids of the tasks `f` (M.TaskFilter) selects that `who` may read, in the list's order. A filter that
+    """The ids of the tasks `_bulk_select_rows` selects."""
+    return [row["id"] for row in _bulk_select_rows(auth, task_filters, task_idents, c, who, f)]
+
+
+def _bulk_select_rows(auth, task_filters, task_idents, c, who, f):
+    """The tasks `f` (M.TaskFilter) selects that `who` may read, whole rows in the list's order. A filter that
     names nothing, or more than BULK_CAP matches, is refused."""
     named = (
         f.owner,
@@ -107,12 +113,12 @@ def _bulk_select(auth, task_filters, task_idents, c, who, f):
             422,
             extra={"cap": BULK_CAP},
         )
-    return [row["id"] for row in rows]
+    return rows
 
 
-def _bulk_one(auth, mover, c, who, row, body):
-    """The one task call `body` (M.TaskBulk) makes on the task `row`, or False when the task already is that way."""
-    moves = mover(c, who) or None
+def _bulk_one(c, who, row, body, moves, target):
+    """The one task call `body` (M.TaskBulk) makes on the task `row`, or False when the task already is that way.
+    `moves`: whether `who` may move any task. `target`: the new owner's actor, for the owner action."""
     if body.action == "close" or body.action == "move" and body.to == "closed":
         if row["status"] == "closed":
             return False
@@ -124,7 +130,6 @@ def _bulk_one(auth, mover, c, who, row, body):
         after = H.task_move(c, who.actor, row["id"], body.to, body.why, None, mover=moves)
         return not after or after.get("version") != row.get("version")
     elif body.action == "owner":
-        target = auth.target(c, who, body.owner, need="write")
         if target == row["owner_id"]:
             return False
         H.task_reassign(c, who.actor, row["id"], target, body.why, None, mover=moves)
@@ -177,28 +182,38 @@ def task_bulk(request: Request, body: M.TaskBulk, deps: Injected):
             selected = _bulk_select(auth, s.task_filters, s.task_idents, c, caller, body.filter)
         task_text_keys.refuse_text(store, str(caller.actor), selected, {"why": body.why})
 
-    def reached(c):
+    def select(c):
+        return _bulk_select_rows(auth, s.task_filters, s.task_idents, c, caller, body.filter)
+
+    def reached(c, rows):
         """Each selected task with the people the why reaches through it: its owner, its requester, a new owner."""
         new = [rules.rule_target(c, caller, body.owner)] if body.action == "owner" and body.owner else []
-        for tid in _bulk_select(auth, s.task_filters, s.task_idents, c, caller, body.filter):
-            row = H.task(c, tid)
-            if row:  # selected inside this same write, so it is there
-                yield row, [a for a in (*new, row["owner_id"], row["requester_id"]) if a]
+        return [(row, [a for a in (*new, row["owner_id"], row["requester_id"]) if a]) for row in rows]
 
-    def reach(c):
-        return list(dict.fromkeys(a for _, people in reached(c) for a in people))
+    def reach(c, rows):
+        return list(dict.fromkeys(a for _, people in reached(c, rows) for a in people))
 
-    def private_to(c):
+    def private_to(c, rows):
         # The judge reads everyone (`reach`); a hold lists a private task's people only to whoever may read it.
-        tasks = list(reached(c))
+        tasks = reached(c, rows)
         seen = {a for row, people in tasks if not H.task_private(c, row) for a in people}
         hidden = {row["id"]: [a for a in people if a not in seen] for row, people in tasks if H.task_private(c, row)}
         return {tid: people for tid, people in hidden.items() if people}
 
-    verdict = None if body.dry_run else rules.check_words(caller, "task_bulk", said, reach)
+    verdict = None if body.dry_run else rules.check_words(caller, "task_bulk", said, lambda c: reach(c, select(c)))
 
     def work(c):
-        gate = rules.apply_words(c, caller, verdict, said, reach, private_to=private_to)
+        # Chosen under the write lock, so each task is judged as it is now, and once: applying the verdict changes no
+        # task unless it holds the call, which then changes none of these.
+        rows = cache(select)
+        gate = rules.apply_words(
+            c,
+            caller,
+            verdict,
+            said,
+            lambda c: reach(c, rows(c)),
+            private_to=lambda c: private_to(c, rows(c)),
+        )
         if task_rule_gate.held(gate):
             return org_rule_check.answer(gate)
         if gate and gate.get("warn"):
@@ -208,24 +223,27 @@ def task_bulk(request: Request, body: M.TaskBulk, deps: Injected):
         # Every task this call skips keeps its refusal on record, and the call counts once toward quarantine.
         token = H.BULK_CALL.set(H.new_id())
         try:
-            return {**bulk_work(c, checked), **org_rule_check.answer(gate)}
+            return {**bulk_work(c, checked, [row["id"] for row in rows(c)]), **org_rule_check.answer(gate)}
         finally:
             H.BULK_CALL.reset(token)
 
-    def bulk_work(c, body):
-        # Chosen under the write lock, so each task is judged as it is now.
-        ids = _bulk_select(auth, s.task_filters, s.task_idents, c, caller, body.filter)
+    def bulk_work(c, body, ids):
+        # No task call changes who may move any task, or who the new owner is and whether the caller may write to it.
+        moves, target = s.mover(c, caller) or None, None
         changed, unchanged, skipped = [], [], []
         # Work queued to run after commit (a webhook's doorbell) goes with the rows a rollback takes back.
         queued = len(c.after_commit)
         if body.dry_run:
             c.execute("SAVEPOINT bulk_dry_run")
         for tid in ids:
-            row = H.task(c, tid)
+            # Read again here: changing one task can change a later one. Only the tags action reads its tags.
+            row = H.task(c, tid) if body.action == "tags" else H.task_untagged(c, tid)
             c.execute("SAVEPOINT bulk_task")
             before = len(c.after_commit)
             try:
-                done = _bulk_one(auth, s.mover, c, caller, row, body)
+                if body.action == "owner" and target is None:  # refused, it is refused for each task
+                    target = auth.target(c, caller, body.owner, need="write")
+                done = _bulk_one(c, caller, row, body, moves, target)
             except H.Refused as exc:
                 # Audited and answered as the single change's refusal would be; the other tasks go on.
                 del c.after_commit[before:]
@@ -245,21 +263,15 @@ def task_bulk(request: Request, body: M.TaskBulk, deps: Injected):
             del c.after_commit[queued:]
         # Each task the caller can still read is named; one a change took out of their sight is only counted.
         readable = {
-            r[0]
+            r["id"]: {"id": r["id"], "number": r["number"], "title": r["title"]}
             for r in c.execute(
-                f"SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND ({auth.task_sql(c, caller)})",
+                f"SELECT id, number, title FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND ({auth.task_sql(c, caller)})",
                 (json.dumps(ids),),
             )
         }
 
         def line(tid, code=None, reason=None):
-            row = H.task(c, tid)
-            return {
-                "id": tid,
-                "number": row.get("number"),
-                "title": row["title"],
-                **({"code": code, "reason": reason} if code else {}),
-            }
+            return {**readable[tid], **({"code": code, "reason": reason} if code else {})}
 
         return {
             "dry_run": body.dry_run,
@@ -290,7 +302,7 @@ def task_run_now(request: Request, tid: str, body: M.Empty, deps: Injected):
         maintainer = who.actor == H.bot_actor(H.FLEET_MAINTAINER)
         task_id = auth.resolve_task(c, who, tid, visible=auth.fleet_task_sql(c, who) if maintainer else None)
         if maintainer:
-            row = H.task(c, task_id)
+            row = H.task_untagged(c, task_id)
             if not row:
                 raise Problem("not_found", "Task not found", 404)
             if not privacy.task_readable(c, who, row):
@@ -301,7 +313,7 @@ def task_run_now(request: Request, tid: str, body: M.Empty, deps: Injected):
             ):
                 raise Problem("forbidden", "This task involves a bot whose activity Agent Ops may not read", 403)
         else:
-            row = auth.task(c, who, task_id)
+            row = auth.task(c, who, task_id, tags=False)
             if (
                 who.role not in ("human", "owner")
                 and not H.task_represents(c, who.actor, row["requester_id"])

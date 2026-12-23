@@ -12,15 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Request
 
-from . import api_routing
+from . import api_routing, read_cache
 from . import outbound_slack as OS
 from .api_contract import api_v2, error
 from . import channel_hooks
+from .auth import OPERATOR_SQL
 from .outbound_slack import permalink
 from .deps import Injected
 from .store import H, P, Problem
 from .views import human_only, roster
-from . import bot_settings as BS
 
 
 def _json(value, fallback):
@@ -59,9 +59,13 @@ def _review_count(address, token):
 
 
 def review_counts(c, addresses):
-    """{address: needs_review} for these mailboxes, each kept REVIEW_SECONDS. The tokens are read here, in turn (they
-    read the database); the mailboxes not counted lately are then asked of Gmail at once, not one after another: a
-    page of 17 mailboxes waited on some 50 calls in a row."""
+    """{address: needs_review} for these mailboxes, each kept REVIEW_SECONDS."""
+    return _count_reviews(*_review_tokens(c, addresses, {}))
+
+
+def _review_tokens(c, addresses, held):
+    """({address: a count kept lately}, {address: the token to count it with}): what a review count reads of the
+    database. `held`: {address: gmail_live.Held} for the mailboxes whose access the caller has already."""
     from . import gmail_live
 
     out, todo = {}, {}
@@ -73,11 +77,19 @@ def review_counts(c, addresses):
             out[address] = hit[0]
             continue
         try:
-            todo[address] = gmail_live._token(c, address)
+            todo[address] = gmail_live._token(held.get(address, c), address)
         except Problem:
             out[address] = 0
             with _REVIEW_LOCK:
                 _REVIEW[address] = (0, now + REVIEW_SECONDS)
+    return out, todo
+
+
+def _count_reviews(out, todo):
+    """`_review_tokens`' counts with the rest asked of Gmail, which needs no connection: at once, not one after
+    another, as a page of 17 mailboxes waited on some 50 calls in a row."""
+    from . import gmail_live
+
     if todo:
         with ThreadPoolExecutor(max_workers=min(gmail_live.WORKERS, len(todo))) as pool:
             counted = dict(zip(todo, pool.map(lambda a: _review_count(a, todo[a]), todo), strict=True))
@@ -107,7 +119,7 @@ def rule_hits(c, mailbox, ids):
 
 def _sources(c, who, settings, bot, config, people, allowed, channels, mailboxes, addresses):
     """The bot's sources. `addresses`: the mailboxes it works on (routines.inbox_of). An email source's `needs_review`
-    is None until `_catalog` counts every bot's mailboxes at once."""
+    is None until `_finish` fills it."""
     sources = []
     for address in addresses:
         if address not in allowed:
@@ -140,20 +152,17 @@ def _sources(c, who, settings, bot, config, people, allowed, channels, mailboxes
     return sources
 
 
-def _catalog(c, who, auth, settings):
-    draft = _draft(c, who, auth, settings)
-    return _finish(draft, review_counts(c, _review_addresses(draft)))
-
-
 def _review_addresses(draft):
     return [s["name"] for entry, _ in draft["bots"] for s in entry["sources"] if s["kind"] == "email"]
 
 
-def _draft(c, who, auth, settings):
+def _draft(c, who, auth, settings, *, only_bot=None):
     """The catalog from the database: every shown bot with its sources, their review counts not asked of Gmail yet
-    (`_finish` fills them), so the snapshot need not stay open while Gmail answers."""
+    (`_finish` fills them), so the snapshot need not stay open while Gmail answers. `only_bot`: the id of the one bot
+    to read, with `unassigned` left empty."""
+    only = [only_bot] if only_bot else None
     allowed = set(channel_hooks.mail().visible_addresses(c, who))
-    people = roster(c)
+    people = roster(c, shared=True)
     channels = channel_hooks.slack().channel_map(c, settings) if who.role == "owner" else {}
     mailboxes = {
         row["address"]: {"synced_at": row["checked_at"], "error": row["check_error"]}
@@ -165,21 +174,21 @@ def _draft(c, who, auth, settings):
     for row in c.execute(
         "SELECT a.id, a.owner_id, a.enabled, a.next_due_at, (SELECT max(started_at) FROM automation_runs r "
         "WHERE r.automation_id=a.id) AS last_fired_at FROM automations a "
-        "WHERE a.deleted_at IS NULL AND a.owner_id LIKE 'bot:%'"
+        "WHERE a.deleted_at IS NULL AND " + ("a.owner_id=?" if only_bot else "a.owner_id LIKE 'bot:%'"),
+        ["bot:" + only_bot] if only_bot else [],
     ):
         schedules.setdefault(row["owner_id"][4:], []).append(dict(row))
     # Every bot's configuration, status and mailboxes in one read each, not several a bot.
-    configs = {}
-    for row in c.execute(
-        f"SELECT bc.bot AS bot,{BS.CONFIG} AS config,bc.description,bc.owner_id,bc.revision FROM bot_config bc {BS.JOIN}"
-    ):
-        configs.setdefault(row["bot"], row)
-    statuses = {row["bot"]: dict(row) for row in c.execute("SELECT * FROM bot_status")}
+    configs = {row["bot"]: row for row in read_cache.configs(c, only)}
+    statuses = {
+        row["bot"]: dict(row)
+        for row in c.execute("SELECT * FROM bot_status" + (" WHERE bot=?" if only else ""), only or [])
+    }
     inboxes = channel_hooks.mail().bot_mailboxes(c)
     shown = []
     covered_mail, covered_slack = set(), set()
-    readable = auth.bot_accesses(c, who)
-    for row in H.bots(c):
+    readable = auth.bot_accesses(c, who, only)
+    for row in [H.bot(c, only_bot)] if only else H.bots(c):
         bot = row["id"]
         if row["state"] == "archived" or not readable.get(bot, auth.FULL)["read"]:
             continue
@@ -201,6 +210,12 @@ def _draft(c, who, auth, settings):
                 part,
             ).fetchall()
         )
+    # Who runs each shown bot, which `auth.operator` would read a bot at a time.
+    owners = {
+        (row["id"],): read_cache.one_col("owner_id", config_row["owner_id"]) if config_row else None
+        for row, config_row, *_ in shown
+    }
+    read_cache.prime(c, OPERATOR_SQL, owners)
     bots = []
     for row, config_row, config, sources in shown:
         bot = row["id"]
@@ -229,7 +244,7 @@ def _draft(c, who, auth, settings):
         # may read the same mailbox without owning that review queue.
         bots.append((entry, bool(P.inbox_person(bot, people))))
     unassigned = []
-    if who.role == "owner":
+    if who.role == "owner" and not only:
         for address in sorted(allowed - covered_mail):
             if address in mailboxes:
                 unassigned.append({"id": "email:" + address, "kind": "email", "name": address})
@@ -303,12 +318,15 @@ def messaging_bot(request: Request, deps: Injected, bot: str, source: str = ""):
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        catalog = _catalog(c, who, auth, store.settings)
-        found = next((row for row in catalog["bots"] if row["bot"] == bot), None)
-        if not found:
+    from . import gmail_live
+
+    with store.read_transaction() as c:
+        row = H.resolve_bot(c, bot)
+        draft = _draft(c, who, auth, store.settings, only_bot=row["id"]) if row else {"bots": []}
+        if not draft["bots"]:
             raise Problem("not_found", "Messaging bot not found", 404)
+        bot = row["id"]
+        found, _ = draft["bots"][0]
         sources = found["sources"]
         if source and source not in {item["id"] for item in sources}:
             raise Problem("forbidden", "This source is not assigned to this bot", 403)
@@ -333,22 +351,6 @@ def messaging_bot(request: Request, deps: Injected, bot: str, source: str = ""):
                 ("bot:" + bot,),
             )
         ]
-        mail = []
-        if mailboxes:
-            from . import gmail_live
-
-            domains = channel_hooks.mail().company_domains(c)
-            for address in mailboxes:
-                try:
-                    page = gmail_live.list(c, address, limit=MAIL_SHOWN)["messages"]
-                except Problem:
-                    continue  # the source's check error says why
-                hits = rule_hits(c, address, [item["id"] for item in page])
-                for item in page:
-                    shown = channel_hooks.mail().live_message_public(address, item, domains)
-                    shown["rule_hits"] = hits.get(item["id"], [])
-                    mail.append(shown)
-            mail = sorted(mail, key=lambda item: (item["epoch"], item["msg_id"]), reverse=True)[:MAIL_SHOWN]
         slack = []
         posts = []
         if slack_ids and who.role == "owner":
@@ -362,39 +364,62 @@ def messaging_bot(request: Request, deps: Injected, bot: str, source: str = ""):
                     tuple(slack_ids),
                 )
             ]
-            from .thread_api import require_message_read
+            from .thread_api import readable_messages
 
-            for row in c.execute(
+            post_rows = c.execute(
                 f"SELECT * FROM ({OS.POSTS}) WHERE bot=? AND channel IN ({marks}) ORDER BY created_at DESC LIMIT 20",
                 (bot, *slack_ids),
-            ):
-                message = H.message(c, row["message_id"])
-                if not message:
-                    continue
-                try:
-                    require_message_read(c, auth, who, message)
-                except Problem:
-                    continue
-                posts.append(
-                    {
-                        "channel": row["channel"],
-                        "thread_ts": row["thread_ts"],
-                        "text": row["text"],
-                        "state": OS.status(row),
-                        "created_at": row["created_at"],
-                        "error": row["error"],
-                        "url": _slack_link(team_url, row["channel"], row["slack_ts"] or row["thread_ts"]),
-                    }
-                )
-        return {
-            "bot": found,
-            "source": source,
-            "instructions": instructions,
-            "automations": jobs,
-            "slack_posts": posts,
-            "mail": mail,
-            "slack": slack,
-        }
+            ).fetchall()
+            stored = H.prime_messages(c, [row["message_id"] for row in post_rows])
+            readable = readable_messages(c, auth, who, stored.values())
+            posts = [
+                {
+                    "channel": row["channel"],
+                    "thread_ts": row["thread_ts"],
+                    "text": row["text"],
+                    "state": OS.status(row),
+                    "created_at": row["created_at"],
+                    "error": row["error"],
+                    "url": _slack_link(team_url, row["channel"], row["slack_ts"] or row["thread_ts"]),
+                }
+                for row in post_rows
+                if row["message_id"] in readable
+            ]
+        domains = channel_hooks.mail().company_domains(c) if mailboxes else []
+        held = {}
+        for address in mailboxes:
+            try:
+                held[address] = gmail_live.Held(c, address)
+            except Problem:
+                continue  # the source's check error says why
+        reviews = _review_tokens(c, _review_addresses(draft), held)
+    # Gmail answers with no connection open: the tokens above are all it needs.
+    counts = _count_reviews(*reviews)
+    pages = {}
+    for address, access in held.items():
+        try:
+            pages[address] = gmail_live.list(access, address, limit=MAIL_SHOWN)["messages"]
+        except Problem:
+            continue  # the source's check error says why
+    mail = []
+    if any(pages.values()):
+        with store.read_transaction() as c:
+            hits = {address: rule_hits(c, address, [item["id"] for item in page]) for address, page in pages.items()}
+        for address, page in pages.items():
+            for item in page:
+                shown = channel_hooks.mail().live_message_public(address, item, domains)
+                shown["rule_hits"] = hits[address].get(item["id"], [])
+                mail.append(shown)
+        mail = sorted(mail, key=lambda item: (item["epoch"], item["msg_id"]), reverse=True)[:MAIL_SHOWN]
+    return {
+        "bot": _finish(draft, counts)["bots"][0],
+        "source": source,
+        "instructions": instructions,
+        "automations": jobs,
+        "slack_posts": posts,
+        "mail": mail,
+        "slack": slack,
+    }
 
 
 @router.get(
@@ -418,14 +443,13 @@ def messaging_slack_thread(request: Request, deps: Injected, bot: str, channel: 
     human_only(who)
     if who.role != "owner":
         raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         channels = channel_hooks.slack().channel_map(c, store.settings)
-    if not channel or bot not in (channels.get(channel) or {}).get("readers", []):
-        raise Problem("forbidden", "This bot does not read this channel", 403)
-    if not thread_ts:
-        raise Problem("thread", "thread_ts is required", 422)
-    with store.read() as c:
+        if not channel or bot not in (channels.get(channel) or {}).get("readers", []):
+            raise Problem("forbidden", "This bot does not read this channel", 403)
+        if not thread_ts:
+            raise Problem("thread", "thread_ts is required", 422)
         if not H.bot(c, bot):
             raise Problem("not_found", "Messaging bot not found", 404)
         auth.require_read(c, who, bot, "Messaging bot not found")
@@ -463,11 +487,10 @@ def messaging_slack_digest(request: Request, deps: Injected, bot: str, digest_id
     human_only(who)
     if who.role != "owner":
         raise Problem("forbidden", "Slack channel history is available only to the owner", 403)
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         channels = channel_hooks.slack().channel_map(c, store.settings)
-    covered = {cid for cid, entry in channels.items() if bot in entry["readers"]}
-    with store.read() as c:
+        covered = {cid for cid, entry in channels.items() if bot in entry["readers"]}
         if not H.bot(c, bot):
             raise Problem("not_found", "Messaging bot not found", 404)
         auth.require_read(c, who, bot, "Messaging bot not found")
