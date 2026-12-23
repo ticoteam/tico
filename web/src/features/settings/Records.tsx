@@ -216,7 +216,7 @@ export function Billing() {
                 <span className="row-title">{c.label}</span>
                 <span className="row-fig">{micros(c.amount_micros)}</span>
                 <span className="row-fig is-strong">{micros(c.left_micros)}</span>
-                <span className="row-fig">{c.expires ? new Date(c.expires).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Never'}</span>
+                <span className="row-fig">{c.expires ? fmtDate(c.expires) : 'Never'}</span>
               </div>
             ))}
           </>

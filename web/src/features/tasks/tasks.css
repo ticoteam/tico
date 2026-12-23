@@ -95,8 +95,8 @@ html[data-layout="cards"] .tasks-page .tk-heads .col{padding-bottom:0}
 .arch-done{display:inline-grid;place-items:center;color:var(--muted)}
 .arch-done .ico{width:14px;height:14px}
 /* paid shots to reconcile take an auto track of their own, so the row stays one line */
-:where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 46px}
-:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 46px}
+:where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) minmax(46px,max-content)}
+:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) minmax(46px,max-content)}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 
 /* Inline Edit stage & Edit pipeline SidePanels (v4.2) */

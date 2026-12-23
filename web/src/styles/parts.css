@@ -157,6 +157,7 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 :where(button.row){width:100%;border:0;background:none;text-align:left}
 .row-title .pill{margin-left:var(--s-2)}
 .row-age{text-align:right;color:var(--muted);font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap}
+.row-age[data-year]{padding-left:var(--s-1h)}   /* a date with its year fills its column: still clear of the face before it */
 
 /* ---------- task rows, empty, skeleton ---------- */
 .stage+.stage{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
@@ -164,7 +165,7 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .stage-head.is-stuck{box-shadow:0 1px 0 var(--line)}
 .stage-head h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
 .stage-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;position:relative;top:.5px}
-.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) minmax(var(--av-sm),max-content) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
+.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) minmax(var(--av-sm),max-content) minmax(46px,max-content)}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
 .row-mark{display:flex;align-items:center}
 .row-pills{display:flex;gap:6px;padding:0 14px 0 16px;min-width:0;overflow:hidden}
 .row-pills>.pill{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -340,7 +341,7 @@ html[data-layout="cards"] .tl>.search-wide{margin:var(--s-1h) var(--s-2) var(--s
   .scope-pick{padding:0 4px 0 8px;margin-left:0}
 
   .stage-head{height:40px;padding-left:8px}
-  .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px minmax(var(--av-sm),max-content) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
+  .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px minmax(var(--av-sm),max-content) minmax(46px,max-content);grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
   /* a long title goes on to a second line, the row growing with it */
   .task .row-title{grid-area:title;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere;line-height:1.35;padding-right:10px}
   .task .row-mark{grid-area:mark;justify-content:flex-start}
@@ -656,7 +657,7 @@ html[data-layout="cards"] .tl>.search-wide{margin:var(--s-1h) var(--s-2) var(--s
   .seg{padding:0}
   .seg button{width:44px;height:var(--ctl)}
   /* the mark leads on a phone too, as on a desk and in the task view's list (the mock put it after the title) */
-  .task{grid-template-columns:20px minmax(0,1fr) minmax(var(--av-sm),max-content) 46px;grid-template-areas:"mark title av age" ". pills pills pills"}
+  .task{grid-template-columns:20px minmax(0,1fr) minmax(var(--av-sm),max-content) minmax(46px,max-content);grid-template-areas:"mark title av age" ". pills pills pills"}
   .task .row-mark{align-self:start;height:calc(var(--t-base)*1.35)}
   .toasts{bottom:84px}
   .toast{height:48px;border-radius:14px}

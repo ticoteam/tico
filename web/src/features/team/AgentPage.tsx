@@ -17,7 +17,7 @@ import { Markdown } from '@/kit/Markdown';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
-import { fmtMoney } from '@/lib';
+import { fmtMoney, fmtStamp } from '@/lib';
 import { PageMore, Record as RecordPage, Section } from '@/pagekinds';
 import { nodePlanQuery, PlanChip } from '@/features/alignment/exports';
 import { questionLine } from '@/features/task/exports';
@@ -109,10 +109,6 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
     </AgentHead>
   );
 }
-
-/** "Tue, Nov 17, 4:20 PM" (rules.md dates). */
-const stamp = (iso: string) =>
-  new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 /** A Waits on you row's title from Needs you: its specific `about` (e.g. "Email to Dana Price" or "Send email: …") or ask
     line in place of a generic inbox task title; undefined keeps the task's own title. A row is its title and date. */
@@ -593,7 +589,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
                 ) : (
                   <div className="ins-text is-coming" />
                 )}
-                {instructions.data?.updated_at && <p className="ins-by">{stamp(instructions.data.updated_at)}</p>}
+                {instructions.data?.updated_at && <p className="ins-by">{fmtStamp(instructions.data.updated_at)}</p>}
               </div>
             )}
             {row?.agent && manage && (

@@ -193,7 +193,7 @@ fieldset.lvl{display:grid;gap:var(--s-1h);margin:0;padding:0;border:0;min-width:
 /* the first section under that line is ruled off from it, as each later one is from the one before (parts.css) */
 .rec.is-col:has(>.pk-head>.col-runs) .pk-rec-secs>:first-child{margin-top:var(--s-1h);padding-top:var(--s-2h);border-top:1px solid var(--line)}
 /* a phone: a task on its owner's page has no face, so its title takes the face's room up to the date */
-html[data-layout="cards"] .rec.is-col .task:has(>.av-gap){grid-template-columns:20px minmax(0,1fr) 0 46px}
+html[data-layout="cards"] .rec.is-col .task:has(>.av-gap){grid-template-columns:20px minmax(0,1fr) 0 minmax(46px,max-content)}
 html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 
 /* ---------- what an agent owns: "Owns", then a filled square per pipeline and an outlined circle per stage ---------- */
@@ -306,7 +306,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
     .plan .ib{grid-area:sw}
     .upd{padding-left:calc(var(--s-8) + var(--s-0))}
     .row-mark{width:12px}
-    .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) var(--av-sm) 34px;grid-template-areas:"mark title av age" ". pills pills pills";padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0;row-gap:calc(var(--s-1) + 1px)}
+    .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) var(--av-sm) minmax(34px,max-content);grid-template-areas:"mark title av age" ". pills pills pills";padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0;row-gap:calc(var(--s-1) + 1px)}
     .task .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;padding-right:var(--s-2h)}
     .task .row-mark{grid-area:mark;align-self:start;height:calc(var(--t-base)*1.35)}
     .task .av,.task .av-gap{grid-area:av;align-self:start}

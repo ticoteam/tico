@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQueries, useQuery, useSuspenseQuery } from '@tanst
 import { defaultStringifySearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { ApiError } from '@/api/client';
-import { ChatFault, clock, dayKey, dayLabel, MessageBones, stamp } from '@/conversation';
+import { ChatFault, clock, dayKey, dayLabel, MessageBones } from '@/conversation';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -16,6 +16,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { VirtualList } from '@/kit/VirtualList';
+import { fmtStamp } from '@/lib';
 import { faultHides, faultReason, ItemHead, type ItemHeadProps, ListAndItem, PageMore, ReadFault } from '@/pagekinds';
 import { contactsOf, letterAt, letterRows, letterUnread, senderName, type Letter, type LetterRow, type Text } from './model';
 import { ChatWith, press } from './people';
@@ -294,7 +295,7 @@ function LetterPart({ l }: { l: Letter }) {
             to {l.to.join(', ')}
           </span>
         )}
-        {draft ? <Pill>Draft</Pill> : at && <time dateTime={at.toISOString()}>{stamp(at)}</time>}
+        {draft ? <Pill>Draft</Pill> : at && <time dateTime={at.toISOString()}>{fmtStamp(at)}</time>}
       </div>
       <div className="lt-body">{l.body ?? l.snippet}</div>
       {l.attachments?.map((f, i) => (
