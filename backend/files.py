@@ -1210,9 +1210,12 @@ def _collect(part, explicit, found, names):
         for candidate, ids in candidates:
             names.append((candidate, explicit if ids is None else ids))
     elif isinstance(part, dict):
-        ids = frozenset(fid for key in ("file", "file_id", "page", "page_id") if (fid := page_reference(part.get(key))))
+        if part.get("file") or part.get("file_id") or part.get("page") or part.get("page_id"):
+            ids = (page_reference(part.get(key)) for key in ("file", "file_id", "page", "page_id"))
+            explicit = frozenset(fid for fid in ids if fid) or explicit
         for child in part.values():
-            _collect(child, ids or explicit, found, names)
+            if child is not None:
+                _collect(child, explicit, found, names)
     elif isinstance(part, (list, tuple)):
         for child in part:
             _collect(child, explicit, found, names)
@@ -1225,15 +1228,19 @@ def _names(value, file_ids=None):
     return found, names
 
 
-def page_references(value, c=None, *, file_ids=None):
+def page_references(value, c=None, *, file_ids=None, seen=None):
     """Resolve file, version, blob and digest identities through one recognizer on every transport. Every candidate in
-    `value` is gathered first and looked up in one batch, so a response naming many pages costs no more statements."""
+    `value` is gathered first and looked up in one batch, so a response naming many pages costs no more statements.
+    The candidates are added to the set `seen`, for a caller that needs them too."""
     if c is not None and _primed_names_none(c, value):
         return set()
     found, names = _names(value, file_ids)
     if c is None or not names:
         return found
-    aliases = page_identities(c, {candidate for candidate, _ in names})
+    candidates = {candidate for candidate, _ in names}
+    if seen is not None:
+        seen |= candidates
+    aliases = page_identities(c, candidates)
     if not aliases:
         return found
 
@@ -1342,7 +1349,10 @@ def _primed_names_none(c, value):
 def page_ref_denials(c, auth, who, refs, cache=None):
     """{page id: its placeholder label} for each page `refs` name that `who` may not open. `cache` is file_visible's, for
     one read by `who` (a page of messages)."""
-    ids = page_references(refs, c)
+    return _denied_pages(c, auth, who, page_references(refs, c), cache)
+
+
+def _denied_pages(c, auth, who, ids, cache):
     if not ids:
         return {}
     from . import relationship_runs, teammate_access
@@ -1391,15 +1401,45 @@ def _marked(value):
                 part.get("removed") is True
                 and part.get("label") in REMOVED_LABELS
                 or isinstance(part.get("answers"), dict)
-                or any(
+                or (options := part.get("options"))
+                and any(
                     not option.get("source") and not option.get("file")
-                    for option in part.get("options") or []
+                    for option in options
                     if isinstance(option, dict)
                 )
             ):
                 return True
+            part = part.values()
+        elif not isinstance(part, list):
+            continue
+        for child in part:
+            if isinstance(child, (dict, list)):
+                stack.append(child)
+    return False
+
+
+def _may_change(value, denied, denied_names):
+    """Whether readable_page_refs' `clean` could change `value`, one item of a list: it names a denied page, or holds
+    what `clean` reads by more than the names in it (a placeholder, labels that may be a hidden page's title, and
+    stored JSON, spaces before it included). False only when `clean` would give an equal copy."""
+    stack = [value]
+    while stack:
+        part = stack.pop()
+        if isinstance(part, str):
+            if part.startswith(("{", "[", " ", "\t", "\n", "\r")):
+                return True
+            if not denied:
+                continue
+            named, names = (_cached_string_names if len(part) <= CACHED_LENGTH else _string_names)(part)
+            if not denied.keys().isdisjoint(named) or any(candidate in denied_names for candidate, _ in names):
+                return True
+        elif isinstance(part, dict):
+            if part.get("removed") is True or part.get("options") or part.get("recommend"):
+                return True
+            if isinstance(part.get("answers"), dict):  # an empty one too: `clean` reads the `not` beside it
+                return True
             stack.extend(part.values())
-        elif isinstance(part, list):
+        elif isinstance(part, (list, tuple)):
             stack.extend(part)
     return False
 
@@ -1419,7 +1459,8 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
     file_visible's, for one read by `who`."""
     original = refs
     refs = H._json(refs, {}) if isinstance(refs, str) else refs
-    denied = page_ref_denials(c, auth, who, refs, cache)
+    seen = set()
+    denied = _denied_pages(c, auth, who, page_references(refs, c, seen=seen), cache)
 
     if not denied and not _marked(refs):
         return original
@@ -1473,7 +1514,7 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
 
     # Every identity in `refs` that names a denied page, looked up once: `clean` checks each string of a task list (tens
     # of thousands), and only a value holding one of these needs page_references to say which page it names.
-    aliases = page_identities(c, {candidate for candidate, _ in _names(refs)[1]}) if denied else {}
+    aliases = page_identities(c, seen) if denied else {}
     denied_names = {candidate for candidate, ids in aliases.items() if ids & denied.keys()}
 
     def denied_in(value, file_ids=None):
@@ -1561,7 +1602,10 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             return {"removed": True, "label": denied[sorted(direct)[0]]}
         return value
 
-    shown = clean(clean, refs)
+    if isinstance(refs, list):  # an item `clean` would only copy is returned as it is
+        shown = [clean(clean, v) if _may_change(v, denied, denied_names) else v for v in refs]
+    else:
+        shown = clean(clean, refs)
     return encode(shown) if isinstance(original, str) else shown
 
 

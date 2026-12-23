@@ -92,7 +92,7 @@ def old_graph(c):
     return rows, found, deleted, restricted
 
 
-def old_page_references(aliases, value, c=None, *, file_ids=None):
+def old_page_references(aliases, value, c=None, *, file_ids=None, seen=None):
     """files.page_references before this change, over the whole alias map."""
     found = set()
 
@@ -109,6 +109,8 @@ def old_page_references(aliases, value, c=None, *, file_ids=None):
                 candidate = re.sub(r"^/(?:api/(?:v2/)?)?files/", "", candidate)
                 candidate = re.sub(r"^(?:page|file|blob):", "", candidate)
                 candidate = re.split(r"[/?@]", candidate, maxsplit=1)[0]
+                if c is not None and seen is not None:
+                    seen.add(candidate)
                 resolved = aliases.get(candidate, ()) if c is not None else ()
                 if (
                     resolved
