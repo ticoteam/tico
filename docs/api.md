@@ -189,7 +189,7 @@ included:
   `403 forbidden` with what is missing. A task, update, file or run of a bot they cannot read is left out of
   lists (counts and pages included) and answers `403` when asked for by id.
 - `GET /api/v2/bots/{bot}` is one bot: its profile if the caller can see it, its status, queue and goals too if they can
-  read it. `GET /api/v2/bots/{bot}/routines` needs Read, and so do a bot's goals on the Goals
+  read it. `GET /api/v2/automations?owner={bot}` (its routines) needs Read, and so do a bot's goals on the Goals
   routes ([goals-and-kpis.md](goals-and-kpis.md)); a team goal is visible to everyone.
 - `GET /api/v2/bots/{bot}/access` and `PUT /api/v2/bots/{bot}/access` read and set the three audiences, for the
   bot's managers: `{"see": {"everyone": true}, "read": {"teams": ["legal"]}, "write": {"everyone": true}, "revision": 3}`.

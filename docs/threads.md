@@ -272,7 +272,7 @@ Each command is also an MCP tool with the same name and arguments ([Connect an a
 | `tico thread open-earlier <thread>` | `tico_thread_open_earlier` | a manager of a bot opens its earlier messages to its Home readers |
 | `tico thread task <message-id> --title T --owner O` | `tico_thread_task` | a task from a message, private unless the thread is company-wide |
 | `tico thread delete <message-id>` | `tico_thread_delete` | delete your message: a marker stays and the asks it answered reopen |
-| `tico thread upload <thread> <file> [--text ..] [--kind say\|ask] [--to ACTOR] [--under MESSAGE]` | `tico_thread_upload` | a message with a local file streamed to the thread (or to a message's sub-thread) |
+| `tico thread upload <thread> <file> [--text ..] [--to ACTOR] [--under MESSAGE]` | `tico_thread_upload` | a message with a local file streamed to the thread (or to a message's sub-thread) |
 | `tico thread follow <thread> [--notify ...]` | `tico_thread_follow` | follow at a level |
 | `tico thread unfollow <thread>` | `tico_thread_unfollow` | stop following |
 | `tico thread read <thread> [--seq N \| --all]` | `tico_thread_read` | mark read |

@@ -400,16 +400,6 @@ CHECK. NOT NULL, default `new`.
 Transitions (`backend/model_subscriptions.py`): any to `new` when the key is saved again (`revision` goes up);
 `new` to `working` or `needs_reconnect` from a check (`_status`); `needs_reconnect` blocks use until reconnected.
 
-### strategy_actions.state
-
-CHECK. NOT NULL.
-
-- `proposed`: suggested, not yet acted on.
-- `done`: carried out.
-- `undone`: reversed (an undo records `undone_at` and `undone_by`).
-
-Transitions (`backend/strategy_acts.py`): insert `proposed`; `proposed` to `done`; `done` to `undone`.
-
 ### google_connects.status
 
 CHECK. NOT NULL, no default.

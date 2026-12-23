@@ -279,7 +279,7 @@ stops every deadline in the process. `no-global-time-patch` bans all of them, in
 monkeypatch.setattr(company_apps.time, "sleep", lambda seconds: None)
 ```
 
-Good: the module owns a seam, and the test patches that. `clients/tico.py`, `scripts/company_apps.py`
+Good: the module owns a seam, and the test patches that. `clients/tico.py`
 
 ```python
 def _sleep(seconds):
