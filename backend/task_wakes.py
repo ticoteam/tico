@@ -1018,6 +1018,21 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
     return Refuse("task_ended" if ended else "no_turn", str(task["id"]))
 
 
+def may_carry(conn: "sqlite3.Connection", thread: Row, source: Row, bot: str) -> bool:
+    """Whether Tico's carrier of `source` (threads._carrier), written now in `thread`, could start `bot`'s run: what the
+    claim will ask of it, before it is written. The claim drops one in the conversation of a task that ended
+    (execution.obsolete_notices_sql) and one about a task the engine holds it back from (`may_start_decision`)."""
+    from . import task_engine as E
+
+    if thread.get("task_id"):
+        ended = "SELECT 1 FROM tasks WHERE id=? AND status IN ('done','closed')"
+        if conn.execute(ended, (thread["task_id"],)).fetchone():
+            return False
+    named = message_task(conn, str(source["id"]), carried=False)
+    task = E.task(conn, named) if named else None
+    return task is None or _may_start(conn, task, bot, "", None, _h().is_human(source.get("sender_id")))
+
+
 def arrived_after_end(conn: "sqlite3.Connection", task: Row, created_at: str) -> bool:
     """A run about an ended task was dropped: when what asked for it was written after the task ended, say so in the
     task's history (`ended_note`, once a day). The claim's engine check and its obsolete-notice sweep both call it."""
