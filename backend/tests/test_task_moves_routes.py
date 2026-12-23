@@ -858,6 +858,13 @@ def test_close_all_in_a_column_closes_each_in_its_own_pipeline_and_undo_reopens_
     # only closes tasks she works/requested and skips Ana's.
     mine = [idea(api, f"Cara's {n}", owner="cara", token="cara-test") for n in range(3)]
     anas = idea(api, "Ana's", owner="ana")
+
+    def visits():
+        with api.app.state.store.read() as c:
+            rows = c.execute("SELECT id, task_id, stage_id FROM visits WHERE left_at IS NULL ORDER BY id")
+            return [tuple(row) for row in rows]
+
+    before = visits()
     seq = last_seq(api)
     ids = [t["id"] for t in (*mine, anas)]
     out = post(api, "tasks/move", {"ids": ids, "to": "closed"}, token="cara-test")
@@ -869,9 +876,22 @@ def test_close_all_in_a_column_closes_each_in_its_own_pipeline_and_undo_reopens_
         task = get(api, "tasks/" + t["id"])["task"]
         assert (task["status"], task["pipeline"]["id"]) == ("closed", "dev")
     assert get(api, "tasks/" + anas["id"])["task"]["status"] == "open"
-    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "why": "Undone"}, token="cara-test")
-    assert sorted(back["moved"]) == sorted(out["moved"])
+    # A plain reopen is a new decision, so it says why; the Undo of her own close needs nothing but the tasks.
+    asked = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen"}, token="cara-test")
+    assert asked["moved"] == [] and {s["code"] for s in asked["skipped"]} == {"task_why"}
+    back = post(api, "tasks/move", {"ids": out["moved"], "to": "reopen", "undo": True}, token="cara-test")
+    assert sorted(back["moved"]) == sorted(out["moved"]) and back["skipped"] == []
     assert {get(api, "tasks/" + t["id"])["task"]["status"] for t in mine} == {"open"}
+    assert visits() == before, "each is back in the visit it left"
+
+
+@pytest.mark.parametrize("where", [{"to": "closed"}, {"to": "reopen", "to_pipeline": "dev"}])
+def test_the_undo_of_a_bulk_close_only_reopens(api, where):
+    boards(api)
+    made = idea(api, "Idea")
+    r = api.post("/api/v2/tasks/move", json={"ids": [made["id"]], "undo": True, **where}, headers=headers())
+    assert r.status_code == 422 and r.json()["error"]["code"] == "bad_request"
+    assert get(api, "tasks/" + made["id"])["task"]["status"] == "open"
 
 
 def test_move_all_inside_the_pipeline_keeps_back_what_its_stage_still_needs(api):
