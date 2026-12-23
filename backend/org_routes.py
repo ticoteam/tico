@@ -212,8 +212,16 @@ def _bot_view(
                 "turns_at_once": start_places.bot_limit(own),
                 # Plain words for a cheaper task model on a high-stakes bot, against its model now ("" else).
                 "task_model_warning": task_models.warning(
-                    c, settings, bot["id"], declared, task_models.of(declared), rows.providers(c, settings)
-                ),
+                    c,
+                    settings,
+                    bot["id"],
+                    declared,
+                    task_models.of(declared),
+                    rows.providers(c, settings),
+                    lambda: rows.ok_askers(c),
+                )
+                if needs("task_model_warning")
+                else "",
                 # Whether it changes its direct reports (backend/report_managers.py): on unless turned off.
                 "manages_reports": report_managers.switch_on(declared),
                 "wake": wake_presets.waits(declared),
@@ -335,6 +343,7 @@ def bots(
             readable_bots,
             activity=activity,
             fields=shown_activity,
+            visible_sql=auth.task_sql(c, who) if not wanted or "task_flow" in wanted else None,
         )
         active_goals = (
             readable_active_many(c, auth, who, rows.goals, readable_bots)

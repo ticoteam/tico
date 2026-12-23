@@ -259,13 +259,32 @@ def why_not(c, settings, bot, choice, runner_id, job_id=None, kept="", loads=Non
 ASKS_OK = ("asks you to OK what it sends, spends or publishes", "may get it wrong")
 
 
-def stakes(c, settings, bot):
+def ok_askers(c, bots):
+    """Those of `bots` (ids) that have asked a person for an OK on a task, in one statement: no index leads with who
+    added a requirement, so each read is the whole table."""
+    actors = json.dumps([H.bot_actor(bot) for bot in bots])
+    return {
+        H.actor_id(row[0])
+        for row in c.execute(
+            "SELECT DISTINCT added_by_id FROM requirements WHERE kind='ok' "
+            "AND added_by_id IN (SELECT value FROM json_each(?))",
+            (actors,),
+        )
+    }
+
+
+def stakes(c, settings, bot, askers=None):
     """What is at stake on `bot`, plain words per signal: an OK it has asked a person for on a task, and each tool grant
     that lets it write beyond its own repository (backend/bot_tools.py). Empty for a bot with none. Customer data and
-    permission changes have no signal of their own beyond these."""
-    asked = c.execute(
-        "SELECT 1 FROM requirements WHERE kind='ok' AND added_by_id=? LIMIT 1", (H.bot_actor(bot),)
-    ).fetchone()
+    permission changes have no signal of their own beyond these. `askers`: gives `ok_askers` of many bots, `bot` among
+    them, for a caller that lists them."""
+    asked = (
+        bot in askers()
+        if askers
+        else c.execute(
+            "SELECT 1 FROM requirements WHERE kind='ok' AND added_by_id=? LIMIT 1", (H.bot_actor(bot),)
+        ).fetchone()
+    )
     found = [{"kind": "ok", "does": ASKS_OK[0], "risk": ASKS_OK[1]}] if asked else []
     from . import bot_tools
     from .github_app import repo_of
@@ -313,15 +332,16 @@ def _named(model):
     return text[:1].upper() + text[1:]
 
 
-def warning(c, settings, bot, config, choice, record=None):
+def warning(c, settings, bot, config, choice, record=None, askers=None):
     """The plain-words warning for a task model below the minimum on a high-stakes bot, or "". It never refuses: the
-    task model saves and its tasks run on it. `record`: providers.load(c, settings), when the caller has read it."""
+    task model saves and its tasks run on it. `record`: providers.load(c, settings), when the caller has read it.
+    `askers`: as `stakes` takes it."""
     if not choice:  # most bots: no lookups at all, so the bot list does not grow with them
         return ""
     own = providers.bot_choice(c, settings, config, record)[1]
     if not below_minimum(own, choice):
         return ""
-    found = stakes(c, settings, bot)
+    found = stakes(c, settings, bot, askers)
     if not found:
         return ""
     does = " and ".join(row["does"] for row in found[:2]) + (" and more" if len(found) > 2 else "")

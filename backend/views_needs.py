@@ -263,16 +263,31 @@ BRIEF_FIELDS = (
 )
 
 
-def _briefs(c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any) -> dict[str | None, dict[str, Any]]:
+# What a brief reads of the stored task (_briefs and task_reads.brief): never its body, checkpoint or acceptance.
+_BRIEF_COLUMNS = (
+    "id,number,title,status,version,pipeline_id,stage_id,owner_id,assignee_id,requester_id,due_at,created_at,"
+    "routine,entity_id"
+)
+
+
+def _briefs(
+    c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any, readable: bool = False
+) -> dict[str | None, dict[str, Any]]:
     """The brief task (docs/dev/pipelines-v3-cutover.md, "The task as JSON") of each id, read together, its turn as
     `viewer` sees it (task_reads.brief), with each task's Directory link (`entity_id`): needs_items takes out, for
-    each caller, the Help links that caller may not see (_hide_help_links)."""
+    each caller, the Help links that caller may not see (_hide_help_links). `readable`: the caller has checked every id
+    against `visible` in this snapshot (_readable_task_ids), so the rows are not checked again; `visible` still decides
+    which other tasks a turn's line may name."""
     V = _V()
     from . import task_reads
 
     if not ids:
         return {}
-    rows = H.tasks(c, ids=sorted(ids), limit=None, order="finished", visible=visible)
+    rule = "" if readable else f" AND ({visible})"
+    rows: list[dict[str, Any]] = []
+    for part in H.chunks(ids):
+        marks = ",".join("?" * len(part))
+        rows += map(dict, c.execute(f"SELECT {_BRIEF_COLUMNS} FROM tasks WHERE id IN ({marks}){rule}", part))
     task_reads.brief(c, rows, visible, viewer)  # pyright: ignore[reportUnknownMemberType] - untyped task_reads.brief
     briefs: dict[str | None, dict[str, Any]] = {row["id"]: {k: row.get(k) for k in V.BRIEF_FIELDS} for row in rows}
     for row in rows:
@@ -380,10 +395,11 @@ def needs_items(
                 for t_id in raw_tids:
                     seen_tids.append(str(t_id))
         unique_tids = list(dict.fromkeys(seen_tids))
-        H.prime_tasks(c, unique_tids, with_tags=False)
+        # Only the columns who may read a task depends on, never its body.
+        parties = cast(Any, privacy)._task_rows(c, unique_tids)
         chain_entries = []
         for tid in unique_tids:
-            trow = H.task_untagged(c, tid)
+            trow = dict(parties[tid]) if parties[tid] else None
             if trow and visibility.task_chain_only(c, auth, who, trow):
                 chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
         if chain_entries:
@@ -461,7 +477,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
     wanted = {i["task_id"] for i in raw if i.get("task_id")} | {t for i in raw for t in i.get("tasks") or ()}
     readable = V._readable_task_ids(c, visible, wanted)  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids, read through V so a patch of views reaches it
     briefs: dict[str | None, dict[str, Any]] = (
-        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
+        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who), readable=True)  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
     )
     items: list[dict[str, Any]] = []
     for it in raw:
