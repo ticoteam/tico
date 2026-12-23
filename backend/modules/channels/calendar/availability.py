@@ -254,44 +254,51 @@ def _unknown() -> Problem:
     return Problem("not_found", "There is no such availability endpoint", 404)
 
 
-def _manages(c: Any, auth: Any, who: Any, ep: Row) -> bool:
-    """An admin, or the person the endpoint names as its owner."""
-    if who.role not in ("owner", "human"):
-        return False
-    return bool(cal._is_admin(c, auth, who)) or who.actor == ep["owner"]
-
-
 def _edits(c: Any, auth: Any, who: Any) -> bool:
     return who.role in ("owner", "human") and bool(cal._is_admin(c, auth, who))
 
 
-def _admin(c: Any, auth: Any, who: Any) -> None:
-    if not _edits(c, auth, who):
-        raise Problem("forbidden", "Availability endpoints are made and changed by the owner and the admins", 403)
+def _owns(who: Any, ep: Row) -> bool:
+    return who.role in ("owner", "human") and who.actor == ep["owner"]
+
+
+def _manages(c: Any, auth: Any, who: Any, ep: Row) -> bool:
+    """An admin, or the person the endpoint names as its owner."""
+    return _edits(c, auth, who) or _owns(who, ep)
 
 
 def _listed_bot(who: Any, ep: Row) -> bool:
     return who.role == "bot" and who.actor in ep["callers"]
 
 
-def _to_change(c: Any, auth: Any, who: Any, slug: str, body: EndpointChange) -> Row:
-    """The endpoint, when this caller may make this change to it. A bot it does not list gets 404, so a slug never
-    leaks; a person who neither owns it nor is an admin gets the same 403 whether or not it exists."""
-    if who.role == "bot":
-        ep = _by_slug(c, slug)
-        if not _listed_bot(who, ep):
+def _forbidden() -> Problem:
+    return Problem("forbidden", "Availability endpoints are made and changed by the owner and the admins", 403)
+
+
+def _admin(c: Any, auth: Any, who: Any) -> None:
+    if not _edits(c, auth, who):
+        raise _forbidden()
+
+
+def _to_change(c: Any, auth: Any, who: Any, slug: str, body: EndpointChange) -> tuple[Row, bool]:
+    """The endpoint this caller may make this change to, and whether they may change all of it. A bot it does not list
+    gets 404, so a slug never leaks; a person who neither owns it nor is an admin gets the same 403 whether or not it
+    exists."""
+    row = c.execute("SELECT * FROM availability_endpoints WHERE slug=?", (slug,)).fetchone()
+    ep = _endpoint(row) if row else None
+    if _edits(c, auth, who):
+        if ep is None:
             raise _unknown()
-    else:
-        row = c.execute("SELECT owner FROM availability_endpoints WHERE slug=?", (slug,)).fetchone()
-        if row is None or not _manages(c, auth, who, dict(row)):
-            _admin(c, auth, who)
-        ep = _by_slug(c, slug, archived=True)
-        if _edits(c, auth, who):
-            return ep
-    if body.model_fields_set != {"policy"} or not set(body.policy or {}) <= set(TIMES):
+        return ep, True
+    if who.role == "bot":
+        if ep is None or ep["archived_at"] or not _listed_bot(who, ep):
+            raise _unknown()
+    elif ep is None or not _owns(who, ep):
+        raise _forbidden()
+    if body.model_fields_set != {"policy"} or not body.policy or not set(body.policy) <= set(TIMES):
         said = f"You may change this endpoint's times and nothing else of it: a `policy` of {', '.join(TIMES)}"
         raise Problem("forbidden", said, 403)
-    return ep
+    return ep, False
 
 
 def _door(c: Any, auth: Any, who: Any, slug: str, *, archived: bool = False) -> tuple[Row, list[Row]]:
@@ -424,7 +431,6 @@ def _endpoint_answer(c: Any, who: Any, ep: Row, manage: bool, edit: bool) -> Row
         "questions": ep["policy"]["questions"],
         "can_manage": manage,
         "can_edit": edit,
-        "can_set_times": manage or _listed_bot(who, ep),
         "booking_url": (ep["booking_url"] or None) if manage else None,
     }
     if manage:
@@ -432,7 +438,7 @@ def _endpoint_answer(c: Any, who: Any, ep: Row, manage: bool, edit: bool) -> Row
         for key in ("id", "owner", "callers", "rules", "policy", "created_by", "created_at", "updated_at"):
             out[key] = ep[key]
         out["archived_at"] = ep["archived_at"]
-    elif out["can_set_times"]:
+    elif _listed_bot(who, ep):
         out["times"] = {key: ep["policy"][key] for key in TIMES}
     return out
 
@@ -580,9 +586,14 @@ def create_endpoint(request: Request, deps: Injected, body: EndpointCreate) -> A
 )
 def update_endpoint(request: Request, deps: Injected, slug: str, body: EndpointChange) -> Any:
     who = request.state.identity
+    allowed: list[tuple[Row, bool]] = []
+
+    def check(c: Any) -> None:
+        # Before a saved answer is replayed too: a caller who lost the endpoint gets nothing of it from an old key.
+        allowed[:] = [_to_change(c, deps.auth, who, slug, body)]
 
     def work(c: Any) -> Row:
-        ep = _to_change(c, deps.auth, who, slug, body)
+        ep, edit = allowed[0]
         columns = _columns(c, body)
         if body.policy is not None:
             columns["policy"] = encode(_policy({**ep["policy"], **body.policy}))
@@ -599,10 +610,9 @@ def update_endpoint(request: Request, deps: Injected, slug: str, body: EndpointC
             )
             _forget_views(c)
         ep = _by_slug(c, slug, archived=True)
-        manage, edit = _manages(c, deps.auth, who, ep), _edits(c, deps.auth, who)
-        return {"endpoint": _endpoint_answer(c, who, ep, manage, edit)}
+        return {"endpoint": _endpoint_answer(c, who, ep, edit or _owns(who, ep), edit)}
 
-    return deps.mutate(request, body, work)
+    return deps.mutate(request, body, work, check=check)
 
 
 # ----------------------------------------------------------------------------- when a host is free

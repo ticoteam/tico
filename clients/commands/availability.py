@@ -106,7 +106,7 @@ def availability_cancel(api, args):
     "tico_availability_set_times",
     "Change when an availability endpoint can be booked: its meeting length, starts, week, gaps, notice and how far ahead. "
     "Only what you give changes. For its owner, the admins and a bot it lists; nothing else of an endpoint is a bot's to "
-    "change. tico_availability_list shows the times it has, as `times`.",
+    "change. tico_availability_list shows the times it has: as `times` to a bot, in `policy` to its owner and the admins.",
     {
         "slug": SLUG,
         "minutes": {"type": "integer", "minimum": 5, "maximum": 480, "description": "The meeting's length"},

@@ -74,12 +74,10 @@ class AvailabilityEndpoint(TypedDict):
     can_manage: bool
     can_edit: bool
     """the caller may change the endpoint itself: the owner and the admins"""
-    can_set_times: bool
-    """the caller may change its times: also the endpoint's own owner, and a bot in its callers"""
     booking_url: str | None
     """the page where guests book, for who manages the endpoint"""
     times: NotRequired[AvailabilityTimes]
-    """for a bot that may change them; who manages the endpoint reads them in `policy`"""
+    """for a bot in its callers, which may change them; who manages the endpoint reads them in `policy`"""
     id: NotRequired[str]
     """this and the fields below only for an Admin or the endpoint's owner"""
     owner: NotRequired[str]

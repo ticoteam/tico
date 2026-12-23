@@ -169,7 +169,8 @@ ask the rules again.
 | `add_meet` | `--no-meet`, `--meet` | true | A Google Meet link on the event |
 | `questions` | `--questions-file` | none | What the form asks: `id`, `label`, `required`, `choices`, `max` (longest answer) |
 
-The defaults are for new endpoints: one you already have keeps the values it was saved with.
+The defaults are for new endpoints: one you already have keeps the values it was saved with. When two endpoints share a
+host, the longer of their two gaps is kept between their bookings.
 
 Working hours, time zone and time off come from each host's own calendar settings. A person sets their own in Calendar >
 More > Working hours & shifts; the owner and the admins set anyone's there, or with
@@ -243,8 +244,9 @@ tico availability set-times acme-demo --notice 240 --buffer 30 --hours 'mon,tue,
 ```
 
 A bot has it as `tico_availability_set_times`, and reads the times an endpoint has as `times` in `tico_availability_list`.
-Over HTTP it is `PATCH /api/v2/availability/acme-demo` with a `policy` of those fields alone; anything else in the body is
-a `403` and changes nothing. A bot the endpoint does not list gets `404`, on a public one too, and a service key never
+Over HTTP it is `PATCH /api/v2/availability/acme-demo` with a `policy` of one or more of those fields and nothing else. An
+empty `policy` or any other setting is a `403`, a bad value or an unknown field outside `policy` is a `422`, and neither
+changes anything. A bot the endpoint does not list gets `404`, on a public one too, and a service key never
 changes an endpoint. No setting here opens a time outside a host's own working hours or over an event on their calendar.
 
 ### The link your team sends
