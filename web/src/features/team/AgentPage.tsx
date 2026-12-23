@@ -858,7 +858,7 @@ function TriggersSection({ name, triggers }: { name: string; triggers: readonly 
   );
 }
 
-/** The pages this agent owns (backend/page_owners.py), its face in their Agent bar: given or taken back here, as in
+/** The pages this agent owns (backend/page_owners.py): given or taken back here, as in
     Settings › Page owners. A page it owns by default stays its own until another agent is given it. */
 function PagesLine({ agent }: { agent: string }) {
   const owners = useQuery(pageOwnersQuery).data;

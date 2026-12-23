@@ -12,13 +12,6 @@ import { usePhoneCards } from './phone';
 import { useSheet } from './Sheet';
 import './Menu.css';
 
-// A phone menu pick asks for the board on this history entry, even if the manager chat loads later.
-declare module '@tanstack/history' {
-  interface HistoryState {
-    phoneBoard?: boolean;
-  }
-}
-
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes. Its rows are the
    Inbox, Tasks and the rail's sections (desk/model.ts SECTIONS), each section's pages under it. Calendar holds Meetings,
    so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
@@ -376,7 +369,7 @@ export function Menu(p: MenuProps) {
     <div className="nav-items">
       {list.map(r => {
         const kids = kidsOf(r);
-        const board = phone && r.id === 'tasks' ? { state: { phoneBoard: true }, search: { view: 'board' } as never } : undefined;
+        const board = phone && r.id === 'tasks' ? { search: { view: 'board' } as never } : undefined;
         const hasKids = kids.length > 0;
         const canToggle = hasKids && top === r.id && !!r.section;
         const expanded = hasKids && shownSections[r.id] === true;

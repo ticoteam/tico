@@ -17,9 +17,7 @@
    Pure: it reads only its arguments and never writes `saved`, which is what keeps automatic tucks out of memory. */
 
 export type Arrangement = 'page' | 'chat' | 'agent' | 'call';
-/* `bar`: the chat is the page's Agent bar (its owner's DM, shell/pageOwner.ts), not a second chat: it folds to its edge
-   ('fold') instead of closing, and the page leads, so a narrow window folds the bar before it tucks the page. */
-export type ArrangementSpec = Arrangement | { name: 'chat'; chat?: boolean; panel?: boolean; bar?: 'open' | 'fold' };
+export type ArrangementSpec = Arrangement | { name: 'chat'; chat?: boolean; panel?: boolean };
 export type SheetId = 'tico' | 'menu' | 'chat' | 'page' | 'panel' | 'widgets' | 'stage' | 'side';
 /* open; 'fold' tucked by hand or by default; 'tucked' for room or under a sheet opened below it. Tucked, a sheet shows
    its edge. */
@@ -90,7 +88,6 @@ export const C = {
   EDGE: 44, // what shows of a tucked sheet     tokens.css --tuck-edge
   UNDER: 16, // an open sheet after an edge starts this far under it, so its corners hide
   OPEN_AT: [1360, 1080, 840], // at or over these widths, 4, 3 or 2 sheets stay open; under the last, 1 (plan/layers.html)
-  BAR_OPEN_AT: 1200, // the page's Agent bar is open by default at this width and over, folded under it (master plan P5)
   FLOOR: 480, // the stretching sheet, open, is never narrower
   CARDS_AT: 760, // at this width and under: the phone's cards
   SHEETS_AT: 800, // coming back from cards: sheets return at this width (hysteresis)
@@ -149,9 +146,7 @@ export const openCount = (width: number): number => {
 export function layout(width: number, arrangement: ArrangementSpec, saved: Saved | null | undefined, forward?: SheetId | null): Layout {
   const a = typeof arrangement === 'string' ? { name: arrangement } : arrangement;
   const A = ARR[a.name];
-  const bar = 'bar' in a ? a.bar : undefined;
-  // the Agent bar's fold is the page's own (shell/pageOwner.ts useBarFold), never this arrangement's memory
-  const hand = (id: SheetId) => (id === 'chat' && bar ? bar === 'fold' : foldOf(saved, a.name, id));
+  const hand = (id: SheetId) => foldOf(saved, a.name, id);
   if (width <= C.CARDS_AT) return { mode: 'cards', arr: a.name, width, sheets: [], acting: [`cards: the window is ${C.CARDS_AT} or under`] };
 
   // 1. which sheets are showing, and the width each one wants: saved or default, inside its floor and ceiling
@@ -168,7 +163,7 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
     const sp = specOf(a.name, id);
     const want = widthOf(saved, a.name, id);
     const w = clamp(want == null ? sp.def : want, sp.min, sp.max);
-    S[id] = { id, state: 'open', why: '', width: w, z, wanted: w, def: sp.def, give: sp.give ?? sp.def, min: sp.min, max: sp.max, canFold: !!sp.fold || (id === 'chat' && !!bar) };
+    S[id] = { id, state: 'open', why: '', width: w, z, wanted: w, def: sp.def, give: sp.give ?? sp.def, min: sp.min, max: sp.max, canFold: !!sp.fold };
   });
   const fixed = ids.filter(id => id !== A.stretch);
   const F = forward && S[forward] ? forward : null;
@@ -225,13 +220,12 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
   }
   // the sheet the address opens leads (unless an edge was clicked, a second chat is open, or it was tucked by hand):
   // the sheets below it go first, right to left, then the ones above it, Tico first
-  const L = !F && A.lead && S[A.lead] && open(A.lead) && !(a.name === 'chat' && ids.includes('chat') && !bar) ? A.lead : null;
+  const L = !F && A.lead && S[A.lead] && open(A.lead) && !(a.name === 'chat' && ids.includes('chat')) ? A.lead : null;
   const li = L ? ids.indexOf(L) : -1;
   const order = L ? [...ids.slice(li + 1).reverse(), ...ids.slice(0, li)] : ids.slice().reverse();
   for (const id of order) {
     if (!tooMany() && !short()) break;
-    // an open Agent bar is the person's choice for the page: it keeps its place, and the sheets above it tuck
-    if (id === F || !open(id) || (id === 'chat' && bar === 'open')) continue;
+    if (id === F || !open(id)) continue;
     set(id, 'tucked', 'room');
     acting.push(`${id} under its left neighbour: ${tooMany() ? `the window keeps ${openCount(width)} open` : 'no room'}`);
   }

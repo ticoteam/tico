@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { motionLevel } from '@/motion';
-import { PhoneCards, foldPhoneCard, type PhoneCard, type PhoneSplit } from '@/shell/phone';
+import { PhoneCards, foldPhoneCard, type PhoneSplit } from '@/shell/phone';
 import { hasOpenModal } from '@/lib/keyboard';
 import { Dot } from '@/tico/dot';
 import { useArrangement } from './arrangement';
@@ -8,7 +8,6 @@ import { Icon } from '@/kit/Icon';
 import { CardsContext } from '@/kit/Popover';
 import { C, foldOf, forwardFor, layout, modeFor, press, specOf, TICO_MARK, type Arrangement, type ArrangementSpec, type Saved, type SheetId, type SheetLayout } from './layout';
 import { keepOne, useSheetMemory, withFold, withWidth, withoutWidth } from './memory';
-import { barFolded } from './pageOwner';
 import { OpenSheetsContext, SheetContext, type SheetControls } from './Sheet';
 import { TitleTrail } from './TitleBar';
 import { Trail, TrailContext, type TrailPart } from './Trail';
@@ -58,31 +57,13 @@ export interface FrameProps {
   arrangement?: Arrangement;
   onCloseChat?: () => void;
   onClosePanel?: () => void;
-  /* `chat` is the page's Agent bar (shell/pageOwner.ts), not a second chat: it folds to an edge with the owner's face
-     and name instead of closing. `fold`: the person's choice for this page; `ask`: an ask from the owner waits on them,
-     which opens it on a computer; a phone keeps the page up. */
-  bar?: AgentBar;
   /* On a desktop, the desk (desk/Desk.tsx) in place of the sheets: the dock of Tico's threads, Tico's chat, one
-     Workspace and the rail of pages. The page's Agent bar has no place there. */
+     Workspace and the rail of pages. */
   desk?: DeskParts;
   /* the second chat's address (`?chat=`): on the desk a thread's opens in the Workspace */
   chatKey?: string;
   /* phone teammate top bar: name + Chat / Details / Settings icon buttons */
   split?: PhoneSplit;
-}
-
-export interface AgentBar {
-  /** The page's key, whose fold it keeps (two pipelines' boards are one page, Tasks). */
-  page: string;
-  /** A pipeline chosen from the phone menu opens on its board without changing the saved fold. */
-  boardFirst?: boolean;
-  /** The page's address: moving to another one (another pipeline's board too), a phone's card is set again. */
-  address: string;
-  name: string;
-  face: ReactNode;
-  fold: boolean | undefined;
-  ask: boolean;
-  onFold: (folded: boolean) => void;
 }
 
 /* How long sheets take to move (motion.md E1-E3, then J1c's rules, Dec 2): everything under 300ms, eased out (never in),
@@ -121,13 +102,9 @@ function Routed(p: FrameProps) {
   return <Sheets {...p} arr={useArrangement()} />;
 }
 
-function specFor(arr: Arrangement, p: FrameProps, width: number): ArrangementSpec {
+function specFor(arr: Arrangement, p: FrameProps): ArrangementSpec {
   if (arr === 'page') return p.panel ? { name: 'chat', chat: false, panel: true } : 'page';
-  if (arr === 'chat') {
-    if (!p.chat && !p.panel) return 'page';
-    const bar = p.bar && p.chat ? { bar: barFolded(p.bar.fold, p.bar.ask, width >= C.BAR_OPEN_AT) ? ('fold' as const) : ('open' as const) } : {};
-    return { name: 'chat', chat: !!p.chat, panel: !!p.panel, ...bar };
-  }
+  if (arr === 'chat') return p.chat || p.panel ? { name: 'chat', chat: !!p.chat, panel: !!p.panel } : 'page';
   return arr;
 }
 
@@ -174,8 +151,8 @@ function Sheets(p: FrameProps & { arr: Arrangement }) {
         parts={p.desk}
         tico={p.tico}
         page={p.page}
-        chat={p.bar ? undefined : p.chat}
-        chatKey={p.bar ? undefined : p.chatKey}
+        chat={p.chat}
+        chatKey={p.chatKey}
         widgets={p.widgets}
         side={p.side}
         panel={p.panel}
@@ -197,15 +174,12 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
   /* the sheet opened by its edge, for this arrangement only */
   const [opened, setOpened] = useState<{ arr: Arrangement; id: SheetId } | null>(null);
   const [dragging, setDragging] = useState<SheetId | null>(null);
-  /* the phone's card before its last change: the Agent bar's lip keeps the page's fold as the desktop's edge does */
-  const card = useRef<PhoneCard>('none');
   const drag = useRef<Drag | null>(null);
   const cause = useRef<Cause>(null);
   const places = useRef(new Map<SheetId, HTMLElement>());
   const before = useRef<{ arr: Arrangement; at: Partial<Record<SheetId, Placed>> } | null>(null);
 
-  const spec = specFor(p.arr, p, width);
-  const bar = typeof spec === 'object' && 'bar' in spec && p.bar ? p.bar : null;
+  const spec = specFor(p.arr, p);
   const arr = typeof spec === 'string' ? spec : spec.name; // which memory: a panel alone uses the chat one
   const mem = draft ?? saved;
   // opened by its edge only while it would be tucked without it: once the window has room, the usual layout is back
@@ -214,13 +188,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
   const sheets = L.mode === 'sheets' ? L.sheets : [];
   const stretch = L.mode === 'sheets' ? L.stretch : null;
   const find = (id: SheetId) => sheets.find(s => s.id === id);
-  /* An open Agent bar that would leave the page under its floor (C.FLOOR, at 820 say): the phone's cards instead, the
-     bar a card over the page, so opening it never squeezes the page. Only while the page is open: a sheet opened by its
-     edge (the menu from its rail, Tico from Cmd+J) tucks the page to its edge, as on any page, and the cards would hide
-     the sheet just opened. */
-  const cramped = !!bar && !!stretch && find('chat')?.state === 'open' && find(stretch.id)?.state === 'open' && stretch.width < C.FLOOR;
-  const cards = mode === 'cards' || L.mode === 'cards' || !stretch || cramped;
-  // before the first paint: html[data-layout] stays in lockstep with CardsContext (including narrow-desktop cramped fallback)
+  const cards = mode === 'cards' || L.mode === 'cards' || !stretch;
+  // before the first paint: html[data-layout] stays in lockstep with CardsContext
   useLayoutEffect(() => {
     document.documentElement.dataset.layout = cards ? 'cards' : 'sheets';
   }, [cards]);
@@ -247,15 +216,6 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     const cur = find(id);
     if (!cur) return;
     const moved: Cause = via === 'key' ? null : 'fold';
-    if (id === 'chat' && bar) {
-      // the Agent bar: open or folded is the page's own fold, kept by the root, never a state of the moment; open, it
-      // keeps its place in the row (layout.ts) and the sheets above it tuck
-      cause.current = moved;
-      bar.onFold(cur.state === 'open');
-      // its edge always opens it: a sheet opened over the row for now (a panel) gives way
-      setOpened(null);
-      return;
-    }
     const r = press(width, spec, saved, id, forward);
     cause.current = moved;
     if (r.saved !== saved) update(now => withFold(now, arr, id, foldOf(r.saved, arr, id) === true));
@@ -347,7 +307,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       else if (forward) {
         cause.current = null;
         setOpened(null);
-      } else if (inChat && p.arr === 'chat' && !bar && p.onCloseChat && (!typing(t) || !(t as HTMLInputElement).value)) p.onCloseChat();
+      } else if (inChat && p.arr === 'chat' && p.onCloseChat && (!typing(t) || !(t as HTMLInputElement).value)) p.onCloseChat();
       else if (inPanel && p.onClosePanel) p.onClosePanel();
       else return;
       e.preventDefault();
@@ -431,7 +391,6 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     // the phone: no trail (each page's head has its one way back) and a call is the page (phone/notes.md). A teammate's
     // own page: their page at the back, their chat the card over it. An agent's opens on its chat (`chatFirst`); any
     // other's chat waits behind the Agent icon, so the page shows, unless the address asks for the chat.
-    const tucked = p.arr === 'agent';
     const bar = { faces: { count: p.marks?.inbox, chat: p.marks?.chat, thread: p.marks?.thread, tico: p.marks?.tico }, onSearch: p.onSearch, inbox: p.inbox, onCloseChat: p.onCloseChat } as const;
     if (p.arr === 'agent' && p.widgets)
       return (
@@ -439,21 +398,6 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
           <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} split={p.split} {...bar} />
         </CardsContext>
       );
-    // the page's Agent bar waits behind the Agent icon with its owner's face, folded or open as the page's fold says (a
-    // phone is never wide). While the window is a phone's (`mode`, held to 800 coming back from one) an ask from them
-    // does not raise it: it waits on a task or their Home, and the page stays up. A computer's window here (narrow, the
-    // open bar squeezing the page) keeps it up, as its sheets would. Raising it or putting it down is kept as that
-    // fold; what the fold or an ask did by itself is not.
-    const owner = p.bar && p.chat ? p.bar : null;
-    const lip = !!owner && barFolded(owner.fold, mode !== 'cards' && owner.ask, false);
-    const onCard = (next: PhoneCard) => {
-      const was = card.current;
-      card.current = next;
-      if (!owner) return;
-      if (next === 'chat' && was !== 'chat' && lip) owner.onFold(false);
-      // Forward to a menu-selected board can put the chat down automatically.
-      else if (next === 'none' && was === 'chat' && !lip && !owner.boardFirst) owner.onFold(true);
-    };
     return (
       <CardsContext value={cards}>
         <PhoneCards
@@ -467,15 +411,9 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
           tico={p.tico}
           menu={p.menu}
           chat={p.arr === 'call' ? undefined : p.chat}
-          tucked={tucked || lip || owner?.boardFirst}
-          chatKey={owner?.address}
-          onCardChange={onCard}
+          tucked={p.arr === 'agent'}
           front={p.arr === 'call' ? p.pageKey : undefined}
-          labels={owner ? { chat: owner.name } : undefined}
-          faces={{ ...bar.faces, ...(owner && { chat: owner.face }) }}
-          onSearch={p.onSearch}
-          inbox={p.inbox}
-          onCloseChat={owner ? undefined : p.onCloseChat}
+          {...bar}
         />
       </CardsContext>
     );
@@ -500,7 +438,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
         return p.page;
     }
   };
-  const mark = (id: Exclude<SheetId, 'tico' | 'menu'>) => (id === 'chat' && bar ? bar.face : <Icon name={EDGE_ICON[id]} />);
+  const mark = (id: Exclude<SheetId, 'tico' | 'menu'>) => <Icon name={EDGE_ICON[id]} />;
   const top = sheets.length + 1; // the handles sit over every sheet
   const openIds = sheets.filter(s => s.state === 'open').map(s => s.id).join(' ');
   const merged = !!find('menu')?.merged;
@@ -511,7 +449,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     folded,
     canFold: !!s.canFold,
     toggleFold: e => onPress(s.id, viaOf(e)),
-    close: s.id === 'chat' && p.arr === 'chat' && !bar ? p.onCloseChat : s.id === 'panel' ? p.onClosePanel : undefined,
+    close: s.id === 'chat' && p.arr === 'chat' ? p.onCloseChat : s.id === 'panel' ? p.onClosePanel : undefined,
     tucked: [],
   });
   const openTico = (e?: MouseEvent) => {
@@ -590,12 +528,12 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
                 style={{ left: x, zIndex: s.z }}
                 data-first={i === 0 || undefined}
                 data-edge={id}
-                aria-label={`Open ${id === 'chat' && bar ? bar.name : NAME[id]}`}
-                title={`Open ${id === 'chat' && bar ? bar.name : NAME[id]}`}
+                aria-label={`Open ${NAME[id]}`}
+                title={`Open ${NAME[id]}`}
                 onClick={e => onPress(id, viaOf(e))}
               >
                 <span className="shell-edge-mark">{mark(id)}</span>
-                <span className="shell-edge-name">{id === 'chat' && bar ? bar.name : EDGE_NAME[id]}</span>
+                <span className="shell-edge-name">{EDGE_NAME[id]}</span>
               </button>
             )}
           </Fragment>

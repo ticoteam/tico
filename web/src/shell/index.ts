@@ -1,6 +1,6 @@
 export { Frame, foldSheet } from './Frame';
-export type { FrameProps, AgentBar } from './Frame';
-export { pageAt, fromPage, useBarFold, barFolded, type PageAt, type FromPage } from './pageOwner';
+export type { FrameProps } from './Frame';
+export { pageAt, fromPage, type PageAt, type FromPage } from './pageOwner';
 export { Sheet, SheetHead, StripSlotContext, useSheet, useSheetOpen, useStripSlot } from './Sheet';
 export { PageFault } from './PageFault';
 export { tabTitle, useTabTitle } from './title';
