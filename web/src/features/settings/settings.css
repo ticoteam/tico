@@ -18,8 +18,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .facts .fact.set-sw{grid-template-columns:minmax(0,1fr)}
 .set-sw .opt{min-height:30px;display:grid;grid-template-columns:176px auto;justify-content:start;align-items:center;gap:0;color:var(--muted)}
 .set-sw .opt>.switch{margin-left:0}
-.set-sw .opt>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
-.set-sw.is-wrap .opt>span:first-child{white-space:normal;overflow:visible;line-height:18px}
+.set-sw .opt>span:first-child{padding-right:var(--s-3);line-height:18px} /* never cut: its words are the setting */
+/* in a side panel the switch stands at the right edge, as the other values do */
+:is(.pnl,.pk-rec-side) .set-sw .opt{grid-template-columns:minmax(0,1fr) auto}
 .set-sw.is-pending{visibility:hidden}
 .set-sw-detail{margin:0 0 var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 /* the section list: 30px lines, the open one on a grey wash (settings.css .set-link.is-selected) */
@@ -347,7 +348,7 @@ html[data-layout="cards"] .g-tok>:nth-child(2),html[data-layout="cards"] .g-tok>
 html[data-layout="cards"] .g-use{--g:var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
-html[data-layout="cards"] .g-bots>:nth-child(n+4):not(:last-child,.c-paid-by){display:none}
+html[data-layout="cards"] .g-bots>:nth-child(n+4):not(.fl-more,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}

@@ -114,7 +114,7 @@ function ModelsDialog({ agents, onClose, onDone }: { agents: string[]; onClose: 
       description={agentsWord(agents.length)}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!model} onClick={() => apply()}>
@@ -180,7 +180,7 @@ function OwnersDialog({ bot, name, listed, onClose }: { bot: BotListed; name: st
       title={`Who owns ${name}`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!add.length && !remove.length} onClick={() => save()}>
@@ -287,7 +287,7 @@ function AccessDialog({ bot, name, now, onClose }: { bot: string; name: string; 
       title={`Who can use ${name}`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => save()}>
@@ -340,7 +340,7 @@ function StoppedDialog({ bot, jobs, onClose }: { bot: string; jobs: StoppedRun[]
       onOpenChange={(o) => !o && onClose()}
       title="Stopped runs"
       actions={
-        <Button variant="quiet" onClick={onClose}>
+        <Button onClick={onClose}>
           Close
         </Button>
       }
@@ -523,7 +523,7 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
       title={`${name}'s tasks`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => save()}>

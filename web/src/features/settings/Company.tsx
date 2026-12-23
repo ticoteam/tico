@@ -155,7 +155,7 @@ function NewRepo({ onClose }: { onClose: () => void }) {
       description={seen?.name === name.trim() ? `${seen.repository}, private, empty. ${seen.capability_detail}` : 'Private and empty.'}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           {ok ? (

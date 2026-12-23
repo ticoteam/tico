@@ -82,7 +82,7 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
       description={restart ?? error ?? undefined}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={secret.trim().length < 8} onClick={() => save(!!restart)}>{verb}</Button>
         </>
       }
@@ -115,7 +115,7 @@ function OpenRouterDialog({ connected, onClose }: { connected: boolean; onClose:
       description={replacing ? 'Every agent that uses the old key gets the new one.' : 'Tico uses this key. You can give it to other agents in Library › Apps.'}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={secret.trim().length < 8} onClick={save}>{replacing ? 'Change' : 'Add'}</Button>
         </>
       }
@@ -154,7 +154,7 @@ function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void 
         description="Tico and every other agent that uses this key lose it."
         actions={
           <>
-            <Button variant="quiet" disabled={busy} onClick={close}>Cancel</Button>
+            <Button disabled={busy} onClick={close}>Cancel</Button>
             <Button variant="primary" busy={busy} onClick={remove}>Remove</Button>
           </>
         }
@@ -181,7 +181,7 @@ function RenameDialog({ s, title, onClose }: { s: Subscription; title: string; o
       title={`Rename ${title}`}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!editSubscriptionName.safeParse(name).success} onClick={save}>Save</Button>
         </>
       }
@@ -214,7 +214,7 @@ function MaxLiveTurnsDialog({ s, title, onClose }: { s: Subscription; title: str
       description={title}
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!parsed.success || parsed.data === current} onClick={save}>Save</Button>
         </>
       }
@@ -424,7 +424,7 @@ function ProviderRow({
         description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
         actions={
           <>
-            <Button variant="quiet" onClick={close}>Cancel</Button>
+            <Button onClick={close}>Cancel</Button>
             <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
           </>
         }
@@ -457,7 +457,7 @@ function ExitPicker({ exit, close }: { exit: PlanExit; close: () => void }) {
       title="Change exit computer"
       actions={
         <>
-          <Button variant="quiet" disabled={busy} onClick={close}>Cancel</Button>
+          <Button disabled={busy} onClick={close}>Cancel</Button>
           <Button variant="primary" busy={busy} disabled={!computer || computer === exit.runner_id} onClick={save}>Save</Button>
         </>
       }

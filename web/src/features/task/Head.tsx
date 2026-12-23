@@ -313,7 +313,7 @@ export function ActorItems({
       key={a.id}
       label={a.name}
       lead={
-        <Avatar decorative kind={a.kind} name={a.name} hue={a.hue} size={16} />
+        <Avatar decorative kind={a.kind} name={a.name} hue={a.hue} />
       }
       on={a.id === current}
       onSelect={() => onPick(a.id)}

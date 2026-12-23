@@ -29,7 +29,7 @@ button.fact{width:100%;border:0;background:none;font-family:inherit;font-size:in
 .facts .fact-v>.dd>.ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:1.8}
 /* in a narrow side column (a side panel, a record's side) the value stands at the right edge, as the panels draw it
    (t-rules-rule-dark); a long value gives way, never the label's words. A line that holds a field keeps the columns. */
-:is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field)){display:flex;justify-content:space-between;gap:var(--s-3)}
+:is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field),.set-sw){display:flex;justify-content:space-between;gap:var(--s-3)}
 :is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field))>span:first-child{flex:none;max-width:60%;padding-right:0}
 :is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field))>.fact-v{flex:0 1 auto;justify-content:flex-end;text-align:right}
 /* On a phone a line that opens something is a full tap high, as a line with a pick on it is. */

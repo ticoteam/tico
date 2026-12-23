@@ -18,7 +18,7 @@ export function DestinationDialog({ change, onAnswer }: { change: DestinationCha
       description={`${labels} ${several ? 'were' : 'was'} saved for ${change.old}. This change sends to ${change.new}. Keep ${several ? "them" : "it"} for the new address, or clear and type again.`}
       actions={
         <>
-          <Button variant="quiet" onClick={() => onAnswer(null)}>
+          <Button onClick={() => onAnswer(null)}>
             Cancel
           </Button>
           <Button onClick={() => onAnswer('clear')}>Clear</Button>

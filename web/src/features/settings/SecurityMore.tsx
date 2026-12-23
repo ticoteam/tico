@@ -121,7 +121,7 @@ function LetIn({ canFull, onClose }: { canFull: boolean; onClose: () => void }) 
       }
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           {ticket ? (

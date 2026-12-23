@@ -91,7 +91,6 @@ export function SwitchLine({
   onChange,
   target,
   disabled,
-  wrap,
 }: {
   label: string;
   detail?: string;
@@ -99,11 +98,9 @@ export function SwitchLine({
   onChange: (on: boolean) => void;
   target?: string;
   disabled?: boolean;
-  /** A label longer than the label column wraps instead of being cut: its words are the setting. */
-  wrap?: boolean;
 }) {
   return (
-    <div className={wrap ? 'fact set-sw is-wrap' : 'fact set-sw'} data-target={target}>
+    <div className="fact set-sw" data-target={target}>
       <Switch label={<span>{label}</span>} checked={checked} onCheckedChange={onChange} disabled={disabled} />
       {detail && <span className="set-sw-detail">{detail}</span>}
     </div>

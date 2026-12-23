@@ -198,7 +198,7 @@ function TestRun({ routine, onClose }: { routine: Routine; onClose: () => void }
       description={dropped ? "Dropped by the trigger's filters" : undefined}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => go()}>
@@ -337,7 +337,7 @@ function HoldLine({ routine, held, dropped }: { routine: Routine; held: number; 
         alert
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsking(false)}>
+            <Button onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button

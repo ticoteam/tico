@@ -74,13 +74,13 @@
 
 /* ---------- Add teammate ---------- */
 .modal.add{--pad-t:var(--s-4);width:520px;gap:var(--s-4)}
-/* the cards share the row: two fill it, three take a third each; no empty slot */
-.add-picks{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:var(--s-2)}
-.add-pick{height:104px;display:flex;flex-direction:column;justify-content:space-between;padding:var(--s-3h);border-radius:var(--r-block);box-shadow:inset 0 0 0 1px var(--line-strong);
+/* a step's way back, in its title's line */
+.modal.add>.ib:first-child{grid-area:1/1;z-index:var(--z-page);justify-self:start;margin:calc(-1 * var(--s-1)) 0 calc(-1 * var(--s-1)) calc(-1 * var(--s-1h))}
+.modal.add>.ib:first-child+h2{grid-area:1/1;padding-left:calc(var(--ctl-sm) - var(--s-0))}
+.add-pick{height:56px;display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3h);border-radius:var(--r-block);box-shadow:inset 0 0 0 1px var(--line-strong);
   transition:background var(--dur-fast) var(--ease)}
 .add-pick .ico{width:22px;height:22px;stroke-width:1.5;color:var(--ink-2)}
 .add-pick b{font-weight:var(--w-strong)}
-.add-pick:hover{background:var(--raised-hover)}
 .add-person{height:var(--ctl-lg);display:flex;align-items:center;gap:var(--s-2h);margin:0 calc(var(--s-2h)*-1) calc(var(--s-2)*-1);padding:0 var(--s-2h);border-radius:var(--r-ctl);color:var(--ink-2)}
 .add-person>.ico{color:var(--muted)}
 .add-person span{flex:1}
@@ -364,8 +364,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .rec .foot .verb{height:auto;min-height:var(--ctl);display:inline-flex;align-items:center}
   .mp-list .radio{min-height:var(--ctl)}
   .modal.add{--pad-t:var(--s-5);width:auto}
-  .add-picks{grid-template-columns:minmax(0,1fr);grid-auto-flow:row;gap:var(--s-2)}
-  .add-pick{height:56px;flex-direction:row;justify-content:flex-start;align-items:center;gap:var(--s-3);border-radius:var(--r-pane)}
+  .add-pick{border-radius:var(--r-pane)}
   .add-person{height:52px;margin:0 0 calc(var(--s-1)*-1);padding:0 var(--s-3h)}
   .tpl{height:auto;min-height:56px;grid-template-columns:var(--av-md) minmax(0,1fr) 16px;grid-template-areas:"av name check" "av line check";row-gap:calc(var(--s-0) / 2);padding:var(--s-2) var(--s-2h) var(--s-2) var(--s-2);align-content:center}
   .tpl .av{grid-area:av}

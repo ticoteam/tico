@@ -426,7 +426,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
           description="Cancels queued automatic wakes and waits. Keeps tasks, people's messages and running work."
           actions={
             <>
-              <Button variant="quiet" onClick={() => setClearingQueue(false)}>
+              <Button onClick={() => setClearingQueue(false)}>
                 Cancel
               </Button>
               <Button variant="primary" busy={busyId === 'clear_queue'} onClick={() => void doClearQueue()}>

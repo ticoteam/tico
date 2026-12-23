@@ -56,7 +56,7 @@ function AddField({ type, typeName }: { type: string; typeName: string }) {
       trigger={<Button icon="plus">Add field</Button>}
       actions={
         <>
-          <Button variant="quiet" onClick={() => setOpen(false)}>
+          <Button onClick={() => setOpen(false)}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!name.trim() || !about.trim()} onClick={() => save()}>

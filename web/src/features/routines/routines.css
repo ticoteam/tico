@@ -12,7 +12,6 @@
 .rr .row-state .ico{width:var(--ico-sm);height:var(--ico-sm)}
 .rr .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
 .rr .is-off .row-title{color:var(--muted)}
-.rr .set-name{width:var(--set-w,calc(var(--s-18) + var(--s-5)));flex:none;color:var(--muted);font-size:var(--t-sm)}
 .rr .rr-none{padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 .rr .rr-more{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 
@@ -41,7 +40,6 @@
 /* ---------- Company: who on the left, what applies to them on the right ---------- */
 .rr .split{flex:none;min-height:auto;grid-template-columns:calc(var(--s-18) * 3 + var(--s-3)) minmax(0,1fr);box-shadow:none}
 .rr .split>*{overflow:visible}
-.rr .sets{--set-w:calc(var(--s-18) + var(--s-10) + var(--s-1));padding-bottom:var(--s-1h)}
 .rr .set{min-height:var(--s-10);display:flex;align-items:center;gap:var(--s-2h);padding:0 var(--s-2) 0 var(--s-8)}
 .rr .set-from{margin-left:auto;color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
 .rr .field.is-num{width:calc(var(--s-8) * 2);height:var(--ctl-sm)}
@@ -183,7 +181,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
   .rr .rule.has-cells>.rule-how{grid-area:how}
   .rr .rule.has-cells>.row-title{grid-area:title;padding-bottom:calc(var(--s-1) + 1px)}
   .rr .rule.has-cells>.rule-marks{grid-area:marks;padding:0 0 calc(var(--s-2h) + 1px);justify-content:flex-start;min-height:var(--av-sm)}
-  .rr .rule.has-cells>:last-child{grid-area:more}
+  .rr .rule.has-cells>.ib{grid-area:more}
   .rr .rule-marks>.rule-src,.rr .rule-marks>.rule-at{width:auto;text-align:left}
   .rr .rule-marks>.rule-gap,.rr .rule-marks>.rule-src:empty,.rr .rule-marks>.rule-at:empty{display:none}
   .rr .rule-marks>.verb{margin-left:auto;position:relative}
@@ -191,7 +189,6 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 
   .rr .split{display:block}
   .rr .set-from{display:none}
-  .rr .sets{--set-w:calc(var(--s-18) + var(--s-8))}
 
   /* a phone's page edge is the section name's: no margin for a mark to hang in, so a row starts at the row's own 8 */
   .rr :is(.auto,.watch,.hook,.set,.rr-none,.rr-more){padding-left:var(--s-2)}
@@ -280,8 +277,8 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr.modal-wide .rail-sec{padding:0;border-bottom:0}
 .rr.modal-wide .rr-dlg-body{display:grid;gap:var(--s-4);min-width:0}
 .rr.modal-wide .rr-dlg-tools{display:flex;align-items:center;gap:var(--s-1)}
-.rr.modal-wide .rr-aside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-3);margin-right:auto}
-.rr.modal-wide .rr-dlg-tools+.rr-aside{margin-left:var(--s-2)}
+.rr.modal-wide .rr-aside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) 0;margin:0 auto 0 calc(-1 * var(--s-2))}
+.rr.modal-wide .rr-dlg-tools+.rr-aside{margin-left:0}
 .rr.modal-wide .rr-dlg-tools:not(:has(+.rr-aside)){margin-right:auto}
 .rr.modal-wide .rr-aside .verb{margin:0;color:var(--muted);font-weight:var(--w-text)}
 .rr.modal-wide .rr-aside .verb:hover{color:var(--ink)}

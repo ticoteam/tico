@@ -321,7 +321,7 @@ function DefaultsDialog() {
       title="Company defaults"
       className="rr modal-wide rr-defaults"
       actions={
-        <Button variant="quiet" onClick={close}>
+        <Button onClick={close}>
           Close
         </Button>
       }
@@ -363,7 +363,7 @@ function ConstitutionDialog({ id, title, onClose }: { id: string; title: string;
       className="rr modal-wide rr-law"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             {dirty ? 'Cancel' : 'Close'}
           </Button>
           {doc.data && (
@@ -493,7 +493,7 @@ function MakeRule({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <Button variant="quiet" onClick={onClose}>
+            <Button onClick={onClose}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -530,7 +530,7 @@ function AcceptWho({ rule, onClose }: { rule: OrgRule; onClose: () => void }) {
       description={agentWords(rule.text)}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!who.length} onClick={() => add()}>

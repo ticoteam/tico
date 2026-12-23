@@ -91,7 +91,7 @@ export function Ask({
       className="money"
       actions={
         <>
-          <Button variant="quiet" onClick={() => onOpenChange(false)}>
+          <Button onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button variant="primary" type="submit" form={form} busy={busy}>

@@ -40,7 +40,7 @@ export function GatewayLines() {
         description="Agents on Tico models stop until a key is saved again. Your own plans and keys keep working."
         actions={
           <>
-            <Button variant="quiet" disabled={busy} onClick={() => setClearing(false)}>
+            <Button disabled={busy} onClick={() => setClearing(false)}>
               Cancel
             </Button>
             <Button
@@ -86,7 +86,7 @@ function GatewayDialog({ v, onClose }: { v: GatewayView; onClose: () => void }) 
         title="Tico Gateway"
         actions={
           <>
-            <Button variant="quiet" onClick={onClose}>
+            <Button onClick={onClose}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} onClick={() => save()}>
