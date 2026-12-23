@@ -36,7 +36,8 @@ scripts/dev_setup.sh                           # .venv, node_modules, web/node_m
 `scripts/dev_setup.sh` does only what is missing or stale, so run it again after a pull; `--rust` adds the Rust toolchain
 (it does that by itself when your branch touches a Rust crate).
 
-Run both locally before you open a pull request. GitHub Actions lints the pull request again and, once it is ready, runs its selected tests (the PR checks workflow);
+Before you mark a pull request ready, run the tests for what you changed. Once it is ready, GitHub Actions lints each
+push and runs its selected tests (the PR checks workflow);
 the merge queue runs them again on the merged result before a change lands. The default run leaves out
 tests marked `@pytest.mark.slow` (real git, Docker, servers, long timers); `python -m pytest -q -m slow` runs them,
 and the release check does. Run them too when you change what they cover. To run less while you work:
@@ -177,6 +178,8 @@ those two inventories. Run `python3 scripts/osv_gate.py scan` to check locally.
 - If the queue removes the PR, read why before you push again. Never use `--admin` or the REST merge endpoint:
   both skip the queue.
 - If a release candidate goes red because of your merge, fixing it comes before anything else.
+- Coding agents read `AGENTS.md`. Claude Code does so by itself from version 2.1.281, but not when there is a `CLAUDE.md`
+  or `CLAUDE.local.md` in the clone or a folder above it, so keep personal notes in `~/.claude/CLAUDE.md`.
 
 ## Releases
 

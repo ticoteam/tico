@@ -217,7 +217,7 @@ handed between owners. Keep it to the steps that interleave, at small bounds (tw
 bugs show at depth 10 or less.
 
 Write a normal test for everything else: one input and its output, a branch, a format, a permission check, an edge case
-of one function. And when a model finds a bug, the fix still gets a test that fails on the old code (CLAUDE.md): the
+of one function. And when a model finds a bug, the fix still gets a test that fails on the old code (AGENTS.md): the
 model shows the order, the test pins it in the code.
 
 A model is not a proof of the code: it covers the model, at its bounds, under its assumptions. Say which in the pull

@@ -47,7 +47,7 @@ The pull request that records an incident also does the promotion that incident 
   sets the status to `example`. If a script can list candidates for a reader, it also adds a report-only rule.
 - **A `judgment` row reaches `seen` 4.** Text and examples are not working. Either find the part a script can decide
   and encode that, or add one line to `SKILL.md` and remove one, so the file stays under 200 lines.
-- **A row is encoded.** Delete any sentence in `SKILL.md`, `CLAUDE.md` or a bot template that only repeats it. The
+- **A row is encoded.** Delete any sentence in `SKILL.md`, `AGENTS.md` or a bot template that only repeats it. The
   check carries the rule now.
 
 ## Keeping this file true

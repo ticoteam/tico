@@ -75,6 +75,16 @@ def test_copy_and_comments_are_low_and_line_numbers_are_exact(repo, monkeypatch)
     assert not file["hunks"][0]["sql"]
 
 
+def test_a_link_replaced_by_a_file_has_only_real_lines(repo, monkeypatch):
+    # Git shows a changed file type as two patches for one path.
+    (repo / "AGENTS.md").symlink_to("CLAUDE.md")
+    base = commit(repo, monkeypatch, days=30)
+    (repo / "AGENTS.md").unlink()
+    write(repo, "AGENTS.md", "One\nTwo\n")
+    file = diff_facts.diff_facts(base, commit(repo, monkeypatch), repo)["files"][0]
+    assert file["deleted"] == [1] and file["added"] == [1, 2]
+
+
 def test_comment_next_to_unchanged_sql_is_copy(repo, monkeypatch):
     facts = change(
         repo,
