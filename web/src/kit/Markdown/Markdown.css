@@ -16,7 +16,7 @@
 .md-block>.md-table+.md-tools{top:var(--s-3)}
 @media (hover:none){
   .md-block>.md-tools{opacity:1}
-  .md-block>.md-table+.md-tools{position:static;justify-content:flex-end} /* under the table, not over a heading */
+  .md-block>.md-table+.md-tools{position:static;justify-content:flex-end;background:none} /* under the table, not over a heading */
 }
 .md-table.is-full{max-width:none;height:100%;margin:0;padding:var(--s-4) var(--s-6);overflow:auto;overscroll-behavior:contain;scrollbar-width:auto}
 .md-table.is-full .table th{white-space:nowrap}

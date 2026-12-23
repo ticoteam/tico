@@ -236,7 +236,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-table{display:grid;grid-template-columns:minmax(0,1fr)}
 .rr .rr-tr{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(120px,1fr) minmax(110px,.8fr);gap:0 var(--s-3);align-items:center;min-height:var(--row);padding:var(--s-1h) var(--s-2);border-top:1px solid var(--line);font-size:var(--t-sm)}
 .rr .rr-tr.is-head{min-height:var(--ctl-sm);border-top:0;font-size:var(--t-xs);color:var(--muted)}
-.rr .rr-tr:not(.is-head){border-radius:var(--r-row);cursor:pointer}
+.rr .rr-tr:not(.is-head){cursor:pointer}
 .rr .rr-tr:not(.is-head):hover{background:var(--hover)}
 .rr .rr-tr.is-selected{background:var(--selected)}
 .rr .rr-tr.is-off{opacity:.55}
@@ -253,7 +253,8 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 :where(html[data-layout="cards"]){
   .rr .rr-bar,.rr .rr-who-bar,.rr .rr-table-wrap{padding-inline:var(--s-2)}
   .rr .rr-sugg-bar{margin-inline:var(--s-2)}
-  .rr .rr-bar>.search{flex:1 1 100%}
+  .rr .rr-bar{padding-top:var(--s-1h)} /* its search box is where every page's is */
+  .rr .rr-bar>.search{flex:1 1 100%;margin-inline:calc(var(--s-2) * -1)}
   .rr .rr-tr.is-head{display:none}
   .rr .rr-tr{grid-template-columns:minmax(0,1fr) auto;gap:var(--s-0) var(--s-2);padding:var(--s-2)}
   .rr .rr-tr>.rr-c-rule{grid-column:1/-1}
