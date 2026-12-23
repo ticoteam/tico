@@ -515,6 +515,24 @@ def _part_repeat(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     assert registry(api, "event_stream")["count"] == 3 and len(agent_ops_tasks(api)) == 1
 
 
+def _part_places(api, runner, monkeypatch, hq=None, comments=None, clock=None):
+    # Places that share a title (a Health page check has one on every computer) are told apart by what each detail says.
+    def disk(computer, free):
+        said = f"{computer}: disk is 96% full ({free} GB free). Its own clean-up freed 0.0 GB."
+        return item("event_stream", key=f"event_stream:{computer}", title="Disk space") | {"detail": said}
+
+    code_findings = _code_findings(monkeypatch)
+    code_findings[:] = [disk("Mac One", 5.2)]
+    run(api)
+    (task,) = agent_ops_tasks(api)
+    with api.app.state.store.read() as c:
+        assert "Seen: 1 time on 1 place, first at " in H.task_words(c, task["id"])
+    code_findings[:] = [disk("Mac One", 5.2), disk("Mac Two", 1.0)]
+    run(api)
+    (also,) = said(api, task["id"], "Also on 2 places (last seen ")
+    assert "Places now:\n- Mac One: disk is 96% full (5.2 GB free)\n- Mac Two: disk is 96% full (1.0 GB free)\n" in also
+
+
 def agent_ops_jobs(api):
     with api.app.state.store.read() as c:
         return c.execute("SELECT count(*) FROM jobs WHERE bot_id=?", (check_health.AGENT_OPS,)).fetchone()[0]
@@ -976,6 +994,7 @@ def test_a_findings_agent_ops_task_lifecycle_file_repeat_clear_return_reopen(env
         [
             _part_urgent,
             _part_repeat,
+            _part_places,
             _part_clears,
             _part_reopens,
             _part_clear_fails,

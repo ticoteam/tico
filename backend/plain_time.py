@@ -1,4 +1,4 @@
-"""Times and lengths of time as a person reads them, for the words Tico writes itself."""
+"""Times, lengths of time and counts as a person reads them, for the words Tico writes itself."""
 
 from datetime import timezone
 
@@ -20,6 +20,11 @@ def day(ts):
     if at is None:
         return str(ts or "")
     return f"{at:%b} {at.day}" + ("" if str(at.year) == H.now()[:4] else f", {at.year}")
+
+
+def counted(n, one, many=None):
+    """A count with its noun: "1 job", "3 jobs", never "3 job(s)"."""
+    return f"{n} {one if n == 1 else many or one + 's'}"
 
 
 def minutes_words(minutes):
