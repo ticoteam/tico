@@ -206,7 +206,7 @@ vi.mock('@/features/team/routing', () => ({
   whoHref: (a: { id: string }) => `/team/${a.id.slice(a.id.indexOf(':') + 1)}`,
   groupsQuery: q('groups', []),
   teammateAccessQuery: () => q('team-access', null),
-  validateTeamSearch: (s: { add?: unknown }) => (s.add === 'pick' ? { add: 'pick' } : {}),
+  validateTeamSearch: (s: { add?: unknown; tab?: unknown }) => ({ ...(s.add === 'pick' && { add: 'pick' }), ...(s.tab === 'settings' && { tab: 'settings' }) }),
 }));
 vi.mock('@/features/threads/exports', () => ({
   ChatSheet: () => <p>a teammate chat</p>,
@@ -568,6 +568,7 @@ describe('the root', () => {
     try {
       people(MAYA, QA, { id: 'human:omar', kind: 'person', name: 'Omar Reyes' });
       const over = () => document.querySelector('.ph-split-name')?.textContent;
+      const card = () => document.querySelector('.phone')?.getAttribute('data-card');
       let open!: () => void;
       const loading = new Promise<void>((resolve) => { open = resolve; });
       const mate = createRoute({
@@ -590,12 +591,16 @@ describe('the root', () => {
         </QueryClientProvider>,
       );
       await waitFor(() => expect(over()).toBe('QA Owner'));
-      await act(async () => void router.navigate({ href: '/team/human:omar' }));
+      await waitFor(() => expect(card()).toBe('chat'));
+      await act(async () => void router.navigate({ href: '/team/human:omar?tab=settings' }));
       await waitFor(() => expect(decodeURIComponent(router.state.location.pathname)).toBe('/team/human:omar'));
       expect(over()).toBe('QA Owner');
+      // the part of the page the next address asks for is not the last teammate's
+      expect(card()).toBe('chat');
       await act(async () => open());
       await screen.findByText('human:omar');
       await waitFor(() => expect(over()).toBe('Omar Reyes'));
+      await waitFor(() => expect(card()).toBe('none'));
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
       window.dispatchEvent(new Event('resize'));

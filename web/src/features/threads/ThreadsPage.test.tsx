@@ -454,7 +454,7 @@ describe('The menu\'s Threads list @s156', () => {
     queryClient.setQueryData(threadKeys.list, seeded());
     show(<MenuThreads asks={new Set()} />, '/threads');
     await screen.findByTitle('Hiring');
-    const fold = screen.getByRole('button', { name: /Archived/, expanded: false });
+    const fold = await screen.findByRole('button', { name: /Archived/, expanded: false });
     const archivedReads = () => calls.filter((c) => c.url.includes('/threads/archived')).length;
     expect(archivedReads()).toBe(0);
     fireEvent.pointerEnter(fold);
@@ -464,6 +464,19 @@ describe('The menu\'s Threads list @s156', () => {
     expect(archivedReads()).toBe(1);
     // the same button, still under the finger
     expect(screen.getByRole('button', { name: /Archived/, expanded: true })).toBe(fold);
+  });
+
+  it('draws Archived once every list over it is in, so none pushes it down', async () => {
+    let openTexts!: (r: Reply) => void;
+    const texts = new Promise<Reply>((resolve) => { openTexts = resolve; });
+    serve((url) => (url.includes('/inbound/messages') ? texts : ok()));
+    queryClient.setQueryData(threadKeys.list, seeded());
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    await screen.findByTitle('Hiring');
+    await waitFor(() => expect(calls.some((c) => c.url.includes('/inbound/messages'))).toBe(true));
+    expect(screen.queryByRole('button', { name: /Archived/ })).toBeNull();
+    await act(async () => openTexts(ok()));
+    expect(await screen.findByRole('button', { name: /Archived/ })).toBeTruthy();
   });
 
   it('shows a rename at once and takes it back when the server refuses it', async () => {

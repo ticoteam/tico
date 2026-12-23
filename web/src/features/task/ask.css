@@ -42,6 +42,8 @@
 .askcard.is-link:hover{background:var(--hover)}
 .askcard.is-link .askcard-top>.ico{width:14px;height:14px;color:var(--faint)}
 .askcard-what{margin-top:var(--s-1);color:var(--ink-2);line-height:var(--lh-read);overflow-wrap:anywhere}
+/* the subject of the email an OK sends, on the ask and on the email's own tab */
+.ap-subj{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow-wrap:anywhere}
 /* A rule's or an outbound action's OK binds every field it shows: each is shown whole, wrapped, never cut short. */
 .askcard-rule .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .askcard-values{margin:var(--s-1) 0 0;padding-left:var(--s-3)}

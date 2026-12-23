@@ -263,7 +263,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 .ap-scroll{flex:1;min-height:0;overflow:auto;border-top:1px solid var(--line);display:flex;flex-direction:column}
 .ap-desk{flex:1;padding:var(--pad-paper);background:var(--desk);box-shadow:var(--lift-desk);display:flex;flex-direction:column;align-items:center;gap:var(--s-3)}
 .ap-env{padding:var(--s-4) var(--pad-task)}
-.ap-subj{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow-wrap:anywhere}
 .ap-hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--s-0) var(--s-2h);margin-top:var(--s-2h);font-size:var(--t-sm);line-height:var(--lh)}
 .ap-hdr dt{color:var(--muted)}
 .ap-hdr dd{margin:0;color:var(--ink-2);min-width:0;overflow-wrap:anywhere}
@@ -346,9 +345,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
   .fv-bar>b{min-width:0;flex:1}
   .fv-bar>.grow{display:none}
 }
-/* An approved email's one quiet line: "Sending · 1:40", "Sent 5:23 AM"; on its tab under the subject, on a card in its marks. */
-.send-mark{color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
-.send-mark.is-off{color:var(--ink-2)}
 .ap-env > .send-mark{display:block;margin-top:var(--s-0)}
 
 /* The crumb (StageSheet.tsx): "Dev › Human QA ▾". The pipeline opens the pipeline; the stage (or the task's state:
@@ -457,6 +453,7 @@ html[data-layout="cards"] .th-pipe{line-height:var(--ctl)}
 .li-pick>.li-n{flex:none;color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums;margin-left:var(--s-0)}
 .li-pick>.ico{flex:none}
 .li-head~.filter-row{padding:0 var(--s-2h) var(--s-2)}
+.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
 .li-more{width:100%;border:0;background:none;text-align:left;color:var(--muted)}
 
 .li-body{padding:0 var(--s-2) calc(var(--s-6) + var(--s-1));display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:calc(var(--s-0) / 2)}

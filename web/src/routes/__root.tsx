@@ -291,8 +291,9 @@ function App() {
   const offline = status === 'offline';
   const panel = usePagePanelOpen();
 
+  const { path: framePath, tab: teamTab } = useFrameAt();
   const at = {
-    path: useFramePath(),
+    path: framePath,
     chat: useLocation({ select: (l) => word((l.search as Record<string, unknown>).chat) }),
     // a watch open on Listening is named on its page (shell/pageOwner): the address parses a numeric id as a number
     watch: useLocation({ select: (l) => watchOf((l.search as Record<string, unknown>).watch) }),
@@ -317,7 +318,6 @@ function App() {
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
   const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? '';
-  const teamTab = useLocation({ select: (l) => validateTeamSearch(l.search as Record<string, unknown>).tab });
   const pagePart = !!teamTab;
   useNotePlaces();
   const { trail, waits } = useTrailParts(at.path, who);
@@ -559,15 +559,20 @@ function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: 
 
 const isMatePath = (path = '') => /^(\/next)?\/team\/[^/]/.test(path);
 
-/** The address the frame is arranged for: the open one. On a phone a teammate's chat, which covers their page, stays
-    until the page being gone to is there, another teammate's too: put down at the tap, it would show their page in
-    between. */
-function useFramePath(): string {
+/** The address the frame is arranged for, and the part of a teammate's page it names (`?tab=`): the open one. On a phone
+    a teammate's chat, which covers their page, stays until the page being gone to is there, another teammate's too: put
+    down at the tap, it would show their page in between. */
+function useFrameAt(): { path: string; tab: TeamTab } {
   const path = useLocation({ select: (l) => l.pathname });
+  const tab = useLocation({ select: (l) => tabOf(l.search) });
   const drawn = useRouterState({ select: (s) => (s.status === 'idle' ? '' : (s.matches.at(-1)?.pathname ?? '')) });
+  const drawnTab = useRouterState({ select: (s) => tabOf(s.matches.at(-1)?.search) });
   const phone = useCards();
-  return phone && isMatePath(drawn) ? drawn : path;
+  return phone && drawn !== path && isMatePath(drawn) ? { path: drawn, tab: drawnTab } : { path, tab };
 }
+
+const tabOf = (search: unknown) => validateTeamSearch((search ?? {}) as Record<string, unknown>).tab;
+type TeamTab = ReturnType<typeof tabOf>;
 
 /** The trail of the page that is drawn: while the next page loads, the last one still shows, and its head keeps its own
     (a phone's Back would come or go beside a title that is about to leave). */

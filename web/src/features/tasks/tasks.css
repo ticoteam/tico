@@ -232,8 +232,6 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 html[data-layout="cards"] .sf-row{grid-template-columns:minmax(0,1fr)}
 html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 
-.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
-
 /* a shelf's own state line (Archived), set in from the page's edge */
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}
 
