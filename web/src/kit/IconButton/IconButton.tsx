@@ -1,7 +1,6 @@
 import type { ComponentProps } from 'react';
 import { usePress, type PressHandler } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
-import './IconButton.css';
 
 type IconName = ComponentProps<typeof Icon>['name'];
 

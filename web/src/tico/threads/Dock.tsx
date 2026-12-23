@@ -159,7 +159,7 @@ function Row({ cls, target, label, icon, on = false, parked = false, count, onCl
       <button type="button" className="th-go" aria-label={count ? `${label}, ${count}` : label} aria-current={on || undefined} onClick={onClick}>
         <span className="th-ic">{icon}</span>
         <span className="th-lb">{label}</span>
-        {count ? <span className="th-n">{count}</span> : null}
+        {count ? <span className="nav-n">{count}</span> : null}
       </button>
     </div>
   );
