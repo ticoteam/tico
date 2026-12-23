@@ -39,7 +39,7 @@ export function ReposSection({ slug, name }: { slug: string; name: string }) {
   const permissions = (
     <LabelValue label="Permissions">
       <Link to="/permissions" search={{ tab: 'access', actor: `bot:${slug}` }}>
-        Manage in Access & Budgets
+        Open in Access & Budgets
       </Link>
     </LabelValue>
   );

@@ -195,7 +195,7 @@ export const LEVEL = (l: string) => LEVEL_WORDS[l] ?? l;
 
 /**
  * One teammate in Who may use it: a face, the name, then (`level`) the level that changes from its menu, or (`onRemove`)
- * an ×, then when they last used it.
+ * an ×, then when they last used it (`at`: null keeps its place empty, left out the list has no such column).
  */
 export function WhoRow({
   actor,
@@ -240,7 +240,7 @@ export function WhoRow({
           <span className="lvl">{LEVEL(level)}</span>
         ))}
       {onRemove && <IconButton icon="close" label={`Remove ${name}`} size="sm" onClick={onRemove} />}
-      {at ? <Ago at={at} className="row-age" /> : <span className="row-age" />}
+      {at !== undefined && (at ? <Ago at={at} className="row-age" /> : <span className="row-age" />)}
     </div>
   );
 }
@@ -292,7 +292,7 @@ export function UseRow({
       {result && FLAG[result] && <Pill>{FLAG[result]}</Pill>}
       {children}
       {actor !== undefined && <Face actor={actor} />}
-      {at ? <Ago at={at} className="row-age" /> : <span className="row-age" />}
+      {at !== undefined && (at ? <Ago at={at} className="row-age" /> : <span className="row-age" />)}
     </>
   );
   return onOpen ? (

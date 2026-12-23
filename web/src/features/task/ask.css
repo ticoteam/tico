@@ -8,8 +8,11 @@
 /* four choices (Snooze, Close, Request changes, Approve) outgrow a narrow chat column: the row wraps, right-aligned, never spilling off its left edge */
 .askcard .an-row{justify-content:flex-end;flex-wrap:wrap;row-gap:var(--s-1);margin-top:var(--s-1h)}
 .askcard-note{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-/* on a computer, what answering does sits at the left of the buttons' row (AskCard.tsx); a long one shortens, wherever it is */
+/* on a computer, what answering does sits at the left of the buttons' row (AskCard.tsx); a long one shortens, wherever it is.
+   In a narrow card the buttons go under it together, never the last one alone */
 .askcard .an-row .askcard-note{margin-right:auto}
+.askcard-acts{display:contents}
+.askcard-note+.askcard-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--s-1) var(--s-2);min-width:0}
 .askcard-top>.pill,.askcard-top>.btn{flex:none}
 .askcard.is-asked{padding:var(--s-2h) var(--s-2) var(--s-2h) var(--s-3h)}
 .askcard.is-asked .hollow{flex:none;margin:0 var(--s-0)}
@@ -84,11 +87,11 @@
 }
 /* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
    whole card: the two icons at its start, Request changes and Approve at its end, on one line */
-.askcard .an-row>.askcard-icon{flex:none}
+.askcard .an-row .askcard-icon{flex:none}
 .answer.askcard.is-slim{padding:0;background:none;box-shadow:none}
 .askcard.is-slim .an-row{flex-wrap:nowrap;justify-content:flex-start;margin-top:0}
-.askcard.is-slim .an-row>.grow{flex:1 1 0;min-width:var(--s-2)}
-.askcard.is-slim .an-row>.askcard-note{flex:0 1 auto;margin-right:0}
+.askcard.is-slim .an-row .grow{flex:1 1 0;min-width:var(--s-2)}
+.askcard.is-slim .an-row .askcard-note{flex:0 1 auto;margin-right:0}
 /* the thing it asks about is open beside it (a computer's preview): flat in place, the same size, saying so quietly */
 .answer.askcard.is-current{background:var(--selected);box-shadow:inset 0 0 0 1px var(--line-strong)}
 /* in a sheet whose one row holds its buttons (the Inbox, AskSlot): no card of its own, a strip with the ask's accent at

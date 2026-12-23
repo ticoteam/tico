@@ -26,7 +26,7 @@ export interface DocumentProps extends PageBaseProps {
 export function Document({ tabs, body, framed = false, side, sideFacts = false, foot, ...page }: DocumentProps) {
   const under = useCards() && sideFacts;
   const aside = side && (
-    <aside className="pk-doc-side" aria-label={sideFacts ? 'Facts' : 'Outline'}>
+    <aside className={sideFacts ? 'pk-doc-side is-facts' : 'pk-doc-side'} aria-label={sideFacts ? 'Facts' : 'Outline'}>
       {side}
     </aside>
   );
