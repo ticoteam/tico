@@ -82,7 +82,7 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
       ) : actions ? (
         <div className="an-row">
           {!row && where === 'row' && noted}
-          {actions}
+          <div className="askcard-acts">{actions}</div>
         </div>
       ) : null}
       {error && (

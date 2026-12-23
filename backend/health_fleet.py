@@ -4,6 +4,7 @@
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
 
+from functools import cache
 from typing import Any, cast
 
 from .plain_time import minutes_words
@@ -776,6 +777,10 @@ def _waiting(
     # Bots on a cloud machine (backend/cloud_machines.py): one stopped for want of work is not offline.
     from .cloud_machines import GOING, STALE, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
 
+    @cache
+    def full_disks() -> set[Any]:  # one read for every computer, and only when a queue has no other reason
+        return cast(Any, start_places).full_disks(c, online_ids)
+
     on_cloud = cast(Any, homes)(c)
 
     def queue_reasons(runner_id: Any, slug: Any, ignore_refusals: Any = ()) -> Any:
@@ -948,8 +953,11 @@ def _waiting(
                 if where[0] in updating
                 else "restarting"
                 if where[0] in restarting
-                else refused or "slow"
+                else refused or ("disk_full" if idle and where[0] in full_disks() else "slow")
             )
+            if reason == "disk_full":
+                for group in row["queue_reasons"]:
+                    group["reason"] = "disk_full" if group["reason"] == "slow" else group["reason"]
             # A job its task's snooze holds waits on purpose: it starts when the snooze ends (Run now and Wake end it).
             # It is Work queueing, as on a sleeping cloud machine, never a stuck bot. So is one a setup draft holds
             # until its person's Send (backend/setup_drafts.py).

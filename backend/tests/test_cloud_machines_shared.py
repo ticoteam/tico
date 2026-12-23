@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import cloud_access, cloud_machines as CM, performance, placement, readiness
+from backend import cloud_access, cloud_machines as CM, maintenance_health, performance, placement, readiness
+from backend import start_places, thread_bot_status, views_machines
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.cloud_access import signals
@@ -1907,3 +1908,35 @@ def test_a_full_large_base_still_takes_turns_until_the_hard_floor(cloud):
             assert CM.held(c, rid) == CM.DISK_HELD
     assert CM.out_of_disk({"free_bytes": 4 * GB, "total_bytes": 40 * GB})  # 10% free, but under 5 GiB
     assert not CM.out_of_disk({"free_bytes": 6 * GB, "total_bytes": 100 * GB})
+
+
+def test_work_a_full_disk_holds_is_said_so_everywhere_and_is_no_tico_bug(cloud):
+    """The claim gives a computer under its disk floor nothing: Health, the chat, the bot and the Turns line name the
+    disk, and Check health files no "queued but no turn starts" bug for it."""
+    adopt(cloud, "ops", "shared")
+    machine = base_computer(cloud, CM.SHARED, 20, ("ops",))
+    with cloud.store.transaction() as c:
+        assert CM.bind(c, cloud.execution, "ops")
+    work(cloud)
+    with cloud.store.transaction() as c:
+        old = (H.shift(H.now(), minutes=-16),)
+        c.execute("UPDATE jobs SET created_at=? WHERE bot_id='ops' AND state='queued'", old)
+
+    def said():
+        queue = next(row for row in get(cloud.api, "health")["checks"] if row["id"] == "queue")["summary"]
+        with cloud.store.read() as c:
+            rid, settings = machine["runner_id"], cloud.store.settings
+            turns = start_places.summary(c, rid, settings)["waits"]
+            bugs = {f["check_id"] for f in maintenance_health.findings(c, settings)}
+            wait = thread_bot_status.own_wait(c, "ops", detailed=True)
+            label = views_machines.queued_label(c, "ops", views_machines.machine(c, "ops"), settings, human=True)[0]
+        return queue, turns, bugs, wait, label
+
+    queue, turns, bugs, wait, label = said()
+    assert "disk space" not in queue + label and not turns and not wait and "queue_idle" in bugs
+    disk(cloud, machine, 4, ("ops",))
+    queue, turns, bugs, wait, label = said()
+    words = "is almost out of disk space: it starts new work once it has room"
+    assert words in queue and words in label and words in wait["detail"] and wait["code"] == "disk_full"
+    assert [(w["reason"], w["code"], w["count"]) for w in turns] == [("disk space", "disk_full", 1)]
+    assert "queue_idle" not in bugs

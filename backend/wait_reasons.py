@@ -87,6 +87,10 @@ REASONS: dict[str, Reason] = {
         "a move to its own cloud machine",
     ),
     "restarting": _r("{computer} is restarting: it starts new work once its running turns end", COMPUTERS, "a restart"),
+    # A cloud or pool computer under the disk floor for new turns (start_places.disk_full).
+    "disk_full": _r(
+        "{computer} is almost out of disk space: it starts new work once it has room", COMPUTERS, "disk space"
+    ),
     "maintaining": _r(
         "{computer} is tidying this agent's task worktrees: its work starts when that finishes",
         COMPUTERS,
