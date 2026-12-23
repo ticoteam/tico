@@ -63,6 +63,16 @@ def test_a_paged_task_list_keeps_next_offset_and_an_unpaged_one_stays_a_list(cal
     assert {"limit", "offset"} <= set(hubtools.BY_NAME["tico_task_list"]["inputSchema"]["properties"])
 
 
+def test_a_task_list_counts_each_tasks_files_instead_of_naming_them():
+    class Api:
+        def get(self, path, /, **query):
+            return {
+                "tasks": [{"id": "t1", "attachments": [{"id": "b1"}, {"id": "b2"}]}, {"id": "t2", "attachments": []}]
+            }
+
+    assert hubtools.task_list(Api(), {}) == [{"id": "t1", "files": 2}, {"id": "t2", "files": 0}]
+
+
 def hubtools_api(calls):
     return remotecli.Client("https://tico.acme.example", "t")
 
