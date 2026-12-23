@@ -184,16 +184,26 @@ def test_a_person_only_setting_gets_the_reason_and_the_cards_link(api, agent_ops
 def test_someone_without_the_rights_is_told_who_can(api, agent_ops):
     cara = turn(api, agent_ops, person="cara-test", text="Set the release to 09:30")
     err, refused = mcp(api, "tico_settings_set", {"key": "release.times", "value": "09:30"}, cara["token"])
-    assert err and "owner or an admin" in str(refused), refused
+    assert err and 'Only the owner or an admin can change "Release times"' in str(refused), refused
     err, shown = mcp(api, "tico_settings_show", {"key": "release.times"}, cara["token"])
     assert not err and shown["you_may"] is False and "admin" in shown["setting"]["who_may"], shown
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: e.key)
+def test_every_refusal_reads_as_one_sentence_with_the_settings_name_quoted(entry):
+    said = settings_catalog.refusal(entry, "https://tico.example", {"bot": "botops"}).detail
+    if entry.who == "self":
+        assert said.startswith(f'Each person changes "{entry.name}" for themselves (')
+    else:
+        assert said.startswith("Only ") and f' can change "{entry.name}" (' in said, said
+    assert "https://tico.example/#/" in said
 
 
 def test_show_a_bots_spend_limit_and_who_may_change_it_and_a_member_changes_a_direct_setting(api, agent_ops):
     ana = turn(api, agent_ops, person="ana-test", text="What are Agent Ops' spend limits?")
     err, shown = mcp(api, "tico_settings_show", {"key": "bot.limit.usd", "bot": "botops"}, ana["token"])
     assert not err and "value_error" not in shown and isinstance(shown["value"], dict), shown
-    assert shown["setting"]["who_may"].startswith("The bot's owners") and shown["you_may"] is True, shown
+    assert shown["setting"]["who_may"].startswith("The agent's owners") and shown["you_may"] is True, shown
     finish(api, agent_ops, ana)
     cara = turn(api, agent_ops, person="cara-test", text="Make a task tag called Orders")
     err, done = mcp(

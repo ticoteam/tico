@@ -43,7 +43,7 @@ WHO = {
     "owner": "the owner",
     "admin": "the owner or an admin",
     "mover": "the owner and people on a team that moves tasks",
-    "bot": "the bot's owners, its operator, the people above it, an admin or the owner",
+    "bot": "the agent's owners, its operator, the people above it, an admin or the owner",
     "self": "each person, for themselves",
     "creator": "the person who made it, an admin or the owner",
     "maker": "the person who made it",
@@ -382,10 +382,14 @@ def may(c, auth, who, e, target=None):
 
 def refusal(e, base="", target=None):
     link = link_for(e, base, target)
+    if e.who == "self":
+        said = f'Each person changes "{e.name}" for themselves ({e.where}): {link}'
+    else:
+        ask = "them" if e.who in ("owner", "maker") else "one of them"
+        said = f'Only {WHO[e.who]} can change "{e.name}" ({e.where}): ask {ask}, or open {link}'
     return Problem(
         "forbidden",
-        f"Only {WHO[e.who]} {'changes' if e.who != 'self' else 'change'} {e.name} "
-        f"({e.where}): ask one of them, or open {link}",
+        said,
         403,
         extra={"link": link, "who_may": who_text(e)},
     )
