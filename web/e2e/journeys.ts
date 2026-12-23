@@ -1323,9 +1323,9 @@ test('phone: one Assistant call control and reachable mute and hang-up while the
 });
 
 test('phone: the bar comes back from typing with its words', async ({ browser, hub }) => {
-  const page = await open(browser, hub, '/alignment', PHONE);
+  const page = await open(browser, hub, '/fleet', PHONE);
   const box = page.getByRole('button', { name: 'Message Tico', exact: true });
-  const find = page.getByRole('main').getByRole('searchbox').first();
+  const find = page.getByRole('main', { name: 'Home' }).getByRole('searchbox');
   await expect(find).toBeVisible();
   const clear = 'rgba(0, 0, 0, 0)';
   await expect.poll(() => box.evaluate((el) => getComputedStyle(el).color)).not.toBe(clear);
