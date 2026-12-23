@@ -28,7 +28,7 @@ pub fn hooks_dir() -> &'static Path {
 }
 
 /// Git by its whole path, as `env`'s PATH finds it: a bare name with a PATH set makes the system copy this process for
-/// each start (as isolation::reader says).
+/// each start (as isolation::GROUP_WRITABLE says).
 pub fn program(env: &Env) -> PathBuf {
     env.get("PATH")
         .and_then(|path| crate::env::which("git", path))
@@ -220,7 +220,7 @@ pub fn for_turn_user(
     let mut entries: Vec<(String, String)> = vec![];
     if let Some(system) = trusted_system(env) {
         let hooks = format!("core.hooksPath={}", hooks().display());
-        let out = std::process::Command::new("git")
+        let out = std::process::Command::new(program(env))
             .args([
                 "--no-optional-locks",
                 "-c",
@@ -401,7 +401,7 @@ fn neutralize_repositories(
     let mut file_transport = false;
     for path in paths.iter().filter(|p| p.is_dir()) {
         // Read as the supervisor, which runs no program for `config --list`; only this listing trusts `*`.
-        let out = std::process::Command::new("git")
+        let out = std::process::Command::new(program(env))
             .args([
                 "--no-optional-locks",
                 "-c",

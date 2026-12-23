@@ -1043,8 +1043,8 @@ fn login_and_verdict_commands_use_the_bot_identity_and_profile_home() {
         &["auth", "status", "--json"][..],
     ] {
         let command = model_command("claude", args, &env);
-        assert_eq!(command.get_program(), crate::isolation::SETPRIV);
         let mut expected = vec![
+            crate::isolation::SETPRIV.into(),
             format!("--reuid={uid}"),
             "--regid=10002".into(),
             "--clear-groups".into(),
@@ -1053,13 +1053,7 @@ fn login_and_verdict_commands_use_the_bot_identity_and_profile_home() {
             "claude".into(),
         ];
         expected.extend(args.iter().map(|s| s.to_string()));
-        assert_eq!(
-            command
-                .get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(crate::isolation::switched(&command), expected);
         assert!(command.get_envs().any(|(key, value)| key == "HOME"
             && value == Some(std::ffi::OsStr::new("/subscriptions/acme/claude"))));
     }

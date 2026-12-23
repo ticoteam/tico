@@ -65,27 +65,35 @@ fn prefix_for((uid, gid): (u32, u32)) -> Vec<String> {
     ]
 }
 
-fn umask_group() -> std::io::Result<()> {
-    // SAFETY: umask is async-signal-safe and only changes this (forked) process's mask.
-    unsafe { libc::umask(0o002) };
-    Ok(())
+/// What every start as the bot user begins with: it runs the rest with umask 002, so the bot's files are
+/// group-writable. A step between fork and exec (`pre_exec`) could set that too, but makes the system copy this process
+/// for each start while its other threads wait: 90 ms with 1.6 GB held, far longer when memory or disk is short.
+const GROUP_WRITABLE: [&str; 4] = ["/bin/sh", "-c", "umask 002; exec \"$@\"", "sh"];
+
+/// `program` started by `parent` (a program and its first arguments, or nothing), which execs the rest in its own
+/// place, and by `switch`, the bot-user switch, after it.
+fn start(
+    parent: &[std::ffi::OsString],
+    switch: Option<Vec<String>>,
+    program: impl AsRef<std::ffi::OsStr>,
+) -> std::process::Command {
+    let steps = switch.is_some().then_some(GROUP_WRITABLE);
+    let mut argv = steps
+        .into_iter()
+        .flatten()
+        .map(std::ffi::OsString::from)
+        .chain(parent.iter().cloned())
+        .chain(switch.into_iter().flatten().map(Into::into))
+        .chain([program.as_ref().to_owned()]);
+    let mut cmd = std::process::Command::new(argv.next().expect("a program to start"));
+    cmd.args(argv);
+    cmd
 }
 
 /// A command that runs `program` as the bot user when isolation is on (with umask 002: the bot's files are
 /// group-writable), else as itself. Arguments added later follow the program.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    command_as(identity(), program)
-}
-
-/// `command` for a program that writes no file, so needs no umask: that step makes the system copy this process for
-/// each start, milliseconds once it holds much memory. Without it a start costs the same whatever this process holds.
-pub fn reader(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    let Some(p) = prefix() else {
-        return tokio::process::Command::new(program);
-    };
-    let mut cmd = tokio::process::Command::new(&p[0]);
-    cmd.args(&p[1..]).arg(program);
-    cmd
+    std_command(program).into()
 }
 
 /// An explicitly leased identity; None preserves the ordinary bot identity.
@@ -93,73 +101,52 @@ pub fn command_as(
     id: Option<(u32, u32)>,
     program: impl AsRef<std::ffi::OsStr>,
 ) -> tokio::process::Command {
-    match id.or_else(identity).map(prefix_for) {
-        None => tokio::process::Command::new(program),
-        Some(p) => {
-            let mut cmd = tokio::process::Command::new(&p[0]);
-            cmd.args(&p[1..]).arg(program);
-            // SAFETY: the closure only calls umask.
-            unsafe { cmd.pre_exec(umask_group) };
-            cmd
-        }
-    }
+    std_command_as(id, program).into()
 }
 
-/// `command` run by `parent` (a program and its first arguments), which execs the rest: the bot-user switch, when
-/// isolation is on, happens below the parent, and kills the program when the parent dies (setpriv `--pdeathsig`).
+/// `command` run by `parent`: the bot-user switch, when isolation is on, happens below the parent, and kills the
+/// program when the parent dies (setpriv `--pdeathsig`).
 pub fn command_under(
     parent: &[std::ffi::OsString],
     program: impl AsRef<std::ffi::OsStr>,
 ) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(&parent[0]);
-    cmd.args(&parent[1..]);
-    if let Some(p) = prefix() {
-        cmd.args(&p).args(["--pdeathsig", "KILL"]);
-        // SAFETY: the closure only calls umask.
-        unsafe { cmd.pre_exec(umask_group) };
-    }
-    cmd.arg(program);
-    cmd
+    let switch = prefix().map(|mut p| {
+        p.extend(["--pdeathsig".into(), "KILL".into()]);
+        p
+    });
+    start(parent, switch, program).into()
 }
 
-/// `command_as` started by `parent` (a program and its first arguments), which execs the rest in its own place:
-/// the bot-user switch, when isolation is on, comes after the parent.
+/// `command_as` started by `parent`: the bot-user switch, when isolation is on, comes after the parent.
 pub fn command_after(
     parent: &[std::ffi::OsString],
     id: Option<(u32, u32)>,
     program: impl AsRef<std::ffi::OsStr>,
 ) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(&parent[0]);
-    cmd.args(&parent[1..]);
-    if let Some(p) = id.or_else(identity).map(prefix_for) {
-        cmd.args(&p);
-        // SAFETY: the closure only calls umask.
-        unsafe { cmd.pre_exec(umask_group) };
-    }
-    cmd.arg(program);
-    cmd
+    start(parent, id.or_else(identity).map(prefix_for), program).into()
 }
 
 /// `command` for std's blocking Command.
 pub fn std_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    std_command_as(identity(), program)
+    std_command_as(None, program)
 }
 
 pub fn std_command_as(
     id: Option<(u32, u32)>,
     program: impl AsRef<std::ffi::OsStr>,
 ) -> std::process::Command {
-    use std::os::unix::process::CommandExt;
-    match id.or_else(identity).map(prefix_for) {
-        None => std::process::Command::new(program),
-        Some(p) => {
-            let mut cmd = std::process::Command::new(&p[0]);
-            cmd.args(&p[1..]).arg(program);
-            // SAFETY: the closure only calls umask.
-            unsafe { cmd.pre_exec(umask_group) };
-            cmd
-        }
-    }
+    start(&[], id.or_else(identity).map(prefix_for), program)
+}
+
+/// What a start as the bot user runs, from the bot-user switch on.
+#[cfg(test)]
+pub fn switched(cmd: &std::process::Command) -> Vec<String> {
+    let argv: Vec<String> = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(argv[..GROUP_WRITABLE.len()], GROUP_WRITABLE);
+    argv[GROUP_WRITABLE.len()..].to_vec()
 }
 
 fn lchown(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
@@ -954,5 +941,39 @@ mod tests {
         assert_eq!(prefix_for((10151, 10002))[3], "--clear-groups");
         crate::checkout_groups::revoke(10150);
         assert_eq!(prefix_for((10150, 10002))[3], "--clear-groups");
+    }
+
+    #[test]
+    fn a_start_as_the_bot_sets_its_umask_without_copying_this_process() {
+        use std::os::unix::process::CommandExt;
+        thread_local!(static COPIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        extern "C" fn copying() {
+            COPIES.with(|n| n.set(n.get() + 1));
+        }
+        // SAFETY: the handler, which runs on the thread that forks, only counts.
+        assert_eq!(
+            unsafe { libc::pthread_atfork(Some(copying), None, None) },
+            0
+        );
+        let dir = std::env::temp_dir();
+        let mut copied = std::process::Command::new("/bin/sh");
+        // SAFETY: the step does nothing.
+        unsafe { copied.args(["-c", ":"]).pre_exec(|| Ok(())) };
+        copied.status().unwrap();
+        assert_eq!(COPIES.get(), 1, "the control: a step before exec copies");
+        let switch = Some(vec!["/usr/bin/env".to_string()]);
+        let out = start(&["/usr/bin/env".into()], switch, "/bin/sh")
+            .args(["-c", "umask; echo \"$1\"", "sh", "a  'b' $c"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&dir)
+            .process_group(0)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim_start_matches('0'),
+            "2\na  'b' $c\n"
+        );
+        assert_eq!(COPIES.get(), 1);
     }
 }
