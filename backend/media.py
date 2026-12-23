@@ -20,6 +20,7 @@ from pydantic import Field, ValidationError
 
 from . import api_routing
 from . import file_library
+from . import flight
 from .channel_hooks import calls
 from . import models as M
 from . import task_text_keys
@@ -1127,11 +1128,12 @@ async def task_attach(request: Request, tid: str, deps: Injected):
             if replay is not None:
                 return replay
             await asyncio.to_thread(replaceable, body, content_type)
-            await asyncio.to_thread(blobs.put_staged, upload["stream"], digest, size, content_type)
-            if poster:
-                await asyncio.to_thread(
-                    blobs.put_staged, supplied["stream"], poster["digest"], supplied["size"], poster_type
-                )
+            with flight.part("blob_put"):
+                await asyncio.to_thread(blobs.put_staged, upload["stream"], digest, size, content_type)
+                if poster:
+                    await asyncio.to_thread(
+                        blobs.put_staged, supplied["stream"], poster["digest"], supplied["size"], poster_type
+                    )
         except (ValueError, ValidationError) as exc:
             raise Problem("validation", "Invalid upload name, note or ask JSON", 422) from exc
         finally:
@@ -1179,7 +1181,8 @@ async def task_attach(request: Request, tid: str, deps: Injected):
         if replay is not None:
             return replay
         await asyncio.to_thread(replaceable, body, content_type)
-        digest = await asyncio.to_thread(blobs.put, data, content_type)
+        with flight.part("blob_put"):
+            digest = await asyncio.to_thread(blobs.put, data, content_type)
 
     def work(c):
         task = comment_rights(c, auth, who, tid)

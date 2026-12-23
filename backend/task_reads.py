@@ -848,46 +848,61 @@ def _picture_sql(mime, poster):
 # The newest picture of each task. `newest` keeps one row a task as it reads (SQLite takes the other columns from the
 # row max() picked), so nothing is sorted, and a blob's own size and thumbnail are read for the picture shown, not for
 # every version of every file.
-COVERS_SQL = (
-    "WITH pictures AS ("
+_FILE_PICTURES = (
     "SELECT f.task_id,f.id,v.version,v.mime,v.blob_id,v.width,v.height,v.thumb_blob_id,"
     "v.created_at,v.rowid AS position "
-    "FROM bot_files f CROSS JOIN bot_file_versions v ON v.file_id=f.id "
+    "FROM bot_files f CROSS JOIN bot_file_versions v INDEXED BY bot_file_versions_media ON v.file_id=f.id "
     "WHERE f.task_id IN ({marks}) AND f.archived=0 AND f.locator='tico_blob' AND "
+    # The index's own condition word for word, which SQLite needs to use it. Named, as the planner prefers the primary
+    # key, and so every page and script, where picture files have more versions than others.
+    "(v.mime LIKE 'image/%' OR v.mime LIKE 'video/%') AND "
     + _picture_sql(
         "v.mime", "coalesce(v.poster_blob_id,(SELECT m.poster_blob_id FROM blob_media m WHERE m.blob_id=v.blob_id))"
     )
-    + " UNION ALL SELECT a.task_id,b.id,1,b.content_type,b.id,NULL,NULL,NULL,b.created_at,b.rowid "
-    "FROM task_assets a CROSS JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({marks}) AND "
+)
+_ASSET_PICTURES = (
+    "SELECT a.task_id,b.id,1,b.content_type,b.id,NULL,NULL,NULL,b.created_at,b.rowid "
+    "FROM task_assets a CROSS JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({asset_marks}) AND "
     + _picture_sql("b.content_type", "(SELECT m.poster_blob_id FROM blob_media m WHERE m.blob_id=b.id)")
-    + " AND NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)), "
-    "newest AS (SELECT *,max(created_at||printf(' %010d %020d',version,position)) FROM pictures GROUP BY task_id) "
+    + " AND NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)"
+)
+_NEWEST_PICTURE = (
+    "), newest AS (SELECT *,max(created_at||printf(' %010d %020d',version,position)) FROM pictures GROUP BY task_id) "
     "SELECT n.task_id,n.id,n.version,n.mime,coalesce(n.width,m.width) AS width,coalesce(n.height,m.height) AS height,"
     "coalesce(n.thumb_blob_id,m.thumb_blob_id) AS thumb_blob_id "
     "FROM newest n LEFT JOIN blob_media m ON m.blob_id=n.blob_id"
 )
+COVERS_FILES_SQL = "WITH pictures AS (" + _FILE_PICTURES + _NEWEST_PICTURE
+COVERS_SPLIT_SQL = "WITH pictures AS (" + _FILE_PICTURES + " UNION ALL " + _ASSET_PICTURES + _NEWEST_PICTURE
+COVERS_SQL = COVERS_SPLIT_SQL.replace("{asset_marks}", "{marks}")  # the same tasks in both halves
 
 
-def covers(c, task_ids):
+def covers(c, task_ids, *, asset_ids=None):
     """The newest picture of each task, one query for a page of tasks. A cover is the same for every reader, so one read
-    snapshot keeps it, "none" too, and a round of streams shares it (events._neutral)."""
+    snapshot keeps it, "none" too, and a round of streams shares it (events._neutral). `asset_ids`: the tasks a caller
+    that has read this snapshot's task_assets found an image or video on, so no other task's are read again."""
     ids = list(dict.fromkeys(str(t) for t in task_ids if t))
     values = read_cache.cache(c)
     if values is None:
-        return _covers(c, ids)
+        return _covers(c, ids, asset_ids)
     missing = [tid for tid in ids if ("task_cover", tid) not in values]
-    found = _covers(c, missing)
+    found = _covers(c, missing, asset_ids)
     values.update({("task_cover", tid): found.get(tid) for tid in missing})
     # Each caller gets its own copy: a changed cover must not change the snapshot's.
     return {tid: dict(cover) for tid in ids if (cover := values[("task_cover", tid)]) is not None}
 
 
-def _covers(c, ids):
+def _covers(c, ids, asset_ids=None):
     if not ids:
         return {}
-    marks = ",".join("?" * len(ids))
+    if asset_ids is None:
+        sql, assets = COVERS_SQL, ids
+    else:
+        assets = [tid for tid in ids if tid in asset_ids]
+        sql = COVERS_SPLIT_SQL if assets else COVERS_FILES_SQL
+    sql = sql.format(marks=",".join("?" * len(ids)), asset_marks=",".join("?" * len(assets)))
     out = {}
-    for row in c.execute(COVERS_SQL.format(marks=marks), (*ids, *ids)):
+    for row in c.execute(sql, (*ids, *assets)):
         suffix = "/poster" if row["mime"].startswith("video/") else "/thumb" if row["thumb_blob_id"] else ""
         out[row["task_id"]] = {
             "url": f"/api/v2/files/{row['id']}{suffix}?v={row['version']}",

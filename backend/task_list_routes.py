@@ -1433,7 +1433,13 @@ def readers(auth):
             stored = whole_parts(c, ids)
             for row in rows:
                 row.update(stored[row["id"]][0])
-            covers = task_reads.covers(c, ids)
+            # Lowercased, as SQLite's LIKE ignores case.
+            pictured = {
+                tid
+                for tid in ids
+                if any(str(f["content_type"] or "").lower().startswith(("image/", "video/")) for f in stored[tid][2])
+            }
+            covers = task_reads.covers(c, ids, asset_ids=pictured)
             relations = TR.grouped(c, ids, visible_sql)
             # Parent ids come straight from `relations`, which already checked `visible_sql` (private placeholders carry id=None).
             parents = {}

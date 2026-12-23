@@ -274,7 +274,7 @@ def prime_runner_documents(c, runner_ids):
         part = wanted[start : start + 500]
         marks = ",".join("?" for _ in part)
         for row in c.execute(f"SELECT id,readiness FROM runners_with_state WHERE id IN ({marks})", part):
-            found[(str(row["id"]),)] = row
+            found[(str(row["id"]),)] = read_cache.one_col("readiness", row["readiness"])
     read_cache.prime(c, RUNNER_READINESS_SQL, found)
 
 

@@ -22,6 +22,7 @@ from fastapi import FastAPI, Request
 from . import comment_lend
 from . import api_routing
 from . import approval_asks
+from . import flight as _flight
 from . import models as M
 from . import org_rule_check as _org_rule_check
 from . import person_asks
@@ -47,6 +48,7 @@ from .task_rule_gate import Row, TaskRules
 
 # Untyped modules, reached through Any in this strict module.
 H: Any = _H
+flight: Any = _flight
 org_rule_check: Any = _org_rule_check
 reach: Any = _reach
 setup_live: Any = _setup_live
@@ -395,7 +397,10 @@ def _checked(m: _Moves, request: Request, tid: str, body: Any, operation: str, p
         # `ends_own_task`). Without it, neither this write nor its Send anyway, if a rule holds it, lends again.
         body = body.model_copy(update={"on_behalf_of": None})
     skip = bool(spec["unchecked"] and spec["unchecked"](m, caller, params))
-    rc = None if skip else _check(m, caller, tid, body, operation, params)
+    rc = None
+    if not skip:
+        with flight.part("rule_check"):
+            rc = _check(m, caller, tid, body, operation, params)
     return _work(
         m,
         request,
