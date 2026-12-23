@@ -87,6 +87,11 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-hl:where(.is-bad) .row-title,.g-hl:where(:has(.hl-act)) .row-title{white-space:normal;overflow-wrap:anywhere}
 .g-hl:where(.is-bad) .row-sub,.g-hl:where(:has(.hl-act)) .row-sub{white-space:normal;line-height:1.35;overflow-wrap:anywhere}
 .g-hl:where(:has(.hl-act)) .hl-act{justify-content:flex-start}
+/* a check's words read whole beside a chat: the row grows instead of cutting them */
+@container page (max-width:640px){
+  .row.g-hl{height:auto;min-height:var(--row);padding-block:var(--s-1h)}
+  .g-hl .row-sub{white-space:normal;line-height:1.35;overflow-wrap:anywhere}
+}
 .g-door{--g:minmax(0,1fr) 120px}
 .g-cred{--g:minmax(0,1fr) 96px 96px 96px}
 /* a narrow pane gives the credit's name the room its figures leave */
@@ -99,6 +104,8 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .g-use{--g:var(--av-sm) minmax(0,1fr) 124px 44px 44px 76px 52px}
 @container page (max-width:640px){
   .g-use{--g:var(--av-sm) minmax(0,1fr) 124px 44px 44px 36px 52px}
+  .row.g-use{height:auto;min-height:var(--row);padding-block:var(--s-1)}
+  .g-use .row-title{white-space:normal;line-height:1.35;overflow-wrap:break-word}
 }
 .g-mod{--g:minmax(0,1fr) 136px 44px 44px 76px 52px}
 .g-utask{--g:minmax(0,1fr) 40px 56px 44px 56px 44px}
@@ -352,7 +359,7 @@ html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-bots>:nth-child(n+4):not(.fl-more,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
-html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-block:calc(var(--s-2h) * -1)}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}
 html[data-layout="cards"] .g-mod{--g:minmax(0,1fr) auto}
 html[data-layout="cards"] .g-mod>:nth-child(n+2):not(.is-strong){display:none}

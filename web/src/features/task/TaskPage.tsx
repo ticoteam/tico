@@ -474,7 +474,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
     return () => window.removeEventListener('message', hear);
   }, [showing, wide, setFull, closePreview]);
   const sheet = showing && cards && (
-    <Viewer inAddress open onClose={closePreview} title={current?.label ?? 'Preview'} actions={tools}>
+    <Viewer inAddress open onClose={closePreview} title={current?.label ?? 'Preview'} className={current ? undefined : 'tv-reading'} actions={tools}>
       <div ref={(el) => void (box.current = el)} className="tv tv-layer tv-preview" data-target={target}>
         <div className="tv-view">{thing}</div>
         {foot && <footer className="tv-preview-foot">{foot}</footer>}

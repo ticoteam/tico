@@ -238,12 +238,14 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-tr.is-off{opacity:.55}
 .rr .rr-c-rule{display:grid;row-gap:calc(var(--s-0) / 2)}
 .rr .rr-c-line{display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.rr .rr-c-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:var(--w-strong);color:var(--ink)}
-.rr .rr-c-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+.rr .rr-c-text{min-width:0;overflow-wrap:anywhere;font-weight:var(--w-strong);color:var(--ink)}
+.rr .rr-c-sub{min-width:0;overflow-wrap:anywhere;color:var(--muted)}
 .rr .rr-off{flex:none;padding:0 var(--s-1h);border-radius:var(--r-chip);background:var(--well-2);color:var(--muted);font-size:var(--t-xs)}
 .rr .rr-c-where{color:var(--ink-2)}
 .rr .rr-c-do{color:var(--ink-2)}
 .rr .rr-tr>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* a rule reads whole: its words go on to a second line */
+.rr .rr-tr>.rr-c-rule{white-space:normal}
 :where(html[data-layout="cards"]){
   .rr .rr-bar,.rr .rr-who-bar,.rr .rr-table-wrap{padding-inline:var(--s-2)}
   .rr .rr-sugg-bar{margin-inline:var(--s-2)}
@@ -251,7 +253,6 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
   .rr .rr-tr.is-head{display:none}
   .rr .rr-tr{grid-template-columns:minmax(0,1fr) auto;gap:var(--s-0) var(--s-2);padding:var(--s-2)}
   .rr .rr-tr>.rr-c-rule{grid-column:1/-1}
-  .rr .rr-c-text,.rr .rr-c-sub{white-space:normal}
 }
 
 /* ---------- Rules dialogs: a rule, Add rule, Defaults and the constitution open over the table ---------- */

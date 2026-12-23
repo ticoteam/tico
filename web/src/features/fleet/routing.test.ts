@@ -17,12 +17,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('opens Home once its teammates, goals, updates and plans are read, and is not held by one that failed', async () => {
+it('opens Home once its teammates, the person, goals, updates and plans are read, and is not held by one that failed', async () => {
   let open = false;
   const load = Route.options.loader as unknown as (at: object) => Promise<unknown>;
   void load({ context: { queryClient } }).then(() => (open = true));
-  await vi.waitFor(() => expect([...answers.keys()]).toEqual(expect.arrayContaining(['/goals/tree', '/org', '/status', '/pages', '/updates'])));
-  for (const path of ['/goals/tree', '/org', '/status', '/pages']) answers.get(path)!(200);
+  await vi.waitFor(() => expect([...answers.keys()]).toEqual(expect.arrayContaining(['/goals/tree', '/org', '/status', '/me', '/pages', '/updates'])));
+  for (const path of ['/goals/tree', '/org', '/status', '/me', '/pages']) answers.get(path)!(200);
   await vi.waitFor(() => expect(queryClient.getQueryData(goalsTreeQuery.queryKey)).toBeTruthy());
   expect(open).toBe(false);
   answers.get('/updates')!(403);

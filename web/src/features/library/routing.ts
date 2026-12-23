@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
+import { directoryQuery, firstRead, inTime, meQuery } from '@/data';
 import {
+  accessRoleQuery,
   apiToolQuery,
   archivedDocsQuery,
   cardQuery,
@@ -99,7 +101,11 @@ export const loadSkills = (qc: QueryClient, s: Pick<SkillsSearch, 'skill' | 'pro
   void qc.prefetchQuery(skillUsageQuery);
   if (s.skill) return qc.ensureQueryData(skillQuery(s.skill));
   // Waiting changes decide the empty state, so they come in with the list (a failure leaves them out).
-  return Promise.all([qc.ensureQueryData(skillsQuery), qc.prefetchQuery(proposalsQuery)]);
+  // Each says who sent it and whether this reader decides it, so those are read with them.
+  const names = () =>
+    Promise.all([firstRead(qc, directoryQuery), firstRead(qc, meQuery).then(() => qc.getQueryData(meQuery.queryKey)?.role === 'person' && firstRead(qc, accessRoleQuery))]);
+  const asks = qc.prefetchQuery(proposalsQuery).then(() => (qc.getQueryData(proposalsQuery.queryKey)?.length ? inTime(names(), 1500) : undefined));
+  return Promise.all([qc.ensureQueryData(skillsQuery), asks]);
 };
 // An open API tool's page starts with the list, unless the list shows it by name alone (`requestable`): that page is
 // not the reader's, and reading it would only answer 404.
