@@ -8,12 +8,14 @@ import time
 import uuid
 
 from backend import events as E
+from backend import holds
 from backend import hubdb_reads
 from backend.auth import Identity
 from backend import hubdb as H
 from backend import task_reads
+from backend import task_relations as TR
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
+from backend.tests.helpers.api import assign, get, headers, post, restrict, runner  # noqa: F401
 from backend.tests.helpers.status_reads import page as status_page
 
 ACTIVE = "status=open"
@@ -192,6 +194,41 @@ def test_one_change_to_many_tasks_is_one_bulk_change_and_resets_lists(api):
         ana = Identity("human:ana", "owner", "ana@acme.example")
         sent, *_ = E.read(c, api.app.state.auth, ana, before, topics=("tasks",))
     assert [data for _, _, data in sent if data.get("bulk")] and len(sent) == 1
+
+
+def test_a_stopped_agent_sends_only_the_tasks_that_say_so_and_never_every_list_again(api, monkeypatch):
+    """An agent stopped or let go changes only the cards that say whether it can run. Its other open tasks, however many
+    of them sit in a stage left by hand, are not sent, so no list is read in full."""
+    monkeypatch.setattr(E, "FAN_CAP", 3)
+    assign(api, runner(api), "ops")
+    post(api, "pipelines/ideas", {"name": "Ideas", "stages": [{"name": "Ideas", "by_hand": True}, {"name": "Build"}]})
+
+    def made(title, owner="ops", **more):
+        return post(api, "tasks", {"owner": owner, "title": title, "body": "Please.", **more})["id"]
+
+    turn, asking, blocked = made("Check the backups"), made("Rename the bucket"), made("Move the backups")
+    blocker = made("Pick a provider", owner="ben")
+    for title in ("Weekly digest", "Dark mode"):
+        made(title, pipeline="ideas")
+    store = api.app.state.store
+    with store.transaction() as c:
+        assert TR.relate(c, "human:ana", blocked, blocker, "depends_on")
+        X.ok_ask(c, asking, "bot:ops", "ben", "Is the new name fine?")
+
+    def rows():
+        return {t["id"]: t for t in tasks(api, ACTIVE + "&brief=1")["tasks"]}
+
+    for step in ("stopped", "let go"):
+        before, cursor = rows(), tasks(api, ACTIVE)["cursor"]
+        with store.transaction() as c:
+            if step == "stopped":
+                holds.put(c, holds.RUNAWAY, "bot", "ops", actor=H.TICO_ACTOR)
+            else:
+                holds.release(c, holds.RUNAWAY, "bot", "ops", actor=H.TICO_ACTOR, how="expired")
+        after, seen = rows(), delta(api, ACTIVE, cursor)
+        assert "reset" not in seen, step
+        assert {tid for tid in after if after[tid] != before[tid]} == {turn, asking}, step
+        assert {t["id"] for t in seen["tasks"]} == {turn, asking}, step
 
 
 def test_a_bot_list_stays_304_when_only_other_tasks_change(api):

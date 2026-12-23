@@ -913,6 +913,7 @@ class TestSeekingReads:
             )
         sent = []
         monkeypatch.setattr(task_reads, "_send", lambda _c, ids, kind: sent.append((sorted(ids), kind)))
+        monkeypatch.setattr(task_reads, "_tells", lambda _c, ids, _actors: ids)  # bare rows wait on nobody
         ran = statements(c, lambda: task_reads.status_moved(c, ["ops"]))
         assert sent == [(["on-stage", "on-visit", "owned"], "status")]
         found = [s for s in ran if "FROM requirements" in s]
