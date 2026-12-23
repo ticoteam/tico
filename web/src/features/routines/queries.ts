@@ -74,7 +74,10 @@ const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 const now = () => new Date().toISOString();
 /* The contract declares an automation's trigger and steps as open objects (backend/api_schemas); this page reads them
    as its own Trigger and Step, so an answer is read as a Routine at this one boundary. */
-const routine = (a: Automation | AutomationHeld): Routine => (a.builtin && a.name ? { ...a, name: agentWords(a.name) } : a) as Routine;
+const routine = (a: Automation | AutomationHeld): Routine => {
+  const r = a as Routine;
+  return r.builtin && r.name ? { ...r, name: agentWords(r.name) } : r;
+};
 
 // ---------------------------------------------------------------- routines
 
