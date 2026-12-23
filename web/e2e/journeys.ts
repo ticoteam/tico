@@ -1291,7 +1291,7 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   for (const view of [page, phone]) {
     const pool = view.getByRole('region', { name: 'Production' });
     await expect(target(pool, key!)).toBeVisible();
-    await expect(pool.getByRole('button', { name: /Settings/ })).toHaveCount(0);
+    await expect(pool.getByRole('button', { name: /Settings/ })).toBeVisible();
     expect(await pool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     clean(view);
   }
