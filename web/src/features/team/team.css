@@ -387,9 +387,8 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .rec.is-col .widget{border-left:0;padding-left:0}
   .rec.is-col .widget-sub:empty{display:none}
 }
-/* a pick on a facts line reads as its value: ink, the body size (mates.css .fact.is-edit) */
-.rec .facts .fact-v>.dd{font-size:var(--t-base);color:var(--ink)}
-.rec .facts .fact-v>.dd>.ico{width:14px;height:14px;stroke-width:1.8}
+/* a pick on a facts line reads as its value, set or not (LabelValue.css has its size and chevron) */
+.rec .facts .fact-v>.dd{color:var(--ink)}
 
 /* the column stands on one axis, 28px in: the face, the figures, the section names, the facts' labels (mates.css
    .rec.is-col: 12 + 16). Rows start 12px in, so a row's mark hangs to the left of that axis. */
