@@ -22,17 +22,17 @@ holds which level and whether it is an MCP server. Mailboxes, Tico's numbers and
 A check is one authenticated GET to the tool's `check_path` (its known service's when it has none:
 tool_services.check_path_for) with each stored key: 2xx is Working, 403 Works (limited) (the vendor knows the key, the
 path needs a scope it lacks), a 401 whose reply says the key lacks a permission for the path (`_missing_scope`) Works
-(limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed.
-An id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that
-would not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it
-Working even when a check failed. REJECTED_AFTER consecutive plain 401s on a key trigger a live check when available.
-The streak counts as Key rejected when the check confirms it or the key has no check. The scheduler checks every API
-tool with a check path every CHECK_EVERY on a background thread, its keys on the proxy or on computers alike;
-"Check now" runs one at once. A check sends
-the key only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing
-about a key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
-remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than hold
-a pasted key.
+(limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed. An
+id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that would
+not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it Working
+even when a check failed, until a check that used to pass keeps failing after the last of them. REJECTED_AFTER
+consecutive plain 401s on a key trigger a live check when available. The streak counts as Key rejected when the check
+confirms it or the key has no check. The scheduler checks every API tool with a check path every CHECK_EVERY on a
+background thread, its keys on the proxy or on computers alike; "Check now" runs one at once. A check sends the key
+only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing about a
+key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
+remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than
+hold a pasted key.
 
 A key's end date (`expires_on`) is typed by a person, or read from the vendor on its check (`vendor_end_date`: GitHub
 and Cloudflare say it on every check that works), and then marked `expires_source` 'vendor': the vendor's date replaces
@@ -506,17 +506,19 @@ def _prime_health(c, tool_ids):
 
 
 def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
-    """A 401 streak overrides recent success when the check confirms rejection or the key has no check."""
+    """A 401 streak overrides recent success when the check confirms rejection or the key has no check, and so does a
+    check that stopped passing after the last call that worked (`_stopped_since`)."""
     calls = read_cache.rows(c, CALLS_SQL, (tool_id, _since(c, now)))
     streaks = {}
-    working = False
+    good = None  # the last call that worked
     for call in reversed(calls):
         key = call["credential_id"]
         if _plain_401(call):
             streaks.setdefault(key, []).append(call["created_at"])
         else:
             streaks.pop(key, None)
-        working |= 200 <= call["status_code"] < 300
+        if 200 <= call["status_code"] < 300:
+            good = call["created_at"]
     for key, streak in streaks.items():
         if len(streak) < REJECTED_AFTER:
             continue
@@ -527,7 +529,26 @@ def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
         check = checks.get(key)
         if check and check["checked_at"] >= streak[REJECTED_AFTER - 1] and check["detail"] == "Key rejected":
             return "rejected"
-    return "working" if working else None
+    if good is None:
+        return None
+    keys = latest_checks(c, tool_id) if checks is None else checks
+    return None if any(_stopped_since(c, tool_id, key, good) for key in keys) else "working"
+
+
+def _stopped_since(c, tool_id, key_id, good):
+    """Whether the key's check used to pass and has failed ever since the last call that worked (`good`): the tool
+    stopped, so that call says nothing about now. A check that never passed may need a scope the key's calls do not,
+    and one failure alone may be a blip: there the call stands."""
+    failed = 0
+    for row in read_cache.rows(c, CHECKS_SQL, (tool_id,)):  # newest first
+        if row["credential_id"] != key_id:
+            continue
+        if row["ok"]:
+            return failed > 1
+        if row["checked_at"] < good:
+            return False
+        failed += 1
+    return False
 
 
 def state_of(c, tool, keys=None, now=None):

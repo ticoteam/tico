@@ -91,7 +91,8 @@ path needs a scope the key was not given (a restricted ElevenLabs or Calendly ke
 permission is missing (`missing_permissions`, `insufficient_scope`, read from the WWW-Authenticate challenge and the
 first 2 KB of the reply, nothing kept). Any other 401 is **Key rejected** (and the 403 a known service answers a bad key
 with: Vercel's); anything else is **Check failed**. A proxied tool's real calls outrank its check: any 2xx in the last
-24 hours makes it Working whatever the check said, and only 3 calls in a row answered 401, with no 2xx since, make it
+24 hours makes it Working whatever the check said, until a check that used to pass has failed twice in a row since
+that call: the tool stopped, and reads as its check does. Only 3 calls in a row answered 401, with no 2xx since, make it
 Key rejected. The proxy reads a real call's 401 the same way and records only that it named a missing permission (never
 the reply's text), so calls a restricted key may not make never count toward Key rejected, and the newest such call
 ends the count as a 2xx would. A status counts only the checks that would run today: an id stored as a key is never checked, and a tool
