@@ -35,16 +35,18 @@ settings behind it.
 ### Using your computers with cloud capacity
 
 For a new Pool assignment, Tico looks for compatible online machines with disk space and room to start work.
-It prefers your computers when they have room. If they are busy, a Tico machine that is already running can
-take the assignment. When all online choices are busy, Tico queues on one of them before waking a sleeping
-machine. With no suitable online machine, it can wake a configured Tico machine.
+It prefers your computers when they have room. A Tico machine that is running and **Always on** counts as one of
+them: it runs, and costs the same, as long as any agent lives there. While one has at least twice the turn time of
+another with room, an idle agent moves over, at most one every six hours from each. If your computers are busy, a
+Tico machine that is already running can take the assignment. When all online choices are busy, Tico queues on one of
+them before waking a sleeping machine. With no suitable online machine, it can wake a configured Tico machine.
 
 For agents that already have a home, [overflow](#overflow-computers) checks each home separately. Work that
 can run at home can prepare on an idle worker, but it cannot trigger a launch or hide a busy home’s queue.
 If capacity returns before the launch, the wait resets. A disconnected computer follows a different rule.
 After ten minutes offline, a published agent with eligible queued work can move to another machine in its
-Pool. On recovery, Tico moves eligible idle agents back from paid machines at most once per receiving
-computer every 30 minutes, subject to disk space and capacity.
+Pool. On recovery, Tico moves eligible idle agents back from paid machines that can pause at most once per
+receiving computer every 30 minutes, subject to disk space and capacity.
 
 ## Machine status
 
@@ -154,7 +156,7 @@ this.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
-    turns waited in the last day, gives it the bot that best evens them (never flipping which is busier). A bot moved
+    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time), gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days; nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
     Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
