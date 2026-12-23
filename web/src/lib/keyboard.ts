@@ -114,10 +114,12 @@ export function closeKeyboard(): void {
   }
 }
 
-/** An open modal dialog (excluding phone/sheet `.ly` layers, non-modal `.kit-toast` notifications, and `.ring` call cards). */
-export const OPEN_DIALOG_SELECTOR = 'dialog[open], [role="dialog"]:not(.ly):not(.kit-toast), [role="alertdialog"]:not(.kit-toast):not(.ring)';
+/** An open modal dialog (excluding phone/sheet `.ly` layers, non-modal `.kit-toast` notifications, `.ring` call cards, and
+    a dialog already closed that is still fading out). */
+export const OPEN_DIALOG_SELECTOR =
+  'dialog[open], :is([role="dialog"], [role="alertdialog"]):not(.ly, .kit-toast, .ring, [data-ending-style])';
 /** An open modal overlay: a full-screen `<Viewer>` or any open modal dialog. */
-export const OPEN_MODAL_SELECTOR = `.vw, ${OPEN_DIALOG_SELECTOR}`;
+export const OPEN_MODAL_SELECTOR = `.vw:not([data-ending-style]), ${OPEN_DIALOG_SELECTOR}`;
 
 /** Whether a modal matching `selector` is open (or contains `target`). */
 export function hasOpenModal(target?: EventTarget | null, selector = OPEN_MODAL_SELECTOR): boolean {
