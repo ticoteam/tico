@@ -389,3 +389,22 @@ def test_history_source_queries_stream_order_indexes_without_temp_sort(api):
                         line for line in plan if "SEARCH main.events USING INDEX events_action_created_id" in line
                     ]
                     assert len(searches) == len(source[1]), (source[0], plan)
+
+
+def test_a_members_doc_changes_are_read_newest_first_not_every_docs_text(api):
+    """The Log's shared doc changes stop at the page: they follow the newest-first index, and each version asks about
+    its own doc, so no list of every doc the reader sees is made first."""
+    from backend import history_log
+
+    store = api.app.state.store
+    who = Identity("human:ben", "human")
+    source, ident = history_log._shared_change_sources()[0]
+    with store.read() as c:
+        with closing(
+            sql.connect(store.settings.db_path, c, api.app.state.auth, who, seconds=5, statement=source[1])
+        ) as conn:
+            stmt, args = history_log._query(source, None, "", "", None, 50, [], (), ident_col=ident)
+            plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + stmt, args)]
+    assert any("main.doc_versions USING INDEX doc_versions_newest" in line for line in plan), plan
+    assert any("SEARCH main.docs USING INDEX" in line for line in plan), plan
+    assert not any("TEMP B-TREE" in line or "SCAN main.docs" in line for line in plan), plan
