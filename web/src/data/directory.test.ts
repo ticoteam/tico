@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GetOrgResponse } from '@/api/schema';
-import { buildDirectory, identitiesOf, useActor, useActorIdentity, useDirectory, useDirectoryShape, useIdentities, useWorking, withStatus, withStatuses, type Directory } from './directory';
+import { buildDirectory, identitiesOf, useActor, useActorIdentity, useDirectory, useDirectoryShape, useFace, useIdentities, useWorking, withStatus, withStatuses, type Directory } from './directory';
 import { keys } from './keys';
 import { queryClient } from './query-client';
 
@@ -197,6 +197,17 @@ describe('directory', () => {
     expect(identitiesOf(focused)).toBe(ids);
     const renamed = buildDirectory({ ...org, bots: [{ ...org.bots[0]!, display_name: 'Maker' }, org.bots[1]!] } as unknown as GetOrgResponse, []);
     expect(identitiesOf(renamed).byId['builder']?.name).toBe('Maker');
+  });
+
+  it('a face is blank until the directory is read, then theirs; one it does not hold goes by the name given, else its id', async () => {
+    queryClient.setQueryDefaults(keys.directory(), { enabled: false });
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
+    const { result } = renderHook(() => ({ one: useFace('bot:builder'), gone: useFace('bot:old-hand'), guest: useFace('human:x', 'Gia Moss') }), { wrapper });
+    expect(result.current.one).toMatchObject({ kind: 'agent', blank: true, hue: undefined });
+    act(() => void queryClient.setQueryData(keys.directory(), dir()));
+    await waitFor(() => expect(result.current.one).toEqual({ kind: 'agent', name: 'Builder', hue: dir().byId['bot:builder']!.hue, blank: false }));
+    expect(result.current.gone).toEqual({ kind: 'agent', name: 'Old hand', hue: undefined, blank: false });
+    expect(result.current.guest).toEqual({ kind: 'person', name: 'Gia Moss', hue: undefined, blank: false });
   });
 
   it('draws a name or a face again on a rename, never on that agent’s turn', async () => {

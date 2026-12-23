@@ -1,6 +1,6 @@
 import type { HTMLAttributes, ReactElement, ReactNode, Ref } from 'react';
 import { useAction } from '@/actions';
-import { useActorIdentity, useWorking } from '@/data';
+import { useFace, useWorking } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
@@ -13,10 +13,9 @@ import type { Stage, TaskItem } from './queries';
 /** A teammate's face from the directory; nothing for nobody. Its ring is `live` where the caller knows it (a task's own
     card: working on that task now), else the teammate working at all. */
 export function Face({ actor, size = 22, live }: { actor: string | null | undefined; size?: 22 | 28; live?: boolean }) {
-  const who = useActorIdentity(actor);
+  const face = useFace(actor);
   const working = useWorking(actor ?? '');
-  if (!actor) return null;
-  return <Avatar kind={who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (actor.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={live ?? working} size={size} />;
+  return actor ? <Avatar {...face} live={live ?? working} size={size} /> : null;
 }
 
 /** Who a task's card shows: its owner (often the stage's agent), and beside it the person it is assigned to when that is

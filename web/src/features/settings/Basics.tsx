@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useActorIdentity } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useFace } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -17,7 +17,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import type { MotionChoice } from '@/motion';
-import { Section } from '@/pagekinds';
+import { Section, SkRows } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
 import { PendingSection, Repositories, TeamIcon } from './Company';
 import { CompanyLink } from './CompanyLink';
@@ -30,7 +30,7 @@ import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving'
 import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
 import { Privacy } from './Privacy';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
-import { Foot, Line, PendingSwitch, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
+import { Foot, Line, PendingSwitch, SwitchLine, RowFace, Verb, act, useAgentFaces, useFaces } from './parts';
 import {
   accessQuery,
   supportAccessQuery,
@@ -394,7 +394,6 @@ function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) 
 }
 
 export function People({ open }: { open?: string }) {
-  const faces = useFaces();
   const access = useQuery(accessQuery);
   const v = access.data as AccessFull | undefined;
   if (!v || !Array.isArray(v.people)) return null;
@@ -428,7 +427,7 @@ export function People({ open }: { open?: string }) {
                 aria-expanded={open === p.id}
                 title={p.name}
               >
-                <Avatar kind="person" name={p.name} hue={faces[`human:${p.id}`]?.hue} decorative />
+                <RowFace actor={`human:${p.id}`} name={p.name} />
                 <span className="row-title">{p.name}</span>
                 <span className="row-sub">{p.email}</span>
                 <span className="row-cell">{ROLE[p.owner ? 'owner' : p.role] ?? p.role}</span>
@@ -677,7 +676,7 @@ function Tokens() {
   return (
     <Section
       name="API tokens"
-      count={live.length}
+      count={tokens.data && live.length}
       target="setting:tokens"
       actions={
         tokens.data?.can_create !== false && (
@@ -706,7 +705,9 @@ function Tokens() {
         )
       }
     >
-      {live.length === 0 ? (
+      {tokens.isPending ? (
+        <SkRows rows={2} />
+      ) : live.length === 0 ? (
         <Empty title="No tokens" />
       ) : (
         <>
@@ -786,7 +787,7 @@ const INBOX_TIDY = { label: 'Tidy my Inbox daily', detail: 'Your Assistant clear
 
 export function Account() {
   const me = useQuery(meQuery);
-  const actor = useActorIdentity(me.data?.id);
+  const face = useFace(me.data?.id, me.data?.email);
   const humans = useQuery(humansQuery);
   const myAssistant = useQuery({ ...myAssistantQuery, retry: false });
   const [savingAskFirst, setSavingAskFirst] = useState(false);
@@ -804,7 +805,6 @@ export function Account() {
       setSavingTidy(false);
     }
   };
-  const name = actor?.name ?? me.data?.email ?? '';
   const toggleAskFirst = async (on: boolean) => {
     setSavingAskFirst(true);
     try {
@@ -818,9 +818,9 @@ export function Account() {
       <Section name="You" target="setting:you">
         <Facts label="You">
           <Line label="Face">
-            <Avatar kind="person" name={name} hue={actor?.hue} size={28} decorative />
+            <Avatar {...face} size={28} decorative />
           </Line>
-          <LabelValue label="Name">{name}</LabelValue>
+          <LabelValue label="Name">{face.blank ? '' : face.name}</LabelValue>
           <LabelValue label="Email">{me.data?.email}</LabelValue>
           {mine && (
             <SwitchLine

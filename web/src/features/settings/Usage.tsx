@@ -3,7 +3,6 @@ import { Link } from '@tanstack/react-router';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { run } from '@/actions';
 import type { UsageFigures } from '@/api/schema';
-import { Avatar } from '@/kit/Avatar';
 import { BarChart, Sparkline } from '@/kit/Chart';
 import { Empty } from '@/kit/Empty';
 import { IconButton } from '@/kit/IconButton';
@@ -13,7 +12,7 @@ import { Select } from '@/kit/Select';
 import { fmtCount } from '@/lib';
 import { Dashboard, FiguresStrip, Section, SkRows } from '@/pagekinds';
 import { modelName } from '@/features/team/routing';
-import { Meter, NO_ACCESS, Verb, dollars, isForbidden, useFaces, usd } from './parts';
+import { Meter, NO_ACCESS, RowFace, Verb, dollars, isForbidden, useFaces, usd } from './parts';
 import {
   agentUsageWhereQuery,
   usageQuery,
@@ -219,7 +218,7 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
             aria-expanded={isOpen}
             title={name}
           >
-            <Avatar kind="agent" name={name} hue={who?.hue} decorative />
+            <RowFace actor={`bot:${slug}`} name={name} />
             <span className="row-title">{name}</span>
             <span className="row-cell">{modelName(r.model)}</span>
             <span className="row-fig">{fmtCount(r.runs)}</span>

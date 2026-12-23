@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal as shared, useAction, type Result } from '@/actions';
 import { ApiError } from '@/api/client';
-import { useActorIdentity, useWorking } from '@/data/directory';
+import { useActorIdentity, useFace, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
@@ -16,10 +16,9 @@ const bare = (id: string) => id.slice(id.indexOf(':') + 1);
 
 /** A teammate's face by actor id ('human:<id>', 'bot:<slug>', or a bare slug). */
 export function Face({ id, size = 22, live }: { id: string | null | undefined; size?: AvatarSize; live?: boolean }) {
-  const a = useActorIdentity(id);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? idWords(id)} hue={a?.hue} size={size} live={live ?? working} />;
+  return id ? <Avatar {...face} size={size} live={live ?? working} /> : null;
 }
 
 /** A teammate's name by actor id. */

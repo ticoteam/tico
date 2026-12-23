@@ -44,6 +44,8 @@ export interface MenuMate {
   kind: 'person' | 'agent';
   to: string;
   live?: boolean;
+  /** you, until the directory is read */
+  blank?: boolean;
 }
 export interface MenuTeam {
   id: string;
@@ -246,7 +248,7 @@ export function Menu(p: MenuProps) {
   const mark = (
     <>
       {p.company.mark}
-      <Avatar decorative kind={p.me.kind} name={p.me.name} hue={p.me.hue} size={16} className="co-badge" />
+      <Avatar decorative kind={p.me.kind} name={p.me.name} hue={p.me.hue} blank={p.me.blank} size={16} className="co-badge" />
     </>
   );
 

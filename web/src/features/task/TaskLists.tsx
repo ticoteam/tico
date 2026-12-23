@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
-import { directoryQuery, useActorIdentity, useWorking } from '@/data';
+import { directoryQuery, useActorIdentity, useFace, useWorking } from '@/data';
 import { filtersOf, flowQuery, inOrder, isFiltered, loadListTools, loadMore, needsYouRows, pipelinesQuery, pipelineTasksQuery, sortOf, stageCount, stagePriorityQuery, taskHitsQuery, useNeedsYou, useNeedsYouDrawn, useStageSort, validateTasksSearch, waitsOnMe, yoursFirst, type FlowItem, type TaskItem } from '@/features/tasks/routing';
 import { ownerListQuery, type OwnTask } from '@/features/team/routing';
 import { Ago } from '@/kit/Ago';
@@ -159,9 +159,9 @@ function Head({ title, list, end, children, tools }: { title: ReactNode; list: s
 }
 
 function ListFace({ id }: { id: string | null | undefined }) {
-  const who = useActorIdentity(id ?? undefined);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  return id ? <Avatar decorative kind={who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={working} size={22} /> : null;
+  return id ? <Avatar decorative {...face} live={working} size={22} /> : null;
 }
 
 /** How long the pointer (or focus) rests on a row before its task is read: a sweep across the list reads none. */

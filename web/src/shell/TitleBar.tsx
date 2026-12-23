@@ -34,7 +34,7 @@ export interface TitleBarProps {
   onSwitch: (id: string) => void;
   /** Add a company; desktop only. */
   onAdd?: () => void;
-  me: { name: string; kind: AvatarKind; hue: number; short: string };
+  me: { name: string; kind: AvatarKind; hue: number; short: string; blank?: boolean };
   /** Your rows: you, Sign out. */
   accountMenu?: ReactNode;
 }
@@ -74,7 +74,7 @@ export function TitleBar(p: TitleBarProps) {
   const list = p.companies ?? [{ id: '', name: p.company, active: true, self: true, needs: 0 }];
   const you = (
     <button type="button" className="shell-me" data-target="shell:me" aria-label={p.me.name || 'Account'} title={p.me.name || 'Account'}>
-      <Avatar decorative kind="person" name={p.me.name} initials={p.me.short} hue={p.me.hue} size={22} />
+      <Avatar decorative kind="person" name={p.me.name} initials={p.me.short} hue={p.me.hue} blank={p.me.blank} size={22} />
     </button>
   );
   const trail = use(TitleTrail);

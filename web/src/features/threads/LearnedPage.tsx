@@ -24,7 +24,8 @@ const has = (text: string, q: string) => !q || text.toLowerCase().includes(q.toL
  */
 export function LearnedPage() {
   const d = useSuspenseQuery(learnedQuery).data;
-  const companyName = useQuery(configQuery).data?.company_name || 'About the company';
+  const config = useQuery(configQuery);
+  const companyName = config.isPending ? '\u00a0' : config.data?.company_name || 'About the company';
   const [words, setWords] = useState('');
   const [editing, setEditing] = useState<LearnedEntry | null>(null);
   const [deleting, setDeleting] = useState<LearnedEntry | null>(null);

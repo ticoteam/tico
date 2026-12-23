@@ -956,6 +956,24 @@ describe('the root', () => {
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
   });
 
+  it('your face in the title bar stays blank until everyone is read, so it never opens in another colour', async () => {
+    let answer = () => {};
+    const held = new Promise<void>((done) => (answer = done));
+    vi.stubGlobal('fetch', async () => {
+      await held;
+      return Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 });
+    });
+    try {
+      show('/');
+      const you = await screen.findByRole('button', { name: 'maya@example.com' });
+      expect(you.querySelector('.av')!.textContent).toBe('');
+      act(() => void people(MAYA, QA));
+      expect((await screen.findByRole('button', { name: 'Maya Okafor' })).querySelector('.av')!.textContent).toBe('MO');
+    } finally {
+      answer();
+      vi.unstubAllGlobals();
+    }
+  });
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
      "?" and its fold. Your face opens your rows; the wheel beside the company's name opens its settings. */
   it('the title bar holds the company and you: your face opens you with Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {

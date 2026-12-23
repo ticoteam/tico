@@ -1,6 +1,6 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { useActorIdentity, useWorking } from '@/data/directory';
+import { useActorIdentity, useFace, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { idWords } from '@/lib/actors';
@@ -12,10 +12,9 @@ export const isActor = (id: string | null | undefined): id is string => !!id && 
 
 /** A person's or an agent's face, by any id form the directory answers. */
 export function Face({ id, size = 22, decorative }: { id: string | null | undefined; size?: AvatarSize; decorative?: boolean }) {
-  const a = useActorIdentity(id);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? idWords(id)} hue={a?.hue} size={size} live={working} decorative={decorative} />;
+  return id ? <Avatar {...face} size={size} live={working} decorative={decorative} /> : null;
 }
 
 /** A name by actor id, for text beside a face. */

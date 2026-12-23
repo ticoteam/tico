@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Children, useSyncExternalStore, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { meQuery, useDirectory, type Actor, type Directory } from '@/data';
+import { meQuery, useDirectory, useFace, type Actor, type Directory } from '@/data';
+import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Switch } from '@/kit/Switch';
@@ -67,6 +68,11 @@ export function useAdminAccess(): boolean | undefined {
 /** Everyone, by each id form the directory answers, without status lines: an agent's status event does not redraw
     the reader. Empty until the directory is read. */
 export const useFaces = (): Record<string, Face> => useDirectory(facesOf) ?? NO_FACES;
+
+/** A row's face, its name beside it already. */
+export function RowFace({ actor, name }: { actor: string; name: string }) {
+  return <Avatar {...useFace(actor, name)} decorative />;
+}
 
 /** Everyone, people first, without status lines. */
 export const useEveryone = (): Face[] => useDirectory(everyoneOf) ?? NONE;
