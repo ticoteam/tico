@@ -5,7 +5,8 @@ Guards:
 - every readable free-text item is summarized (clear asks, updates, requests to someone else) from the summary prompt,
   while unclear-only keeps its own prompt, eligibility and source shape, and no result crosses between the modes;
 - items past the per-read cap are reached on later reads, each asked about once, never more than the cap in flight;
-- structured approvals, secrets, stale versions and unreadable text stay out.
+- structured approvals, secrets, stale versions and unreadable text stay out;
+- a summary names the human who raised the item only by a short display name, never an email, secret or id.
 The same modes on personal plan runners are in test_inbox_rewrite_jobs.py.
 Fictional people only: ana, ben, cara. Synthetic keys only.
 """
@@ -85,6 +86,28 @@ def _source(api, cand, cfg):
     with api.app.state.store.read() as c:
         found = RW.read_source(c, api.app.state.auth, _ben(api, c), RW._for_mode(cand, cfg))
     return found[0] if found else None
+
+
+def test_summary_names_only_a_visible_requester_without_exposing_email_or_secrets(api, monkeypatch):
+    from backend import teammate_access
+
+    cand = _thread(api, "Budget", "Can you approve my budget by Friday?")
+
+    def rename(name):
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE humans SET name=? WHERE id='ana'", (name,))
+
+    rename("Ana Lima")
+    assert _source(api, cand, ALL)["messages"][0]["name"] == "Ana Lima"
+    assert "name" not in _source(api, cand, UNCLEAR)["messages"][0]
+    for private in ("ana@acme.example", SYNTHETIC_ANTHROPIC_KEY, ""):
+        rename(private)
+        assert "name" not in _source(api, cand, ALL)["messages"][0]
+
+    rename("Ana Lima")
+    for visible_as in ("", "human:someone"):
+        monkeypatch.setattr(teammate_access.Known, "name", lambda _self, _actor, _root, value=visible_as: value)
+        assert "name" not in _source(api, cand, ALL)["messages"][0]
 
 
 def _writer(monkeypatch, answer):

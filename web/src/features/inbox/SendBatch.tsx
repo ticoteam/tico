@@ -27,26 +27,31 @@ export function isSendAsk(item: InboxItem): boolean {
   );
 }
 
-/** Collapse >= 2 eligible `Send:` email approval asks into a single anchor item (keeping the first card's `item_ref`
-    and position stable, capped at `SEND_BATCH_MAX`). Returns the collapsed list and the bundled items. */
-export function collapseSendAsks(items: readonly InboxItem[]): { items: InboxItem[]; batch: InboxItem[] } {
-  const eligible: InboxItem[] = [];
+const isTestSendAsk = (item: InboxItem) => /^Send: \[test(?:[ -]\d+)?\]/i.test(item.title);
+
+function batchHeading(batch: readonly InboxItem[]): string {
+  return batch.every(isTestSendAsk) ? `Review ${batch.length} emails labeled [TEST]` : `Send ${batch.length} emails?`;
+}
+
+/** Keep emails labeled as tests separate. Each group keeps its first item's position and identity. */
+export function collapseSendAsks(items: readonly InboxItem[]): { items: InboxItem[]; batches: InboxItem[][] } {
+  const tests: InboxItem[] = [];
+  const regular: InboxItem[] = [];
   for (const item of items) {
-    if (isSendAsk(item) && eligible.length < SEND_BATCH_MAX) eligible.push(item);
+    if (!isSendAsk(item)) continue;
+    const group = isTestSendAsk(item) ? tests : regular;
+    if (group.length < SEND_BATCH_MAX) group.push(item);
   }
-  if (eligible.length < 2) return { items: [...items], batch: [] };
-  const anchorRef = eligible[0]!.item_ref;
-  const hidden = new Set(eligible.slice(1).map((i) => i.item_ref));
+  const batches = [regular, tests].filter((batch) => batch.length >= 2);
+  const anchors = new Map(batches.map((batch) => [batch[0]!.item_ref, batchHeading(batch)] as const));
+  const hidden = new Set(batches.flatMap((batch) => batch.slice(1).map((i) => i.item_ref)));
   const collapsed: InboxItem[] = [];
   for (const item of items) {
     if (hidden.has(item.item_ref)) continue;
-    if (item.item_ref === anchorRef) {
-      collapsed.push({ ...item, title: `Send ${eligible.length} emails?` });
-    } else {
-      collapsed.push(item);
-    }
+    const title = anchors.get(item.item_ref);
+    collapsed.push(title ? { ...item, title } : item);
   }
-  return { items: collapsed, batch: eligible };
+  return { items: collapsed, batches };
 }
 
 interface LoadedEmailPreview {
@@ -99,6 +104,8 @@ export function SendBatchCard({
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
   const [submitting, setSubmitting] = useState(false);
+  const testBatch = batch.length > 0 && batch.every(isTestSendAsk);
+  const heading = batchHeading(batch);
 
   const previews = useQueries({
     queries: batch.map((item) => ({
@@ -225,17 +232,19 @@ export function SendBatchCard({
   };
 
   return (
-    <article className="ibx-card ibx-batch" aria-label={`Send ${batch.length} emails batch`}>
+    <article className="ibx-card ibx-batch" aria-label={testBatch ? heading : `Send ${batch.length} emails batch`}>
       <header className="ibx-batch-head">
-        <h2 className="ibx-title">Send {batch.length} emails?</h2>
+        <h2 className="ibx-title">{heading}</h2>
         <div className="ibx-batch-tools">
-          <Button
-            variant="quiet"
-            onClick={() => setSelected(new Set(allPicked ? [] : readyRows.map((r) => r.item.item_ref)))}
-            disabled={submitting || readyRows.length === 0}
-          >
-            {allPicked ? 'Select none' : 'Select previewed'}
-          </Button>
+          {!testBatch && (
+            <Button
+              variant="quiet"
+              onClick={() => setSelected(new Set(allPicked ? [] : readyRows.map((r) => r.item.item_ref)))}
+              disabled={submitting || readyRows.length === 0}
+            >
+              {allPicked ? 'Select none' : 'Select previewed'}
+            </Button>
+          )}
           <Button variant="quiet" onClick={onExpand} disabled={submitting} data-testid="inbox-batch-open-individually">
             Open individually
           </Button>

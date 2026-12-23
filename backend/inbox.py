@@ -1433,6 +1433,22 @@ def _page_rows(
     return rows, rows[:limit], reset
 
 
+MATCHING_MIN_CHARS = 100
+
+
+def _matching_key(cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> tuple[str, str] | None:
+    """A Main Threads card's (known human sender, full request text) when the text is long enough that a second card
+    with the same pair is the same ask sent to another thread. The pair stays in memory and never reaches the answer."""
+    if pinned or r.section != "main" or not cd.get("_matchable") or cd.get("passed_from"):
+        return None
+    text = cd.get("_clarity_text")
+    sender = cd.get("sender")
+    if not isinstance(text, str) or not isinstance(sender, str) or not sender.startswith("human:"):
+        return None
+    body = text.strip()
+    return (sender, body) if len(body) >= MATCHING_MIN_CHARS else None
+
+
 def _render_page(
     c: Any,
     built: Built,
@@ -1442,21 +1458,29 @@ def _render_page(
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
+    first_refs: dict[tuple[str, str], str] = {}
     for cd, r in shown:
         into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
+        pinned = built.pins.get(cd["item_ref"], False)
         item = _public(
             c,
             cd,
             r,
-            built.pins.get(cd["item_ref"], False),
+            pinned,
             str((into or {}).get("title") or ""),
             built.now,
             built.rewrites.get(cd["item_ref"]),
         )
+        key = _matching_key(cd, r, pinned)
+        first = first_refs.get(key) if key else None
+        if first:
+            item["matching_thread_ref"] = first
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
         items.append(item)
+        if key and not first:
+            first_refs[key] = cd["item_ref"]
     last = shown[len(items) - 1][1] if items else None
     more = last is not None and len(items) < len(rows)
     return {"items": items, "next_cursor": _cursor(last, built.order) if more else None, "reset": reset}

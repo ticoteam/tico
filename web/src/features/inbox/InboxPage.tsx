@@ -24,6 +24,7 @@ import { isDocumentApproval } from './InboxCard';
 import { InboxDeck, SnoozeButton } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
+import { groupMatchingThreads } from './matchingThreads';
 import { MobileCloseTaskDialog, MobileDetailsDialog, mobileUsesReplyBar } from './MobileInboxItem';
 import { PassMenu } from './PassMenu';
 import { prefetchCard } from './prefetch';
@@ -204,22 +205,22 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     read.hasNextPage &&
     visible([held], pending, section).length > 0 &&
     !(held.lane === 'threads' && held.thread_id && threadLost(held.thread_id));
-  const { rawItems, items, batch: sendBatch } = useMemo(() => {
+  // Main folds threads that carry the same verified ask into one card; the member the cursor names is the one shown.
+  const { rawItems, items, batches, matchGroups, folded } = useMemo(() => {
     const raw = keep && held ? [...listed.slice(0, last), held, ...listed.slice(last)] : listed;
-    const grouped = section === 'main' && !expandSends ? collapseSendAsks(raw) : { items: raw, batch: [] };
-    return { rawItems: raw, items: grouped.items, batch: grouped.batch };
-  }, [keep, held, listed, last, section, expandSends]);
-  const sendAnchorRef = sendBatch.length >= 2 ? sendBatch[0]!.item_ref : null;
-  const directFound = items.findIndex((i) => i.item_ref === at);
-  const found =
-    directFound >= 0
-      ? directFound
-      : sendAnchorRef && at && sendBatch.some((i) => i.item_ref === at)
-        ? items.findIndex((i) => i.item_ref === sendAnchorRef)
-        : -1;
+    const grouped = section === 'main' && !expandSends ? collapseSendAsks(raw) : { items: raw, batches: [] };
+    const rows = section === 'main' ? groupMatchingThreads(grouped.items, at) : grouped.items.map((item) => ({ item, members: [item] }));
+    const groups = new Map(rows.filter((r) => r.members.length > 1).map((r) => [r.item.item_ref, r.members] as const));
+    return { rawItems: raw, items: rows.map((r) => r.item), batches: grouped.batches, matchGroups: groups, folded: raw.length - rows.length };
+  }, [keep, held, listed, last, section, expandSends, at]);
+  const selectedBatch = at && batches.find((batch) => batch.some((i) => i.item_ref === at));
+  const selectedRef = selectedBatch ? selectedBatch[0]!.item_ref : at;
+  const found = items.findIndex((i) => i.item_ref === selectedRef);
   const index = fromTop ? 0 : found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
   const current = items[index];
-  const isSendBatchAnchor = !!current && current.item_ref === sendAnchorRef;
+  const sendBatch = batches.find((batch) => batch[0]?.item_ref === current?.item_ref);
+  const sendAnchorRef = sendBatch?.[0]?.item_ref;
+  const isSendBatchAnchor = !!sendBatch;
 
   // Keep frozen order and cursor synced only when refs, scoring state, or active item ref/version actually change
   // (never firing on object-identity churn from identical refetches).
@@ -281,9 +282,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const commits = useCommits();
   // A triage settles after its click (an answer, a reply, an Undo): it reads the deck as it is then, never as it was
   // drawn when the click came.
-  const live = useRef({ items, current, section });
+  const live = useRef({ items, current, section, matchGroups });
   useEffect(() => {
-    live.current = { items, current, section };
+    live.current = { items, current, section, matchGroups };
   });
   // each held card's place, by its version: the card that took it, so an Undo opens it again only while the person
   // is still there
@@ -297,7 +298,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       setPending((m) => new Map(m).set(key, kind));
       // the next card shows in its place, unless the person already moved on from it (a reply that lands late)
       if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze') || (view === 'passed' && kind === 'pass')) return;
-      const next = now[now.indexOf(on) + 1]?.item_ref ?? null;
+      const sibling = live.current.matchGroups.get(on.item_ref)?.find((other) => other.item_ref !== on.item_ref);
+      const next = sibling?.item_ref ?? now[now.indexOf(on) + 1]?.item_ref ?? null;
       tookPlace.current.set(key, next);
       setAt(next);
     },
@@ -566,8 +568,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // Inbox's, and a lane's own view counts what it has drawn.
   const counts = isQuick ? (lane === 'all' ? badge : undefined) : first?.counts;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
-  const collapsedDelta = sendBatch.length >= 2 ? sendBatch.length - 1 : 0;
-  const of = Math.max(section === 'main' ? left - collapsedDelta : 0, items.length);
+  const of = Math.max(section === 'main' ? left - folded : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
   const mobileSimple = cards && section === 'main' && !everyThread && !isSendBatchAnchor;
@@ -733,6 +734,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       }}
     />
   );
+  const matchGroup = current && !isSendBatchAnchor && !everyThread && activeSegment === 'source' ? matchGroups.get(current.item_ref) : undefined;
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
   const view = everyThread
     ? 'All threads'
@@ -925,8 +927,30 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               onPointerEnter={(e) => e.pointerType === 'mouse' && touch()}
               onFocus={touch}
             >
-              {isSendBatchAnchor ? (
+              {matchGroup && (
+                <details className="ibx-matching" key={matchGroup[0]!.item_ref}>
+                  <summary>
+                    <span>{matchGroup.length} matching threads</span>{' '}
+                    <span className="ibx-matching-to">Replying to {current?.title}</span>
+                  </summary>
+                  <ul>
+                    {matchGroup.map((m) => (
+                      <li key={m.item_ref}>
+                        <button
+                          type="button"
+                          aria-current={m.item_ref === current?.item_ref ? 'true' : undefined}
+                          onClick={() => selectFromQueue(m.item_ref)}
+                        >
+                          {m.title}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {sendBatch ? (
                 <SendBatchCard
+                  key={sendAnchorRef}
                   batch={sendBatch}
                   canSkip={index < items.length - 1}
                   onApproved={(approvedRefs) => {

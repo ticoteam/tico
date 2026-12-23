@@ -354,7 +354,7 @@ describe('a card’s summary', () => {
     expect(screen.queryByText(FREE.line)).toBeNull();
   });
 
-  it('never swaps a late summary in while the card is read; the next version shows it', async () => {
+  it('never swaps a late summary in while the card is read; Show summary reveals it for this version only', async () => {
     let show: (next: InboxItem) => void = () => undefined;
     const Host = () => {
       const [item, setItem] = useState<InboxItem>(THREAD);
@@ -366,8 +366,18 @@ describe('a card’s summary', () => {
     const rewrite = { ask: 'The lease was renewed until June.' };
     act(() => show({ ...THREAD, rewrite }));
     expect(screen.getByRole('heading', { name: 'Lease' })).toBeTruthy();
-    act(() => show({ ...THREAD, item_version: '42', rewrite }));
+    expect(screen.queryByRole('heading', { name: rewrite.ask })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show summary' }));
     expect(screen.getByRole('heading', { name: rewrite.ask })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show summary' })).toBeNull();
+    act(() => show({ ...THREAD, rewrite: { ask: 'The lease ends in May.' } }));
+    expect(screen.getByRole('heading', { name: rewrite.ask })).toBeTruthy();
+    act(() => show({ ...THREAD, item_version: '42' }));
+    expect(screen.getByRole('heading', { name: 'Lease' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show summary' })).toBeNull();
+    act(() => show({ ...THREAD, item_version: '43', rewrite }));
+    expect(screen.getByRole('heading', { name: rewrite.ask })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show summary' })).toBeNull();
   });
 
   it('never heads mail, a held write or a request', async () => {

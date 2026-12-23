@@ -115,6 +115,9 @@ class InboxItem(TypedDict):
     reply_thread_id: NotRequired[str]
     """Threads: the sub-thread that @ is in, when it is not the root (a Slack thread reply): the card's replies post
     there"""
+    matching_thread_ref: NotRequired[str]
+    """Threads, Main: the item_ref of an earlier card on this page where the same person sent the same full request
+    (at least 100 characters) in another thread; the web app groups the two"""
     mailbox: NotRequired[str]
     mailbox_id: NotRequired[str]
     mail_thread_id: NotRequired[str]

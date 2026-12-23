@@ -67,6 +67,7 @@ import {
   isRewriteEligible,
   keyRequestTitle,
   splitAskLead,
+  useRevealableRewrite,
   useScopedFeedbackDraft,
   useStableRewrite,
 } from './mobileRewrite';
@@ -1419,7 +1420,7 @@ function MobileGeneralItem({
 }) {
   const navigate = useNavigate();
   const eligible = isRewriteEligible(item);
-  const stableRewrite = useStableRewrite(item, eligible);
+  const [stableRewrite, revealRewrite] = useRevealableRewrite(item, eligible);
   const showSide = segment === 'team' && !!item.side?.thread_id;
   const rawTitle = item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title;
   const title = stableRewrite ? stableRewrite.ask : rawTitle;
@@ -1431,6 +1432,13 @@ function MobileGeneralItem({
     <>
       <MobileCardHead item={item} />
       <h2 className="ibx-mob-title">{title}</h2>
+      {!showSide && item.lane === 'threads' && revealRewrite && (
+        <div className="ibx-mob-inline-act">
+          <Button variant="quiet" onClick={revealRewrite}>
+            Show summary
+          </Button>
+        </div>
+      )}
       {item.passed_from && (
         <div className="ibx-passed-banner" role="note">
           <Pill>Passed by {item.passed_from.owner_name}</Pill>

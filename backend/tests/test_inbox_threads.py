@@ -1012,6 +1012,36 @@ def test_an_at_in_a_sub_thread_opens_on_it_and_replies_go_into_that_sub_thread(a
     assert card["reply_thread_id"] == sub
 
 
+def test_the_same_long_ask_from_one_person_in_two_threads_points_the_second_card_at_the_first(api):
+    """Ben sends Ana the same full request in two threads: both cards stay in Main and the later one names the earlier
+    (`matching_thread_ref`). A different ending is a different ask, and the private text never reaches the answer."""
+    ask = (
+        "@ana please review the vendor contract renewal, check the payment schedule against this quarter's budget,"
+        " and tell me by Friday whether we sign it"
+    )
+    one = members_thread(api, title="Vendors")
+    say(api, one, ask, actor="human:ben")
+    two = members_thread(api, title="Contracts")
+    say(api, two, ask, actor="human:ben")
+    other = members_thread(api, title="Budget")
+    say(api, other, ask + " or wait a month", actor="human:ben")
+    different = members_thread(api, title="Finance")
+    say(api, different, ask, actor="human:cara")
+
+    body = get(api, "inbox?lane=threads", token="ana-test")
+    cards = [i for i in body["items"] if i.get("thread_id") in (one, two, other)]
+    assert sorted(i["thread_id"] for i in cards) == sorted([one, two, other])
+    assert all(i["section"] == "main" for i in cards)
+    first, second = [i for i in cards if i["thread_id"] in (one, two)]
+    assert "matching_thread_ref" not in first
+    assert second["matching_thread_ref"] == first["item_ref"]
+    assert "matching_thread_ref" not in next(i for i in cards if i["thread_id"] == other)
+    assert "matching_thread_ref" not in next(i for i in body["items"] if i["thread_id"] == different)
+    assert "_matchable" not in json.dumps(body) and "_clarity_text" not in json.dumps(body)
+    say(api, one, "Already signed.", actor="human:ben")
+    assert all("matching_thread_ref" not in card for card in lane(api)[0].values())
+
+
 def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_a_persons_or_active_in_subthread(api):
     """Unpinned, unsnoozed threads whose latest open-subtree activity is older than 45 days do not surface in Inbox;
     pinned threads, snoozed threads, a person's open @ of the reader and old roots with a recent subthread reply stay

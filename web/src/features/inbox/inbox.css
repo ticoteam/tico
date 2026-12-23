@@ -1372,6 +1372,45 @@
   display: contents;
 }
 
+.ibx-matching {
+  width: 100%;
+  max-width: 720px;
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+  margin: 0 0 var(--s-2);
+  padding-inline: var(--s-2);
+}
+
+.ibx-matching summary {
+  cursor: pointer;
+}
+
+.ibx-matching-to {
+  color: var(--ink-2);
+  margin-inline-start: var(--s-2);
+}
+
+.ibx-matching ul {
+  margin: var(--s-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ibx-matching button {
+  min-height: 44px;
+  padding: 0 var(--s-2);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ibx-matching button[aria-current="true"] {
+  font-weight: 600;
+}
+
 /* mobile-only simplified Inbox item view (320-430px, light & dark, desktop untouched) */
 :where(html[data-layout="cards"]) {
   .ibx .pk-head {

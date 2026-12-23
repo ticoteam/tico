@@ -18,7 +18,7 @@ import { Segmented } from '@/kit/Segmented';
 import { idWords, isTico, TICO_NAME } from '@/lib/actors';
 import { Dot } from '@/tico/dot';
 import { receivedLetters, splitQuotedMail } from './mailFormat';
-import { isRewriteEligible, normalizeRewrite, splitAskLead, useStableRewrite, type SplitAsk } from './mobileRewrite';
+import { isRewriteEligible, normalizeRewrite, splitAskLead, useRevealableRewrite, type SplitAsk } from './mobileRewrite';
 import type { InboxItem } from './queries';
 import { answeredHere, inlineOf, nativeHref, pin, type Triage } from './triage';
 
@@ -228,13 +228,13 @@ function useSummarizable(item: InboxItem): boolean {
 
 /** The item's summary as its card says it: a short heading and what is left of it. Words the card already says are left
     out; none until there is a summary to show. */
-function useSummary(item: InboxItem): { heading: string; context: string } | null {
-  const rewrite = useStableRewrite(item, useSummarizable(item));
-  if (!rewrite) return null;
+function useSummary(item: InboxItem): [{ heading: string; context: string } | null, (() => void) | undefined] {
+  const [rewrite, reveal] = useRevealableRewrite(item, useSummarizable(item));
+  if (!rewrite) return [null, reveal];
   const title = titleOf(item);
   const line = item.lane === 'tasks' ? lineOf(item) : undefined;
   const { lead, rest }: SplitAsk = rewrite.ask === line ? { lead: title } : splitAskLead(rewrite.ask);
-  return { heading: lead, context: [rest, rewrite.context].filter((x) => x && x !== line && x !== title).join(' ') };
+  return [{ heading: lead, context: [rest, rewrite.context].filter((x) => x && x !== line && x !== title).join(' ') }, undefined];
 }
 
 /** The title (`heading`, its summary, in its place when there is one), and on a Tasks item the ↗ that opens where it
@@ -457,13 +457,19 @@ export function InboxCard({
   onUseInEmail?: (text: string) => void;
 }) {
   const showSide = segment === 'team' && !!item.side?.thread_id;
-  const summary = useSummary(item);
+  const [summary, revealSummary] = useSummary(item);
+  const showSummary = item.lane === 'threads' && !showSide ? revealSummary : undefined;
   return (
     <article className="ibx-card" data-lane={item.lane} aria-label={item.title} data-target={`inbox-item:${item.item_ref}`}>
       <CardHead item={item} from={!asksWithFace(item)} />
       <Title item={item} heading={summary?.heading} />
       {summary?.context && <p className="ibx-sum">{summary.context}</p>}
       {summary && summary.heading !== titleOf(item) && <p className="ibx-title-was">{titleOf(item)}</p>}
+      {showSummary && (
+        <Button variant="quiet" onClick={showSummary}>
+          Show summary
+        </Button>
+      )}
       {item.passed_from && (
         <div className="ibx-passed-banner" role="note">
           <Pill>Passed by {item.passed_from.owner_name}</Pill>
