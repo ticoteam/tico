@@ -110,6 +110,39 @@ def test_a_vendor_that_answers_a_bad_key_with_403_reads_rejected_and_an_mcp_403_
     assert shown(api, other) == ("Working", "ok", False)
 
 
+def test_a_tool_that_stopped_answering_is_not_working_because_a_call_worked_this_morning(api, monkeypatch):
+    setup(api)
+    tid = tool(api, "Acme API", base_url="https://api.acme.example", check_path="/me")["id"]
+    key(api, tid, SECRET)
+
+    def check(code):
+        answer(monkeypatch, code)
+        post(api, f"api-tools/{tid}/check", {})
+
+    def earlier(hours):
+        """Everything so far happened `hours` before it did."""
+        with api.app.state.store.transaction() as c:
+            for table, column in (("tool_checks", "checked_at"), ("tool_calls", "created_at")):
+                for row in c.execute(f"SELECT rowid, {column} FROM {table}").fetchall():
+                    c.execute(f"UPDATE {table} SET {column}=? WHERE rowid=?", (H.shift(row[1], hours=-hours), row[0]))
+
+    check(200)
+    calls(api, tid, [200, 200], hours_ago=0)
+    earlier(2)
+    check(500)
+    assert shown(api, tid) == ("Working", "ok", False)  # one failed check may be a blip
+    calls(api, tid, [500], hours_ago=0)
+    check(500)
+    assert shown(api, tid) == ("Check failed", "fail", True)
+    calls(api, tid, [200], hours_ago=0)
+    assert shown(api, tid) == ("Working", "ok", False)  # a call works again: so does the tool
+    earlier(1)
+    check(500)
+    check(500)
+    # the check goes on failing though calls worked beside it: its path is the trouble, not the tool
+    assert shown(api, tid) == ("Working", "ok", False)
+
+
 def test_the_scheduler_checks_computer_tools_with_a_known_services_path_but_never_an_id(api, monkeypatch):
     setup(api)
     close = tool(api)["id"]
