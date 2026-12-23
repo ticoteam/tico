@@ -5,7 +5,7 @@
   .shell-col,.desk-row,.desk-tico,.desk-ws,.desk-wspage{display:block;position:static;animation:none}
   :is(.shell-title,.desk-rail,.desk-kids,.shell-handle,.composer,.conv-foot,.pk-foot,.pk-doc-side,.page-tabs,.toast,.ib,.msg-readall){display:none!important}
   /* what scrolls or folds on screen is as long as what it holds */
-  :is(.pane,.pk,.pk-body,.page-body,.pk-doc-body,.board,.split,.split>*,.conv-body,.chat-body,.rail-body,.tl-list,.tl-vl,.lib-vl,.set-vl,.br-list,.mb-list,.fv-main,.fv-desk,.tv-view,.vw,.vw-body,.tmd,.msg-body.is-folded){
+  :is(.pane,.pk,.pk-body,.page-body,.pk-doc-body,.board,.split,.split>*,.conv-body,.chat-body,.rail-body,.tl-list,.tl-vl,.lib-vl,.set-vl,.br-list,.mb-list,.fv-main,.fv-desk,.vw-scroll,.tv-view,.vw,.vw-body,.tmd,.msg-body.is-folded){
     height:auto!important;max-height:none!important;overflow:visible!important;-webkit-mask-image:none!important;mask-image:none!important;box-shadow:none!important;container-type:normal!important}
   /* a long list draws every row for paper (kit/VirtualList): one under the other, not placed by its scroll */
   .vl-space{height:auto!important}

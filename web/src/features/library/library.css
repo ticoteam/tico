@@ -106,6 +106,10 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 .vw-body>.lib.fv-embed{height:100%}
 .vw-body .lib .fv-desk,.vw-body .lib .fv-frame{margin:0;border-radius:0;box-shadow:none}
 .vw-body .lib .fv-main{padding:var(--s-4) var(--s-6)}
+.vw-body .lib .fv-main .table th{top:calc(var(--s-4) * -1)}
+/* what a chat's file view draws (conversation/cards.css), in this page's own scroller */
+.lib .fcard-full{height:auto}
+.lib .fcard-full .fcard-diff .dl{margin:0;padding:0 var(--s-2) 0 0}
 /* a PDF (PdfView): PDF.js's pages as one scroll on the desk, each a sheet as wide as the frame (wider when zoomed in,
    centred while it fits); the page count, zoom and Expand float at the corner clear of the scroll bar. Over the window
    the scroll fills the scrim under one bar on the scrim's ink, as a picture's does (kit/PictureViewer) */

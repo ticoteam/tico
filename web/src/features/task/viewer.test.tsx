@@ -12,6 +12,7 @@ import { fakePdf } from '@/test/fakePdf';
 import { wordQuery, type TaskData } from './queries';
 import { tabLabel } from './model';
 import { TaskPage } from './TaskPage';
+import { asksRange, ranged } from '@/test/ranged';
 import { plainTaskUrl } from '@/test/taskReads';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
@@ -75,6 +76,7 @@ beforeEach(() => {
     calls.push(`${init?.method ?? 'GET'} ${url}`);
     const r = reply(url) ?? base(url);
     const type = r.type ?? 'application/json';
+    if (asksRange(init) && !type.includes('json')) return ranged(r.body as string);
     return new Response(type.includes('json') ? JSON.stringify(r.body) : (r.body as string | Uint8Array<ArrayBuffer>), { status: r.status ?? 200, headers: { 'Content-Type': type } });
   });
 });
@@ -352,7 +354,7 @@ describe('the file viewer, by type', () => {
   });
 
   it('reads plain text and a CSV table', async () => {
-    reply = (url) => (url.endsWith('/versions/1') ? { body: 'a,b\n1,2', type: 'text/csv' } : null);
+    reply = (url) => (url.endsWith('/files/f1?v=1') ? { body: 'a,b\n1,2', type: 'text/csv' } : null);
     at({ id: 'f1', version: 1, mime: 'text/csv' });
     expect(await screen.findByRole('columnheader', { name: 'a' })).toBeTruthy();
     reply = () => null;
@@ -374,7 +376,7 @@ describe('the file viewer, by type', () => {
   });
 
   it('offers anything else for download only', async () => {
-    at({ mime: 'application/zip', name: 'logs.zip', size: 900 });
+    at({ mime: 'application/gzip', name: 'logs.gz', size: 900 });
     expect(await screen.findByRole('link', { name: 'Download' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open' })).toBeNull();
   });
