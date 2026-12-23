@@ -83,15 +83,17 @@ def prime_attempt_details(c, ids):
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
         marks = ",".join("?" * len(chunk))
+        cols = ("state", "started_at", "result", "finished_at")
         attempts = {
-            row["id"]: row
+            row["id"]: read_cache.projected(row, cols)
             for row in c.execute(
                 f"SELECT id,state,started_at,result,finished_at FROM attempts WHERE id IN ({marks})", chunk
             )
         }
         read_cache.prime(c, ATTEMPT_DETAIL_SQL, {(aid,): attempts.get(aid) for aid in chunk})
+        cols = ("end_reason", "ended_at", "last_event", "last_event_at", "heartbeat_at", "stalled_at")
         diags = {
-            row["attempt_id"]: row
+            row["attempt_id"]: read_cache.projected(row, cols)
             for row in c.execute(
                 "SELECT attempt_id,end_reason,ended_at,last_event,last_event_at,heartbeat_at,stalled_at "
                 f"FROM attempt_diagnostics WHERE attempt_id IN ({marks})",
@@ -105,7 +107,7 @@ def prime_attempt_details(c, ids):
             {(aid,): diags.get(aid) for aid in chunk},
         )
         snaps = {
-            row["attempt_id"]: row
+            row["attempt_id"]: read_cache.projected(row, ("at_start", "at_end"))
             for row in c.execute(
                 f"SELECT attempt_id,at_start,at_end FROM attempt_load_snapshots WHERE attempt_id IN ({marks})", chunk
             )

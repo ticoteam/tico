@@ -207,6 +207,7 @@ def prime_views(c, rows):
     page_access.prime_containers(c, rows)
     current = {row["id"]: row["current_version"] for row in rows}
     found = {}
+    cols = ("version", "actor", "created_at", "app", "digest")
     for part in H.chunks(sorted(current)):
         marks = ",".join("?" * len(part))
         for v in c.execute(
@@ -215,7 +216,7 @@ def prime_views(c, rows):
             "WHERE v.file_id IN (%s)" % marks,
             part,
         ):
-            found[v["file_id"]] = v
+            found[v["file_id"]] = read_cache.projected(v, cols)
     # The query joins each file to its current version only, so a file's row is its current_version's, or none.
     read_cache.prime(c, VIEW_VERSION_SQL, {(fid, ver): found.get(fid) for fid, ver in current.items()})
     replaced_ids = sorted({r["replaced_by_id"] for r in rows if "replaced_by_id" in r.keys() and r["replaced_by_id"]})

@@ -129,7 +129,7 @@ def prime(c: Any, rows: Iterable[Any]) -> None:
             f"WHERE file_id IN ({marks}) GROUP BY file_id,actor ORDER BY last_at DESC,actor",
             part,
         ):
-            writers[row["file_id"]].append(row)
+            writers[row["file_id"]].append(read_cache.projected(row, ("actor", "versions", "last_at")))
     read_cache.prime_rows(c, LINKS_SQL, {(fid,): value for fid, value in links.items()})
     read_cache.prime_rows(c, WRITERS_SQL, {(fid,): value for fid, value in writers.items()})
     targets = {str(r["target"]) for found in links.values() for r in found}

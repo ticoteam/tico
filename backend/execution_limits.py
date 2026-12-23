@@ -643,17 +643,22 @@ def cooling_off_loads(c: Any):
     (model_subscriptions.held_plan's live=True)."""
     E = _E()
     from . import claim_loads, roster_clock
-    from .read_cache import cache, prime
+    from .read_cache import cache, one_col, prime
 
     if cast(Any, cache)(c) is None:
         return None
     shared = roster_clock.configs(c)
     configs = (
-        {r["bot"]: r for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")}
+        {
+            r["bot"]: E.BS.OneRow((r["config"],))
+            for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")
+        }
         if shared is None
         else {bot: E.BS.OneRow((text,)) for bot, text in shared.items()}
     )
-    places = {r["bot"]: r for r in c.execute("SELECT runner_id,bot FROM assignments")}
+    places = {
+        r["bot"]: one_col("runner_id", r["runner_id"]) for r in c.execute("SELECT runner_id,bot FROM assignments")
+    }
     bots = configs.keys() | places.keys()
     cast(Any, prime)(c, E.BS.ONE_SQL, {(b,): configs.get(b) for b in bots})
     cast(Any, prime)(c, E.PLACE_SQL, {(b,): places.get(b) for b in bots})
