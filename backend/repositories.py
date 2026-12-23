@@ -492,6 +492,7 @@ class Reads:
         self.creation = metadata(c, REPO_CREATION_GRANTS)
         self.flags = {flag: metadata(c, key) for flag, key, *_ in FLAGS}
         self.all_flags = {flag: metadata(c, key) for flag, key in ALL_STORED.items()}
+        self._all_configs = all_configs
         self._enabled = self._bot_repos = self._all = None
         self._ticked = {}
 
@@ -518,7 +519,7 @@ class Reads:
         """Every bot's own repository, and the enabled shared ones, for a bot granted all of them."""
         if self._all is None:
             self._all = (
-                [r[0] for r in self.c.execute('SELECT repo FROM bot_config')],
+                [row['repo'] for row in self._all_configs.values()],
                 [r[0] for r in self.c.execute('SELECT full_name FROM repositories WHERE enabled=1 AND bot_repo=0')],
             )
         return self._all
@@ -1562,10 +1563,15 @@ class RepoClaim(Contract):
 
 
 def _human(request, store, change=False):
+    with store.read() as c:
+        validate_identity(c, request.state.identity)
+    return _teammate(request, change)
+
+
+def _teammate(request, change=False):
+    """The person asking, whose sign-in the caller has checked (`validate_identity`)."""
     auth: Auth = request.app.state.auth
     who = request.state.identity
-    with store.read() as c:
-        validate_identity(c, who)
     if who.role not in ('human', 'owner') or (change and who.role != 'owner' and not auth.bot_admin(who)):
         raise Problem(
             'forbidden',
@@ -1575,27 +1581,27 @@ def _human(request, store, change=False):
     return who
 
 
-def _listing(store, service):
-    with store.read() as c:
-        repos = [
-            dict(r)
-            for r in c.execute(
-                'SELECT full_name,enabled,bot_repo,default_branch,setup_command,setup_source,reachable,last_seen_at FROM repositories ORDER BY full_name'
-            )
-        ]
-        archived = metadata(c, 'repositories-archived')
-        for r in repos:
-            r['archived'] = archived.get(r['full_name'].lower())
-            for key in ('enabled', 'bot_repo', 'reachable'):
-                r[key] = bool(r[key])
-        github_row = service.row(c)
-        return {
-            'repositories': repos,
-            'new_bot_default': new_bot_default(c),
-            'github_connected': bool(github_row),
-            # An App that was created but never installed cannot reach any repository.
-            'github_installed': bool(github_row and github_row['installation_id']),
-        }
+def _listing(c, service):
+    read_cache.prime_metadata(c, ('repositories-archived', SETTINGS))
+    repos = [
+        dict(r)
+        for r in c.execute(
+            'SELECT full_name,enabled,bot_repo,default_branch,setup_command,setup_source,reachable,last_seen_at FROM repositories ORDER BY full_name'
+        )
+    ]
+    archived = metadata(c, 'repositories-archived')
+    for r in repos:
+        r['archived'] = archived.get(r['full_name'].lower())
+        for key in ('enabled', 'bot_repo', 'reachable'):
+            r[key] = bool(r[key])
+    github_row = service.row(c)
+    return {
+        'repositories': repos,
+        'new_bot_default': new_bot_default(c),
+        'github_connected': bool(github_row),
+        # An App that was created but never installed cannot reach any repository.
+        'github_installed': bool(github_row and github_row['installation_id']),
+    }
 
 
 router = api_routing.router()
@@ -1616,8 +1622,10 @@ router = api_routing.router()
 def repo_list(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
-    _human(request, store)
-    return _listing(store, service)
+    with store.read_transaction() as c:
+        validate_identity(c, request.state.identity)
+        _teammate(request)
+        return _listing(c, service)
 
 
 @router.post(
@@ -1639,7 +1647,8 @@ def refresh(request: Request, deps: Injected):
     service: GitHubApp = request.app.state.github_app
     _human(request, store, True)
     sync(service)
-    return _listing(store, service)
+    with store.read_transaction() as c:
+        return _listing(c, service)
 
 
 @router.post(
@@ -1737,32 +1746,20 @@ def update(request: Request, owner: str, repo: str, body: RepoUpdate, deps: Inje
     return after
 
 
-def _by_agent_ops(request, store, bot):
-    """Agent Ops in its own run manages every bot's repositories (`Auth.agent_ops_manages`); None for anyone else."""
-    auth: Auth = request.app.state.auth
-    who = request.state.identity
-    with store.read() as c:
-        validate_identity(c, who)
-        return who if auth.agent_ops_manages(c, who, bot) else None
-
-
-def _itself(request, store, bot):
-    """A bot reading its own repository access (`tico bot repos <itself>`): which repositories it can use."""
-    who = request.state.identity
-    with store.read() as c:
-        validate_identity(c, who)
-    return who if who.role == 'bot' and who.actor == 'bot:' + bot else None
-
-
-def _may_change(request, store, bot):
+def _may_change(c, request, bot):
     """(who, may change `bot`'s repositories, why not): Agent Ops in its own run, the owner, or an admin, and a
-    built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this."""
+    built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this. A bot may read its own
+    (`tico bot repos <itself>`): which repositories it can use."""
     auth: Auth = request.app.state.auth
-    by_agent_ops = _by_agent_ops(request, store, bot)
-    who = by_agent_ops or _itself(request, store, bot) or _human(request, store)
+    who = request.state.identity
+    validate_identity(c, who)
+    # Agent Ops in its own run manages every bot's repositories (`Auth.agent_ops_manages`).
+    by_agent_ops = auth.agent_ops_manages(c, who, bot)
+    if not by_agent_ops and not (who.role == 'bot' and who.actor == 'bot:' + bot):
+        _teammate(request)
     if auth.system_bot(bot) and who.role != 'owner':
         return who, False, 'Only the Owner changes Built-in bots'
-    ok = by_agent_ops is not None or who.role == 'owner' or (who.role == 'human' and bool(auth.bot_admin(who)))
+    ok = by_agent_ops or who.role == 'owner' or (who.role == 'human' and bool(auth.bot_admin(who)))
     return who, ok, 'Only the owner or an admin changes repository access'
 
 
@@ -1774,10 +1771,9 @@ def bot_get(request: Request, bot: str, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
     auth: Auth = request.app.state.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-    who, can_change, _why = _may_change(request, store, bot)
-    with store.read() as c:
+        who, can_change, _why = _may_change(c, request, bot)
         if who.role != 'bot' and not auth.bot_access(c, who, bot)['see']:
             raise Problem('forbidden', 'This bot is not visible to you', 403)
         row = service.row(c)
@@ -1793,9 +1789,9 @@ def bot_get(request: Request, bot: str, deps: Injected):
 def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-    who, ok, why = _may_change(request, store, bot)
+        who, ok, why = _may_change(c, request, bot)
     if not ok:
         raise Problem('forbidden', why, 403)
     with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
@@ -1881,7 +1877,7 @@ def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
 def _computer(request, store, service):
     execution: Execution = request.app.state.execution
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         validate_identity(c, who)
         if not execution.runner(c, who):
             raise Problem("forbidden", "This computer is no longer registered", 403)
@@ -1898,17 +1894,21 @@ def computer_get(request: Request, deps: Injected):
     actor = who.actor if who.role == 'bot' else who.task_actor if str(who.task_actor).startswith('bot:') else ''
     if not actor:
         return _computer(request, store, service)
-    with store.read() as c:
+    with store.read_transaction() as c:
         validate_identity(c, who)
         row = service.row(c)
         bot = H.actor_id(actor)
-        grants = access(c, bot, row['org'] if row else store.settings.github_owner)['effective']
+        reads = Reads(c, [bot])
+        grants = access(c, bot, row['org'] if row else store.settings.github_owner, reads)['effective']
+        # Any repository row, ticked or not: a bot's own may not be. The IN compares as the NOCASE column does.
+        found = reads._rows(
+            'SELECT full_name,default_branch,setup_command FROM repositories WHERE full_name IN (',
+            [grant['full_name'] for grant in grants],
+        )
+        repos = {nocase(name): repo for name, repo in found.items()}
         result = []
         for grant in grants:
-            repo = c.execute(
-                'SELECT full_name,default_branch,setup_command FROM repositories WHERE full_name=?',
-                (grant['full_name'],),
-            ).fetchone()
+            repo = repos.get(nocase(grant['full_name']))
             result.append(
                 {
                     **(
