@@ -270,18 +270,19 @@ def elapsed(c, key, at, gap):
     return last is None or at - last >= gap
 
 
-def has_capacity(c, m, status=None):
+def has_capacity(c, m, status=None, slow_disk=False):
+    """Whether it has room for more work; `slow_disk` takes a busy disk too, where the other choice is worse."""
     rid = m["id"]
     return (
         not start_places.computer_hold(c, rid, row=m, status=status)
-        and not start_places.disk_busy(m)
+        and (slow_disk or not start_places.disk_busy(m))
         and not start_places.ready_waiting(c, rid)
         and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
         and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
     )
 
 
-def reclaimable(c, m, at):
+def reclaimable(c, m, at, slow_disk):
     disk = m["disk"]
     rid = m["id"]
     return (
@@ -290,7 +291,7 @@ def reclaimable(c, m, at):
         and disk["free_bytes"] >= 25 * 1024**3
         and bases._pct(disk) > 30
         and elapsed(c, RECLAIM_KEY + rid, at, RECLAIM_GAP)
-        and has_capacity(c, m)
+        and has_capacity(c, m, slow_disk=slow_disk)
     )
 
 
@@ -369,7 +370,7 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 # paid machine just to rescue a queue.
                 rescued = False
                 if m["online"] and CM.out_of_disk(m["disk"]):
-                    warm = [t for t in roomy if t["online"] and has_capacity(c, t)]
+                    warm = [t for t in roomy if t["online"] and has_capacity(c, t, slow_disk=True)]
                     if warm:
                         rescued = transfer(c, execution, m, warm, "disk_hold", at)
                 if rescued or (roomy and transfer(c, execution, m, roomy, "low_disk", at)):
@@ -377,7 +378,8 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                     if execution:
                         CM.put_meta(c, bases.MOVED_KEY + key, str(at))
             elif m["tier"] and not guided:
-                byo = [t for t in others if reclaimable(c, t, at)]
+                # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
+                byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
                 if byo:
                     changed |= transfer(c, execution, m, byo, "reclaim", at)
         if not drain_only and "gentle" in looks and not changed and not guided:
