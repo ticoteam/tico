@@ -392,7 +392,8 @@ def test_the_weekly_pass_leaves_a_large_analysed_table_alone_until_it_is_stale(t
         c.execute("CREATE INDEX large_y ON large(y)")
     analysed.clear()
     planner_stats.refresh(s, every=True, min_bytes=0)
-    assert [limit for name, limit in analysed if name == "large"] == [planner_stats.LIMITED]
+    # the new index alone, not the table: ANALYZE of a whole table counts every index under the write lock
+    assert [x for x in analysed if x[0].startswith("large")] == [("large_y", planner_stats.LIMITED)]
     with s.read() as c:
         assert c.execute("SELECT stat FROM sqlite_stat1 WHERE idx='large_y'").fetchone()
     s.close()

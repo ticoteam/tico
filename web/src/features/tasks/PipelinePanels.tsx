@@ -50,6 +50,7 @@ import {
   type PipelineSettingsRecord,
   type StageDraft,
 } from './queries';
+import { InlineNumber } from './InlineNumber';
 import { mayChangeLine } from './many';
 import { StagePreviewTray } from './StagePreviewTray';
 import { MoreStageRules, useInlineStageRule } from './StageRules';
@@ -67,6 +68,11 @@ const GOAL_MAX = 4000;
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const settingsOf = (q: Req) => (q.settings ?? {}) as Req;
+/** The requirement with one of its settings changed; undefined takes the setting away. */
+const withSetting = (q: Req, name: string, value: unknown): Req => {
+  const { [name]: _was, ...rest } = settingsOf(q);
+  return { ...q, settings: value === undefined ? rest : { ...rest, [name]: value } };
+};
 const conditionOf = (q: Req) => (str(q.kind) === 'item' ? str(q.condition) : str(q.kind));
 const peopleOnly = (q: Req) => (str(q.kind) === 'ok' || str(q.kind) === 'page') && str(q.who_oks) === 'people_only';
 const isCheck = (q: Req) => str(q.kind) === 'check';
@@ -1683,15 +1689,7 @@ function StageEditorPanel({
                         aria-label="Document"
                         placeholder="Any page (agent chooses label)"
                         value={doc}
-                        onChange={(e) => {
-                          const nextDoc = e.target.value;
-                          updateReq(i, (q) => {
-                            const nextSettings = { ...settingsOf(q) };
-                            if (nextDoc.trim()) nextSettings.document = nextDoc;
-                            else delete nextSettings.document;
-                            return { ...q, settings: nextSettings };
-                          });
-                        }}
+                        onChange={(e) => updateReq(i, (q) => withSetting(q, 'document', e.target.value.trim() ? e.target.value : undefined))}
                       />
                       <span className="sp-ml-lab">Label</span>
                       <input
@@ -1782,40 +1780,19 @@ function StageEditorPanel({
                         rows={2}
                         placeholder="What the decision model checks on this page (optional)"
                         value={typeof s.rubric === 'string' ? s.rubric : ''}
-                        onChange={(e) =>
-                          updateReq(i, (q) => {
-                            const nextSettings = { ...settingsOf(q) };
-                            if (e.target.value) nextSettings.rubric = e.target.value;
-                            else delete nextSettings.rubric;
-                            return { ...q, settings: nextSettings };
-                          })
-                        }
+                        onChange={(e) => updateReq(i, (q) => withSetting(q, 'rubric', e.target.value || undefined))}
                       />
                       <span className="sp-ml-lab">Options</span>
                       <div className="sp-ml-row">
                         <Checkbox
                           label="Newest commit"
                           checked={!!s.at_head}
-                          onCheckedChange={(on) =>
-                            updateReq(i, (q) => {
-                              const nextSettings = { ...settingsOf(q) };
-                              if (on) nextSettings.at_head = true;
-                              else delete nextSettings.at_head;
-                              return { ...q, settings: nextSettings };
-                            })
-                          }
+                          onCheckedChange={(on) => updateReq(i, (q) => withSetting(q, 'at_head', on || undefined))}
                         />
                         <Checkbox
                           label="With release"
                           checked={!!s.with_release}
-                          onCheckedChange={(on) =>
-                            updateReq(i, (q) => {
-                              const nextSettings = { ...settingsOf(q) };
-                              if (on) nextSettings.with_release = true;
-                              else delete nextSettings.with_release;
-                              return { ...q, settings: nextSettings };
-                            })
-                          }
+                          onCheckedChange={(on) => updateReq(i, (q) => withSetting(q, 'with_release', on || undefined))}
                         />
                       </div>
                       <div className="sp-ml-acts">
@@ -1897,29 +1874,14 @@ function StageEditorPanel({
                         aria-label="Release repository"
                         placeholder="Same as PR (owner/repo)"
                         value={typeof s.release_repo === 'string' ? s.release_repo : ''}
-                        onChange={(e) =>
-                          updateReq(i, (q) => {
-                            const nextSettings = { ...settingsOf(q) };
-                            const repo = e.target.value.trim();
-                            if (repo) nextSettings.release_repo = repo;
-                            else delete nextSettings.release_repo;
-                            return { ...q, settings: nextSettings };
-                          })
-                        }
+                        onChange={(e) => updateReq(i, (q) => withSetting(q, 'release_repo', e.target.value.trim() || undefined))}
                       />
                       <span className="sp-ml-lab">Pre-releases</span>
                       <div className="sp-ml-row">
                         <Checkbox
                           label="Include pre-releases"
                           checked={s.prereleases !== false}
-                          onCheckedChange={(on) =>
-                            updateReq(i, (q) => {
-                              const nextSettings = { ...settingsOf(q) };
-                              if (on) delete nextSettings.prereleases;
-                              else nextSettings.prereleases = false;
-                              return { ...q, settings: nextSettings };
-                            })
-                          }
+                          onCheckedChange={(on) => updateReq(i, (q) => withSetting(q, 'prereleases', on ? undefined : false))}
                         />
                       </div>
                       <div className="sp-ml-acts">
@@ -1948,43 +1910,24 @@ function StageEditorPanel({
                       <span className="sp-ml-lab">Limits</span>
                       <div className="sp-ml-row">
                         <span className="sp-ml-lab">Max teammates</span>
-                        <input
-                          type="number"
+                        <InlineNumber
+                          label="Max teammates"
                           min={1}
                           max={5}
-                          className="sp-inl-input sp-hrs"
-                          aria-label="Max teammates"
+                          step={1}
                           placeholder="2"
-                          value={typeof s.most === 'number' ? String(s.most) : ''}
-                          onChange={(e) => {
-                            const n = Number(e.target.value);
-                            updateReq(i, (q) => {
-                              const nextSettings = { ...settingsOf(q) };
-                              if (e.target.value && Number.isFinite(n) && n >= 1) nextSettings.most = Math.min(5, Math.round(n));
-                              else delete nextSettings.most;
-                              return { ...q, settings: nextSettings };
-                            });
-                          }}
+                          value={typeof s.most === 'number' ? s.most : undefined}
+                          onChange={(most) => updateReq(i, (q) => withSetting(q, 'most', most))}
                         />
                         <span className="sp-ml-lab">Wait (h)</span>
-                        <input
-                          type="number"
+                        <InlineNumber
+                          label="Wait hours"
                           min={0.5}
                           max={72}
                           step={0.5}
-                          className="sp-inl-input sp-hrs"
-                          aria-label="Wait hours"
                           placeholder="4"
-                          value={typeof s.wait_hours === 'number' ? String(s.wait_hours) : ''}
-                          onChange={(e) => {
-                            const n = Number(e.target.value);
-                            updateReq(i, (q) => {
-                              const nextSettings = { ...settingsOf(q) };
-                              if (e.target.value && Number.isFinite(n) && n > 0) nextSettings.wait_hours = Math.min(72, n);
-                              else delete nextSettings.wait_hours;
-                              return { ...q, settings: nextSettings };
-                            });
-                          }}
+                          value={typeof s.wait_hours === 'number' ? s.wait_hours : undefined}
+                          onChange={(hours) => updateReq(i, (q) => withSetting(q, 'wait_hours', hours))}
                         />
                       </div>
                       <div className="sp-ml-acts">

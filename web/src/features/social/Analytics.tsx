@@ -2,13 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { SocialQueueSlots } from '@/api/schema';
 import { Button } from '@/kit/Button';
+import { Combobox } from '@/kit/Combobox';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
-import { Field } from '@/kit/Field';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib/ids';
+import { zones } from '@/lib/zones';
 import { Section } from '@/pagekinds';
 import { OutsideLink, ReadBody } from './parts';
 import { analyticsQuery, saveSlots, slotsQuery } from './queries';
@@ -75,7 +76,7 @@ function SlotsDialog({ data, onClose }: { data: SocialQueueSlots; onClose: () =>
       <Button variant="primary" busy={save.isPending} disabled={!complete} onClick={() => save.mutate()}>Save slots</Button>
     </>}>
     <fieldset className="social-form" disabled={save.isPending}>
-      <Field label="Time zone" placeholder="America/Los_Angeles" value={zone} onValueChange={setZone} />
+      <Combobox label="Time zone" items={zones(zone)} value={zone} onValueChange={(next) => next && setZone(next)} />
       {slots.map((slot, index) => <div key={slot.id} className="social-inline-field">
         <Select label={`Day for slot ${index + 1}`} options={DAYS} value={String(slot.day_of_week)}
           onValueChange={(day) => setSlots((prev) => prev.map((row) => row.id === slot.id ? { ...row, day_of_week: Number(day) } : row))} />

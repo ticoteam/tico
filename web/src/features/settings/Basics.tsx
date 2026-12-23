@@ -1,4 +1,3 @@
-import { ThemePicker } from '@/prefs/ThemePicker';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -31,6 +30,7 @@ import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
 import { Privacy } from './Privacy';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
 import { Foot, Line, PendingSwitch, SwitchLine, RowFace, Verb, act, useAgentFaces, useFaces } from './parts';
+import { ThemePicker } from './ThemePicker';
 import {
   accessQuery,
   supportAccessQuery,

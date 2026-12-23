@@ -10,6 +10,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { fmtHours, newId } from '@/lib';
+import { InlineNumber } from './InlineNumber';
 
 export type WatchWhenKind = 'quiet' | 'in_stage' | 'waiting_person';
 export type WatchDoKind = 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
@@ -316,17 +317,12 @@ export function MonitorList({
               <div key={rule.k} className="sp-ml-edit" data-target={`rule-edit:${rule.k}`}>
                 <span className="sp-ml-lab">After</span>
                 <div className="sp-ml-row">
-                  <input
-                    type="number"
+                  <InlineNumber
+                    label="Hours"
                     min={0.5}
                     step="any"
-                    className="sp-inl-input sp-hrs"
-                    aria-label="Hours"
                     value={rule.when.hours}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      patchRule(rule, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
-                    }}
+                    onChange={(hours) => hours && patchRule(rule, { when: { ...rule.when, hours } })}
                   />
                   <Select
                     look="quiet"

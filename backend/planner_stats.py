@@ -29,6 +29,13 @@ page cache. So the deadline also interrupts the connection from a thread (`_inte
 inside a step. The table is not read ahead of the write: that would push the pages requests use out of the cache of a
 server short of memory.
 
+A table analysed before that only lacks an index's statistics (a migration's new index) has that index analysed on its
+own, after one read of it outside the write lock: ANALYZE of a whole table counts every index first, so on the hosted
+TIDY company (12 GB, Dec 23) its eleven largest tables were given up on every day, and 23 of their indexes never got
+statistics. Without them the planner took audit_log's new index on the actor (1,000 to 480,000 rows a person) over the
+one on the object (27 rows), and one object's history took 1 to 30 s. Reading that index took 7 s from a cold page
+cache, and counting it again 15 ms.
+
 PRAGMA optimize judges a table's size from its first pages (the b-tree's leftmost path), so a table whose oldest rows
 are wide is named every hour though its statistics are fresh: audit_log, whose first rows keep whole objects (2-6 KB)
 and its newest a line, was analysed hourly on the hosted TIDY company, to 8.6 s of write lock and growing with the
@@ -46,7 +53,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Generator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, cast
 
@@ -57,6 +64,7 @@ MIN_BYTES = 16 * 1024 * 1024
 # instead of running them, so each can run in a transaction of its own.
 LIST = "PRAGMA optimize=0x10003"
 _LISTED = re.compile(r'ANALYZE "main"\."((?:[^"]|"")+)"')
+_PARTIAL = re.compile(r"\sWHERE\s.*", re.IGNORECASE | re.DOTALL)  # a partial index's own condition
 # A table's ANALYZE holds the write lock at most this long, as every save on the server waits for it: past it the scan is
 # interrupted and the table is analysed again from a sample of LIMITED rows per index.
 HOLD_MAX = 0.5
@@ -106,6 +114,18 @@ def _recent(entry: dict[str, Any], now: datetime) -> bool:
         return False
 
 
+def _unread(c: sqlite3.Connection) -> dict[str, list[str]]:
+    """The indexes with no statistics, by table (ANALYZE gives every index of a table a row, an empty partial one
+    "0 0")."""
+    found: dict[str, list[str]] = {}
+    for table, name in c.execute(
+        "SELECT s.tbl_name, s.name FROM sqlite_schema s WHERE s.type='index' AND NOT EXISTS "
+        "(SELECT 1 FROM sqlite_stat1 t WHERE t.tbl=s.tbl_name AND t.idx=s.name) ORDER BY s.tbl_name, s.name"
+    ):
+        found.setdefault(str(table), []).append(str(name))
+    return found
+
+
 def misjudged(c: sqlite3.Connection) -> set[str]:
     """The tables PRAGMA optimize named that had not changed size when analysed, since the last full pass."""
     return {name for name, entry in passes(c).items() if entry.get("misjudged")}
@@ -127,16 +147,16 @@ def _rows(c: sqlite3.Connection, name: str, index: str | None = "") -> tuple[str
 
 
 def stale(c: sqlite3.Connection, every: bool = False, now: datetime | None = None) -> list[str]:
-    """The tables to analyse, each holding at least one row (an empty table gets no statistics, so it would be named
-    again every hour): all of them with `every`, else those with no statistics yet, those with an index that has none
-    (ANALYZE gives every index of a table a row, an empty partial one "0 0"), and those PRAGMA optimize names (changed
-    tenfold; SQLite before 3.46 names none, and the next full pass catches them) unless it misjudged them before. A
-    table given up on within RECHECK waits whatever made it stale."""
+    """What to analyse, of tables holding at least one row (an empty table gets no statistics, so it would be named
+    again every hour): every table with `every`, else the tables with no statistics yet and those PRAGMA optimize names
+    (changed tenfold; SQLite before 3.46 names none, and the next full pass catches them) unless it misjudged them
+    before, then each index of the other tables that has none, by its own name. A table or an index given up on within
+    RECHECK waits whatever made it stale."""
     return _stale(c, every, now)[0]
 
 
 def _stale(c: sqlite3.Connection, every: bool, now: datetime | None) -> tuple[list[str], set[str]]:
-    """`stale`'s tables, and those of them taken only because PRAGMA optimize names them."""
+    """`stale`'s names, and the tables of them taken only because PRAGMA optimize names them."""
     tables = [
         str(row[0])
         for row in c.execute(
@@ -144,42 +164,32 @@ def _stale(c: sqlite3.Connection, every: bool, now: datetime | None) -> tuple[li
             "AND sql NOT LIKE 'CREATE VIRTUAL %' ORDER BY name"
         )
     ]
+    tables = [name for name in tables if c.execute(f"SELECT 1 FROM {_quote(name)} LIMIT 1").fetchone()]
     listed: set[str] = set()
+    lone: list[str] = []
     if not every:
         has = c.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").fetchone()
         analysed: set[str] = (
             {str(row[0]) for row in c.execute("SELECT DISTINCT tbl FROM sqlite_stat1")} if has else set()
         )
-        unread: set[str] = (
-            {
-                str(row[0])
-                for row in c.execute(
-                    "SELECT s.tbl_name FROM sqlite_schema s WHERE s.type='index' AND NOT EXISTS "
-                    "(SELECT 1 FROM sqlite_stat1 t WHERE t.tbl=s.tbl_name AND t.idx=s.name)"
-                )
-            }
-            if has
-            else set()
-        )
+        unread = _unread(c) if has else {}
         named = (str(row[0]) for row in c.execute(LIST))
         kept, now = passes(c), now or datetime.now(timezone.utc)
         changed = {m.group(1).replace('""', '"') for s in named if (m := _LISTED.fullmatch(s))}
         changed -= {name for name, entry in kept.items() if entry.get("misjudged")}
+        changed -= unread.keys()  # named for that index alone, as far as it says: a changed table is named again after
         given_up = {name for name, entry in kept.items() if not entry.get("done") and _recent(entry, now)}
-        listed = {name for name in changed if name in analysed and name not in unread}
-        tables = [
-            name
-            for name in tables
-            if name not in given_up and (name not in analysed or name in unread or name in changed)
-        ]
-    tables = [name for name in tables if c.execute(f"SELECT 1 FROM {_quote(name)} LIMIT 1").fetchone()]
-    return tables, listed & set(tables)
+        listed = changed & analysed
+        whole = [name for name in tables if name not in given_up and (name not in analysed or name in changed)]
+        lone = [i for name in tables if name not in whole for i in unread.get(name, []) if i not in given_up]
+        tables = whole
+    return tables + lone, listed & set(tables)
 
 
 def _mark(c: sqlite3.Connection, name: str, entry: dict[str, Any]) -> None:
-    """Keep `name`'s last pass under TABLES_KEY, dropping tables no longer in the file."""
-    tables = {str(r[0]) for r in c.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    kept = {k: v for k, v in {**passes(c), name: entry}.items() if k in tables}
+    """Keep `name`'s last pass under TABLES_KEY, dropping tables and indexes no longer in the file."""
+    here = {str(r[0]) for r in c.execute("SELECT name FROM sqlite_schema WHERE type IN ('table','index')")}
+    kept = {k: v for k, v in {**passes(c), name: entry}.items() if k in here}
     c.execute(
         "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (TABLES_KEY, json.dumps(kept)),
@@ -208,8 +218,8 @@ def _interrupted_after(c: sqlite3.Connection, seconds: float) -> Generator[None]
 
 
 def _analyse(store: Store, name: str, limit: int, at: str = "", before: tuple[str | None, int] | None = None) -> bool:
-    """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was. With
-    `at`, the table's pass is kept (`_mark`) in the same transaction. With `before` (the row count of a table taken
+    """ANALYZE one table (or one index) in its own write transaction, rolled back HOLD_MAX after it began; False when it
+    was. With `at`, its pass is kept (`_mark`) in the same transaction. With `before` (the row count of a table taken
     only because optimize named it, and its statistic), the pass is marked misjudged when that count moved less than
     MISJUDGED_RATIO."""
     try:
@@ -238,6 +248,17 @@ def _analyse(store: Store, name: str, limit: int, at: str = "", before: tuple[st
     return True
 
 
+def _read_index(store: Store, table: str, index: str) -> None:
+    """Read one index through, outside the write lock, so ANALYZE counts it from memory (`_analyse`). One that cannot
+    be read this way is analysed all the same, within HOLD_MAX."""
+    with suppress(sqlite3.OperationalError), store.read() as c:
+        sql = str(c.execute("SELECT sql FROM sqlite_schema WHERE name=?", (index,)).fetchone()[0] or "")
+        only = _PARTIAL.search(sql)
+        c.execute(
+            f"SELECT count(*) FROM {_quote(table)} INDEXED BY {_quote(index)}{only[0] if only else ''}"
+        ).fetchone()
+
+
 def _full_due(c: sqlite3.Connection, now: datetime) -> bool:
     found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (FULL_KEY,)).fetchone()
     try:
@@ -247,11 +268,11 @@ def _full_due(c: sqlite3.Connection, now: datetime) -> bool:
 
 
 def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, start: bool = False) -> int:
-    """Analyse the stale tables, one write transaction each; returns how many. Every table with `every`, or when
+    """Analyse what is `stale`, one write transaction each; returns how many. Every table with `every`, or when
     FULL_EVERY has passed since the last full pass, unless this is the first pass after a `start`. A table whose full
     scan would hold the write lock past HOLD_MAX is analysed from a sample (LIMITED rows per index) instead, and skipped
     for RECHECK if even that takes too long (TABLES_KEY). A table taken only because PRAGMA optimize named it, whose row
-    count then moved less than MISJUDGED_RATIO, is marked misjudged in its pass."""
+    count then moved less than MISJUDGED_RATIO, is marked misjudged in its pass. A lone index is read first."""
     now = datetime.now(timezone.utc)
     with store.read() as c:
         size = c.execute("PRAGMA page_count").fetchone()[0] * c.execute("PRAGMA page_size").fetchone()[0]
@@ -261,11 +282,17 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
         names, listed = _stale(c, every, now)
         before = {name: _rows(c, name) for name in listed}
         has_stat1 = bool(c.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").fetchone())
-        known_rows = {name: (r[1] if (r := _rows(c, name)) else 0) for name in names} if has_stat1 else {}
+        table_of = {str(i): str(t) for i, t in c.execute("SELECT name, tbl_name FROM sqlite_schema WHERE type='index'")}
+        due = _stale(c, False, now)[0] if every else names
+        known_rows = (
+            {name: (r[1] if (r := _rows(c, table_of.get(name, name))) else 0) for name in {*names, *due}}
+            if has_stat1
+            else {}
+        )
         kept = passes(c)
         if every:
-            due = set(_stale(c, False, now)[0])
             names = [name for name in names if name in due or known_rows.get(name, 0) < LARGE_TABLE_ROWS]
+            names += [name for name in due if name in table_of and table_of[name] not in names]
     done, at = 0, now.isoformat()
     try:
         for name in names:
@@ -274,6 +301,8 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
             too_large = known_rows.get(name, 0) >= LARGE_TABLE_ROWS
             full = not too_large and (every or not (kept.get(name) or {}).get("sampled"))
             was = before.get(name)
+            if name in table_of:
+                _read_index(store, table_of[name], name)
             if (full and _analyse(store, name, 0, at, was)) or _analyse(store, name, LIMITED, at, was):
                 done += 1
                 continue

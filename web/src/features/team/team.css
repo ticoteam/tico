@@ -402,6 +402,12 @@ html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts .fact{grid-template-c
 /* a task on its owner's column: no face; a long title wraps, its pills and age stay (mates.css .task.is-own) */
 html:not([data-layout="cards"]) .rec.is-col .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) auto 0 auto;grid-template-areas:none;padding:var(--s-1) var(--s-2) var(--s-1) 0;row-gap:0}
 html:not([data-layout="cards"]) .rec.is-col .task>*{grid-area:auto}
+/* a goal, a teammate and a quiet line start where the tasks do: words under the heading, a mark in the gutter */
+@container rec (min-width:541px){
+  html:not([data-layout="cards"]) .rec.is-col :is(.mate,.row.line){padding-left:0}
+  html:not([data-layout="cards"]) .rec.is-col .mate{grid-template-columns:16px var(--av-sm) minmax(0,216px) minmax(0,1fr) auto 28px}
+  html:not([data-layout="cards"]) .rec.is-col .row.line{grid-template-columns:16px minmax(0,1fr) auto}
+}
 html:not([data-layout="cards"]) .rec.is-col .task .row-title{white-space:normal;overflow-wrap:anywhere;line-height:1.35;padding-right:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 html:not([data-layout="cards"]) .rec.is-col .task .row-mark{align-self:center;height:auto}
 /* a file's icon is the size of a task's mark, so its name keeps the same gap */

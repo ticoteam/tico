@@ -15,8 +15,8 @@ type Props = {
 
 // Viewer mounts its portal after HomeChat. Attach when the actual sheet appears, including on slow first opens.
 // On iOS the keyboard pans the visual viewport without resizing the page.
-export function trackHomeKeyboard(body: HTMLElement | null) {
-  const layer = body?.closest<HTMLElement>('.vw, dialog');
+function trackHomeKeyboard(body: HTMLElement | null) {
+  const layer = body?.closest<HTMLElement>('.vw');
   if (!layer) return;
   let frame = 0;
   const stop = watchKeyboard(({ kb, top, up }, panned) => {
