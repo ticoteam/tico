@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field, SecretStr
 
 from . import api_routing
-from . import providers
+from . import providers, read_cache
 from .harnesses import RETIRED_RUNTIMES
 from . import tool_access as TA
 from . import tool_services
@@ -137,12 +137,16 @@ def refuse_reserved(env, stored=''):
         )
 
 
+_HUMAN_EMAIL_SQL = 'SELECT email FROM humans WHERE id=?'
+_HUMAN_NAMES_SQL = 'SELECT name,email FROM humans'
+
+
 def administrator(c, who, admins):
     """`admins` is the credential administrators: TICO_CREDENTIAL_ADMINS, which defaults to the owner and the Admins
     (`Auth.sync_access`, unless the owner's rule says the owner alone)."""
     if who.role not in ('owner', 'human'):
         return False
-    row = c.execute('SELECT email FROM humans WHERE id=?', (H.actor_id(who.actor),)).fetchone()
+    row = read_cache.one(c, _HUMAN_EMAIL_SQL, (H.actor_id(who.actor),))
     return bool(row and (row['email'] or '').lower() in set(admins))
 
 
@@ -153,7 +157,7 @@ def require_admin(c, who, admins):
 
 def admin_names(c, admins):
     """Who to ask: the credential administrators' names."""
-    rows = c.execute('SELECT name,email FROM humans').fetchall()
+    rows = read_cache.rows(c, _HUMAN_NAMES_SQL)
     return [r['name'] or r['email'] for r in rows if (r['email'] or '').lower() in set(admins)]
 
 
