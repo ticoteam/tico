@@ -1,0 +1,19 @@
+/* Paper: the open page from its top to its end, without the menu, the bars and the boxes to type in. On screen each part
+   scrolls inside the window, so a printer got the first screen of it and nothing after. */
+@media print{
+  html,body,.shell-col,.shell-col>.shell-frame{height:auto;overflow:visible}
+  .shell-col,.desk-row,.desk-tico,.desk-ws,.desk-wspage{display:block;position:static;animation:none}
+  :is(.shell-title,.desk-rail,.desk-kids,.shell-handle,.composer,.conv-foot,.pk-foot,.pk-doc-side,.page-tabs,.toast,.ib){display:none!important}
+  /* what scrolls on screen is as long as what it holds */
+  :is(.pane,.pk,.pk-body,.page-body,.pk-doc-body,.board,.split,.split>*,.conv-body,.chat-body,.rail-body,.tl-list,.tl-vl,.lib-vl,.set-vl,.br-list,.mb-list,.fv-main,.fv-desk,.tv-view,.vw,.vw-body,.tmd){
+    height:auto!important;max-height:none!important;overflow:visible!important;-webkit-mask-image:none!important;mask-image:none!important;box-shadow:none!important;container-type:normal!important}
+  /* a long list draws every row for paper (kit/VirtualList): one under the other, not placed by its scroll */
+  .vl-space{height:auto!important}
+  .vl-item{position:static!important;transform:none!important}
+  /* over a page, a dialog or an open task is the page */
+  body:has(>.dialog-stack)>#root,.kit-scrim,.vw-bar,.tmd>.tmd-list{display:none!important}
+  .kit-viewport{position:static!important;display:block!important;padding:0!important}
+  .vw-body>.tmd{display:block!important}
+  :is(h1,h2,h3){break-after:avoid}
+  :is(pre,blockquote,tr,img){break-inside:avoid}
+}
