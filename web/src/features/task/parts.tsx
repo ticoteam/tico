@@ -1,6 +1,6 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { useActorIdentity, useFace, useWorking } from '@/data/directory';
+import { useActorIdentity, useFace, useNaming, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { idWords } from '@/lib/actors';
@@ -20,7 +20,8 @@ export function Face({ id, size = 22, decorative }: { id: string | null | undefi
 /** A name by actor id, for text beside a face. */
 export function NameOf({ id }: { id: string | null | undefined }) {
   const a = useActorIdentity(id);
-  return <>{a?.name ?? (id ? idWords(id) : '')}</>;
+  const naming = useNaming();
+  return <>{a?.name ?? (id && !naming ? idWords(id) : '')}</>;
 }
 
 /** The met mark, or the hollow ring of not yet. */

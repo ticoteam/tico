@@ -320,6 +320,12 @@ export function useActorIdentity(id: string | null | undefined): ActorIdentity |
   return useQuery({ ...directoryQuery, select: (d) => (id ? identitiesOf(d).byId[id] : undefined) }).data;
 }
 
+/** Whether names are still being read for the first time: until then a name is blank, never an id or a stand-in that the
+    name then replaces. False once the read answered or failed. */
+export function useNaming(): boolean {
+  return useQuery({ ...directoryQuery, select: () => true }).isPending;
+}
+
 /** What `Avatar` draws of anyone, by any id form `byId` answers. Blank until the directory is read, so a face never opens
     with other letters or another colour; one the directory does not hold is `name`, else its id's words. */
 export function useFace(id: string | null | undefined, name?: string | null): { kind: Actor['kind']; name: string; hue?: number; blank: boolean } {

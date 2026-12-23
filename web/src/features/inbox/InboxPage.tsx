@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { refusalFor } from '@/actions';
-import { directoryQuery, meQuery, threadLost } from '@/data';
+import { meQuery, threadLost, useNaming } from '@/data';
 import { askOf, decisionShownQuery, emailOf, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { MenuThreads } from '@/features/threads/exports';
@@ -115,7 +115,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const rulesDetail = useQuery({ ...inboxRulesQuery, enabled: rulesOpen });
   const drawQuick = read.isPending && read.isFetching && !!quickPage;
   // A card says who it is from: it waits a moment for the names, so none is first drawn as an id.
-  const naming = useHeld(useQuery({ ...directoryQuery, select: () => true }).isPending);
+  const naming = useHeld(useNaming());
   const opening = naming || read.isPending;
   const pages = useMemo(() => (naming ? undefined : (read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined))), [naming, read.data, drawQuick, quickPage]);
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
