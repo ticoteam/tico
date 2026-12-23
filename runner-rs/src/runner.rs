@@ -1118,12 +1118,13 @@ impl Runner {
             if beat.restart == Some(true) && self.restart.lock().unwrap().is_none() {
                 // Only a supervisor that starts the runner again may let it exit to restart; take main first if safe.
                 if supervised() {
-                    if let Some(follower) = crate::follow::shared() {
-                        follower.take_main().await;
-                    }
+                    // Claims close first: the turns an interrupting restart requeued would be claimed again here.
                     *self.restart.lock().unwrap() = Some(Instant::now());
                     if crate::follow::feature("runner_drain") {
                         self.drain.begin(Instant::now());
+                    }
+                    if let Some(follower) = crate::follow::shared() {
+                        follower.take_main().await;
                     }
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
