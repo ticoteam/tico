@@ -152,13 +152,14 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-stages{display:grid;grid-template-columns:minmax(0,1fr)}
 .sp-ps{position:relative;padding-left:calc(var(--s-6) + var(--s-1h))}
 .sp-ps::before{content:"";position:absolute;left:13.25px;top:0;bottom:0;width:1.5px;background:var(--line-strong)}
-.sp-ps:first-child::before{top:16px}
-.sp-ps.is-add::before{bottom:calc(100% - 16px)}
-.sp-ps-node{position:absolute;left:9.5px;top:11.5px;width:9px;height:9px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--muted)}
+/* the marks stand on the middle of their row, whose height is the control's (taller on a phone) */
+.sp-ps:first-child::before{top:calc(var(--ctl) / 2)}
+.sp-ps.is-add::before{bottom:calc(100% - var(--ctl) / 2)}
+.sp-ps-node{position:absolute;left:9.5px;top:calc(var(--ctl) / 2 - 4.5px);width:9px;height:9px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--muted)}
 .sp-ps.is-side{padding-left:calc(var(--s-12) + var(--s-1))}
 .sp-ps.is-side>.sp-ps-node{left:33.5px;background:none;box-shadow:none;border:1.5px dashed var(--muted)}
-.sp-ps.is-side::after{content:"";position:absolute;left:14px;top:16px;width:20px;height:1.5px;background:var(--line-strong)}
-.sp-ps-av{position:absolute;left:3px;top:5px}
+.sp-ps.is-side::after{content:"";position:absolute;left:14px;top:calc(var(--ctl) / 2);width:20px;height:1.5px;background:var(--line-strong)}
+.sp-ps-av{position:absolute;left:3px;top:calc(var(--ctl) / 2 - 11px)}
 .sp-ps.is-side>.sp-ps-av{left:27px}
 .sp-ps.is-done>.sp-ps-node{background:var(--ink);box-shadow:none}
 .sp-ps-row{height:var(--ctl);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-0) 0 var(--s-2);border-radius:var(--r-row);cursor:pointer;width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left}
@@ -174,7 +175,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ps.is-done .sp-ps-row{cursor:default}
 .sp-ps.is-done .sp-ps-row:hover{background:none}
 .sp-ps.is-done .sp-ps-name{font-weight:var(--w-text);color:var(--muted)}
-.sp-ps.is-add>.sp-ps-node{left:6px;top:8px;width:16px;height:16px;display:grid;place-items:center;box-shadow:none;color:var(--muted);background:var(--surface)}
+.sp-ps.is-add>.sp-ps-node{left:6px;top:calc(var(--ctl) / 2 - 8px);width:16px;height:16px;display:grid;place-items:center;box-shadow:none;color:var(--muted);background:var(--surface)}
 .sp-ps.is-add>.sp-ps-node .ico{width:14px;height:14px;stroke-width:2}
 .sp-ps.is-add .sp-ps-name{font-weight:var(--w-text);color:var(--muted)}
 .sp-ps.is-add .sp-ps-row:hover .sp-ps-name{color:var(--ink)}

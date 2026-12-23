@@ -77,12 +77,13 @@ export function tabShown(tab: FinanceTab, caps: Caps, acc: AccessList | null | u
     read's own answer decides (a refusal is the page's no-access state). `pending`: no answer yet, not even a failed one.
     A page that mounts reads a failed list again: were that pending too, the page would leave and come back for ever. */
 export function useCaps() {
-  const me = useQuery(meQuery).data?.id;
+  const meRead = useQuery(meQuery);
+  const me = meRead.data?.id;
   const q = useQuery(accessQuery);
   const acc = q.data as AccessList | null | undefined;
   const as = useViewAs();
   const who = as && acc?.can_view_as ? as : me;
   const caps = who ? capsOf(acc, who) : null;
   const viewing = !!as && who !== me;
-  return { acc, me, caps, pending: !q.isFetched, shown: (tab: FinanceTab) => !caps || tabShown(tab, caps, acc, viewing) };
+  return { acc, me, caps, pending: !q.isFetched || meRead.isPending, shown: (tab: FinanceTab) => !caps || tabShown(tab, caps, acc, viewing) };
 }

@@ -211,19 +211,20 @@ html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
    rather than push the row past the edge. */
 /* every column at 1440 with the menu open, as t-settings-fleet: the name, the model, the model for tasks, the owner's
    face, the third column, the limit */
-.g-bots.g-fleet{--g:16px var(--av-sm) minmax(96px,1fr) minmax(96px,144px) minmax(76px,136px) minmax(50px,78px) 44px minmax(72px,108px) 44px}
+.g-bots.g-fleet{--g:16px var(--av-sm) minmax(96px,1fr) minmax(96px,124px) minmax(76px,136px) minmax(50px,78px) 44px minmax(72px,108px) 44px}
 /* the model for tasks is the model alone; its effort is in the picker */
 .g-fleet .c-tasks .dd-more{display:none}
 @container fleet (max-width:640px){
   .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1fr) minmax(76px,136px) minmax(72px,124px) minmax(56px,112px) 34px}
   .g-fleet .c-tasks,.g-fleet .c-own{display:none}
 }
-.fl .fact.fl-paid{display:none}
-/* beside the section list on a small window: who pays gives way too (it is on the agent's open row), so the limit is not cut */
+.fl .fact:is(.fl-paid,.fl-computer){display:none}
+/* beside the section list on a small window: who pays and the third column give way too (the agent's open row has
+   both), so its name and model are read whole */
 @container fleet (max-width:480px){
-  html:not([data-layout="cards"]) .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1.15fr) minmax(76px,1fr) minmax(56px,72px) 34px}
-  html:not([data-layout="cards"]) .g-fleet .c-paid-by{display:none}
-  html:not([data-layout="cards"]) .fl .fact.fl-paid:not(:has(.c-paid-by:empty)){display:grid}
+  html:not([data-layout="cards"]) .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1fr) minmax(76px,124px) 40px}
+  html:not([data-layout="cards"]) .g-fleet :is(.c-paid-by,.c-third){display:none}
+  html:not([data-layout="cards"]) .fl .fact:is(.fl-computer,.fl-paid:not(:has(.c-paid-by:empty))){display:grid}
 }
 /* a row's ⋯: only on a phone, where the model, tasks and limit cells give way */
 .g-fleet>.fl-more{display:none}

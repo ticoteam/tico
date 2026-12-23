@@ -12,7 +12,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Menu as Drop, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { SkeletonRows } from '@/kit/Skeleton';
+import { SkeletonRows, useHeld } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
@@ -705,14 +705,16 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     />
   );
   const showDesktopRail = railOpen && !cards && !everyThread;
+  // The quick read's few rows are not in the full read's order: the queue is drawn once, unless the full read is slow.
+  const queueHeld = useHeld(isQuick || (!pages && read.isPending));
   const queueNode = (
     <InboxList
-      items={items}
+      items={queueHeld ? [] : items}
       currentRef={current?.item_ref ?? null}
       section={section}
       lane={lane}
       passedCount={counts?.passed ?? 0}
-      loading={!pages && read.isPending}
+      loading={queueHeld || (!pages && read.isPending)}
       failed={!pages && read.isError}
       hasMore={hasNextPage}
       loadingMore={isFetchingNextPage}

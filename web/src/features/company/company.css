@@ -148,11 +148,12 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 /* fixed columns (records.js productCols, disputesPage): the name takes what is left and cuts with an ellipsis */
 .co .table:has(th.t-name){table-layout:fixed}
 .co .table:has(th.t-name) td{overflow:hidden;text-overflow:ellipsis}
-.co .table .c-kind,.co .table .c-status{width:80px}
+.co .table .c-kind{width:min(104px,10.5cqw)}
+.co .table .c-status{width:80px}
 .co .table .c-tax,.co .table .c-amt{width:112px}
-.co .table .c-agr{width:148px}
+.co .table .c-agr{width:min(200px,18cqw)}
 .co .table .c-owner{width:176px}
-.co .table .c-risk{width:128px}
+.co .table .c-risk{width:min(168px,16.8cqw)}
 .co .table .c-forum{width:116px}
 .co .table .c-stage{width:132px}
 .co .table .c-next{width:72px}

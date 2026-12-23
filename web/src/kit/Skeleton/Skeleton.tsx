@@ -15,6 +15,19 @@ export function useDelayed(ms = 150): boolean {
   return shown;
 }
 
+/** True from the start while `pending`, and for `ms` at most: lists read apart are drawn together, in their one order,
+    and a slow one never holds the page. Once false it stays false. */
+export function useHeld(pending: boolean, ms = 1500): boolean {
+  const [held, setHeld] = useState(pending);
+  if (held && !pending) setHeld(false);
+  useEffect(() => {
+    if (!held) return;
+    const t = setTimeout(() => setHeld(false), ms);
+    return () => clearTimeout(t);
+  }, [held, ms]);
+  return held && pending;
+}
+
 export type SkeletonProps = {
   /** A percentage of the cell it sits in. */
   width?: number;

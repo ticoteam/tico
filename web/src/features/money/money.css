@@ -71,14 +71,21 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 /* a narrow page takes from the figures, so the names keep their room */
 .money col.t-col{width:min(100px,12.5cqw)}
 .money col.t-n{width:76px}
-.money col.t-meter{width:min(200px,20cqw)}
+.money col.t-meter{width:min(200px,calc(24cqw - 60px))}
+/* a figure with its cents */
+.money col.t-sum{width:min(116px,15.5cqw)}
 .money col.t-date{width:min(116px,15cqw)}
-.money col.t-line{width:min(184px,21cqw)}
-.money col.t-src{width:min(130px,16cqw)}
-.money col.t-no{width:88px}
-.money col.t-who{width:min(196px,22cqw)}
+.money col.t-line{width:min(240px,25cqw)}
+.money col.t-src{width:min(130px,13cqw)}
+.money col.t-no{width:112px}
+.money col.t-who{width:min(196px,25cqw)}
+/* what a source feeds is a short list: narrow, it takes two lines */
+.money col.t-feeds{width:min(240px,21cqw)}
+.money .table td.t-feeds{white-space:normal;line-height:1.35}
 .money col.t-act{width:var(--s-10)}
 .money .table td.t-act{padding:0;text-align:right}
+/* a section after a table that stands alone, as sections stand apart from one another */
+.money .t-scroll+.pk-sec{margin-top:var(--s-2h);padding-top:var(--s-2h);border-top:1px solid var(--line)}
 @container page (width < 760px){
   .money .table .num{padding-right:var(--s-2);padding-left:0}
 }
@@ -103,6 +110,11 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:var(--s-2);align-items:start}
 .money .two-col>*+*{box-shadow:-1px 0 0 var(--line)}
 .money .two-col>.stage+.stage{margin-top:0;padding-top:0;border-top:0}
+/* too narrow for two: one over the other, as on a phone */
+@container page (width < 720px){
+  .money .two-col{grid-template-columns:minmax(0,1fr)}
+  .money .two-col>*+*,.money .two-col>.stage+.stage{box-shadow:none;border-top:1px solid var(--line);margin-top:var(--s-2)}
+}
 
 /* a rule on one line: what it matches, where it sends it */
 .money .mrule{grid-template-columns:minmax(0,1fr) var(--s-4) minmax(0,1fr) var(--s-18);column-gap:var(--s-2h);padding:0 var(--s-3)}

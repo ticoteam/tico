@@ -14,6 +14,7 @@ import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { EmptyRow, GroupRow, Table } from '@/kit/Table';
 import { VirtualList } from '@/kit/VirtualList';
+import '@/kit/Chart/Chart.css'; // By age's bars
 import { Segmented } from '@/kit/Segmented';
 import { idWords } from '@/lib/actors';
 import { FilterRow, List, PageMore, Section } from '@/pagekinds';
@@ -261,7 +262,7 @@ function Transactions() {
               <col />
               <col className="t-line" />
               <col className="t-src" />
-              <col className="t-col" />
+              <col className="t-sum" />
               {share && <col className="t-act" />}
             </colgroup>
             <thead>

@@ -1,5 +1,5 @@
 import { Link, useRouter, useSearch } from '@tanstack/react-router';
-import { Fragment, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useState, type MouseEvent, type ReactNode } from 'react';
 import { refusal, registry } from '@/actions';
 import { ApiError } from '@/api/client';
 import { runIn } from '@/actions/run';
@@ -130,6 +130,23 @@ export function Who({ id }: { id: string }) {
 
 /** The phone's cards, where a wide table becomes rows of a name, its words and one figure (finance.js rowsPhone). */
 export const usePhone = useCards;
+
+/** Whether what `ref` is on is narrower than a table with all its columns needs: known before the first paint. */
+export function useNarrow(under = 640) {
+  const [narrow, setNarrow] = useState(false);
+  const ref = useCallback(
+    (el: HTMLElement | null) => {
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const read = () => setNarrow(el.clientWidth > 0 && el.clientWidth < under);
+      read();
+      const watch = new ResizeObserver(read);
+      watch.observe(el);
+      return () => watch.disconnect();
+    },
+    [under],
+  );
+  return { ref, narrow };
+}
 
 /** A read's page state. A refusal (403) is no access, without Try again, as the old app's "Not in your view." was
     (finance.ts finFail). A read paused offline with nothing held is a fault with Try again, not a skeleton that never ends. */

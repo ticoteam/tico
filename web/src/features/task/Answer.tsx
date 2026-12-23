@@ -180,7 +180,10 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   const fault = !!error || shown.isError || (preview?.complete === false && !shown.isPlaceholderData);
   // Close only on a stage's own OK, about the task itself: an OK bound to one thing (an email, a letter, a webhook, a rule,
   // an action) has a grant, and closing the task is not its answer. Shown to whoever the server would let close it.
-  const closable = t.can_close && t.status === 'open' && !send && ready && preview?.stage === true;
+  const mayClose = t.can_close && t.status === 'open' && !send;
+  const closable = mayClose && ready && preview?.stage === true;
+  // Until that is read, its place in the sheet's row is kept: come late, it would wrap the row and move what is under it.
+  const closeKept = mayClose && flat && !phone && !slim && shown.isPending;
 
   useEffect(() => {
     if (!open) return;
@@ -324,6 +327,11 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
                   <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, at)} />
                 ))}
               </Menu>
+            )}
+            {closeKept && (
+              <Button variant="quiet" disabled style={{ visibility: 'hidden' }}>
+                Close
+              </Button>
             )}
             {closable &&
               (slim || (flat && phone) ? (

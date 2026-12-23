@@ -177,9 +177,12 @@ describe('the Inbox page', () => {
     });
     draw();
     expect((await screen.findByTestId('card')).textContent).toBe('Thread 3');
+    // the queue beside it waits, to be drawn once in the full read's order
+    expect(screen.queryByRole('list', { name: 'Queue items' })).toBeNull();
     full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
     // Still on the first card: the full read's top card (a thread the quick read could not draw) takes its place.
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
+    expect(screen.getByRole('list', { name: 'Queue items' }).children).toHaveLength(4);
     expect(screen.getByText(/1 of 4/)).toBeTruthy();
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');

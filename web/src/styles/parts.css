@@ -555,6 +555,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 /* a quiet verb: an action that is not a button until you point at it */
 .verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
 .verb:hover{background:var(--well-2)}
+/* two verbs in a section's head stand apart, not on each other's press */
+.stage-head .verb+.verb{margin-left:var(--s-1)}
 .verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
 .fact-v .verb{margin-left:var(--s-1h)}
 .fact-v .word{margin-right:var(--s-1)}
