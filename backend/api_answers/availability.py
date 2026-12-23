@@ -44,15 +44,20 @@ class AvailabilityQuestion(TypedDict):
 
 
 @answer
-class AvailabilityPolicy(TypedDict):
+class AvailabilityTimes(TypedDict):
     minutes: int
     step: int | None
     """minutes between starts; null is 15, or the meeting's own length when that is shorter"""
     hours: AvailabilityHours | None
     """null is each host's own working hours"""
     buffer: int
+    """free minutes kept before and after a meeting"""
     min_notice_minutes: int
     days_ahead: int
+
+
+@answer
+class AvailabilityPolicy(AvailabilityTimes):
     per_person: int
     """upcoming bookings one email address may hold at a time"""
     add_meet: bool
@@ -69,8 +74,12 @@ class AvailabilityEndpoint(TypedDict):
     can_manage: bool
     can_edit: bool
     """the caller may change the endpoint itself: the owner and the admins"""
+    can_set_times: bool
+    """the caller may change its times: also the endpoint's own owner, and a bot in its callers"""
     booking_url: str | None
     """the page where guests book, for who manages the endpoint"""
+    times: NotRequired[AvailabilityTimes]
+    """for a bot that may change them; who manages the endpoint reads them in `policy`"""
     id: NotRequired[str]
     """this and the fields below only for an Admin or the endpoint's owner"""
     owner: NotRequired[str]

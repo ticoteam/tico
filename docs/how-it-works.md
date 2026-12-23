@@ -185,7 +185,8 @@ rules; its receipt says `succeeded`, `failed` or `unknown`. Bots must see `succe
 exists. This path grants no generic Gmail authority.
 
 [Availability endpoints](availability.md) let a site, another app or a bot read the open times of a pool of people and book
-one: `tico_availability_list`, `tico_availability_slots`, `tico_availability_book` and `tico_availability_cancel`.
+one: `tico_availability_list`, `tico_availability_slots`, `tico_availability_book` and `tico_availability_cancel`. A bot an
+endpoint lists also sets its times: `tico_availability_set_times`.
 
 One of those tools is a second model, the decision model. `tico_decision_ask` (`tico decision ask`) sends a JSON state and typed
 questions to the decision model, and gets a calibrated answer per question back:

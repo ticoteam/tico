@@ -64,8 +64,8 @@ const ana = { id: 'human:ana', name: 'Ana Rivera' };
 const me = { id: 'human:me', name: 'Max Lee' };
 const link = (id: string, slug: string | null, hosts: unknown[], url: string | null) => ({ id, slug, title: `${id} intro`, url, minutes: 30, step: 15, hours: null, hosts, can_edit: true });
 const endpoint = (p: Record<string, unknown> = {}) => ({
-  id: 'team', slug: 'team-intro', title: 'team intro', booking_url: 'https://book.acme.example/team', archived_at: null, can_manage: true, can_edit: true, hosts: [me, ana], rules: 'Only installers.',
-  policy: { minutes: 30, step: 15, per_person: 1, hours: null, add_meet: true, questions: [{ id: 'units', label: 'How many units?', required: true, choices: null, max: 500 }] },
+  id: 'team', slug: 'team-intro', title: 'team intro', booking_url: 'https://book.acme.example/team', archived_at: null, can_manage: true, can_edit: true, can_set_times: true, hosts: [me, ana], rules: 'Only installers.',
+  policy: { minutes: 30, step: 15, buffer: 15, min_notice_minutes: 120, per_person: 1, hours: null, add_meet: true, questions: [{ id: 'units', label: 'How many units?', required: true, choices: null, max: 500 }] },
   ...p,
 });
 
@@ -321,7 +321,7 @@ describe('a link’s rules', () => {
 
   it('leaves answers with a comma in them as they are until they are changed', async () => {
     const asked = { id: 'city', label: 'Which city?', required: false, choices: ['Austin, TX', 'Other'], max: 500 };
-    endpoints = [endpoint({ policy: { minutes: 30, step: 15, per_person: 1, hours: null, add_meet: true, questions: [asked] } })];
+    endpoints = [endpoint({ policy: { minutes: 30, step: 15, buffer: 15, min_notice_minutes: 120, per_person: 1, hours: null, add_meet: true, questions: [asked] } })];
     const panel = await open();
     const box = panel.getByRole('textbox', { name: 'Answers to Which city?' }) as HTMLInputElement;
     fireEvent.focus(box);
@@ -332,12 +332,29 @@ describe('a link’s rules', () => {
   });
 
   it('is read only for someone who may not change it', async () => {
-    endpoints = [endpoint({ can_edit: false })];
+    endpoints = [endpoint({ can_edit: false, can_set_times: false })];
     const panel = await open();
+    expect((panel.getByRole('combobox', { name: 'Shortest notice' }) as HTMLButtonElement).disabled).toBe(true);
     expect((panel.getByRole('textbox', { name: 'Rules, in plain English' }) as HTMLTextAreaElement).disabled).toBe(true);
     expect(panel.queryByRole('switch', { name: 'Takes bookings' })).toBeNull();
     expect(panel.queryByRole('button', { name: /^Take .* off$/ })).toBeNull();
     expect(panel.queryByRole('textbox', { name: 'New question' })).toBeNull();
+  });
+
+  it('lets the owner of a link who is no admin change its times and nothing else', async () => {
+    endpoints = [endpoint({ can_edit: false })];
+    const panel = await open();
+    for (const name of ['Length', 'Starts every', 'Shortest notice', 'Time between meetings']) expect((panel.getByRole('combobox', { name }) as HTMLButtonElement).disabled).toBe(false);
+    expect((panel.getByRole('combobox', { name: 'Upcoming bookings per person' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((panel.getByRole('textbox', { name: 'Page where guests book' }) as HTMLInputElement).disabled).toBe(true);
+    expect((panel.getByRole('textbox', { name: 'Rules, in plain English' }) as HTMLTextAreaElement).disabled).toBe(true);
+    expect(panel.queryByRole('switch', { name: 'Takes bookings' })).toBeNull();
+    expect(panel.queryByRole('button', { name: /^Take .* off$/ })).toBeNull();
+    fireEvent.click(panel.getByRole('combobox', { name: 'Time between meetings' }));
+    const half = await screen.findByRole('option', { name: '30m' });
+    fireEvent.pointerDown(half, { pointerType: 'mouse' });
+    fireEvent.click(half);
+    await waitFor(() => expect(changes().map((c) => c.body)).toEqual([{ policy: { buffer: 30 } }]));
   });
 
   it('names a new question’s answer once, from its words', () => {

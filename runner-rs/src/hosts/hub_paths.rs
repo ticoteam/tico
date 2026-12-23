@@ -85,6 +85,7 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "availability decline",
     "availability list",
     "availability retry",
+    "availability set-times",
     "availability slots",
     "availability update",
     "billing",

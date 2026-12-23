@@ -100,6 +100,7 @@ const Sec = ({ name, children }: { name: string; children: ReactNode }) => (
 function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look }) {
   const p = ep.policy;
   const locked = !ep.can_edit;
+  const timesLocked = !ep.can_set_times;
   const save = (change: Record<string, unknown>) => press('calls.changeLink', { slug: ep.slug, ...change });
   if (!p) return null;
   const step = p.step ?? Math.min(15, p.minutes);
@@ -108,7 +109,7 @@ function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look 
   return (
     <>
       <section className="rail-sec">
-        {locked ? <p className="cal-say">{ep.archived_at ? 'Off: no one can book.' : 'On.'} The owner and admins change these rules.</p> : <Switch label="Takes bookings" checked={!ep.archived_at} onCheckedChange={(on) => save({ on })} />}
+        {locked ? <p className="cal-say">{ep.archived_at ? 'Off: no one can book.' : 'On.'} {timesLocked ? 'The owner and admins change these rules.' : 'You can change its times. The owner and admins change the rest.'}</p> : <Switch label="Takes bookings" checked={!ep.archived_at} onCheckedChange={(on) => save({ on })} />}
         <Field
           key={ep.booking_url ?? ''}
           label="Page where guests book"
@@ -126,15 +127,29 @@ function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look 
             label="Length"
             options={minutesWith([15, 20, 30, 45, 60, 90], p.minutes).map((m) => ({ value: String(m), label: lengthWords(m) }))}
             value={String(p.minutes)}
-            disabled={locked}
+            disabled={timesLocked}
             onValueChange={(v) => Number(v) !== p.minutes && save({ minutes: Number(v) })}
           />
           <Select
             label="Starts every"
             options={minutesWith([5, 10, 15, 20, 30, 60], step).map((m) => ({ value: String(m), label: lengthWords(m) }))}
             value={String(step)}
-            disabled={locked}
+            disabled={timesLocked}
             onValueChange={(v) => Number(v) !== p.step && save({ step: Number(v) })}
+          />
+          <Select
+            label="Shortest notice"
+            options={minutesWith([0, 30, 60, 120, 240, 480, 1440, 2880], p.min_notice_minutes).map((m) => ({ value: String(m), label: lengthWords(m) }))}
+            value={String(p.min_notice_minutes)}
+            disabled={timesLocked}
+            onValueChange={(v) => Number(v) !== p.min_notice_minutes && save({ min_notice_minutes: Number(v) })}
+          />
+          <Select
+            label="Time between meetings"
+            options={minutesWith([0, 5, 10, 15, 30, 45, 60], p.buffer).map((m) => ({ value: String(m), label: lengthWords(m) }))}
+            value={String(p.buffer)}
+            disabled={timesLocked}
+            onValueChange={(v) => Number(v) !== p.buffer && save({ buffer: Number(v) })}
           />
         </div>
         <Select
@@ -147,14 +162,14 @@ function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look 
         <Switch
           label="Only at set hours"
           checked={!!hours}
-          disabled={locked}
+          disabled={timesLocked}
           onCheckedChange={(on) => save({ hours: on ? { ...OFFICE, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone } : null })}
         />
         {hours ? (
           <>
-            <DayPick name="Days" value={hours.days} disabled={locked} onChange={(days) => setHours({ days })} />
-            <TimeSpan name="Hours" starts={hours.starts} ends={hours.ends} disabled={locked} onChange={setHours} />
-            <ZonePick name="Time zone" value={hours.time_zone} disabled={locked} onChange={(time_zone) => setHours({ time_zone })} />
+            <DayPick name="Days" value={hours.days} disabled={timesLocked} onChange={(days) => setHours({ days })} />
+            <TimeSpan name="Hours" starts={hours.starts} ends={hours.ends} disabled={timesLocked} onChange={setHours} />
+            <ZonePick name="Time zone" value={hours.time_zone} disabled={timesLocked} onChange={(time_zone) => setHours({ time_zone })} />
           </>
         ) : (
           <p className="cal-say">Whenever someone below is working and free.</p>
