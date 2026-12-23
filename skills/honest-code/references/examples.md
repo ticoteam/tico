@@ -63,10 +63,11 @@ concurrent clock readers can use `time_machine.travel(..., tick=False)` for the 
 **Keep the event loop on real time (L68)**
 
 Bad: freeze process-wide time with the `time_machine` fixture or `travel()` while a threaded client is live.
-In time-machine 2.19.0, starting travel installs the clock hooks before adding the fake time coordinates.
-Stopping travel removes the coordinates before restoring the clocks. In either window, the event loop can
-read the patched monotonic clock, hit an empty coordinates stack and exit with `IndexError`. The storage
-and routing tests reported AnyIO's `RunFinishedError` during requests and teardown.
+In time-machine 2.19.0, the first travel start installs the clock hooks before adding the fake time coordinates.
+The last travel stop removes the final coordinates before restoring the clocks. If the event loop calls the
+patched monotonic clock in either window, `time()` reads an empty coordinates stack and raises `IndexError`.
+[Clock read](https://github.com/adamchainz/time-machine/blob/2.19.0/src/time_machine/__init__.py#L381-L382)
+The storage and routing tests reported AnyIO's `RunFinishedError` during requests and teardown.
 [Routing fix](https://github.com/ticoteam/tico/pull/7082) · [Routing queue failure](https://github.com/ticoteam/tico/actions/runs/51116379503/job/157852852540) · [time-machine 2.19.0 setup and teardown](https://github.com/adamchainz/time-machine/blob/2.19.0/src/time_machine/__init__.py#L211-L233)
 
 ```python
