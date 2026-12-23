@@ -293,9 +293,10 @@ def settled_state(conn, task_row, bot, started, attempt_id):
         me = "bot:" + bot
         # Actor identity alone cannot attribute a write to this turn: task lanes run in parallel.
         # Include siblings that finished during this turn, not only those still running now.
+        # One index search each: an OR of the two reads every run the bot ever had, under the write lock.
         if conn.execute(
-            "SELECT 1 FROM attempts WHERE bot_id=? AND id<>? "
-            "AND (state IN ('leased','running') OR finished_at>=?) LIMIT 1",
+            "SELECT 1 FROM attempts WHERE bot_id=?1 AND id<>?2 AND state IN ('leased','running') "
+            "UNION ALL SELECT 1 FROM attempts WHERE bot_id=?1 AND id<>?2 AND finished_at>=?3 LIMIT 1",
             (bot, attempt_id, started),
         ).fetchone():
             return None
