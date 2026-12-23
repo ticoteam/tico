@@ -103,7 +103,7 @@ meeting has chunks; action items as today. No "(no speech was transcribed)" post
 `ring` = the thread's human members (thread_members, people only, who can read the thread) other than the caller,
 when the thread has at most 8 human members; otherwise empty. Bots are never rung. At start the server calls
 `backend/modules/channels/calls/call_ring.py` `ring(app, call_id, actors, payload)`, a hook list (`HOOKS`) that the push track fills; with no
-hook it does nothing. `payload` = `{"title": "<caller name>", "body": "# <thread title>", "url": "<thread path>?call=<id>",
+hook it does nothing. `payload` = `{"title": "<caller name>", "body": "# <thread title>", "url": "/call/<id>",
 "tag": "call-<id>"}`.
 
 ### Scheduled calls (migration `20261118133337_scheduled_calls`, now in `backend/migrations/baseline.sql`)

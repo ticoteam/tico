@@ -6,8 +6,8 @@ Firefox, Apple's for Safari).
 
 ## Turn it on
 
-1. Open your own person page and find **Notifications**.
-2. Turn on **Browser notifications** and allow notifications when the browser asks.
+1. Open **Settings** and find **Notifications** under **You**.
+2. Turn it on and allow notifications when the browser asks.
 
 That browser now takes push. Each other browser you open Tico in with the switch on (and notifications allowed there)
 takes it too.
@@ -18,17 +18,17 @@ from the home screen, and turn the switch on there.
 ## What is sent
 
 A ring when someone calls you in a direct message or a thread of up to 8 people: the caller's name, the thread's title
-and a link to the call. Tapping it opens the thread in Tico (an open Tico tab, or a new one). A ring is dropped if your
+and a link to the call. Tapping it opens the call in Tico (an open Tico tab, or a new one). A ring is dropped if your
 device does not get it within a minute.
 
 Each message is encrypted for your browser alone (RFC 8291), so the push service carries it without reading it. Nothing
-is sent while Browser notifications are off, to a bot, or from a rehearsal copy of an install.
+is sent while Notifications are off, to a bot, or from a rehearsal copy of an install.
 
 ## Turn it off
 
-Turn **Browser notifications** off in the browser you no longer want rung: that browser stops taking push, and while the
-switch is off no browser of yours is rung. You can also block notifications for Tico in the browser's site settings;
-when the push service then tells Tico the browser is gone, Tico stops sending to it.
+Turn **Notifications** off: while the switch is off no browser of yours is rung. Signing out stops that browser alone.
+You can also block notifications for Tico in the browser's site settings; when the push service then tells Tico the
+browser is gone, Tico stops sending to it.
 
 ## For admins
 

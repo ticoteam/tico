@@ -1190,7 +1190,7 @@ class Calls:
         payload = {
             "title": caller,
             "body": "# " + str(name),
-            "url": f"/#/thread/{urllib.parse.quote(row['thread_id'])}?call={urllib.parse.quote(call_id)}",
+            "url": f"/call/{urllib.parse.quote(call_id)}",
             "tag": "call-" + call_id,
         }
         call_ring.ring(self.app, call_id, actors, payload)

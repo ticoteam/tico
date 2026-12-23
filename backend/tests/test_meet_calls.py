@@ -217,7 +217,7 @@ def test_a_dm_rings_the_other_person_never_a_bot_and_a_big_thread_rings_nobody(g
     call = start(meet, cid)
     assert json.loads(row(meet, call["id"])["ring"]) == ["human:ben"]
     assert rung[0][0] == ["human:ben"]
-    assert rung[0][1]["tag"] == "call-" + call["id"] and rung[0][1]["url"].endswith("?call=" + call["id"])
+    assert rung[0][1]["tag"] == "call-" + call["id"] and rung[0][1]["url"] == "/call/" + call["id"]
     assert call["ring"] is False and get(meet, f"calls/{call['id']}", token="ben-test")["ring"] is True
     assert [c["id"] for c in get(meet, "calls/ringing", token="ben-test")["calls"]] == [call["id"]]
     join(meet, call["id"], "ben-test")  # opening it from Tico answers the ring

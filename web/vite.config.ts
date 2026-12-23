@@ -153,6 +153,7 @@ const domTs = [
   'src/data/held.trace.test.ts',
   'src/data/modulesOff.test.ts',
   'src/data/optimistic.test.ts',
+  'src/data/push.test.ts',
   'src/data/recentViews.test.ts',
   'src/desktop/callWindow.test.ts',
   'src/desktop/gates.test.ts',
@@ -224,6 +225,8 @@ export default defineConfig(({ command }) => ({
       // ws: a computer's screen is a websocket under /api
       '/api': { ...toServer, ws: true },
       '/auth': toServer,
+      '/assets': toServer,
+      '/manifest.webmanifest': toServer,
       '/_tico': toServer,
       '/visuals': toServer,
       '/download': toServer,

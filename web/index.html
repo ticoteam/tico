@@ -6,6 +6,12 @@
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0B0B0B" />
     <title>Tico</title>
+    <!-- Installing Tico (a phone's Add to Home Screen, a browser's Install) gives an app of its own, with this company's
+         name; push on an iPhone needs it (docs/push.md). The server's own files (backend/account_routes.py,
+         backend/brand_icons.py), so the build leaves the addresses alone. The manifest is asked for signed in. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" vite-ignore />
+    <link rel="icon" type="image/svg+xml" href="/assets/tico/tico-mark.svg" vite-ignore />
+    <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" vite-ignore />
     <!-- No font preload: WebKit fetches a same-origin @font-face without CORS and Chromium with it, so one preload is
          always the wrong mode for one of them (a second download and a "preloaded but not used" warning).
          src/main.tsx asks for it instead. -->

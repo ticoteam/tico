@@ -16,8 +16,8 @@ without sign-in, as the build's own static files, the page under a policy that r
 network, and the scripts with `Access-Control-Allow-Origin: *`, since a module script from an opaque origin is a CORS
 request.
 
-The service worker browsers installed for this origin (scope /) asks /sw.js for its updates: it is the build's
-sw.js (web/public/sw.js), which shows Web Push.
+A browser that takes Web Push registers /sw.js for this origin (scope /) and asks it for its updates: it is the build's
+sw.js (web/public/sw.js).
 
 `router` goes before any route that could answer /next; `page_router` goes after every other route and mount.
 """

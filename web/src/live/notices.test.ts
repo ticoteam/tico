@@ -11,6 +11,8 @@ import { dispatch, resetPatchState } from './patch';
 
 const { go } = vi.hoisted(() => ({ go: vi.fn(async (_id: string, _input: unknown) => ({ ok: true })) }));
 vi.mock('@/actions', () => ({ run: go }));
+const push = vi.hoisted(() => ({ on: false, cleared: vi.fn(async (_tag: string) => undefined) }));
+vi.mock('@/data/push', () => ({ canPush: () => false, takePush: async () => undefined, endPush: async () => undefined, pushed: () => push.on, clearPushed: push.cleared }));
 
 class FakeNote {
   static permission: NotificationPermission = 'granted';
@@ -206,6 +208,19 @@ describe('asks', () => {
 
 describe('rings', () => {
   const call = (id: string, connector = 'human:ann') => ({ id, connector, ring: true, state: 'live', title: 'Weekly plan' });
+
+  it('leaves a ring to the push in a browser that takes one, and takes that away when the ring stops', async () => {
+    push.on = true;
+    try {
+      queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c9')] });
+      await Promise.resolve();
+      queryClient.setQueryData(['calls', 'ringing'], { calls: [] });
+      expect(push.cleared).toHaveBeenCalledWith('call-c9');
+      expect(FakeNote.shown).toHaveLength(0);
+    } finally {
+      push.on = false;
+    }
+  });
 
   it('notifies a call ringing the person, and takes it away when the ring stops', async () => {
     queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1'), call('c2', 'human:p1')] });
