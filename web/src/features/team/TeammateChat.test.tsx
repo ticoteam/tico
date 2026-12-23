@@ -9,6 +9,7 @@ import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
   useDoneLines: () => [],
+  useDoneReading: () => false,
   ChatBones: () => <div role="status" aria-label="Loading messages" />,
   Conversation: ({
     id,

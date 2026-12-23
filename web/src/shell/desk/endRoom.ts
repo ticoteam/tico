@@ -69,6 +69,8 @@ export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | un
     const settle = () => {
       drop();
       const width = Math.ceil(el.getBoundingClientRect().width);
+      // still loading: what it has is not known yet
+      if (!width && document.querySelector('main [aria-busy="true"]')) return;
       const all = readPref<Record<string, number>>(ROOM, {});
       if (all[page] !== width) writePref(ROOM, { ...all, [page]: width });
     };

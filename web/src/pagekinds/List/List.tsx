@@ -1,6 +1,5 @@
 import { useLocation } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { useCards } from '@/kit/Popover';
 import { Skeleton } from '@/kit/Skeleton';
 import { Page, PageBody, PanelSlot, SkRows } from '@/pagekinds/_parts';
 import { sectionPageOf } from '@/shell';
@@ -50,15 +49,17 @@ export function pendingTitle(path: string): string {
   return area === 'fleet' ? 'Home' : word(area);
 }
 
+/** No step before the page's name in its crumb. */
+const NO_STEP = { label: '', to: '' };
+
 /** The router's page while a new page's reads are on their way. The router holds the old page for 150 ms first
     (`defaultPendingMs`), so the bars show at once here. */
 export function PagePending() {
   const path = useLocation({ select: (l) => l.pathname });
-  const cards = useCards();
-  // a list of tasks is named by its reads, and a phone's Calendar by its days
-  const unnamed = /^\/tasks(\/|$)/.test(path) || (cards && path === '/calendar');
+  // a list of tasks is named by its reads, with nothing before it until then; a narrow Calendar by its days (pk-days)
+  const unnamed = /^\/tasks(\/|$)/.test(path);
   return (
-    <Page kind="list" title={pendingTitle(path)} path={path} skeleton={null} crumb={unnamed ? '\u00a0' : undefined} keepHead={path === '/company'}>
+    <Page kind="list" title={pendingTitle(path)} path={path} skeleton={null} className={path === '/calendar' ? 'pk-days' : undefined} crumb={unnamed ? '\u00a0' : undefined} crumbUp={unnamed ? NO_STEP : undefined} keepHead={path === '/company'}>
       <div className="pk-loading" role="status" aria-busy="true" aria-label="Loading">
         <ListSkeleton />
       </div>

@@ -10,7 +10,7 @@ export { replyingRows, useReplying, type Answering, type ShownIn } from './reply
 export { ChatBones, MessageBones } from './Bones';
 export { ChatFault, chatGone } from './ChatFault';
 export { SessionLine, type Session } from './Session';
-export { StatusDots, useDoneLines } from './StatusDots';
+export { StatusDots, useDoneLines, useDoneReading } from './StatusDots';
 export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';
 export { clock, dayKey, dayLabel, stamp } from './dates';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
