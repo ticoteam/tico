@@ -313,9 +313,9 @@ button.head-name:focus-visible{outline-offset:var(--focus-gap-in)}
 html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 /* with a pointer, a narrow column keeps room at the row's end for Copy (and Read or Withdraw), so they never land on ↩ */
 @media (hover:hover){
-  .msg:not(.is-mine) .msg-meta:has(.msg-rpl){padding-right:calc(var(--ctl-sm) - var(--s-1))}
+  .msg:not(.is-mine) .msg-meta:has(.msg-rpl){padding-right:calc(var(--ctl-sm) - var(--s-1h))}
   .msg:not(.is-mine):has(.msg-meta .msg-rpl)>.msg-acts{right:calc(-1 * var(--s-1h))}
-  .msg:not(.is-mine) .msg-meta .msg-rpl{margin-left:calc(-1 * var(--s-2))}
+  .msg:not(.is-mine) .msg-meta .msg-rpl{margin-left:calc(-1 * var(--s-2h))}
   .msg:not(.is-mine):has(> .msg-acts > .ib ~ .ib) .msg-meta:has(.msg-rpl){padding-right:calc(2 * (var(--ctl-sm) + var(--s-0)))}
 }
 .msg-meta .msg-turn{align-self:center}
@@ -358,7 +358,7 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 .composer-aim{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}
 .composer.is-typing .composer-aim{align-self:center}
 /* a narrow box shortens the name on the chip before it cuts the box's own hint */
-.composer-aim+textarea.composer-text{min-width:9ch}
+.composer-aim+textarea.composer-text{min-width:8ch}
 .composer-aim-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .composer-aim.is-at .composer-aim-text{font-weight:var(--w-strong)}
 .composer-aim-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--r-pill);background:none;color:var(--muted);cursor:pointer;position:relative}

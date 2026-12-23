@@ -546,7 +546,7 @@ function RequestsView() {
             reqs.data.requests.map((r) => (
               <div key={r.id} className="perm-line perm-req-row">
                 <div className="perm-row-main">
-                  <span className="perm-row-name is-wrap">{`${r.subject_name} asked for ${askedWords(r.level)} access to ${r.resource_name}`}</span>
+                  <span className="perm-row-name">{`${r.subject_name} asked for ${askedWords(r.level)} access to ${r.resource_name}`}</span>
                   <span className="perm-row-sub">{r.reason || `Asked for ${kindWords(r.resource_type)}`}</span>
                 </div>
                 <div className="perm-req-actions">

@@ -29,7 +29,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-title:disabled{cursor:default;color:var(--ink)}
 .al .al-title:focus-visible{border-radius:var(--r-chip)}
 .al .al-edit{flex:1;min-width:0;height:26px;padding:0 var(--s-1);border:0;border-radius:var(--r-chip);background:var(--well);font-size:var(--t-field);color:var(--ink);outline:var(--focus-ring)}
-.al .al-more{opacity:0}
+.al .al-more{margin-block:calc(-1 * var(--s-0));opacity:0}
 .al .al-goal:hover .al-more,.al .al-goal:focus-within .al-more,.al .al-more[aria-expanded="true"]{opacity:1}
 .al .al-add{display:flex;align-items:center;min-height:28px;padding:0 var(--s-1)}
 .al .al-add-btn{padding:0;border:0;background:none;font-size:var(--t-sm);color:var(--muted);cursor:pointer}
