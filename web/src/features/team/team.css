@@ -209,7 +209,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .own-pill>span:last-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .own-more{border:0;background:none;font:inherit;font-size:var(--t-xs);cursor:pointer}
 .own-more:hover{color:var(--ink)}
-.menu.own-pop{width:auto;min-width:200px;max-width:280px;max-height:min(var(--available-height,320px),320px);overflow-y:auto;overscroll-behavior:contain}
+.menu.own-pop{width:auto;min-width:200px;max-width:280px;max-height:min(var(--available-height,320px),320px)}
 
 /* Settings, Info: a value that is a sentence wraps, with no chevron; a person or agent's line starts with their face */
 .fact-wrap .fact{align-items:start}
@@ -224,7 +224,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .paid-by-tool>span{color:var(--ink-2);font-size:var(--t-sm)}
 .paid-by-turn{display:grid;gap:var(--s-0);overflow-wrap:anywhere}
 .paid-by-turn small{color:var(--muted)}
-.paid-by-menu:not(.is-sheet){width:min(320px,var(--available-width));max-height:var(--available-height);overflow:auto;overscroll-behavior:contain}
+.paid-by-menu:not(.is-sheet){width:min(320px,var(--available-width));max-height:var(--available-height)}
 :where(html[data-layout="cards"]) .paid-by-values .paid-by-tool{grid-template-columns:minmax(0,1fr);gap:0}
 .fact-face{display:inline-flex;align-items:center;gap:var(--s-2);min-width:0}
 
