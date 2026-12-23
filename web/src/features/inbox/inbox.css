@@ -1408,7 +1408,7 @@
 }
 
 .ibx-matching button[aria-current="true"] {
-  font-weight: 600;
+  font-weight: var(--w-strong);
 }
 
 /* mobile-only simplified Inbox item view (320-430px, light & dark, desktop untouched) */
