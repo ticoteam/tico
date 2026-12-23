@@ -25,7 +25,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     private var signingIn = false
     var shownAt: Double = 0
     /// The main frame could not load: the Unreachable card shows this instead of a white page.
-    private(set) var failure: String?
+    private(set) var failure: PageFailure?
     /// WebContent process terminated while backgrounded: reload cleanly on foreground without burning CrashLoop.
     private(set) var needsReloadOnForeground = false
     private var liveMicrophone = false
@@ -121,7 +121,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     /// Shows a retry/switch prompt if native sign-in was cancelled before any page committed in this web view.
     func markSignInCancelled() {
         guard webView?.url == nil else { return }
-        failure = "Sign-in was cancelled. Tap Try again to sign in."
+        failure = .signInCancelled
         AppModel.shared.pool.noteChange()
     }
 
@@ -314,7 +314,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         if response.isForMainFrame, !download, status >= 500 {
             decisionHandler(.cancel)
             bridgeReady = false
-            failure = "\(Address.hostOf(origin)) is temporarily unavailable (HTTP \(status))."
+            failure = .unreachable("\(Address.hostOf(origin)) is temporarily unavailable (HTTP \(status)).")
             AppModel.shared.pool.noteChange()
             return
         }
@@ -357,9 +357,9 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         // A cancelled load (a decision above, a newer load) is not a failure.
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
-        failure = ns.domain == NSURLErrorDomain
+        failure = .unreachable(ns.domain == NSURLErrorDomain
             ? "Could not reach \(Address.hostOf(origin)). Check your connection and try again."
-            : "\(Address.hostOf(origin)) did not load."
+            : "\(Address.hostOf(origin)) did not load.")
         AppModel.shared.pool.noteChange()
     }
 
@@ -385,7 +385,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
             // Through reload(), so a page that ended before its first load finished opens its start again.
             reload()
         } else {
-            failure = "\(Address.hostOf(origin)) stopped working on this iPhone."
+            failure = .stopped
             AppModel.shared.pool.noteChange()
         }
     }
@@ -530,7 +530,7 @@ final class WebViewPool {
 
     func session(_ id: String?) -> CompanySession? { id.flatMap { sessions[$0] } }
 
-    var activeFailure: String? {
+    var activeFailure: PageFailure? {
         _ = revision
         return session(activeId)?.failure
     }
