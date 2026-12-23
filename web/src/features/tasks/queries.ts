@@ -777,14 +777,15 @@ async function many<T extends { skipped: readonly { id: string; reason: string }
   return out;
 }
 
-/** Move tasks to a stage of their pipeline, or to `done`, `closed` or `reopen`, in one write. */
-export async function moveMany(ids: readonly string[], to: string) {
+/** Move tasks to a stage of their pipeline, or to `done`, `closed` or `reopen`, in one write. `undo` takes back the
+    caller's own close: each comes back as it was, and nobody is woken. */
+export async function moveMany(ids: readonly string[], to: string, undo = false) {
   const now = new Date().toISOString();
   const leaves = to === 'done' || to === 'closed';
   const { moved, moved_unseen, skipped } = await many(
     ids,
     (t) => (leaves ? null : to === 'reopen' ? t : { ...t, stage_id: to, stage_since: now }),
-    (idempotencyKey) => operation('POST /api/v2/tasks/move', { body: { ids: [...ids], to } }, { idempotencyKey }),
+    (idempotencyKey) => operation('POST /api/v2/tasks/move', { body: { ids: [...ids], to, ...(undo && { why: 'Undid the close', undo }) } }, { idempotencyKey }),
   );
   return { moved, movedUnseen: moved_unseen, skipped: skippedOf(skipped) };
 }

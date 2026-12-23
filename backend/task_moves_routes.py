@@ -510,10 +510,15 @@ def _version(c: Any, task_id: str) -> int:
     return int(row.get("version") or 0)
 
 
+def _undo_alone(body: Any) -> None:
+    beside = body.to_pipeline or getattr(body, "let_see", None)
+    if body.undo and (beside or str(body.to or "").strip().lower() != "reopen"):
+        raise Problem("bad_request", "Undo takes back a close or a Done: to is reopen, alone", 422)
+
+
 def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> None:
     mover = m.services.mover
-    if body.undo and (body.to_pipeline or body.let_see or str(body.to or "").strip().lower() != "reopen"):
-        raise Problem("bad_request", "Undo takes back a close or a Done: to is reopen, alone", 422)
+    _undo_alone(body)
     if body.to_pipeline:
         if body.let_see:
             raise Problem("bad_request", "Letting someone see a task moves it to the next stage: no to_pipeline", 422)
@@ -704,6 +709,7 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
     auth.domain(caller)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
     if H.is_bot(caller.actor) and not (body.why or "").strip():
         raise Problem("task_why", "Say why you move them", 422)
+    _undo_alone(body)
     batch = H.new_id()
     said = [("Why", body.why or "")]
 
@@ -767,7 +773,15 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
             if str(body.to).strip().lower() == "done":
                 _setup_finished(m, c, who, task_id)
             after: Any = H.task_move(
-                c, who.actor, task_id, body.to, why, version, mover=moves, reason_is_probe=reason_is_probe
+                c,
+                who.actor,
+                task_id,
+                body.to,
+                why,
+                version,
+                mover=moves,
+                undo_close=bool(body.undo),
+                reason_is_probe=reason_is_probe,
             )
             # A move to where the task already is changes nothing (the engine leaves it as it is).
             return not after or after.get("version") != version
