@@ -201,6 +201,7 @@ html[data-layout="cards"] .money .facts .field{width:104px}
 .money .fr-sub:empty{display:none}
 .money .fr .row-title .pill{margin-left:var(--s-2);vertical-align:1px}
 .money .fr .row-fig{align-self:start;line-height:20px}
+.money .fr:has(.fr-sub:empty) .row-fig{align-self:center}
 .money .fr.is-total .row-title,.money .fr.is-total .row-fig{font-weight:var(--w-strong)}
 .money .fr.is-net{border-top:1.5px solid var(--ink-2);border-radius:0;margin-top:var(--s-1)}
 .money .fr.is-net .row-title,.money .fr.is-net .row-fig{font-family:var(--font-display);font-size:var(--t-base);font-weight:var(--w-title);line-height:20px}
@@ -211,8 +212,9 @@ html[data-layout="cards"] .money .facts .field{width:104px}
 .money .fr-group .count{font-size:var(--t-sm)}
 
 :where(html[data-layout="cards"]){
-  .money col.t-sees{width:34%}
-  .money col.t-approves{width:var(--s-18)}
+  .money col.t-sees,.money col.t-approves,.money col.t-col{width:88px}
+  .money .table:has(col.t-sees) :is(th,td)+*{padding-left:0}
+  .money .table:has(col.t-sees) :is(.t-words,.who-cell span:last-child){white-space:normal;line-height:1.35}
   .money .chart-sec{padding:0 var(--s-2) var(--s-3)}
   .money .ctl-row{padding:var(--s-3) var(--s-2) var(--s-2h)}
   .money .two-col{grid-template-columns:minmax(0,1fr)}

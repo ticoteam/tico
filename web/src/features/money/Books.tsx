@@ -685,7 +685,6 @@ function Receivables() {
                   <i style={{ '--w': `${((aging[k] / max) * 100).toFixed(1)}%` } as CSSProperties} />
                 </span>
                 <span className="row-fig">{cash(aging[k])}</span>
-                <span className="count" />
               </div>
             ))}
           </div>

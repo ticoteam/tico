@@ -201,7 +201,16 @@ export function BoardFit({ shape }: { shape: string }) {
             frame = requestAnimationFrame(() => refit.current());
           });
     ro?.observe(board);
+    // A panel drawn with the page takes its place after this effect, still before the first paint: fit to it now, not a
+    // frame later, when the columns would be seen to change width.
+    let live = true;
+    queueMicrotask(() => {
+      if (!live || board.clientWidth === width) return;
+      width = board.clientWidth;
+      refit.current();
+    });
     return () => {
+      live = false;
       clearTimeout(settle);
       cancelAnimationFrame(frame);
       ro?.disconnect();
