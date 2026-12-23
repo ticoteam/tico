@@ -45,6 +45,7 @@ import {
   pipelineChanged,
   pipelineSettingsNow,
   pipelineSettingsQuery,
+  pipelinesQuery,
   type Pipeline,
   type PipelineSettingsRecord,
   type StageDraft,
@@ -337,6 +338,14 @@ function pipeDraftOf(rec: PipelineSettingsRecord): PipeDraft {
   };
 }
 
+const noData = () => null;
+
+/** Whether a pipeline's settings are still on their way: false where there is no such pipeline, whose are never read. */
+function useReading(p: Pipeline | undefined, isPending: boolean): boolean {
+  const { isPending: listing } = useQuery({ ...pipelinesQuery, select: noData });
+  return isPending && (listing || !!p);
+}
+
 function PipelineEditorPanel({
   p,
   fresh,
@@ -351,6 +360,7 @@ function PipelineEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
+  const reading = useReading(p, rec.isPending);
   const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
@@ -772,7 +782,7 @@ function PipelineEditorPanel({
           <Button variant="quiet" onClick={() => guard(onClose)} disabled={busy}>
             Cancel
           </Button>
-          {(mayEdit || rec.isPending) && (
+          {(mayEdit || reading) && (
             <Button
               variant="primary"
               onClick={() => void send()}
@@ -858,6 +868,7 @@ function StageEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(pipeline), enabled: !!p });
+  const reading = useReading(p, rec.isPending);
   const skipRulesQ = useQuery({ ...stageRulesQuery('active'), enabled: !!p });
   const monitorsQ = useQuery({ ...monitorsQuery(`stage:${stageId}`), enabled: !!p });
   const actors = useIdentities()?.actors ?? [];
@@ -2075,7 +2086,7 @@ function StageEditorPanel({
             <Button variant="quiet" onClick={handleClose} disabled={busy}>
               Cancel
             </Button>
-            {(mayEdit || rec.isPending) && (
+            {(mayEdit || reading) && (
               <Button
                 variant="primary"
                 onClick={() => void send()}

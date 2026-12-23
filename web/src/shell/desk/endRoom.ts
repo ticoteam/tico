@@ -29,8 +29,9 @@ export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | un
       const all = readPref<Record<string, number>>(ROOM, {});
       if (all[page] !== width) writePref(ROOM, { ...all, [page]: width });
     };
+    // none yet: the tabs have the room, but what the page has is noted only at the end
     const first = setTimeout(() => {
-      if (!el.firstElementChild?.childElementCount) settle();
+      if (!el.firstElementChild?.childElementCount) drop();
     }, FIRST);
     const last = setTimeout(settle, ALL);
     return () => {

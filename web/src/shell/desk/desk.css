@@ -160,6 +160,9 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-ws .desk-team-head>b{font-size:var(--t-md);color:var(--ink)}
 .desk-ws .desk-org{padding:0 var(--s-3) var(--s-4)}
 .desk-ws .desk-mate{height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
+/* the room a row not drawn yet takes is its own height, so the rows below it stay put as it is */
+.desk-ws .desk-line{contain-intrinsic-size:36px}
+.desk-ws .desk-line:has(.is-team){contain-intrinsic-size:44px}
 .desk-ws .desk-mate.is-team{margin-top:var(--s-2);color:var(--ink);font-weight:var(--w-strong)}
 /* a phone: a row a finger can hit */
 html[data-layout="cards"] .desk-mate{height:var(--row)}
@@ -203,4 +206,5 @@ html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 }
 @media(max-height:740px){
   .desk-rail :is(.desk-mode,.th-row),.desk-rail .desk-tm .desk-mate,.desk-rail .desk-fold{height:30px}
+  .desk-rail .desk-line{contain-intrinsic-size:30px}
 }

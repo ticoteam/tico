@@ -94,7 +94,7 @@ export function TitleBar(p: TitleBarProps) {
                     {initial(c.name)}
                   </span>
                   <span className="shell-co-name">{c.name}</span>
-                  {p.onSettings && c.name ? <IconButton icon="gear" label={`${c.name} settings`} size="sm" quiet className="shell-co-gear" onClick={p.onSettings} /> : null}
+                  {p.onSettings ? <IconButton icon="gear" label={c.name ? `${c.name} settings` : 'Settings'} size="sm" quiet className="shell-co-gear" onClick={p.onSettings} /> : null}
                 </Fragment>
               ) : (
                 <Tooltip key={c.id} label={c.name} side="bottom">

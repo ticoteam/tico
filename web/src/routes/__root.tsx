@@ -97,7 +97,7 @@ import {
   type OrgNode,
   type TrailPart,
 } from '@/shell';
-import { useDrawnPath } from '@/shell/desk/drawn';
+import { useLeaving } from '@/shell/desk/drawn';
 import { noteTeammate } from '@/shell/desk/Team';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
@@ -571,8 +571,7 @@ function useFramePath(): string {
 /** The trail of the page that is drawn: while the next page loads, the last one still shows, and its head keeps its own
     (a phone's Back would come or go beside a title that is about to leave). */
 function usePageTrail(trail: TrailPart[]): TrailPart[] {
-  const drawn = useDrawnPath();
-  const leaving = useRouterState({ select: (s) => s.status !== 'idle' && s.location.pathname.replace(/^\/next(?=\/|$)/, '') !== drawn });
+  const leaving = useLeaving();
   const [kept, setKept] = useState(trail);
   if (!leaving && JSON.stringify(kept) !== JSON.stringify(trail)) setKept(trail);
   return leaving ? kept : trail;
@@ -670,17 +669,19 @@ function useMeMate(): { mate: MenuMate; email: string } {
 /* The desktop's title bar (shell/TitleBar), right of the trail: search, every company the app holds with this one's
    settings, Add company (desktop only), and you with your rows. A phone keeps them in the menu's pick. */
 function AppTitleBar() {
-  const { data: config } = useQuery(configQuery);
+  const { data: config, isError } = useQuery(configQuery);
   const companies = useCompanies();
   const { mate: meMate, email } = useMeMate();
   const name = useCompanyName();
   const can = pageShown(modulesOff(config));
+  // the gear follows the company's name, so it waits until that is known, or its read has failed
+  const named = !!name || !!config || isError;
   return (
     <TitleBar
       company={name}
       companies={companies}
       onSearch={(pointer) => openSearch('', { grow: pointer })}
-      onSettings={can('settings') ? press('shell.goTo', { to: '/settings' }) : undefined}
+      onSettings={can('settings') && named ? press('shell.goTo', { to: '/settings' }) : undefined}
       onSwitch={(id) => void run('shell.switchCompany', { id }, { via: 'click' })}
       onAdd={companies ? press('shell.addCompany') : undefined}
       me={meMate}

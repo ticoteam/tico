@@ -497,6 +497,39 @@ describe('the root', () => {
     }
   });
 
+  it('on a phone, an index page still loading has its own head, not the Back of the page it came from', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const page = (words: string) => () => <List title="Calendar" path="/calendar" sections={<p>{words}</p>} />;
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar/', loader: () => loading, pendingComponent: page('Loading days'), component: page('Friday') });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/tasks/eng/rules'] }),
+        defaultPendingMs: 0,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/calendar' }));
+      await screen.findByText('Loading days');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('Friday');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
   it('on a phone, a teammate’s chat stays until the page gone to is there, their own page never showing in between', async () => {
     Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
     window.dispatchEvent(new Event('resize'));
@@ -1428,6 +1461,9 @@ describe('the browser tab’s title', () => {
     expect(document.title).toBe('Strategy - Tico');
     act(() => showPageName('Plan'));
     expect(document.title).toBe('Plan - Tico');
+    // a head whose name is not read yet holds a blank
+    act(() => showPageName('\u00a0'));
+    expect(document.title).toBe('Tico');
   });
 });
 
