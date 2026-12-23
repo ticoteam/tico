@@ -80,12 +80,18 @@ def _heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
         finally:
             snapshot.rollback()
 
+    from .execution_machines import prepare_heartbeat
+
+    prepared = prepare_heartbeat(body)
+
     def work(c):
         from . import provenance_clock
 
         clock = selected.get(("provenance_clock",))
         unchanged = clock is not None and provenance_clock.current(c) == clock
-        return execution.heartbeat(c, request.state.identity, body, live_tasks=selected if unchanged else None)
+        return execution.heartbeat(
+            c, request.state.identity, body, live_tasks=selected if unchanged else None, prepared=prepared
+        )
 
     result = mutate(request, body, work)
     # Idempotent heartbeat replays also need the remaining time at this read.
