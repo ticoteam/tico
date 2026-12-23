@@ -346,6 +346,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .mate-now:empty{display:none}
   .mate .row-pills{grid-area:pills;padding:0}
   .mate .count{grid-area:n}
+  .row.line{grid-template-columns:20px minmax(0,1fr) auto}
   .hist{height:auto;min-height:var(--row);grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"kind title pills" ". meta meta";padding:calc(var(--s-2) + 1px) var(--s-2);row-gap:var(--s-1)}
   .hist-kind{grid-area:kind;align-self:start;height:19px;align-content:center}
   .hist .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}

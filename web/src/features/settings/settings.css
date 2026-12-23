@@ -119,6 +119,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .stage-head+p.set-cmd-note,.pk-sec>div>p.set-cmd-note{padding:0 var(--s-2) var(--s-2)}
 html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .set-version{display:grid;gap:var(--s-1);padding-block:var(--s-1)}
+/* the label stands by the version, the first of its lines */
+.facts .fact:has(.set-version){align-items:start}
+.facts .fact:has(.set-version)>span:first-child{padding-top:var(--s-1h)}
 .set-version-actions{display:flex;align-items:center;flex-wrap:wrap;min-height:var(--ctl);gap:var(--s-1)}
 /* alone, its words start where the values do */
 .set-version-actions>.btn-quiet:first-child{margin-left:calc(var(--s-3) * -1)}

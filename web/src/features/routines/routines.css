@@ -209,6 +209,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 /* a panel's facts: the label at the left, the value at the right (rules.js routinePanel .kv) */
 .pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3);padding-left:0;padding-right:0}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}
+.pnl.rr .fact-v .verb{margin:0 calc(-1 * var(--s-2)) 0 var(--s-1h)} /* its word ends where the other values do */
 /* an Ask rule's breaks (RulePanel.tsx Breaks) */
 /* The rail is narrow: each row's column may shrink below its text, and its lines wrap rather than run past the edge. */
 .rr .rr-breaks{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);margin:var(--s-2) 0 0;padding:0;list-style:none}
