@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Button, FillContext } from '@/kit/Button';
 import { Field, Search } from '@/kit/Field';
+import { hasOpenModal } from '@/lib';
 import { Dialog } from './Dialog';
 
 function Harness({ onDelete = () => {} }) {
@@ -203,6 +204,20 @@ describe('Dialog', () => {
       rerender(<i />);
       await waitFor(() => expect(document.querySelector('.dialog-stack[aria-hidden] .kit-modal[data-ending-style]')?.textContent).toBe('Rename Acme'));
       expect(screen.queryByRole('dialog')).toBeNull();
+      gone();
+      await waitFor(() => expect(document.querySelector('.kit-modal')).toBeNull());
+    });
+
+    it('is gone after it fades though a button in it was still busy, and never counts as an open dialog', async () => {
+      const { rerender } = render(<Dialog open onOpenChange={() => {}} title="New task" actions={<Button busy>Add</Button>} />);
+      await screen.findByRole('dialog', { name: 'New task' });
+      slowly();
+      const fade = Element.prototype.getAnimations;
+      const breathing = { finished: new Promise(() => {}), effect: { getComputedTiming: () => ({ endTime: Infinity }) } } as unknown as Animation;
+      Element.prototype.getAnimations = () => [...fade(), breathing];
+      rerender(<i />);
+      await waitFor(() => expect(document.querySelector('.kit-modal[data-ending-style]')).toBeTruthy());
+      expect(hasOpenModal()).toBe(false);
       gone();
       await waitFor(() => expect(document.querySelector('.kit-modal')).toBeNull());
     });

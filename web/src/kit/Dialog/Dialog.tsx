@@ -64,6 +64,8 @@ function leaveBehind(popup: HTMLElement | null) {
   const scrolled = [...layer.querySelectorAll('*')].map((el) => el.scrollTop);
   picture.inert = true;
   picture.setAttribute('aria-hidden', 'true');
+  // no longer a dialog to what asks whether one is open (lib hasOpenModal), or Escape does nothing while it fades
+  for (const el of picture.querySelectorAll('.kit-modal')) el.removeAttribute('role');
   queueMicrotask(() => {
     // only hidden for a moment, or gone with the dialog under it, whose picture has it
     if (popup.isConnected || !home.isConnected) return;
@@ -71,7 +73,9 @@ function leaveBehind(popup: HTMLElement | null) {
     picture.querySelectorAll('*').forEach((el, i) => scrolled[i] && (el.scrollTop = scrolled[i]));
     void picture.offsetHeight; // drawn open first, so that it has somewhere to leave from
     for (const el of picture.querySelectorAll('.kit-scrim, .kit-modal')) el.setAttribute('data-ending-style', '');
-    void Promise.allSettled(picture.getAnimations({ subtree: true }).map((a) => a.finished)).then(() => picture.remove());
+    // a busy button in it breathes without end: only what ends is waited for
+    const ending = picture.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity);
+    void Promise.allSettled(ending.map((a) => a.finished)).then(() => picture.remove());
   });
 }
 
