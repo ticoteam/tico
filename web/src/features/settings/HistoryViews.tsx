@@ -19,13 +19,11 @@ export type HistoryWho = 'people' | 'agents';
 const KIND: Record<string, string> = {
   run: 'Run',
   task: 'Task',
-  'approval.asked': 'Approval asked',
-  'approval.granted': 'Approval granted',
-  'approval.denied': 'Approval denied',
   'outbound.blocked': 'Outbound blocked',
   'credential.revealed': 'Credential revealed',
   'permission.changed': 'Permission change',
   decision: 'Decision',
+  change: 'Change',
 };
 
 const WHO = [

@@ -179,6 +179,7 @@ const AWAKE: Record<string, string> = {
   run_in_progress: 'A run is going',
   task_session: 'A task is waiting',
   runner_job: 'A computer job is running',
+  computer_online: 'A computer is online',
   send_pending: 'A send is waiting',
   routine_due: 'A routine is due soon',
 };

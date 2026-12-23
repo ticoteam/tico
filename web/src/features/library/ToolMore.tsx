@@ -54,7 +54,7 @@ async function check(id: string, input: unknown) {
 
 /* ---------------------------------------------------------------- a stored key no tool holds */
 
-export const KEY_KIND: Record<string, string> = { api_key: 'API key', password: 'Password', token: 'Token', file: 'File', connection: 'Connection' };
+export const KEY_KIND: Record<string, string> = { api_key: 'API key', password: 'Password', token: 'Token', file: 'File', connection: 'Connection', login: 'Sign-in' };
 
 /** A grant's subject as a name: a person or an agent the vault or the directory knows, or every computer. */
 function subjectName(subject: string, vault: Vault | undefined, known: ReturnType<typeof idsAndNames> | undefined): string {
@@ -309,6 +309,7 @@ const SEND_STATE: Record<string, string> = {
   pending: 'Waiting',
   dispatching: 'Sending',
   unknown: 'Unknown',
+  failed: 'Failed',
   blocked: 'Refused',
   canceled: 'Canceled',
 };
