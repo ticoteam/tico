@@ -196,6 +196,21 @@ def test_a_note_about_an_ended_task_wakes_nothing_run_after_run(api):
     assert wakes(api) == 0 and len(waiting(api)) == 1  # kept for a run in its thread
 
 
+def test_a_note_in_an_ended_tasks_own_thread_wakes_nothing(api):
+    """The claim drops a notice in the conversation of a task that ended, whatever the note itself names."""
+    r = bot_runner(api)
+    public = new_thread(api, audience="company", title="Handbook")
+    room = new_thread(api)
+    tid = task_about(api)
+    bot_says(api, room, "@cpo Zebrawire", refs={"task": task_of(api)})  # a live task, and cpo's turn
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET task_id=? WHERE id=?", (tid, room))
+        H.task_update(c, "human:ben", tid, status="done")
+    say(api, public, "@cpo work here")
+    assert [run["root"] for run in drain(api, r)] == [public]
+    assert wakes(api) == 0 and len(waiting(api)) == 1
+
+
 def test_a_note_about_a_task_not_the_bots_turn_holds_back_no_other_note_in_its_thread(api):
     r = bot_runner(api)
     private, public = new_thread(api), new_thread(api, audience="company", title="Handbook")
