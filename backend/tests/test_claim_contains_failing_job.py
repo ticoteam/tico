@@ -365,6 +365,24 @@ def test_a_canceled_run_keeps_its_bots_item_open_while_another_held_run_names_it
     assert item_status(api, first["hold_task_id"]) == "open"
 
 
+def test_the_hourly_pass_closes_the_item_of_held_runs_that_all_ended_another_way(api, monkeypatch):
+    """Archiving an agent, deleting a message and closing a task cancel a queued run without a word to its item."""
+    machine, task_id = held_refresh(api, monkeypatch)
+    with api.app.state.store.transaction() as c:
+        other = H.task_create(c, H.TICO_ACTOR, "Refresh the log", "Refresh it.", H.bot_actor("ops"), lint=False)["id"]
+    assert claim(api, machine) is None  # its job raises too: held, naming the same item
+    first, second = task_jobs(api, task_id)[0], task_jobs(api, other)[0]
+    item = first["hold_task_id"]
+    assert item == second["hold_task_id"]
+    for job, status in ((first, "open"), (second, "closed")):  # it stays while one of its runs is still held
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (job["id"],))
+        assert item_status(api, item) == "open"
+        with api.app.state.store.transaction() as c:
+            bot_stops.close_ended_items(c)
+        assert item_status(api, item) == status
+
+
 def test_a_held_run_that_starts_and_finishes_leaves_no_hold_and_its_item_closed(api, monkeypatch):
     machine, task_id = held_refresh(api, monkeypatch)
     [job] = task_jobs(api, task_id)

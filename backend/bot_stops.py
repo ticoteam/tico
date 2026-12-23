@@ -32,6 +32,13 @@ CLAIM_ITEM_SQL = (
     "AND kind='claim_error' AND holdable_type='job' AND upkeep_task_id IS NOT NULL"
 )
 
+# The open items no held run names any more: every run that named one has ended.
+ENDED_ITEMS_SQL = (
+    "SELECT DISTINCT h.upkeep_task_id FROM holds h JOIN tasks t ON t.id=h.upkeep_task_id AND t.status='open' "
+    "WHERE h.holdable_type='job' AND h.kind='claim_error' AND h.released_at IS NOT NULL AND NOT EXISTS ("
+    "SELECT 1 FROM holds o WHERE o.bot_id=h.bot_id AND o.released_at IS NULL AND o.upkeep_task_id=h.upkeep_task_id)"
+)
+
 
 def name_of(c, bot):
     return (H.bot(c, bot) or {}).get("display_name") or bot
@@ -237,6 +244,14 @@ def release_claims(c, actor, bot):
     if jobs:
         H.event(c, actor, "job.claim_released", bot, {"jobs": jobs})
     return len(jobs)
+
+
+def close_ended_items(c):
+    """Hourly (backend/scheduler.py): close the Needs-you items of held runs that all ended some other way (their agent
+    was archived, their message deleted, their task closed). A run that starts, or that a claim drops, closes its own
+    at once (`clear_job`)."""
+    for (item,) in c.execute(ENDED_ITEMS_SQL).fetchall():
+        close_item(c, item, "Its held run is no longer needed.")
 
 
 def check_failed(c, bot, exc, was=None):
