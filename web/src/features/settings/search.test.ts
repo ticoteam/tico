@@ -68,11 +68,8 @@ describe('settings search', () => {
 
   it('names a line that Settings draws for each setting', () => {
     const dir = new URL('./', here);
-    const drawn = fs
-      .readdirSync(dir)
-      .filter((f) => f.endsWith('.tsx') && !f.includes('.test.'))
-      .map((f) => fs.readFileSync(new URL(f, dir), 'utf8'))
-      .join('\n');
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.tsx') && !f.includes('.test.'));
+    const drawn = files.map((f) => fs.readFileSync(new URL(`./${f}`, dir), 'utf8')).join('\n');
     const parts = SETTINGS.flatMap((p) => /\?open=(.+)$/.exec(p.to)?.[1] ?? []);
     expect(parts.length).toBeGreaterThan(15);
     expect(parts.filter((part) => !drawn.includes(`target="${part}"`))).toEqual([]);
