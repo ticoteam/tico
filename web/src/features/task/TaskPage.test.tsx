@@ -797,6 +797,22 @@ describe('the task’s More menu', () => {
     expect(until.getTime()).toBeGreaterThan(Date.now());
   });
 
+  it('means the day after today by Tomorrow, in a page opened the day before', async () => {
+    serve((url, method) => (method === 'POST' ? { status: 200, body: { task: task() } } : base(url)));
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 18, 17, 0) });
+    try {
+      details();
+      await more();
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Snooze' }));
+      vi.setSystemTime(new Date(2026, 10, 19, 9, 0));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Tomorrow' }));
+      await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/snooze'));
+      expect(sent.at(-1)?.body.until).toBe(new Date(2026, 10, 20).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('asks before deleting, then deletes and goes to the pipeline @s58', async () => {
     serve((url) => (url.endsWith('/delete') ? { status: 200, body: { deleted: true } } : undefined));
     const router = details();

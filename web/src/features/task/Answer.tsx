@@ -17,7 +17,7 @@ import { AskCard, Docked, useAnswering, useFlat } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { StoppedDecision } from './Stopped';
 import { followSend } from './sending';
-import { snoozeChoices } from './Head';
+import { SNOOZES } from './snoozes';
 import { addressesOf, answerKey, decisionShownQuery, snoozeAsk, emailSendQuery, sendStateQuery, type AnswerKey, type BoundAction, type BoundRule, type ShownPage, type TaskData } from './queries';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { ReadFault } from '@/pagekinds';
@@ -266,11 +266,11 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   };
 
   // Snooze: this one ask leaves the person's own Needs you until then. The task, its stage and its owner stay as they are.
-  const onSnooze = async (label: string, at: Date) => {
+  const onSnooze = async (label: string, until: string) => {
     start(t.id, r.requirement_id);
     setSnoozing(true);
     try {
-      await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', at.toISOString());
+      await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', until);
     } catch (e) {
       setSnoozing(false);
       const failure = refusalFor(e, 'Couldn’t snooze it. Try again.');
@@ -324,8 +324,8 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
                   )
                 }
               >
-                {snoozeChoices().map(([label, at]) => (
-                  <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, at)} />
+                {SNOOZES.map(({ label, until }) => (
+                  <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, until())} />
                 ))}
               </Menu>
             )}
