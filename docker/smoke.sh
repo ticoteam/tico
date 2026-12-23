@@ -93,7 +93,7 @@ sys.exit(0 if any(i["id"] == "computer" and i["done"] for i in items) else 1)'
 harness() {  # id field: what the runner reported for one harness, from the server's point of view
   api "$base/api/v2/operations" | python3 -c '
 import json, sys
-machine = json.load(sys.stdin)["machines"][0]
+machine = json.load(sys.stdin)["computers"][0]
 print(machine["readiness"].get("harnesses", {}).get(sys.argv[1], {}).get(sys.argv[2], "unreported"))' "$1" "$2"
 }
 codex_installed() { [ "$(harness codex installed)" = True ]; }
