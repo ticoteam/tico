@@ -560,12 +560,13 @@ function useTrailParts(path: string, who: string): { trail: TrailPart[]; waits: 
 const isMatePath = (path = '') => /^(\/next)?\/team\/[^/]/.test(path);
 
 /** The address the frame is arranged for: the open one. On a phone a teammate's chat, which covers their page, stays
-    until the page being gone to is there: put down at the tap, it would show their page in between. */
+    until the page being gone to is there, another teammate's too: put down at the tap, it would show their page in
+    between. */
 function useFramePath(): string {
   const path = useLocation({ select: (l) => l.pathname });
   const drawn = useRouterState({ select: (s) => (s.status === 'idle' ? '' : (s.matches.at(-1)?.pathname ?? '')) });
   const phone = useCards();
-  return phone && isMatePath(drawn) && !isMatePath(path) ? drawn : path;
+  return phone && isMatePath(drawn) ? drawn : path;
 }
 
 /** The trail of the page that is drawn: while the next page loads, the last one still shows, and its head keeps its own

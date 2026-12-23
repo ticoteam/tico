@@ -100,6 +100,9 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 /* stylelint-enable color-no-hex */
 .desk-kids .doc-tab{display:inline-flex;align-items:center;gap:var(--s-1)}
 .desk-kids .doc-tab>.ico{width:14px;height:14px}
+/* each holds its bold width, so opening one moves no other */
+.desk-kids .doc-tab>[data-t]{display:inline-grid;justify-items:center}
+.desk-kids .doc-tab>[data-t]::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
 
 /* 3. a teammate's view: a modal over the stage it was opened from, the rail dimmed behind it too */
 .desk-rail[inert] *,.desk-tico[inert] *,.desk-ws[inert] *{animation-play-state:paused!important}

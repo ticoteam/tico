@@ -462,6 +462,8 @@ describe('The menu\'s Threads list @s156', () => {
     fireEvent.click(fold);
     expect(await screen.findByText('No archived threads')).toBeTruthy();
     expect(archivedReads()).toBe(1);
+    // the same button, still under the finger
+    expect(screen.getByRole('button', { name: /Archived/, expanded: true })).toBe(fold);
   });
 
   it('shows a rename at once and takes it back when the server refuses it', async () => {

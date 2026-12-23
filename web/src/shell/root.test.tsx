@@ -562,6 +562,46 @@ describe('the root', () => {
     }
   });
 
+  it('on a phone, a teammate’s chat stays until another teammate’s view is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      people(MAYA, QA, { id: 'human:omar', kind: 'person', name: 'Omar Reyes' });
+      const over = () => document.querySelector('.ph-split-name')?.textContent;
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({
+        getParentRoute: () => root,
+        path: '/team/$who',
+        loader: ({ params }) => (params.who === 'human:omar' ? loading : undefined),
+        component: function View() {
+          return <main><h1>{mate.useParams().who}</h1></main>;
+        },
+      });
+      const router = createRouter({
+        routeTree: root.addChildren([mate]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(over()).toBe('QA Owner'));
+      await act(async () => void router.navigate({ href: '/team/human:omar' }));
+      await waitFor(() => expect(decodeURIComponent(router.state.location.pathname)).toBe('/team/human:omar'));
+      expect(over()).toBe('QA Owner');
+      await act(async () => open());
+      await screen.findByText('human:omar');
+      await waitFor(() => expect(over()).toBe('Omar Reyes'));
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
   it('a page that loads waits under its strip as it will stand: its tab’s name, no head of its own', async () => {
     const access = createRoute({ getParentRoute: () => root, path: '/permissions', loader: () => new Promise<void>(() => {}), pendingComponent: PagePending, component: () => null });
     const router = createRouter({

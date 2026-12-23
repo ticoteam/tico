@@ -90,12 +90,21 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
             <span className="tree-name">{list.isFetchNextPageError ? 'Try again' : 'Older'}</span>
           </button>
         ) : null}
+        {/* one button, open or folded, so a press leaves it (and the focus) where it is. Drawn before Archived is read, so
+            nothing reads it until it is wanted; its faces once it has been */}
+        <button type="button" className="grp ca-arch" aria-expanded={archOpen} onPointerEnter={wantArchived} onFocus={wantArchived} onClick={() => setArchOpen(!archOpen)}>
+          <span className="tree-name">Archived</span>
+          {archOpen ? null : (
+            <span className="faces">
+              {gone.slice(0, FACES).map((t) => (
+                <ThreadFace key={t.id} t={t} size={16} />
+              ))}
+            </span>
+          )}
+          <Icon name={archOpen ? 'chevdown' : 'chevron'} />
+        </button>
         {archOpen ? (
           <>
-            <button type="button" className="grp ca-arch" aria-expanded onClick={() => setArchOpen(false)}>
-              <span className="tree-name">Archived</span>
-              <Icon name="chevdown" />
-            </button>
             {archived.isPending ? <SkeletonRows rows={2} label="Loading archived threads" /> : null}
             {hideArchived ? (
               <div className="tree-row ca-more">
@@ -114,20 +123,6 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
           </>
         ) : null}
       </div>
-      {/* shown before Archived is read, so nothing reads it until it is wanted; its faces once it has been */}
-      {!archOpen ? (
-        <div className="ca-src">
-          <button type="button" className="grp" aria-expanded={false} onPointerEnter={wantArchived} onFocus={wantArchived} onClick={() => setArchOpen(true)}>
-            <span className="tree-name">Archived</span>
-            <span className="faces">
-              {gone.slice(0, FACES).map((t) => (
-                <ThreadFace key={t.id} t={t} size={16} />
-              ))}
-            </span>
-            <Icon name="chevron" />
-          </button>
-        </div>
-      ) : null}
     </>
   );
 }
