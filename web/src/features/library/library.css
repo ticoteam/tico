@@ -9,7 +9,6 @@
 .lib .read{overflow-wrap:anywhere}
 .lib .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h)}
 .lib .read-by b{color:var(--ink);font-weight:var(--w-strong)}
-.lib .dl code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
 .lib .read-note{margin-bottom:var(--s-3h)}
 
 /* ---------- the library row: a 32 px lead, the name, one quiet context column, who, age ---------- */
@@ -184,14 +183,14 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 
 /* changed text, line by line: an added line heavier with a plus, a removed one struck with a minus; no red, no green */
 .lib .diff{max-width:var(--measure);display:grid}
-.lib .dl{position:relative;margin:0;padding:var(--s-1) 0 var(--s-1) calc(var(--s-6) + var(--s-1h));font-size:var(--t-base);line-height:var(--lh-read);color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
-.lib .dl.is-h{font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink);margin-top:var(--s-4);padding-bottom:var(--s-1h)}
-.lib .dl.is-h:first-child{margin-top:0}
-.lib .dl.is-add{color:var(--ink);font-weight:var(--w-strong);box-shadow:inset 2px 0 0 var(--ink)}
-.lib .dl.is-cut{color:var(--muted);text-decoration:line-through;box-shadow:inset 2px 0 0 var(--line-strong)}
-.lib .dl.is-add::before,.lib .dl.is-cut::before{position:absolute;left:11px;top:4px;font-weight:var(--w-strong);color:var(--ink)}
-.lib .dl.is-add::before{content:"+"}
-.lib .dl.is-cut::before{content:"\2212";color:var(--muted)}
+.lib .diff>.dl{position:relative;margin:0;padding:var(--s-1) 0 var(--s-1) calc(var(--s-6) + var(--s-1h));font-size:var(--t-base);line-height:var(--lh-read);color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.lib .diff>.dl.is-h{font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink);margin-top:var(--s-4);padding-bottom:var(--s-1h)}
+.lib .diff>.dl.is-h:first-child{margin-top:0}
+.lib .diff>.dl.is-add{color:var(--ink);font-weight:var(--w-strong);box-shadow:inset 2px 0 0 var(--ink)}
+.lib .diff>.dl.is-cut{color:var(--muted);text-decoration:line-through;box-shadow:inset 2px 0 0 var(--line-strong)}
+.lib .diff>.dl.is-add::before,.lib .diff>.dl.is-cut::before{position:absolute;left:11px;top:4px;font-weight:var(--w-strong);color:var(--ink)}
+.lib .diff>.dl.is-add::before{content:"+"}
+.lib .diff>.dl.is-cut::before{content:"\2212";color:var(--muted)}
 
 /* Connect Claude Code: the one command to run, then the code the computer shows */
 /* Edit a skill: the text is the dialog's body, wide enough to read and scrolling inside its field */
