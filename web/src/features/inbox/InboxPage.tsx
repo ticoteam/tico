@@ -804,7 +804,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                   aria-label="Open queue"
                   onClick={openQueueFromPager}
                 >
-                  <span aria-live="polite">
+                  {/* its place alone until the whole Inbox is counted, never the few a quick read brought */}
+                  <span aria-live="polite" style={{ visibility: isQuick && lane === 'all' && badge === undefined ? 'hidden' : undefined }}>
                     {index + 1} of {of}
                   </span>
                 </button>

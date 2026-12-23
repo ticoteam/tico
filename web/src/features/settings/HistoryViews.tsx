@@ -2,13 +2,12 @@ import { useQueries } from '@tanstack/react-query';
 import { useState } from 'react';
 import { run } from '@/actions/run';
 import { Ago } from '@/kit/Ago';
-import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Segmented } from '@/kit/Segmented';
 import { VirtualList } from '@/kit/VirtualList';
 import { fmtDate } from '@/lib';
-import { useFaces } from './parts';
+import { RowFace, useFaces } from './parts';
 import { historyPage, type HistoryItem } from './queries';
 
 /* Settings › History (t-settings-history): one list, newest first, Everyone | People | Agents (in the address as
@@ -52,12 +51,11 @@ export function History({ who }: { who?: HistoryWho }) {
   const paging = cursors.length > 0 && last?.isPending;
   const retry = cursors.length > 0 && last?.isError;
   const row = (it: HistoryItem) => {
-    const actor = faces[it.actor];
-    const name = actor?.name ?? names[it.actor] ?? it.actor;
+    const name = faces[it.actor]?.name ?? names[it.actor] ?? it.actor;
     const title = [it.subject, it.result].filter(Boolean).join(': ') || (KIND[it.kind] ?? it.kind);
     return (
       <div className="row g-chg" title={`${name}, ${title}`}>
-        <Avatar kind={actor?.kind ?? (it.actor.startsWith('bot:') ? 'agent' : 'person')} name={name} hue={actor?.hue} decorative />
+        <RowFace actor={it.actor} name={name} />
         <span className="row-title">
           <b>{name}</b> {title}
         </span>

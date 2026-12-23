@@ -378,7 +378,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
       after={
         <>
           {head.after}
-          <p className="col-runs">{`${turns} ${turns === 1 ? 'turn' : 'turns'} today · ${fmtMoney(spend, { cents: true })} this month`}</p>
+          <p className="col-runs">{runs.isPending ? '\u00a0' : `${turns} ${turns === 1 ? 'turn' : 'turns'} today · ${fmtMoney(spend, { cents: true })} this month`}</p>
         </>
       }
       state={quiet ? (pinsFailed ? 'fault' : 'empty') : 'ready'}

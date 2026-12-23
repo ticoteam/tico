@@ -3,7 +3,6 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { meQuery } from '@/data';
-import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
@@ -11,7 +10,7 @@ import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
-import { HeldPlace, Line, Verb, act, useFaces } from './parts';
+import { HeldPlace, Line, RowFace, Verb, act } from './parts';
 import { accessQuery, type AccessFull, type Added, type AccessPerson, type RetiredRuleOverride } from './queries';
 
 /* What People could do in the old app (ui/app/settings-people.ts) and the first pass left out: who can join, the
@@ -215,7 +214,6 @@ export function RetiredRuleOverrides({ v }: { v: AccessFull }) {
 
 /** People who left: the owner brings them back, or removes one with no history for good. */
 export function LeftPeople({ v }: { v: AccessFull }) {
-  const faces = useFaces();
   const [forgetting, setForgetting] = useState<AccessPerson | null>(null);
   const left = v.people.filter((p) => p.left);
   if (left.length === 0) return null;
@@ -224,7 +222,7 @@ export function LeftPeople({ v }: { v: AccessFull }) {
     <Section name="Left" count={left.length} defaultOpen={false} target="setting:left">
       {left.map((p) => (
         <div key={p.id} className="row g-person is-off" data-target={`person:${p.id}`} title={p.name}>
-          <Avatar kind="person" name={p.name} hue={faces[`human:${p.id}`]?.hue} decorative />
+          <RowFace actor={`human:${p.id}`} name={p.name} />
           <span className="row-title">{p.name}</span>
           <span className="row-sub">{p.email}</span>
           <span className="row-cell">{owner && p.removable && <Verb quiet onClick={() => setForgetting(p)}>Remove</Verb>}</span>

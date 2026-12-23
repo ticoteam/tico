@@ -4,6 +4,7 @@ import { api } from '@/api/client';
 import type { GetOrgResponse } from '@/api/schema';
 import { keys } from '@/data/keys';
 import { quietRoot } from '@/data/optimistic';
+import { idWords } from '@/lib/actors';
 
 /** A person or an agent, as every name and face in the app reads it. */
 export interface Actor {
@@ -317,6 +318,13 @@ export function useIdentities(): Identities | undefined {
     changes (a rename, a team move), never on their turn. `useWorking` gives the face its live mark. */
 export function useActorIdentity(id: string | null | undefined): ActorIdentity | undefined {
   return useQuery({ ...directoryQuery, select: (d) => (id ? identitiesOf(d).byId[id] : undefined) }).data;
+}
+
+/** What `Avatar` draws of anyone, by any id form `byId` answers. Blank until the directory is read, so a face never opens
+    with other letters or another colour; one the directory does not hold is `name`, else its id's words. */
+export function useFace(id: string | null | undefined, name?: string | null): { kind: Actor['kind']; name: string; hue?: number; blank: boolean } {
+  const who = useQuery({ ...directoryQuery, select: (d) => (id ? (identitiesOf(d).byId[id] ?? null) : null) }).data;
+  return { kind: who?.kind ?? (id?.startsWith('bot:') ? 'agent' : 'person'), name: who?.name ?? (name || idWords(id ?? '')), hue: who?.hue, blank: who === undefined };
 }
 
 /** How many people and agents the directory holds. */

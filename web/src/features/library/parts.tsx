@@ -1,7 +1,7 @@
 import { useLocation } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { useActorIdentity, useWorking, type Directory } from '@/data/directory';
+import { useActorIdentity, useFace, useWorking, type Directory } from '@/data/directory';
 import { Avatar } from '@/kit/Avatar';
 import { Button, usePress, type PressHandler } from '@/kit/Button';
 import { SettledSearch } from '@/kit/Field';
@@ -22,13 +22,11 @@ const hueOf = (s: string) => {
 
 /** A teammate's face from the directory. `bot:<slug>`, `human:<id>`, a bare slug or id all resolve. */
 export function Face({ actor, name, size = 22 }: { actor: string | null | undefined; name?: string | null; size?: 22 | 28 }) {
-  const who = useActorIdentity(actor);
+  const face = useFace(actor, name);
   const working = useWorking(actor ?? '');
   if (!actor && !name) return null;
-  const kind = who?.kind ?? (actor?.startsWith('bot:') ? 'agent' : 'person');
-  const shown = who?.name ?? name ?? (kind === 'agent' ? 'Agent' : 'Person');
   // Someone outside the directory (a contact) gets a steady hue from their name, so a list of them is not one colour.
-  return <Avatar kind={kind} name={shown} hue={who?.hue ?? hueOf(actor ?? shown)} live={working} size={size} />;
+  return <Avatar {...face} hue={face.hue ?? hueOf(actor ?? face.name)} live={working} size={size} />;
 }
 
 /** A face and the name beside it (`.doc-owner`, a fact's value). */

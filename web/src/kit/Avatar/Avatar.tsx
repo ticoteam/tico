@@ -20,6 +20,8 @@ export type AvatarProps = {
   ask?: boolean;
   /** Beside the name already (a menu row, a link labelled with it): hidden from screen readers and no hover title. */
   decorative?: boolean;
+  /** Who it is is not read yet: a grey face with no letters, never someone else's colour. */
+  blank?: boolean;
   /** Tico's face: a still `<Dot>` from `@/tico/dot`, drawn in the `.av-dot` frame instead of initials. */
   dot?: ReactNode;
   className?: string;
@@ -32,7 +34,7 @@ function initialsOf(name: string): string {
 }
 
 /** A person is a circle, an agent a rounded square (parts-kit.js av()). */
-export function Avatar({ kind, name, hue = 0, initials, size = 22, live, ask, decorative, dot, className }: AvatarProps) {
+export function Avatar({ kind, name, hue = 0, initials, size = 22, live, ask, decorative, blank, dot, className }: AvatarProps) {
   const label = ask ? `${name}, waiting on you` : live ? `${name}, working now` : name;
   const a11y = decorative ? { 'aria-hidden': true as const } : { role: 'img', 'aria-label': label, title: label };
   if (dot)
@@ -41,12 +43,12 @@ export function Avatar({ kind, name, hue = 0, initials, size = 22, live, ask, de
         {dot}
       </span>
     );
-  const cls = ['av', `av-${size}`, kind === 'person' ? 'is-person' : 'is-agent', ask ? 'is-ask' : live && 'is-live', className]
+  const cls = ['av', `av-${size}`, kind === 'person' ? 'is-person' : 'is-agent', blank && 'is-blank', ask ? 'is-ask' : live && 'is-live', className]
     .filter(Boolean)
     .join(' ');
   return (
     <span className={cls} style={{ '--h': hue } as CSSProperties} {...a11y}>
-      {size > 16 ? (initials ?? initialsOf(name)) : null}
+      {size > 16 && !blank ? (initials ?? initialsOf(name)) : null}
     </span>
   );
 }

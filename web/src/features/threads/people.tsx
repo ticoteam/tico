@@ -1,12 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { refusal, run } from '@/actions';
-import { meQuery, useActorIdentity, useDirectory, useWorking, type Directory } from '@/data';
+import { meQuery, useDirectory, useFace, useWorking, type Directory } from '@/data';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { OwnerButton } from '@/kit/OwnerButton';
 import { toast } from '@/kit/Toast';
 import { chatAddress } from '@/lib';
-import { idWords } from '@/lib/actors';
 import { titleOf, type Thread } from './model';
 
 
@@ -31,10 +30,9 @@ export function useTitle(t: Thread | undefined): string {
 
 /** A teammate's face from the directory; a person outside it is a plain circle with their initials. */
 export function Face({ actor, size = 22, name }: { actor: string; size?: AvatarSize; name?: string }) {
-  const a = useActorIdentity(actor);
+  const face = useFace(actor, name);
   const working = useWorking(actor);
-  const kind = a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
-  return <Avatar kind={kind} name={a?.name ?? name ?? idWords(actor)} hue={a?.hue} live={working} size={size} />;
+  return <Avatar {...face} live={working} size={size} />;
 }
 
 /** Press an action as the person's click; say so when the server refuses it. */
@@ -46,11 +44,11 @@ export async function press(id: string, input: unknown): Promise<boolean> {
 
 /** A teammate's face in a head that opens their chat beside the page (an update's writer, a mailbox's agent). */
 export function ChatWith({ actor }: { actor: string }) {
-  const who = useActorIdentity(actor);
+  const face = useFace(actor);
   const working = useWorking(actor);
   const me = useMe();
   // `chat` is the shell's, in no route's search schema: built as an address, it keeps the page's own search.
-  const at = chatAddress(actor, who?.kind);
+  const at = chatAddress(actor, face.kind);
   const href = useLocation({
     select: (l) => {
       const q = new URLSearchParams(l.searchStr);
@@ -60,6 +58,5 @@ export function ChatWith({ actor }: { actor: string }) {
   });
   const on = useLocation({ select: (l) => new URLSearchParams(l.searchStr).get('chat') === at });
   if (actor === me) return null;
-  const kind = who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
-  return <OwnerButton name={who?.name ?? idWords(actor)} kind={kind} hue={who?.hue} live={working} href={href} on={on} />;
+  return <OwnerButton {...face} live={working} href={href} on={on} />;
 }

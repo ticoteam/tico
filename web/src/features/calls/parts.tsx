@@ -3,7 +3,7 @@ import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import type { CalendarOccurrence, Call, GetConfigResponse } from '@/api/schema';
 import { refusal, run } from '@/actions';
-import { configQuery, meQuery, useActorIdentity, useDirectory, type Directory } from '@/data';
+import { configQuery, meQuery, useDirectory, useFace, type Directory } from '@/data';
 import { isCallWindow, useCallWindow } from '@/desktop';
 import { Avatar, Faces, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
@@ -102,7 +102,7 @@ const AVATAR_SIZES: readonly AvatarSize[] = [16, 22, 28, 36];
 
 /** Someone in a call at any size: a face, a still ring while they speak, a mark when muted (calls.css .face). */
 export function Face({ actor, size, speaking, muted }: { actor: string; size: number; speaking?: boolean; muted?: boolean }) {
-  const a = useActorIdentity(actor);
+  const face = useFace(actor);
   const tico = useTicoBot() === actor;
   const style = { '--f': `${size}px`, '--x': `${size}px` } as CSSProperties;
   // a kit size draws the kit avatar with its own letter size; only an off-scale tile (44, 96) stretches a 36 (.av-x),
@@ -115,7 +115,7 @@ export function Face({ actor, size, speaking, muted }: { actor: string; size: nu
         // Tico's own agent wears Tico's face, the Dot, as it does in Tico's chat (conversation Face)
         <Avatar kind="agent" name="Tico" {...av} dot={<Dot size={Math.round(size * 0.86)} still />} />
       ) : (
-        <Avatar kind={a?.kind ?? kindOf(actor)} name={a?.name ?? idWords(actor)} hue={a?.hue} {...av} />
+        <Avatar {...face} {...av} />
       )}
       {muted && (
         <i className="face-muted" aria-label="Muted">
@@ -132,7 +132,7 @@ export function Who({ refs, size = 22, max = 4 }: { refs: readonly string[]; siz
   if (!refs.length) return null;
   const people = refs.map((r, i) => {
     const a = found?.[i];
-    return { kind: a?.kind ?? kindOf(r), name: a?.name ?? (r.includes('@') ? r : idWords(r)), hue: a?.hue };
+    return { kind: a?.kind ?? kindOf(r), name: a?.name ?? (r.includes('@') ? r : idWords(r)), hue: a?.hue, blank: !found };
   });
   return <Faces people={people} size={size} max={max} />;
 }

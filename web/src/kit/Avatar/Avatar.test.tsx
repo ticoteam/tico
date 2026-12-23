@@ -22,3 +22,10 @@ describe('a face’s busy ring', () => {
     expect(still.className).not.toMatch(/is-(live|ask)/);
   });
 });
+
+it('a face whose owner is not read yet is blank: no letters, its name still said', () => {
+  render(<Avatar kind="agent" name="Agent" blank />);
+  const face = screen.getByRole('img', { name: 'Agent' });
+  expect(face.textContent).toBe('');
+  expect(face.classList.contains('is-blank')).toBe(true);
+});

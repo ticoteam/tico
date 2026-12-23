@@ -3,11 +3,10 @@ import { Fragment, type MouseEvent, type ReactNode } from 'react';
 import { refusal, registry } from '@/actions';
 import { ApiError } from '@/api/client';
 import { runIn } from '@/actions/run';
-import { useActorIdentity } from '@/data';
+import { useFace } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { useCards } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
-import { idWords } from '@/lib/actors';
 import type { PageState } from '@/pagekinds';
 import { validateFinanceSearch } from './search';
 
@@ -120,12 +119,11 @@ export function Ptrace({ name, sub, fig }: { name: string; sub: string; fig: str
 
 /** A teammate's face and name in a table cell (finance.js `who`). */
 export function Who({ id }: { id: string }) {
-  const a = useActorIdentity(id);
-  const name = a?.name ?? idWords(id);
+  const face = useFace(id);
   return (
     <span className="who-cell">
-      <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={name} hue={a?.hue} size={22} />
-      <span>{name}</span>
+      <Avatar {...face} size={22} />
+      <span>{face.name}</span>
     </span>
   );
 }

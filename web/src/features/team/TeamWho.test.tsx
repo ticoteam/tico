@@ -398,7 +398,7 @@ describe("An agent's column", () => {
     expect(await screen.findByText('Pick a font')).toBeTruthy();
     // no figure tiles: one line in the head, under what it owns
     expect(screen.queryByRole('group', { name: 'Ana at a glance' })).toBeNull();
-    expect(document.querySelector('.pk-head .col-runs')?.textContent).toBe('0 turns today · $0 this month');
+    await waitFor(() => expect(document.querySelector('.pk-head .col-runs')?.textContent).toBe('0 turns today · $0 this month'));
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pause' }));
     await waitFor(() => expect(posted('/api/v2/bots/ana/control')?.body).toMatchObject({ action: 'pause' }));
