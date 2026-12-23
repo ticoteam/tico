@@ -244,3 +244,73 @@ def test_a_table_that_grew_is_not_called_misjudged_by_its_partial_index_count(tm
         assert planner_stats._rows(c, "log", "log_at") == ("log_at", 20000)
         assert planner_stats.misjudged(c) == set()
     s.close()
+
+
+def stats(c, table="t"):
+    return dict(c.execute("SELECT idx, stat FROM sqlite_stat1 WHERE tbl=?", (table,)).fetchall())
+
+
+def test_a_new_index_is_analysed_on_its_own_even_on_a_table_given_up_on(tmp_path, monkeypatch):
+    """A whole table's ANALYZE counts every index first, so on a large file it never finishes within HOLD_MAX; a
+    migration's new index went without statistics for good, and the planner guessed that it was the best one."""
+    s = store(tmp_path)
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
+    with s.transaction() as c:
+        c.execute("CREATE INDEX t_both ON t(y, x)")
+        c.execute("CREATE INDEX t_some ON t(x)\nWHERE y=1")
+        planner_stats._mark(c, "t", {"at": datetime.now(timezone.utc).isoformat(), "done": False, "sampled": True})
+        was = stats(c)
+        assert planner_stats.stale(c) == ["t_both", "t_some"]
+    asked, analyse = [], planner_stats._analyse
+
+    def noted(st, name, limit, at="", before=None):
+        asked.append(name)
+        return analyse(st, name, limit, at, before)
+
+    monkeypatch.setattr(planner_stats, "_analyse", noted)
+    assert planner_stats.refresh(s, min_bytes=0) == 2
+    assert asked == ["t_both", "t_some"]
+    with s.read() as c:
+        assert stats(c) == was | {"t_both": "50000 25000 1", "t_some": "25000 1"}
+        assert planner_stats.stale(c) == []
+    assert planner_stats.refresh(s, min_bytes=0) == 0
+    s.close()
+
+
+def test_a_table_never_analysed_and_given_up_on_gets_each_index_by_itself(tmp_path, monkeypatch):
+    s = store(tmp_path)
+    analyse = planner_stats._analyse
+    # The whole table takes too long; one index does not.
+    monkeypatch.setattr(planner_stats, "_analyse", lambda st, name, *a: name != "t" and analyse(st, name, *a))
+    assert planner_stats.refresh(s, min_bytes=0, start=True) == 1  # registry_metadata
+    with s.read() as c:
+        assert stats(c) == {} and planner_stats.stale(c) == ["t_x", "t_y"]
+    assert planner_stats.refresh(s, min_bytes=0, start=True) == 2
+    with s.read() as c:
+        assert stats(c) == {"t_x": "50000 1", "t_y": "50000 25000"}
+        assert planner_stats.stale(c) == []
+    s.close()
+
+
+def test_the_weekly_pass_reads_a_large_table_s_new_index_but_not_the_table(tmp_path, monkeypatch):
+    s = store(tmp_path)
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
+    monkeypatch.setattr(planner_stats, "LARGE_TABLE_ROWS", 50_000)
+    with s.transaction() as c:
+        c.execute("CREATE INDEX t_both ON t(y, x)")
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2  # registry_metadata and the one index
+    with s.read() as c:
+        assert planner_stats.passes(c)["t_both"]["sampled"] is True
+        assert set(stats(c)) == {"t_x", "t_y", "t_both"}
+    s.close()
+
+
+def test_an_index_that_cannot_be_read_ahead_is_analysed_all_the_same(tmp_path):
+    s = store(tmp_path)
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
+    with s.transaction() as c:
+        c.execute("CREATE INDEX t_odd ON t(y, (y || ' WHERE '))")
+    assert planner_stats.refresh(s, min_bytes=0) == 1
+    with s.read() as c:
+        assert stats(c)["t_odd"].startswith("50000 ")
+    s.close()
