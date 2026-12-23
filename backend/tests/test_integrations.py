@@ -81,6 +81,10 @@ def test_the_tool_list_files_a_bots_alias_under_its_page_with_each_bots_write_le
         row for row in rows.values() if any(c.get("identity", "").endswith("gpt-6-luna") for c in row["connections"])
     )
     assert model["writes"] == "never" and {c["write"] for c in model["connections"]} == {"never"}
+    # A tool's page asks for its own row: one with a page here, one only an agent names, and none.
+    for name in ("close-crm", model["service"]):
+        assert get(api, f"tools?service={name}")["integrations"] == [rows[name]]
+    assert get(api, "tools?service=missing")["integrations"] == []
 
 
 def test_the_tool_list_reads_what_agents_share_once(api):
