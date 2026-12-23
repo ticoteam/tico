@@ -30,9 +30,9 @@ from backend import (
     wake_presets,
 )
 from backend import runner_online
-from backend.auth import Identity
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner, setup_attempt
+from backend.tests.helpers.api import assign, claim, expire, get, headers, post, ready, runner, setup_attempt
+from backend.tests.helpers.execution_review import stop_partway
 from backend.tests.helpers.held_runs import task_held
 from backend.tests.helpers.run_failures import at, complete, setup as budget_setup
 
@@ -603,13 +603,63 @@ def test_a_task_whose_words_link_something_its_agent_cannot_open_still_starts(ap
     assert (run["task"]["id"], run["task"]["title"]) == (task_id, "Share the export")
     assert execution.ASK_LEFT_OUT in json.dumps([run["task"], run["message"]])
     assert hidden["id"] not in json.dumps(run)
-    # A later run is handed a routine's words with its task, not in its wake: the same.
-    later = {"id": run["id"], "task": {"instructions": words}}
-    with api.app.state.store.read() as c:
-        execution.leave_out_unreadable_ask(
-            c, Identity("bot:ops", "bot", attempt_id=run["id"]), {"attempt": later}, None
-        )
-    assert later["task"]["instructions"] == execution.ASK_LEFT_OUT
+
+
+def test_a_stopped_run_whose_instructions_link_something_unreadable_keeps_what_its_resume_says(api):
+    """The run stops partway, and a person resumes it with a note. The instructions go again, the note stays: without
+    it the agent might do the work twice. A later run, handed the instructions with its task, goes without them too."""
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    with api.app.state.store.transaction() as c:
+        hidden = H.task_create(c, "bot:cpo", "Send an email", "To the landlord.", "bot:cpo", private=True, lint=False)
+        words = f"Share the export, as in [Send an email](#/task/{hidden['id']}).\n\nThen say so."
+        task_id = H.task_create(c, H.TICO_ACTOR, "Share the export", words, "bot:ops", lint=False)["id"]
+    first = claim(api, machine)
+    stop_partway(api, machine, first, "held")
+    note = "The export is already pushed; do not push it again."
+    decision = {"run_id": first["id"], "decision": "resume", "note": note, "acknowledge_uncertain_effects": True}
+    post(api, f"jobs/{first['job_id']}/reconcile", decision)
+    resumed = claim(api, machine)
+    assert resumed["job_id"] == first["job_id"]
+    body = resumed["message"]["body"]
+    assert note in body and execution.ASK_LEFT_OUT in body
+    assert hidden["id"] not in json.dumps(resumed) and "Then say so." not in body
+    complete(api, machine, resumed)
+    with api.app.state.store.transaction() as c:
+        H.task_comment(c, H.TICO_ACTOR, task_id, "VERDICT: the export is good", extra_refs={"subtask": "check-1"})
+    later = claim(api, machine)
+    assert (later["task"]["id"], later["task"]["instructions"]) == (task_id, execution.ASK_LEFT_OUT)
+    assert hidden["id"] not in json.dumps(later)
+
+
+def _reported_interrupted(api, machine, run, task_id):
+    with api.app.state.store.transaction() as c:
+        H.task_close(c, H.TICO_ACTOR, task_id, "No longer needed.")
+    body = {"outcome": "interrupted", "last_seq": 0, "text": ""}
+    post(api, f"attempts/{run['id']}/complete", body, machine["token"])
+
+
+def _lease_lapsed(api, machine, run, task_id):
+    with api.app.state.store.transaction() as c:
+        H.task_close(c, H.TICO_ACTOR, task_id, "No longer needed.")
+    expire(api, run["id"])
+    assert claim(api, machine) is None
+
+
+@pytest.mark.parametrize("ends", [_reported_interrupted, _lease_lapsed], ids=["reported", "lapsed"])
+def test_a_held_run_handed_out_that_ends_before_it_starts_closes_its_needs_you_item(api, monkeypatch, ends):
+    """Only a start clears a claim's hold. A run handed out whose task is finished meanwhile never starts: nothing is
+    left to get running, so the item a person was asked with closes too."""
+    machine, task_id = held_refresh(api, monkeypatch)
+    [job] = task_jobs(api, task_id)
+    monkeypatch.undo()  # the job's checks work again
+    wait_ends(api, monkeypatch, job["id"])
+    run = claim(api, machine)
+    assert run["job_id"] == job["id"] and item_status(api, job["hold_task_id"]) == "open"
+    ends(api, machine, run, task_id)
+    assert hold_of(api, job["id"])["state"] == "canceled" and not hold_of(api, job["id"])["held"]
+    assert item_status(api, job["hold_task_id"]) not in H.ACTIVE_STATUSES
 
 
 def test_a_held_run_that_starts_clears_its_hold_its_needs_you_item_and_its_health_finding(api, monkeypatch):

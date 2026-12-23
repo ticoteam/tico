@@ -26,6 +26,8 @@ __all__ = [
     "restore",
 ]
 
+NEVER_STARTED = "Its held run ended before it started."
+
 
 def expire(
     self: "Execution",
@@ -262,6 +264,8 @@ def expire(
             for job in jobs:
                 job_state = "canceled" if job["id"] in canceled else retry_state if state == "canceled" else state
                 c.execute("UPDATE jobs SET state=? WHERE id=?", (job_state, job["id"]))
+                if not row["started_at"] and job_state in ("canceled", "failed"):
+                    E.bot_stops.clear_claim(c, job["id"], NEVER_STARTED)
                 if silent and job_state == "queued":
                     E.wait_unstarted(c, job["id"], row["bot_id"], row["id"])
                 if benched and job_state == "queued":
@@ -444,6 +448,8 @@ def settle_unstarted(
     ).fetchall()
     for job in requeued if state == "queued" and not excused else ():
         E.wait_unstarted(c, job["id"], row["bot_id"], row["id"])
+    for job in requeued if state == "failed" else ():
+        E.bot_stops.clear_claim(c, job["id"], NEVER_STARTED)
     E.H.turn_finish(
         c,
         E.H.TICO_ACTOR,

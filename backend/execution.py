@@ -962,10 +962,13 @@ def leave_out_unreadable_ask(c, who, answer, reader):
         task["request"] = {**asked, "text": ASK_LEFT_OUT}
     if (told := task.get("instructions")) and not readable(told):
         task["instructions"] = ASK_LEFT_OUT
-    # A task's first wake carries its instructions itself, last.
-    wake, head, told = str(message.get("body") or "").partition(INSTRUCTIONS_HEAD + "\n")
-    if told and not readable(told):
-        message["body"] = wake + head + ASK_LEFT_OUT
+    # A task's first wake carries its instructions itself. Only they go: a claim may have put more after them (what was
+    # queued behind this run, a note on what a stopped run already did), so they are found as they were sent.
+    if INSTRUCTIONS_HEAD in str(message.get("body") or ""):
+        sent = H.message(c, message["id"], include_deleted=True) or {}
+        _, head, told = str(sent.get("body") or "").partition(INSTRUCTIONS_HEAD + "\n")
+        if told and not readable(told):
+            message["body"] = message["body"].replace(head + told, head + ASK_LEFT_OUT, 1)
 
 
 class Execution:

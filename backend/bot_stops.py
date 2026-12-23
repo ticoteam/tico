@@ -210,7 +210,8 @@ JOB_CLAIM_SQL = (
 
 
 def clear_claim(c, job_id, note):
-    """`clear_job` for a job dropped by id, before or after it ended, when it held a claim_error: one read when not."""
+    """`clear_job` for a job dropped by id, before or after it ended, when it held a claim_error: one read when not. A
+    run handed out that ends for good before it started comes here too: only its start clears the hold (`started`)."""
     row = c.execute(JOB_CLAIM_SQL, (job_id,)).fetchone()
     if row:
         clear_job(c, row, note)
