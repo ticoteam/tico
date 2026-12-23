@@ -184,7 +184,10 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
   .rr .brow{grid-template-columns:minmax(0,1fr)}
   .rr .brow .row-sub{display:none}
   .rr-line{flex-wrap:wrap}
-  .rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-8) * 2) var(--av-sm) var(--tap);column-gap:var(--s-2h)}
+  /* a watch that is not reading says so in place of its limit */
+  .rr .watch{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--tap);column-gap:var(--s-2h)}
+  .rr .watch .row-sub:has(.word){display:block}
+  .rr .watch .row-sub:has(.word)+.row-fig{display:none}
   .rr .hook{grid-template-columns:minmax(0,1fr) auto calc(var(--s-8) * 2) var(--tap);column-gap:var(--s-2h);padding-right:var(--s-2)}
   .rr .hook .ib{display:none}
 

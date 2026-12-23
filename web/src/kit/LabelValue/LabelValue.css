@@ -21,9 +21,9 @@ button.fact{width:100%;border:0;background:none;font-family:inherit;font-size:in
 .fact.is-edit:focus-visible{outline-offset:var(--focus-gap-in)}
 .fact-num{justify-self:end;font-variant-numeric:tabular-nums;font-feature-settings:var(--feat-text)}
 /* a line with its ⋯ beside it: the line takes the room, the button keeps its own (a picker is a button, so the ⋯
-   cannot sit inside it) */
-.fact-more{display:flex;align-items:center;gap:var(--s-1)}
-.fact-more>.fact{flex:1;min-width:0}
+   cannot sit inside it). Its label keeps the width it has on the lines without one, so the values stay in one column. */
+.fact-more{display:flex;align-items:center;gap:var(--s-1);container-type:inline-size}
+.fact-more>.fact{flex:1;min-width:0;grid-template-columns:minmax(120px,calc((100cqi - var(--s-4))*.34)) minmax(0,1fr)}
 /* on a phone, a button that would squeeze the value to a word's width goes under it, at the line's end */
 html[data-layout="cards"] .fact-more:has(>.btn){flex-wrap:wrap;padding-bottom:var(--s-1h)}
 html[data-layout="cards"] .fact-more:has(>.btn)>.fact{flex-basis:240px}
