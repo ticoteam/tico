@@ -321,6 +321,22 @@ describe('Files', () => {
     await waitFor(() => expect(router.state.location.search).toMatchObject({ kind: 'image' }));
   });
 
+  it("keeps last evening's file out of Today, though it is under a day old", async () => {
+    serve();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 18, 9) });
+    try {
+      queryClient.setQueryData(filesQuery('').queryKey, {
+        pages: [{ files: [{ ...file({ id: 'f1', title: 'Evening notes' }), last_activity_at: new Date(2026, 10, 17, 20).toISOString() }], has_more: false, next_cursor: null }],
+        pageParams: [''],
+      } as never);
+      at('/library/files', <FilesPage search={{}} />);
+      expect(await screen.findByText('This week')).toBeTruthy();
+      expect(screen.queryByText('Today')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('takes files dropped on the page sheet itself, with no wrapper around the sheet', async () => {
     serve();
     queryClient.setQueryData(filesQuery('').queryKey, { pages: [{ files: [file()], has_more: false, next_cursor: null }], pageParams: [''] } as never);
