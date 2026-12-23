@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 /** How long loaded messages wait for the cards that go among them. */
-const WAIT = 600;
+const WAIT = 1500;
 
 /** Whether a chat may show its messages: once they are read (`ready`) and what is drawn among them (an approval's card, a
     task's Review › row) is no longer on its way (`more`), so a card landing late never pushes what is being read. It

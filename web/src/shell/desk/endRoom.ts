@@ -1,37 +1,80 @@
 import { useLayoutEffect, type RefObject } from 'react';
 import { readPref, writePref } from '@/prefs';
 
-const ROOM = 'strip-room.v1';
-/** A page never opened here: about a search and two buttons. */
+const ROOM = 'strip-room.v2';
+/** A page neither listed below nor opened here before: about a search and two buttons. */
 const GUESS = 320;
 /** By when a page with buttons has drawn its first, and all of them. */
 const FIRST = 1500;
 const ALL = 3000;
-/** The pages with no buttons of their own there: every tab that fits shows at once. */
-export const BARE = new Set(['/company', '/company/usage', '/improve', '/rules/links']);
+const FINANCE = '/company/finance';
+/** What each page's buttons take there, for its first opening here: 0, every tab that fits shows at once. A list's page
+    goes by its `?tab=`. One that changed since is a guess for that opening alone (`settle` notes what it took). */
+const TOOK: Readonly<Record<string, number>> = {
+  '/alignment': 184,
+  '/rules': 326,
+  '/rules/links': 0,
+  '/permissions': 542,
+  '/improve': 0,
+  '/library/contacts': 321,
+  '/library/files': 321,
+  '/library/skills': 325,
+  '/library/tools': 112,
+  '/company': 0,
+  [FINANCE]: 519,
+  [`${FINANCE}?tab=pnl`]: 519,
+  [`${FINANCE}?tab=balance`]: 265,
+  [`${FINANCE}?tab=transactions`]: 169,
+  [`${FINANCE}?tab=payables`]: 113,
+  [`${FINANCE}?tab=receivables`]: 105,
+  [`${FINANCE}?tab=budgets`]: 182,
+  [`${FINANCE}?tab=mine`]: 182,
+  [`${FINANCE}?tab=cards`]: 0,
+  [`${FINANCE}?tab=tax`]: 0,
+  [`${FINANCE}?tab=attribution`]: 0,
+  [`${FINANCE}?tab=sources`]: 100,
+  [`${FINANCE}?tab=access`]: 145,
+  '/company/products': 105,
+  '/company/risk': 219,
+  '/company/risk/disputes': 241,
+  '/company/routines': 375,
+  '/company/usage': 0,
+};
+/** The P&L folds its buttons where the page is narrow (money's useNarrow). */
+const NARROW = 640;
+const FOLDED = 240;
+const tookOf = (page: string, width: number) => (width > 0 && width < NARROW && TOOK[page] === TOOK[FINANCE] ? FOLDED : TOOK[page]);
+
+/** The name a page's room is kept by: its own address when it has a room of its own, else its tab in the strip. */
+export function roomOf(drawn: string, tab: unknown, open: string | undefined): string | undefined {
+  const own = typeof tab === 'string' ? `${drawn}?tab=${tab}` : drawn;
+  return own in TOOK ? own : drawn in TOOK ? drawn : open;
+}
 
 /** Keeps the room a page's buttons took here last while they load, so the strip's tabs do not go under More as they
-    land (desk.css `--room`). */
+    land (desk.css `--room`). `page`: roomOf. */
 export function useEndRoom(end: RefObject<HTMLElement | null>, page: string | undefined) {
   useLayoutEffect(() => {
     const el = end.current;
-    if (!el || !page || BARE.has(page)) return;
-    const known = readPref<Record<string, number>>(ROOM, {})[page];
+    if (!el || !page) return;
+    const known = readPref<Record<string, number>>(ROOM, {})[page] ?? tookOf(page, el.parentElement?.clientWidth ?? 0);
     const drop = () => {
       el.style.removeProperty('--room');
       el.removeAttribute('data-room');
     };
-    el.style.setProperty('--room', `${known ?? GUESS}px`);
-    el.setAttribute('data-room', '');
+    if (known !== 0) {
+      el.style.setProperty('--room', `${known ?? GUESS}px`);
+      el.setAttribute('data-room', '');
+    }
     const settle = () => {
       drop();
       const width = Math.ceil(el.getBoundingClientRect().width);
       const all = readPref<Record<string, number>>(ROOM, {});
       if (all[page] !== width) writePref(ROOM, { ...all, [page]: width });
     };
-    // none yet: the tabs have the room, but what the page has is noted only at the end
+    // a page not known, with none yet: the tabs have the room, but what the page has is noted only at the end
     const first = setTimeout(() => {
-      if (!el.firstElementChild?.childElementCount) drop();
+      if (known === undefined && !el.firstElementChild?.childElementCount) drop();
     }, FIRST);
     const last = setTimeout(settle, ALL);
     return () => {

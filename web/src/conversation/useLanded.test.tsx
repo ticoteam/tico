@@ -23,7 +23,7 @@ describe('a chat shows its messages with the cards that go among them', () => {
   it('never waits long for a slow card', () => {
     const { result, rerender } = show('a', false, true);
     rerender({ id: 'a', ready: true, more: true });
-    act(() => void vi.advanceTimersByTime(599));
+    act(() => void vi.advanceTimersByTime(1499));
     expect(result.current).toBe(false);
     act(() => void vi.advanceTimersByTime(1));
     expect(result.current).toBe(true);

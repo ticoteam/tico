@@ -157,6 +157,8 @@ export function VirtualList<T>({
     },
     fromEnd: () => {
       const el = scroller();
+      // following its end: rows still being measured under it are not the person's scroll
+      if (anchor === 'end' && !scrollParent && atEnd.current && typeof ResizeObserver !== 'undefined') return 0;
       return el ? (scrollParent ? v.getTotalSize() + scrollMargin : el.scrollHeight) - el.scrollTop - el.clientHeight : 0;
     },
     height: () => scroller()?.clientHeight ?? 0,
@@ -244,11 +246,12 @@ export function VirtualList<T>({
       if (atEnd.current && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
       tall = el.scrollHeight;
     });
-    el.addEventListener('scroll', onScroll, { passive: true });
+    // in capture: heard before the owner's `onScroll`, which asks how far from the end the list is
+    el.addEventListener('scroll', onScroll, { passive: true, capture: true });
     resize.observe(el);
     if (space) resize.observe(space);
     return () => {
-      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('scroll', onScroll, { capture: true });
       for (const type of hands) el.removeEventListener(type, onHand);
       document.removeEventListener('keydown', onKey);
       resize.disconnect();

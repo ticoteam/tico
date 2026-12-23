@@ -1,5 +1,6 @@
 import { useLocation } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
+import { useCards } from '@/kit/Popover';
 import { Skeleton } from '@/kit/Skeleton';
 import { Page, PageBody, PanelSlot, SkRows } from '@/pagekinds/_parts';
 import { sectionPageOf } from '@/shell';
@@ -44,7 +45,7 @@ export function pendingTitle(path: string): string {
   const tab = sectionPageOf(path);
   if (tab) return tab.label;
   const [, area = '', step = ''] = path.split('/');
-  if (area === 'tasks' && step && step !== 'all') return '';
+  if (area === 'tasks' && step !== 'all') return '';
   if ((area === 'library' || area === 'threads') && step) return NAMED.has(step) ? word(step) : '';
   return area === 'fleet' ? 'Home' : word(area);
 }
@@ -53,8 +54,11 @@ export function pendingTitle(path: string): string {
     (`defaultPendingMs`), so the bars show at once here. */
 export function PagePending() {
   const path = useLocation({ select: (l) => l.pathname });
+  const cards = useCards();
+  // a list of tasks is named by its reads, and a phone's Calendar by its days
+  const unnamed = /^\/tasks(\/|$)/.test(path) || (cards && path === '/calendar');
   return (
-    <Page kind="list" title={pendingTitle(path)} path={path} skeleton={null} crumb={path.startsWith('/tasks/') ? '\u00a0' : undefined} keepHead={path === '/company'}>
+    <Page kind="list" title={pendingTitle(path)} path={path} skeleton={null} crumb={unnamed ? '\u00a0' : undefined} keepHead={path === '/company'}>
       <div className="pk-loading" role="status" aria-busy="true" aria-label="Loading">
         <ListSkeleton />
       </div>
