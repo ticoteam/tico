@@ -1195,7 +1195,7 @@ def draft_find(c, mailbox, message_id):
 
 
 def signature(c, mailbox):
-    """The HTML signature Gmail adds for the mailbox's own address (Settings > Signature), or "" when it has none."""
+    """The HTML signature Gmail adds for the mailbox's own address (Gmail's settings), or "" when it has none."""
     found = _get(mailbox, "settings/sendAs/" + urllib.parse.quote(mailbox, safe=""), _token(c, mailbox))
     value = found.get("signature") if isinstance(found, dict) else None
     return value.strip() if isinstance(value, str) else ""

@@ -139,7 +139,7 @@ def slack_credentials(settings=None):
     (`{"bot_token","app_token","team_id","app_id"}`), read the way `_secret` reads the decisions keys.
 
     Only `python -m backend.slack_gateway` calls this: the API process never holds a Slack token. Unset, the
-    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/modules/channels/slack/slack_app.py`); they are
+    tokens are empty and the gateway uses the ones sealed by Library > Apps > Slack (`backend/modules/channels/slack/slack_app.py`); they are
     never read from the environment or a file. `team_id` and `app_id` from `SLACK_TEAM_ID`/`SLACK_APP_ID` win
     over the secret's, so the workspace the gateway will accept events from is fixed in the reviewed server
     configuration.
@@ -237,7 +237,7 @@ class Settings:
     oidc_client_id: str = ""
     oidc_client_secret: str = field(default="", repr=False)
     oidc_client_secret_file: Path | None = None
-    # Tico's own Google OAuth web client for Tools > Settings > Email > Connect Google (backend/google_connect.py).
+    # Tico's own Google OAuth web client for Library > Apps > More > Email settings > Connect Google (backend/google_connect.py).
     google_oauth_client_id: str = ""
     google_oauth_client_secret: str = field(default="", repr=False)
     oidc_allowed_domains: tuple[str, ...] = ()

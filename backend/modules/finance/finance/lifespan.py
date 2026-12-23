@@ -10,11 +10,11 @@ start, restart or sweep any of it.
   rehearsal, where they only record what they would send as withheld (the ad import starts none). They stop with the
   run's other background Loops (backend/background.py `stop_all`, one join deadline for all).
 - Finance upkeep (`Upkeep`, the "finance_upkeep" loop while the timers run, as often as the scheduler's pass that ran
-  it before: every Automations > Heartbeat seconds, never under UPKEEP_SECONDS): restarts a Gateway or
+  it before: every Automations > Routines > Heartbeat seconds, never under UPKEEP_SECONDS): restarts a Gateway or
   bank worker that died, sets Finance up and builds the Finance Owner, drains waiting `finance.*` events, ends expired
   holds, posts usage and prepaids, watches documents, opens next month's period, looks for subscriptions, and hourly
   ends the actions whose OK was given or taken back (`ok_sweep`, durably). Each step has its own short transaction; one
-  run of "finance_upkeep" is recorded per pass for Settings > Routines.
+  run of "finance_upkeep" is recorded per pass for Automations > Routines.
 - A demo (no scheduler) runs the bank worker and the short demo jobs (waiting events, documents) every DEMO_SECONDS,
   only when a developer's local Mercury (TICO_MERCURY_BASE, scripts/finance_e2e.sh) stands in for the real one. With
   no background stop in such a run, Finance stops that worker (and only that one) itself.
@@ -277,7 +277,7 @@ class Upkeep:
             except Exception as exc:  # noqa: BLE001 - one step's fault goes on the pass's run row; the next still runs
                 failures.append({name: type(exc).__name__})
                 failed += 1
-        # One run of Finance upkeep per pass (Settings > Routines, Automations); a pass with nothing due folds.
+        # One run of Finance upkeep per pass (Automations > Routines, Automations); a pass with nothing due folds.
         run = SR.Run("finance_upkeep")
         if failed:
             run.error = "Failed: " + SR.count_words(failed, "step") + " of " + str(len(steps)) + " did not finish"

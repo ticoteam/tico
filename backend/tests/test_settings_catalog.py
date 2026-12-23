@@ -5,6 +5,7 @@ Ana owns the company, Ben is an admin, Cara is a member (the base fixture).
 """
 
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,8 @@ from backend.store import H, Problem
 from backend.tests.helpers.api import get, post  # noqa: F401  (fixture)
 from backend.tests.helpers.mcp import call as mcp
 from backend.tests.helpers.member_bots import agent_ops, finish, turn  # noqa: F401  (fixtures)
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_every_team_rule_has_an_entry_and_every_entry_is_well_formed():
@@ -33,6 +36,37 @@ def test_every_team_rule_has_an_entry_and_every_entry_is_well_formed():
             path = settings_catalog.probe(e)
             assert valid_operation(e.method, path, None, "botops"), e.key
     assert agent_ops_act  # the classifier the confirm check leans on stays importable
+
+
+def _places():
+    """{menu word: the pages under it}, as the app's own menu and Settings list them."""
+    menu, places = (ROOT / "web/src/shell/desk/model.ts").read_text(), {}
+    for group in re.split(r"\n  \{", menu)[1:]:
+        labels = re.findall(r"label: '([^']+)'", group)
+        if "pages: [" in group and labels:
+            places[labels[0]] = labels[1:]
+    places["Settings"] = re.findall(
+        r"\['[a-z-]+', '([^']+)'\]", (ROOT / "web/src/features/settings/sections.ts").read_text()
+    )
+    return places
+
+
+def test_every_place_the_server_and_tico_name_is_on_the_screen():
+    """ "Add one in Library > Apps" is no help once Apps goes by another name: a renamed page fails here."""
+    places = _places()
+    assert {"Alignment", "Automations", "Library", "Company", "Settings"} <= set(places)
+    named = re.compile(
+        r"\b(" + "|".join([*places, "Tools", "Usage", "Limits"]) + r") (?:>|›|&gt;) ([A-Z][\w&;]*(?: [\w&;]+)*)"
+    )
+    wrong = [
+        f"{path.relative_to(ROOT)}: {found[0]}"
+        for base in ("backend", "clients")
+        for path in sorted((ROOT / base).rglob("*.py"))
+        if "tests" not in path.parts
+        for found in named.finditer(path.read_text())
+        if not found[2].startswith(tuple(places.get(found[1], ())) or ("-",))
+    ]
+    assert not wrong, "\n".join(wrong)
 
 
 def _owner(via="botops"):

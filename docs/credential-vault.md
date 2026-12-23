@@ -470,7 +470,7 @@ Tools Owner and people name the bot with `--for`). It never files a task for it.
   grant it and read that task (and the task that first asked, if any) gets a card too, and the task waits on theirs.
   One open request per bot, resource and level.
 - A request closes itself the moment the access exists, whoever gives it and however: the card, Tools, the Tools
-  Owner, the API, Everyone can read turning on, Settings > General › Repositories. The task it was asked on waits on it
+  Owner, the API, Everyone can read turning on, Settings > General > Repositories. The task it was asked on waits on it
   (Paused) and is woken once, with "granted" or "declined"; deleting the tool closes it at once and wakes the task
   with "the tool was removed". An hourly pass closes what no write announced, and old
   free-text access tasks whose title names one bot, one level and resources that exist, once that access exists.

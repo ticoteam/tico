@@ -390,7 +390,7 @@ def _decide(store, primary, who, bot, text, admit, deadline, box):
 
 def _audit(store, who, detail):
     """The check's `judge.call` row, written by the worker once the send has its answer, and its run of Fresh start on
-    new topic (Settings > Routines, Automations); a kept chat is a quiet run that folds."""
+    new topic (Automations > Routines, Automations); a kept chat is a quiet run that folds."""
     from . import system_routines as SR
 
     run = SR.Run("topic_fresh")

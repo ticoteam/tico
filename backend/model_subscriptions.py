@@ -1475,7 +1475,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
 
 
 def _with_model_week(models, named, read_at, model_week):
-    """The rows Settings > Models shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
+    """The rows Settings > Providers shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
     the plan's last read (taken at `read_at`) named first (`named`, its `scoped_model`, as T3 Code maps it), while the
     turn is newer than that read. Shown
     only: holds and routing keep the read's own figures (`windows`). A read that named none moves no row."""

@@ -2252,7 +2252,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     # An offline computer (or none) is "Bots waiting"; this check is everything else, so one cause is one item.
     held = {w["bot"] for w in waiting}
     # A bot stuck in onboarding has its own check below ("Onboarding not finished"). A quarantined bot is Agent Ops's to
-    # review, so it has its own check (after this one): Settings > Health lists it, the person's status dot does not.
+    # review, so it has its own check (after this one): Settings > Status > Health lists it, the person's status dot does not.
     quarantined = [s for s in blocked if s["bot"] not in held and s["reason"] == "quarantined"]
     blocking = [s for s in blocked if s["bot"] not in held and s["reason"] not in ("setup", "quarantined")]
     busy = [row for row in slow if row["reason"] == "busy"]

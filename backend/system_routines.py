@@ -1,5 +1,5 @@
 """System routines: the jobs Tico runs on its own timers (backend/scheduler.py), one registry and one run record per run,
-for the one flat, searchable list in Settings > Routines (`GET /api/v2/system-routines`).
+for the one flat, searchable list in Automations > Routines (`GET /api/v2/system-routines`).
 
 `JOBS` is every built-in job: its plain name, one line on what it does, its group (now a word search finds, not a
 heading), its schedule in words and in seconds, whether it asks Tico Decide, what it does as catalog actions (`then`,
@@ -362,7 +362,7 @@ def _letters(c, settings):
 
 JOBS = [
     # The Heartbeat (backend/heartbeat.py): one row for the steps that ran as their own jobs here before, each with its
-    # stats on the Heartbeat screen (Automations > Heartbeat).
+    # stats on the Heartbeat screen (Automations > Routines > Heartbeat).
     Job(
         "heartbeat",
         "Heartbeat",
@@ -1228,7 +1228,7 @@ def next_at(job, last, now, settings=None, c=None, cfg=None):
 
 
 def heartbeat_seconds(c):
-    """The Heartbeat's saved interval in seconds (Automations > Heartbeat)."""
+    """The Heartbeat's saved interval in seconds (Automations > Routines > Heartbeat)."""
     from . import heartbeat
 
     return heartbeat.interval_of(c)

@@ -7,8 +7,7 @@ A webhook is one program posting a small message to another over HTTP. Tico does
 - **Outgoing**: Tico posts to an address you choose when something happens in Tico, such as a task finishing.
 - **Through Tico Gateway**: a second address for an incoming webhook that keeps what is sent while your server is off or asleep.
 
-Incoming webhooks are a built-in row on Automations (**Incoming webhooks**), outgoing ones are on Tools (**Add tool → Outgoing webhook**,
-then a row each), and Through Tico Gateway is optional: make it with `tico trigger relay`, and the webhook's panel shows it as
+Incoming webhooks are in **Automations → Routines → Webhooks**, outgoing ones in **Library → Apps**, a row each, and Through Tico Gateway is optional: make it with `tico trigger relay`, and the webhook's panel shows it as
 **Relay**. Everything there is also in `tico` and in the `tico_*` tools for bots and agents ([the table at the end](#the-commands)).
 
 Step by step:

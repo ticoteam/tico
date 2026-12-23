@@ -90,7 +90,7 @@ PAGES = {
     "pages": page("pages", "pages"),
     # Library › Skills (ui/app/skills.ts): the directory, its usage and proposals (backend/modules/demo/demo_sections/skills.py).
     "skills": page("skills", "skills"),
-    # Library › Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
+    # Company > Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
     "contacts": page("entities/find/person", "rows"),
     "tools": page("tools", "integrations"),
     # The Tools page's one list (backend/api_tools.py); the old Connections row maps here until the nav drops it.

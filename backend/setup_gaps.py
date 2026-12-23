@@ -12,7 +12,7 @@ to repeat on every `setup` event (backend/events.py: a change that may open or c
   tools     no tool: the Tools page's owner (the Tools Owner)
   budget    no company spending limit (a pool or the default for each bot): Agent Ops, which sets limits for a person
 
-A page's owner is the one Settings > Page owners names (backend/page_owners.py), so a company that chose another bot
+A page's owner is the one Settings > General > Page owners names (backend/page_owners.py), so a company that chose another bot
 for Goals is asked by that bot. Nothing here writes, calls a model or keeps a table: the gaps are the data itself,
 so a mark goes the moment its area is filled, by whoever fills it.
 """

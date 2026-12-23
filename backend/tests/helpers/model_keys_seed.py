@@ -1,6 +1,6 @@
 """A seeded hub for the model-key queries' plans (test_query_plans.TestModelKeys) and the claim's payers (test_one_store):
 each computer's own Claude key (a subscription that points at its vault credential, given to that computer), one Claude
-key given to the rest, Settings > Models plans given for Codex, and a key or a token for each bot: a Claude key is its
+key given to the rest, Settings > Providers plans given for Codex, and a key or a token for each bot: a Claude key is its
 Paid by pick, a GitHub token a grant. The data are fictional."""
 
 import json

@@ -183,7 +183,7 @@ def test_a_demo_runs_the_bank_worker_and_its_short_jobs_only_against_a_local_mer
 
 
 def test_the_upkeep_follows_the_heartbeat_with_the_schedulers_ten_second_floor(api, monkeypatch):
-    """Upkeep ran on the scheduler's pass: every Automations > Heartbeat seconds, never more often than every 10. The
+    """Upkeep ran on the scheduler's pass: every Automations > Routines > Heartbeat seconds, never more often than every 10. The
     beat is read in the pass's own thread; the loop's rest, on the event loop, never waits on the database."""
     from backend import heartbeat
 

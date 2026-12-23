@@ -343,7 +343,7 @@ ahead of time so it doesn't try.
   - Model text: "Block holds what Decide catches. When Decide is off or over budget, the output goes through and is
     marked unchecked."
 - **Cost and cache:** one call per output with matching rules. Rule checks spend from Decide's one monthly budget
-  (`monthly_cap_usd` in Automations > Maintenance, else `TICO_DECISIONS_MONTHLY_USD`, $50) and the keeper pays.
+  (`monthly_cap_usd` in Automations > Routines > Maintenance, else `TICO_DECISIONS_MONTHLY_USD`, $50) and the keeper pays.
   Nov 8: the separate rules budget was removed. `tico rules check` has a per-bot daily cap; hitting
   it stops that bot's drafts only. The Rules header shows dollars left, and says so when it's gone.
   Verdicts are cached by a digest of the full check input (operation, author bot, resolved recipients, exact content

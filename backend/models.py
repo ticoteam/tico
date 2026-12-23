@@ -1931,7 +1931,7 @@ class RemovalStart(Contract):
 
 class SharedKeyUse(Contract):
     """Use the shared key again on a signed-out login. `credential` (attaching a shared key from Add connection) is
-    refused: keys are given to computers in Settings > Models now (backend/model_login.py MOVED)."""
+    refused: keys are given to computers in Settings > Providers now (backend/model_login.py MOVED)."""
 
     runtime: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]
     credential: str = Field(default="", max_length=100)

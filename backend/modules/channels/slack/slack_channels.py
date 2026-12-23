@@ -1,7 +1,7 @@
 """Which Slack channels the team connects and bots may read and post in: a list kept in the database and managed in the
 app.
 
-Settings > Tools > Slack (an owner or an admin), `tico slack channel`, the MCP tools and Agent Ops all change this one
+Library > Apps > Slack (an owner or an admin), `tico slack channel`, the MCP tools and Agent Ops all change this one
 list. An entry names the channel (its name, its id, or both), whether bots may post there (on by default, like every
 internal channel) and a note. Connecting a channel links it to a two-way thread by default (`slack_threads.add_readers`,
 read-write including threads; pass `read_only=True` to keep it read-only), and any listed readers follow that thread at

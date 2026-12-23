@@ -19,7 +19,7 @@ A Slack channel is linked to one Tico thread, and the two talk both ways.
 - Every inbound write goes through the org rule check as the person (`org_rule_check.inbound`, held as that person,
   with its provenance: the Slack channel and ts). A Block holds it; Send anyway can release it (`replay_held`).
 - History is opt-in: the last 30 days, at most 5,000 messages, written with `refs.import`, so nothing wakes.
-- A read-only link (`read_only`) is how bots read a channel (Settings > Tools > Slack, `readers`): the channel's
+- A read-only link (`read_only`) is how bots read a channel (Library > Apps > Slack, `readers`): the channel's
   messages come into a members thread of its readers and the admin who listed it, and nothing goes back to Slack, so
   the channel's members are not mapped and one who is not on the roster suspends nothing (their messages are skipped).
   Each reader follows the thread at `digest`, and the hourly bot digest (`thread_bot_digest`) wakes it.

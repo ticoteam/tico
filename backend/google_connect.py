@@ -1,7 +1,7 @@
-"""Tools > Settings > Email > Connect Google: a person connects their own Google account, with no admin.
+"""Library > Apps > More > Email settings > Connect Google: a person connects their own Google account, with no admin.
 
 The person asks to connect (`POST /api/v2/mail/google/connect`) and gets Google's sign-in address for the server's OAuth
-client (Tico's shared app, TICO_GOOGLE_OAUTH_CLIENT_ID/SECRET, or the company's own app from Tools > Settings > Email;
+client (Tico's shared app, TICO_GOOGLE_OAUTH_CLIENT_ID/SECRET, or the company's own app from Library > Apps > More > Email settings;
 nobody makes a Google Cloud project, a service account or domain-wide delegation). Google sends their browser back to
 `/api/v2/mail/google/callback`, which checks the state belongs to the same person and trades the one-time code for the
 grant right there, with PKCE. The server confirms the account that signed in is the mailbox asked for (the ID token
@@ -19,7 +19,7 @@ once and revokes it at Google from the server; when Google cannot be reached the
 myaccount.google.com/permissions.
 
 The scopes depend on the Google app that signs the person in. Tico's shared app (the server's environment) asks for
-read only (READ_SCOPES). The company's own app, set in Tools > Settings > Email, also asks for the act scopes (ACT_SCOPES:
+read only (READ_SCOPES). The company's own app, set in Library > Apps > More > Email settings, also asks for the act scopes (ACT_SCOPES:
 gmail.modify, which labels, archives, drafts and sends mail, and calendar.events), since an Internal app needs no Google
 review for them. The grant keeps only the scopes Google gave the exchange (`grant_scopes`, never more than the app may
 grant), and a refresh asks Google for no scope the grant lacks: a read-only grant stays read only until its person
@@ -88,7 +88,7 @@ IDENTITY_NAMES = {G + "userinfo.email", G + "userinfo.profile"}
 APPS = {"settings": "own", "env": "shared"}  # the Google app a connect signs in with, as the person is told it
 GOOGLE_SECONDS = 20
 CALLBACK = "/api/v2/mail/google/callback"
-INBOX = "/#/tools/settings/email"  # Tools > Settings > Email, which reads the outcome itself
+INBOX = "/#/tools/settings/email"  # Library > Apps > More > Email settings, which reads the outcome itself
 SIGN_IN_SECONDS = 600  # Google's codes last about ten minutes; a sign-in left open longer starts again
 FINISH_SECONDS = 120  # an exchange whose request never finished (the server stopped meanwhile)
 # What Google may put in the callback's `error`, as the kind the person is shown.
@@ -211,7 +211,7 @@ def app_source(c, settings):
 
 def grantable(source, may=None):
     """The scopes a sign-in asks Google for with this OAuth client: read only with the shared app, and with the
-    company's own app also each act scope What Tico may do allows (Tools > Settings > Email; `may` None is all of them, the
+    company's own app also each act scope What Tico may do allows (Library > Apps > More > Email settings; `may` None is all of them, the
     most this app may ever be given)."""
     if source != "settings":
         return READ_SCOPES

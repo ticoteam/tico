@@ -1,4 +1,4 @@
-"""Settings > History > Log: what every teammate did, asked and was stopped from doing, newest first
+"""Settings > Status > History: what every teammate did, asked and was stopped from doing, newest first
 (`GET /api/v2/history`), and the same list as CSV for the owner and the Admins (`GET /api/v2/history.csv`).
 
 Nothing new is recorded. Each kind is read from where Tico already keeps it: runs from `attempts`, task status changes

@@ -21,7 +21,7 @@ Problem: Any = store.Problem
 
 log = logging.getLogger("tico.github")
 
-STATE = "bot-repositories-making"  # {"failures": n, "retry_at": epoch seconds, "problem": words for Tools > GitHub}
+STATE = "bot-repositories-making"  # {"failures": n, "retry_at": epoch seconds, "problem": words for Library > Apps > GitHub}
 PER_PASS = 3  # creates in one pass; with GAP, about twelve a minute, well under GitHub's limit on creating content
 GAP = 15  # seconds between passes
 LONGEST_WAIT = 3600
@@ -75,7 +75,7 @@ def may_create(c: Any, service: Any, row: Any) -> bool:
 
 
 def progress(c: Any, service: Any, settings: Any) -> dict[str, Any]:
-    """Tools > GitHub's one line: how many bot repositories are made, and why the rest wait, if GitHub said."""
+    """Library > Apps > GitHub's one line: how many bot repositories are made, and why the rest wait, if GitHub said."""
     from . import repositories
 
     homes: Any = repositories

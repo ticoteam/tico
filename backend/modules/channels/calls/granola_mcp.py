@@ -1514,7 +1514,7 @@ class GranolaMCP:
                 failed += 1
                 continue
         if rows:
-            # One run of Meeting notes sync per pass (Settings > Routines, Automations); a pass with nothing due folds.
+            # One run of Meeting notes sync per pass (Automations > Routines, Automations); a pass with nothing due folds.
             await asyncio.to_thread(self.record, started, failed)
 
     def record(self, started, failed):
