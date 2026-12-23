@@ -117,6 +117,12 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
     return None
 
 
+def disk_busy(row):
+    """Whether this computer's work mostly waits for its disk (`memory_hold` bit 4, set by performance.ingest). It holds
+    no start, since waiting would not be faster; new agents and jobs go elsewhere while another computer has room."""
+    return row["performance"] == "on" and bool((row["memory_hold"] or 0) & 4)
+
+
 def full_disks(c, runner_ids):
     """The computers among these that take no new turn because their disk is almost full (cloud_machines.
     disk_holds_claims). The claim says so to the computer, not of a bot's job: whatever tells a person why work waits

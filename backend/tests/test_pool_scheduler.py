@@ -70,6 +70,27 @@ def test_offline_only_evacuates_published_claimable_work(cloud):
     assert "start" in cloud.hq.actions()
 
 
+def slow_disk(api, r):
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET performance='on' WHERE id=?", (r["runner_id"],))
+        c.execute("UPDATE runner_states SET memory_hold=4 WHERE runner_id=?", (r["runner_id"],))
+
+
+def test_a_busy_disk_takes_no_agent_back_from_a_running_machine_only_from_a_sleeping_one(cloud):
+    api = cloud.api
+    pid = pool(api)
+    paid = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    byo = add(api, pid)
+    host(api, pid, paid, "ops")
+    report(api, paid, 70, "ops")
+    slow_disk(api, byo)
+    balance(cloud)
+    assert where(api) == paid["runner_id"]
+    away(api, paid, 3600)
+    balance(cloud)
+    assert where(api) == byo["runner_id"]
+
+
 def test_reclaim_paces_clones_and_skips_recent_moves(cloud):
     api = cloud.api
     pid = pool(api)
@@ -687,6 +708,7 @@ def test_disk_floor_rescues_queued_work_on_a_warm_peer_only(cloud):
     assert where(api) == src["runner_id"]
     with cloud.store.transaction() as c:
         c.execute("DELETE FROM assignment_pins WHERE bot='ops'")
+    slow_disk(api, dst)  # Its turn can run on a slow disk, and not at all where it is.
     balance(cloud)
     assert where(api) == dst["runner_id"]
     ready(api, dst, ["ops"])

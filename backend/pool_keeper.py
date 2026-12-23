@@ -118,6 +118,7 @@ def computer(c, m, sample, full):
         "full": full,
         "cpu_pct": sample.get("cpu_pct"),
         "memory_pct": sample.get("mem_pct"),
+        "disk_busy": start_places.disk_busy(m) if m["id"] else None,
         "disk_free_pct": round(bases._pct(m["disk"])) if m["disk"] else None,
         "turns_running": sum(start_places.held(c, m["id"]).values()),
         "turns_at_once": start_places.turn_limit(m),

@@ -155,6 +155,9 @@ impl Sampler {
         if let Some(psi) = memory_psi_for(memory_scope == "container") {
             sample.insert("mem_psi".into(), json!(round1(psi.clamp(0.0, 100.0))));
         }
+        if let Some(psi) = io_psi() {
+            sample.insert("io_psi".into(), json!(round1(psi)));
+        }
         add_swap(&mut sample, &memory, cfg!(target_os = "linux"));
         let mut disks: Vec<Value> = Vec::new();
         let mut seen = Vec::new();
@@ -510,10 +513,15 @@ fn run(argv: &[&str]) -> Option<String> {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_memory_psi(text: &str) -> Option<f64> {
-    let line = text.lines().find(|l| l.starts_with("some "))?;
+    parse_psi(text, "some ", "avg10=")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_psi(text: &str, kind: &str, window: &str) -> Option<f64> {
+    let line = text.lines().find(|l| l.starts_with(kind))?;
     let val = line
         .split_whitespace()
-        .find_map(|tok| tok.strip_prefix("avg10="))?
+        .find_map(|tok| tok.strip_prefix(window))?
         .parse::<f64>()
         .ok()?;
     (val.is_finite() && (0.0..=100.0).contains(&val)).then_some(val)
@@ -540,6 +548,17 @@ fn memory_psi_for(container: bool) -> Option<f64> {
 
 #[cfg(not(target_os = "linux"))]
 fn memory_psi_for(_container: bool) -> Option<f64> {
+    None
+}
+
+/// How much of the last five minutes all of this computer's work waited for its disk (PSI `full avg300`), 0..=100.
+/// The host's figure in a container too: its containers share the disk.
+fn io_psi() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    if crate::follow::kind() == "docker" || crate::sandbox::systemd_booted() {
+        let text = std::fs::read_to_string("/proc/pressure/io").ok()?;
+        return parse_psi(&text, "full ", "avg300=");
+    }
     None
 }
 
@@ -790,6 +809,7 @@ mod tests {
         );
         let psi = "some avg10=12.34 avg60=5.67 avg300=1.23 total=987654\nfull avg10=4.56 avg60=2.00 avg300=0.50 total=12345\n";
         assert_eq!(parse_memory_psi(psi), Some(12.34));
+        assert_eq!(parse_psi(psi, "full ", "avg300="), Some(0.5));
         assert_eq!(
             parse_memory_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
             Some(0.0)
