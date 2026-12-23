@@ -2,6 +2,7 @@
 
 /* Tico's column: the top layer, the highest and darkest sheet (Layers, tokens.css elevation) */
 .tico{--surface:var(--surface-tico);--well:var(--well-low);--hover:var(--hover-low);--lift-here:var(--lift-tico);box-shadow:var(--lift-here)}
+.tico .composer{background:var(--raised)}   /* the message box stands up from the sheet */
 .tico-head{height:var(--bar);display:flex;align-items:center;gap:10px;padding:0 8px 0 14px;flex:none}
 .tico-head b{font-size:var(--t-md);font-weight:var(--w-title)}
 .tico .chat-body{padding:12px 16px}
