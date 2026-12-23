@@ -1047,7 +1047,7 @@ def _problem(
     if by != row["asked_by_id"]:
         return ("identity", "Only whoever asked for this OK may use it", task_id)
     if state == USED:
-        return ("consumed", f"This OK was already used at {row['used_at']}", task_id)
+        return ("consumed", f"This OK was already used on {_h().day_time(row['used_at'])}", task_id)
     if row["subject"] != subject:
         return ("identity", "This OK is for something else", task_id)
     if content_hash(content) != row["content_hash"]:

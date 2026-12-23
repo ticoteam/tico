@@ -673,6 +673,15 @@ def parse_ts(ts):
         return None
 
 
+def day_time(ts):
+    """A stored time as a person reads it: "Nov 22, 14:02 UTC". Text that is not a time comes back as it is."""
+    at = parse_ts(ts)
+    if at is None:
+        return str(ts or "")
+    at = at.astimezone(timezone.utc)
+    return f"{at:%b} {at.day}, {at:%H:%M} UTC"
+
+
 def shift(ts, **kw):
     """`ts` moved by a timedelta, in the same format."""
     at = parse_ts(ts) or datetime.now(timezone.utc)

@@ -1089,7 +1089,7 @@ class Support:
                 task_asks.settle(c, rid, "Sent the report to Tico support.")
             return {"ticket": view(ruled), "approval": rid, "filed_as": ruled["actor"], "again": True}
         if found["used_by_id"] != who.actor:
-            raise Problem("approval", f"This OK was already used at {found['used_at']}.", 409)
+            raise Problem("approval", f"This OK was already used on {H.day_time(found['used_at'])}.", 409)
         if health:
             # A Health Monitor report takes its room on `health.report` right before it is sent, however it is sent
             # (Maintenance, `tico support send --ok`, this route): over the day's cap it waits. A ticket already kept

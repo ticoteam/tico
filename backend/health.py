@@ -480,12 +480,6 @@ def _clock(at):
     return f"{day}{when:%H:%M} UTC"
 
 
-def _dated(at):
-    """A stored time with its day always: "Nov 22, 14:02 UTC", for a reading whose age matters."""
-    when = datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone(timezone.utc)
-    return f"{when:%b} {when.day}, {when:%H:%M} UTC"
-
-
 def _tokens_words(n):
     return f"{n / 1e9:.1f}B" if n >= 1e9 else f"{n / 1e6:.0f}M" if n >= 1e6 else f"{n:,}"
 
@@ -1015,9 +1009,9 @@ def _never_stuck_check(c, task_sql, *, full, filing):
     # Two hourly runs missed: its numbers say nothing about now, so it cannot tell.
     stale = bool(at) and at < H.shift(H.now(), minutes=-NEVER_STUCK_STALE_MINUTES)
     if stale:
-        summary = f"The hourly reading last ran {_dated(at)}. " + summary
+        summary = f"The hourly reading last ran {H.day_time(at)}. " + summary
     elif at and at < H.shift(H.now(), minutes=-NEVER_STUCK_FRESH_MINUTES):
-        summary += f" Read at {_dated(at)}; tasks closed since are left out."
+        summary += f" Read on {H.day_time(at)}; tasks closed since are left out."
     if counts["idle_bot"]:
         summary += f" {_plural(counts['idle_bot'], 'task waits', 'tasks wait')} for an idle agent with no queued work."
     if counts["no_one"]:

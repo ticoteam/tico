@@ -215,7 +215,7 @@ def health(c, settings=None, now=None):
             _bad(
                 "unread",
                 f"Could not read Tico HQ's nightly billing check since "
-                f"{stored['failing_since'][:16].replace('T', ' ')} UTC: "
+                f"{H.day_time(stored['failing_since'])}: "
                 f"{FAILURES.get(stored['failure'], 'HQ did not answer')}. Until it is read again, "
                 "a billing mismatch would not show here.",
             )
@@ -225,15 +225,15 @@ def health(c, settings=None, now=None):
     check = stored["check"]
     if check is None:
         return out + [_bad("missed", "Tico HQ has no nightly billing check yet: no company's ledger has been checked.")]
-    at = check["checked_at"][:16].replace("T", " ")
+    at = H.day_time(check["checked_at"])
     if _hours(check["checked_at"], now) >= STALE_HOURS:
         out.append(
             _bad(
                 "missed",
-                f"Tico HQ's nightly billing check last ran {at} UTC: it has missed a night. "
+                f"Tico HQ's nightly billing check last ran {at}: it has missed a night. "
                 "The mismatches shown are from that check."
                 if check["findings"]
-                else f"Tico HQ's nightly billing check last ran {at} UTC: it "
+                else f"Tico HQ's nightly billing check last ran {at}: it "
                 "has missed a night, so the ledgers are not known to be clean.",
             )
         )

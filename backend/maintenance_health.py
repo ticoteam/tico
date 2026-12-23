@@ -329,7 +329,7 @@ def _runner_checks(c, settings, stuck=None):
         running = c.execute(
             "SELECT count(*) FROM attempts WHERE runner_id=? AND state IN ('leased','running')", (r["id"],)
         ).fetchone()[0]
-        since = str(r["restart_since"])[:16]
+        since = H.day_time(r["restart_since"])
         holds = (
             f"; it holds {sum(x['queued'] for x in rows)} queued job(s) for " + ", ".join(x["name"] for x in rows)
             if rows
@@ -341,7 +341,7 @@ def _runner_checks(c, settings, stuck=None):
                 "runner_restarting",
                 SETUP,
                 f"{r['label']} has been restarting since {since}",
-                f"Computer {r['label']} has said since {since} UTC that it is restarting, which takes at most "
+                f"Computer {r['label']} has said since {since} that it is restarting, which takes at most "
                 f"{health.RESTART_STUCK_MINUTES} minutes; {running} turn(s) still run there{holds}.",
                 f"Agent Ops: look at the turns still running on {r['label']} (Runs); stopping one is a person's "
                 f"choice. If none runs, restart Tico on {r['label']} by hand (`tico-computer restart`).",
@@ -356,7 +356,7 @@ def _runner_checks(c, settings, stuck=None):
                 "computer_silent",
                 SETUP,
                 f"{x['label']} has not checked in for {x['minutes']} minutes",
-                f"Computer {x['label']} was last heard from at {(x['last_seen_at'] or '')[:16]}; "
+                f"Computer {x['label']} was last heard from on {H.day_time(x['last_seen_at'])}; "
                 f"{x['queued'] + x['dead']} job(s) wait for {', '.join(x['bots'])}.",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "
                 "(`tico-computer status`; `tico-computer restart` starts it again), or move its agents to an online computer.",
@@ -534,9 +534,9 @@ def _login_checks(c, settings):
         reset = (
             "; the provider gave no reset time"
             if not x["resets_at"]
-            else f"; the provider's reset at {x['resets_at'][:16].replace('T', ' ')} UTC has passed"
+            else f"; the provider's reset on {H.day_time(x['resets_at'])} has passed"
             if x["resets_at"] <= now
-            else f"; the provider says it resets at {x['resets_at'][:16].replace('T', ' ')} UTC"
+            else f"; the provider says it resets on {H.day_time(x['resets_at'])}"
         )
         out.append(
             _finding(
@@ -545,7 +545,7 @@ def _login_checks(c, settings):
                 SETUP,
                 f"{label}'s default {name} login is out of quota",
                 f"{label}'s default {name} login is out of quota: {x['limits']} turns on it since "
-                f"{x['since'][:16].replace('T', ' ')} UTC stopped on a usage limit and none has completed "
+                f"{H.day_time(x['since'])} stopped on a usage limit and none has completed "
                 f"since{reset}. Agents on {label} "
                 f"without a subscription that run on {name}, or fall back to it, will fail there.",
                 f"Agent Ops: on {label}, sign the default {name} login in to an account with quota, or top up "
@@ -616,7 +616,7 @@ def _check_hold_checks(c):
                 SETUP,
                 f"{name}'s check on {model} is held by its usage limit",
                 f"{name}'s check on {model} has been held by its usage limit for {hours} h (since "
-                f"{since[:16].replace('T', ' ')} UTC); {title}. Every turn on it since then ({tries}) "
+                f"{H.day_time(since)}); {title}. Every turn on it since then ({tries}) "
                 "stopped on the limit, and Tico retries it after every reset.",
                 f"Agent Ops: wait for {model}'s limit to reset; or switch the check model: {name} declines "
                 "this check and files it again on another model (tico task child --check-model); or drop "
@@ -741,8 +741,8 @@ def _bot_checks(c, settings=None):
                 "stuck_setup:" + slug,
                 "stuck_setup",
                 SETUP,
-                f"{name} has been stuck in setup since {oldest[:16]}",
-                f"{name} is still in setup and holds {count} {what}(s), the oldest from {oldest[:16]} UTC.",
+                f"{name} has been stuck in setup since {H.day_time(oldest)}",
+                f"{name} is still in setup and holds {count} {what}(s), the oldest from {H.day_time(oldest)}.",
                 f"Agent Ops: finish {name}'s setup with the person it serves, or pause it so its work is not held.",
             )
         )
@@ -754,7 +754,7 @@ def _bot_checks(c, settings=None):
                 'queue_refused',
                 SETUP,
                 f"{row['name']}'s oldest queued job has been refused for over 12 hours",
-                f"Queued since {row['oldest'][:16]} UTC; refusal reason: {row['reason']}.",
+                f"Queued since {H.day_time(row['oldest'])}; refusal reason: {row['reason']}.",
                 'Agent Ops: inspect the refusal in Health and resolve its execution gate.',
             )
         )
@@ -768,7 +768,7 @@ def _bot_checks(c, settings=None):
                     "queue_idle",
                     BUG,
                     f"{row['name']}'s work is queued but no turn starts",
-                    f"{row['queued']} job(s) for {row['name']} queued since {str(row['oldest'])[:16]} UTC on "
+                    f"{row['queued']} job(s) for {row['name']} queued since {H.day_time(row['oldest'])} on "
                     f"{row['computer']}, which is online, not full and not limited. The claim's own checks "
                     "(draining, worktree maintenance, a lapsed lease still running, interrupted work, usage "
                     "limit, readiness, sign-in, subscription profile, check model, lane) hold none of it.",
@@ -886,7 +886,7 @@ def _stop_checks(c):
                 f"{name} was stopped after {hold['streak']} failed runs in a row",
                 f"{name}'s last {hold['streak']} runs each failed within a minute of starting, with "
                 f"{words.get(kind, words[run_failures.OTHER])}. Held "
-                f"since {str(details.get('held_at'))[:16]} UTC. Last error: {details.get('error') or 'none reported'}.",
+                f"since {H.day_time(details.get('held_at'))}. Last error: {details.get('error') or 'none reported'}.",
                 f"Agent Ops: read {name}'s last runs, fix the cause, then release it (tico bot release {row.get('slug', bot)}). "
                 "Tico also tries one run on its own at growing intervals and releases it when one completes. "
                 "Its queued work is kept.",
@@ -905,7 +905,7 @@ def _stop_checks(c):
                 SETUP,
                 f"{name} was stopped: {hold['runs']} runs in the last {hold['window']}",
                 f"{name} started {hold['runs']} runs in the last {hold['window']}, over its budget of "
-                f"{hold['budget']}. Held since {str(hold['held_at'])[:16]} UTC. This looks like a runaway "
+                f"{hold['budget']}. Held since {H.day_time(hold['held_at'])}. This looks like a runaway "
                 "loop, not normal work.",
                 f"Agent Ops: read {name}'s last runs for what keeps waking it, then release it "
                 f"(tico bot release {row.get('slug', bot)}) or raise its budget (tico bot budget {row.get('slug', bot)} --{hold['window']} N).",
@@ -925,7 +925,7 @@ def _stop_checks(c):
                 SETUP,
                 f"Tico could not start {hold['jobs']} queued run{'s' if hold['jobs'] != 1 else ''} for {name}",
                 f"{name} has {hold['jobs']} queued run{'s' if hold['jobs'] != 1 else ''} held, "
-                f"held since {str(hold['since'])[:16]} UTC: an error happened while Tico prepared each "
+                f"held since {H.day_time(hold['since'])}: an error happened while Tico prepared each "
                 "one to start. "
                 "Each waits, then Tico tries it again on its own; the wait doubles with each failed try, "
                 "up to an hour. The server log has the traceback.",
@@ -945,8 +945,8 @@ def _stop_checks(c):
                 "claim_check",
                 SETUP,
                 f"{name}'s claim check is failing: {error}",
-                f"Tico could not check {name}'s queued runs for a claim: the check raised {error} at "
-                f"{str(failure['failed_at'])[:16]} UTC. The claim passes {name} over, so its runs wait "
+                f"Tico could not check {name}'s queued runs for a claim: the check raised {error} on "
+                f"{H.day_time(failure['failed_at'])}. The claim passes {name} over, so its runs wait "
                 "while the other agents' runs are unaffected. The server log has the traceback.",
                 f"Fix the cause in the server log. This finding clears when one of {name}'s runs starts.",
                 subject=error,
@@ -1221,7 +1221,7 @@ def report_message(c, row):
         + (f"Process: {process}\n" if process else "")
         + (f"Where: {where}\n" if where else "")
         + f"Signature: {row['signature']}\nKind: {row['kind']}\nTico: {releases.version()}\n"
-        f"First seen: {row['first_seen_at'][:16]} UTC; seen {seen['times'] or 1} time(s) in {seen['n']} place(s).\n\n"
+        f"First seen: {H.day_time(row['first_seen_at'])}; seen {seen['times'] or 1} time(s) in {seen['n']} place(s).\n\n"
         "What it means: "
         + BUG_FIX.get(row["check_id"], "Tico bug.")
         + "\n\nThe redacted diagnostics bundle is attached."
@@ -1284,8 +1284,8 @@ def report(c_factory, support, auth, settings, who, key):
         if kept_ticket:
             support.note(
                 kept_ticket,
-                f"[Health Monitor] Seen again ({row['occurrences']} times), last at "
-                f"{row['last_seen_at'][:16]} UTC. Signature {row['signature']}.",
+                f"[Health Monitor] Seen again ({row['occurrences']} times), last on "
+                f"{H.day_time(row['last_seen_at'])}. Signature {row['signature']}.",
             )
         with store.transaction() as c:
             c.execute(

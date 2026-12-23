@@ -343,6 +343,6 @@ def dead(c: Any, limit: int = 500) -> list[str]:
     out: list[str] = []
     for row in rows:
         key, detail = str(row[0]), json.loads(row[1])
-        at = str(detail.get("at") or "")[:16].replace("T", " ")
-        out.append(f"{key[len(PREFIX) :]}: {detail.get('error') or 'an error'} at {at} UTC")
+        at = H.day_time(detail.get("at"))
+        out.append(f"{key[len(PREFIX) :]}: {detail.get('error') or 'an error'} on {at}")
     return out

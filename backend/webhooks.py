@@ -1148,7 +1148,7 @@ def pause(c, who, hook_id, reason=""):
     may_manage(who, hook)
     c.execute(
         "UPDATE webhooks SET enabled=0, paused_reason=?, revision=revision+1, updated_at=? WHERE id=?",
-        (reason or f"Paused by {who.actor}", H.now(), hook_id),
+        (reason or f"Paused by {H.actor_name(c, who.actor)}", H.now(), hook_id),
     )
     H.event(c, who.actor, "webhook.paused", hook_id, {})
     return view(_row(c, hook_id), who, counts(c, [hook_id]).get(hook_id))

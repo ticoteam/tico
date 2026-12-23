@@ -21,7 +21,6 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from . import holds
@@ -138,15 +137,6 @@ def resume(c: sqlite3.Connection, auth: "Auth", who: "Identity") -> dict[str, An
     return {"changed": True, "state": read(c), "held": held}
 
 
-def _when(value: str) -> str:
-    """`2026-11-08T12:38:00.000000Z` as "12:38 UTC, Nov 8" for the words a person reads."""
-    try:
-        when = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
-    except ValueError:
-        return value
-    return f"{when:%H:%M} UTC, {when:%b} {when.day}"
-
-
 def waiting_words(found: Record) -> str:
     """What a queued task shows while the company is paused (the page reads it beside the task's column)."""
     return f"all bots are paused by {found['paused_by_name']}. Resume to start."
@@ -154,7 +144,7 @@ def waiting_words(found: Record) -> str:
 
 def _held_line(found: Record) -> str:
     return (
-        f"Held: all bots on Tico Team are paused by {found['paused_by_name']} since {_when(found['paused_at'])}. "
+        f"Held: all bots on Tico Team are paused by {found['paused_by_name']} since {H.day_time(found['paused_at'])}. "
         "The owner or an admin can resume them; this task starts when they do."
     )
 

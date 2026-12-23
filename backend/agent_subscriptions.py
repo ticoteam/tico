@@ -789,7 +789,7 @@ def resolve(
     if resets:
         reset, held = min(resets)
         hold: Row = HOLD.get(c, "", HOLD.subscription_login(held), runtime, loads) if held else {}
-        when = MS._when(reset.isoformat())
+        when = H.day_time(reset.isoformat())
         limited = ""
         if HOLD.payment(hold.get("error")):
             reason = f"payment past due, retry at {when}"

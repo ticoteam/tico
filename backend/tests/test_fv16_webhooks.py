@@ -64,7 +64,8 @@ def test_an_admin_who_did_not_make_an_endpoint_cannot_recover_or_replay_it(api, 
 
 def test_an_admin_who_did_not_make_an_endpoint_may_only_pause_and_delete_it(api, net):
     bens = make(api, events=["custom.*"], token="ben-test")
-    assert post(api, f"webhooks/{bens['id']}/pause", {})["webhook"]["enabled"] is False
+    paused = post(api, f"webhooks/{bens['id']}/pause", {})["webhook"]
+    assert paused["enabled"] is False and paused["paused_reason"] == "Paused by Ana"  # the name, not the id
     # Turning it back on, a new signing secret or an example send all act as Ben: only Ben does them.
     post(api, f"webhooks/{bens['id']}/resume", {}, expected=403)
     post(api, f"webhooks/{bens['id']}/enable", {}, expected=403)

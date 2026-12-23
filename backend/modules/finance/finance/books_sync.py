@@ -8,7 +8,7 @@ import threading
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from .... import background
+from .... import background, hubdb as H
 from .core import mirror as M
 from .store import banking as SK
 from .store import ledger as SL
@@ -179,7 +179,7 @@ def _sync_pass(store: Any, vault: object, settings: Any, *, now: str) -> list[st
         waiting = [str(row["id"]) for row in SK.inbox_waiting(c, 50, cid, now)]
         held_until = str(SX.mirror_state(c, cid).get("held_until") or "") if provider == "xero" else ""
     if held_until and M.parse(held_until) > M.parse(now):
-        return [f"Xero is rate limiting; the books wait until {held_until}"]
+        return [f"Xero is rate limiting; the books wait until {H.day_time(held_until)}"]
     if link is None:
         return ["the Gateway key is not set, so the books cannot be reached"]
 
