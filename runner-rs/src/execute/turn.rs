@@ -212,9 +212,8 @@ impl Runner {
             execution_path = p.main_path.clone();
             // Lanes taken within PRE_START_GRACE kept the place; a longer wait gave it back and asks again.
             self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
-            // A turn that will run Claude or Codex reads its company skills while it is placed (company_skills::early);
-            // dropped unused if it runs on anything else.
-            let mut early_skills = (held.is_none() && matches!(runtime.as_str(), "claude" | "codex"))
+            // The turn's company skills are read while it is placed (company_skills::early).
+            let mut early_skills = held.is_none()
                 .then(|| crate::company_skills::early(&self.client, &self.state.directory, &aid, &bot));
             segments.push(Segment {
                 meter: Meter::default(),
@@ -618,14 +617,10 @@ impl Runner {
                 h.start().await?;
                 mark("harness_started", &aid);
             }
-            // The bot's company skills, in a folder of this turn's own that Claude is given with --add-dir and Codex as
-            // its extra skill root. A failure runs the turn without them.
-            let company_skills = if matches!(h, Host::Claude(_) | Host::Codex(_)) {
-                crate::company_skills::prepare_with(&self.client, &self.state.directory, &aid, &bot, early_skills.take()).await
-            } else {
-                None
-            };
-            drop(early_skills.take());
+            // The bot's company skills, whichever harness runs the turn: one that is told to use a skill it was not
+            // given searches the whole computer for it. A failure runs the turn without them.
+            let company_skills =
+                crate::company_skills::prepare_with(&self.client, &self.state.directory, &aid, &bot, early_skills.take()).await;
             mark("skills_ready", &aid);
             let settings = Settings {
                 identity: turn_identity,
@@ -1387,11 +1382,7 @@ impl Runner {
                 }
                 let (limit, limit_name) = self.run_deadline(&aid, &config, vault.relay.as_ref())?;
                 h.start().await?;
-                let company_skills = if matches!(h, Host::Claude(_) | Host::Codex(_)) {
-                    crate::company_skills::prepare(&self.client, &self.state.directory, &aid, &bot).await
-                } else {
-                    None
-                };
+                let company_skills = crate::company_skills::prepare(&self.client, &self.state.directory, &aid, &bot).await;
                 let settings = Settings {
                     identity: turn_identity,
                     cwd: execution_path.display().to_string(),

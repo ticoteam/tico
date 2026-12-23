@@ -1,4 +1,4 @@
-//! Company skills for a Claude or Codex turn (backend/skill_runtime.py, spec reports/2026-11-05-company-skills §4 Bots).
+//! Company skills for a turn on any harness (backend/skill_runtime.py, spec reports/2026-11-05-company-skills §4 Bots).
 //!
 //! At a turn's start the runner asks the server for the bot's installed skills (`GET attempts/{aid}/skills`), fetches
 //! each bundle once into an immutable cache keyed by its sha (`<state>/skill-bundles/<sha>.json`, checked against
@@ -6,10 +6,12 @@
 //! out as `.claude/skills/<name>/...`, the same path every turn while the skills stay the same and its contents written
 //! fresh each turn: see `stage`) and hands that folder to the harness: Claude gets it in its `--add-dir` list (Claude
 //! Code loads the skills in an added directory's `.claude/skills`); Codex gets its `.claude/skills` (`skills_root`)
-//! as the app server's extra skill root (hosts/codex.rs), never a folder under the operator's CODEX_HOME. It then
-//! reports what it staged (`POST attempts/{aid}/skills/receipt`) and remembers the staged skills for the bot's `/`
-//! menu (`menu`). A turn that will likely run Claude or Codex starts the reads (listing and bundles) while it is still
-//! being placed (`early`); a read older than 15 s when the host is up is done again.
+//! as the app server's extra skill root (hosts/codex.rs), never a folder under the operator's CODEX_HOME; Antigravity
+//! gets the folder as one of its session's `additionalDirectories` and finds the skills through its
+//! `.agents/skills.json` (AGENTS_SKILLS); pi gets its `.claude/skills` with `--skill`. It then reports what it staged
+//! (`POST attempts/{aid}/skills/receipt`) and remembers the staged skills for the bot's `/` menu (`menu`). A turn starts
+//! the reads (listing and bundles) while it is still being placed (`early`); a read older than 15 s when the host is up
+//! is done again.
 //!
 //! Nothing here may fail a turn: any failure is logged and the turn runs without company skills (a skill that fails
 //! alone is left out). Staged files are readable by everyone on the computer, so a turn run as its own leased user
@@ -43,6 +45,9 @@ const MENUS: &str = "skill-menus";
 const KEEP_SESSION: Duration = Duration::from_secs(2 * 24 * 3600);
 /// The whole of staging, fetches included: past it the turn starts without company skills.
 const DEADLINE: Duration = Duration::from_secs(30);
+/// The staged folder's `.agents/skills.json`: agy reads no `.claude/skills`, and takes this path from the folder that
+/// holds `.agents`.
+const AGENTS_SKILLS: &str = r#"{"entries": [{"path": ".claude/skills"}]}"#;
 
 pub fn name_ok(name: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -178,18 +183,21 @@ pub fn write_skill(skills: &Path, name: &str, files: &[File]) -> Result<(), Stri
                 Err(_) => make_dir(&dir).map_err(|e| format!("cannot make a folder: {e}"))?,
             }
         }
-        let target = dir.join(parts[parts.len() - 1]);
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&target)
+        write_file(&dir.join(parts[parts.len() - 1]), &file.content)
             .map_err(|e| format!("cannot write a file: {e}"))?;
-        out.write_all(file.content.as_bytes())
-            .map_err(|e| format!("cannot write a file: {e}"))?;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644));
     }
     Ok(())
+}
+
+/// A new file everyone may read, whatever the umask; one already there is an error.
+fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)?;
+    out.write_all(content.as_bytes())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
 }
 
 /// A bundle from the cache, checked against its sha; a cached copy that no longer matches is removed.
@@ -296,7 +304,16 @@ fn planned(
     bundles: &[(String, String, Vec<File>)],
 ) -> Option<(Vec<(PathBuf, Option<Vec<u8>>)>, Vec<(String, String)>)> {
     let skills = Path::new(".claude").join("skills");
-    let mut out = vec![(PathBuf::from(".claude"), None), (skills.clone(), None)];
+    let agents = PathBuf::from(".agents");
+    let mut out = vec![
+        (PathBuf::from(".claude"), None),
+        (skills.clone(), None),
+        (
+            agents.join("skills.json"),
+            Some(AGENTS_SKILLS.as_bytes().to_vec()),
+        ),
+        (agents, None),
+    ];
     let mut staged: Vec<(String, String)> = vec![];
     for (skill, sha, files) in bundles {
         if staged.iter().any(|(n, _)| n == skill) {
@@ -385,14 +402,17 @@ pub fn stage(
     // Written whole beside it first, under a name prune and Claude never see as a turn's folder.
     let fresh = sessions.join(format!(".{name}.{}", uuid::Uuid::new_v4().simple()));
     let skills = skills_root(&fresh);
-    for d in [&fresh, &fresh.join(".claude"), &skills] {
-        if let Err(e) = make_dir(d) {
-            log(&format!(
-                "Tico runner: company skills: cannot make the turn's folder: {e}"
-            ));
-            let _ = std::fs::remove_dir_all(&fresh);
-            return None;
-        }
+    let agents = fresh.join(".agents");
+    let made = [&fresh, &fresh.join(".claude"), &skills, &agents]
+        .into_iter()
+        .try_for_each(|d| make_dir(d))
+        .and_then(|()| write_file(&agents.join("skills.json"), AGENTS_SKILLS));
+    if let Err(e) = made {
+        log(&format!(
+            "Tico runner: company skills: cannot make the turn's folder: {e}"
+        ));
+        let _ = std::fs::remove_dir_all(&fresh);
+        return None;
     }
     let mut staged = vec![];
     for (skill, sha, files) in bundles {
@@ -905,6 +925,13 @@ mod tests {
             files[1].content
         );
         assert!(!root.join("acme-bad").exists());
+        // Antigravity finds the same skills through the folder's own list of them.
+        let listed: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(".agents/skills.json")).unwrap(),
+        )
+        .unwrap();
+        let path = listed["entries"][0]["path"].as_str().unwrap();
+        assert!(dir.join(path).join("acme-brief/SKILL.md").is_file());
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&root.join("acme-brief").join("SKILL.md")), 0o644);
         assert_eq!(mode(&root.join("acme-brief")), 0o755);

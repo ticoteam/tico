@@ -618,10 +618,10 @@ one away, so a model or effort a harness stops listing still saves and runs, and
 there too (it is only hidden from the pickers). A bot's or company's saved model and effort, sent again unchanged, always
 save.
 
-### Company skills on a Claude Code or Codex turn
+### Company skills on a turn
 
-At the start of each Claude Code or Codex turn the runner asks `GET /api/v2/attempts/{aid}/skills` for the skills installed for
-the bot (the latest approved version, or the pinned one). It fetches each bundle once by sha
+At the start of each turn, on any harness, the runner asks `GET /api/v2/attempts/{aid}/skills` for the skills
+installed for the bot (the latest approved version, or the pinned one). It fetches each bundle once by sha
 (`GET /api/v2/skills/bundles/{sha256}`) into `<state>/skill-bundles/<sha>.json`, checks the sha on every read, and
 writes the files under `<state>/skill-sessions/<bot>-<digest>/.claude/skills/<name>/`, where the digest is of the
 skills' names and shas. The path is the same on every turn of the bot while its skills stay the same, so a resumed
@@ -633,7 +633,7 @@ runner, or the bot's own run of that attempt, may read its installs or post its 
 
 A bundle that fails its sha, a path that leaves the skill folder, a link in the way, or any server error leaves that
 skill (or all of them) out and the turn runs on; the failure is logged without file contents. A server without these
-routes answers 404 and the runner stages nothing. Harnesses other than Claude Code and Codex stage none yet.
+routes answers 404 and the runner stages nothing.
 
 Codex gets the same staged folder: before the thread starts or resumes, the runner gives the turn's own app server
 `<state>/skill-sessions/<bot>-<digest>/.claude/skills` as its only extra skill root (`skills/extraRoots/set`, Codex 0.136
@@ -643,6 +643,11 @@ explicit selection: a `skill` item in the turn's input, which the app server ech
 reported as a `Skill` call. Codex sends no event when it resolves a `$name` typed in the text or when the model reads a
 `SKILL.md`, so neither is counted. The runner sends text only, so Codex bots' uses today come from a person's typed
 `/name` (below).
+
+Antigravity gets the staged folder as one of its session's `additionalDirectories` each time the session opens, and
+finds the skills through the folder's `.agents/skills.json`; nothing is written to its home, and an `agy` that does not
+offer `additionalDirectories` runs the turn without them. pi gets the folder's `.claude/skills` with `--skill`. A kept
+process of either goes on only while the bot's skills stay the same. Neither reports a use.
 
 Each `Skill` tool call the runner reports carries the skill's name (`skill`) and nothing of its arguments. The server
 counts a call to a directory skill once per (attempt, tool id); a person's message to a bot that starts with `/name`

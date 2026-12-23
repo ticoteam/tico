@@ -773,6 +773,10 @@ impl Pi {
             ]
             .map(String::from),
         );
+        if let Some(dir) = &s.company_skills {
+            let skills = crate::company_skills::skills_root(Path::new(dir));
+            argv.extend(["--skill".to_string(), skills.display().to_string()]);
+        }
         argv
     }
 
@@ -2616,6 +2620,23 @@ mod tests {
             .join("mcp.json")
             .exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_turn_is_started_with_its_company_skills() {
+        let mut t = Thread {
+            bot: "ops".into(),
+            settings: Settings::default(),
+            started: false,
+        };
+        let cmd = vec!["pi".to_string()];
+        let without = Pi::argv(&cmd, "t1", &t, None);
+        assert!(!without.contains(&"--skill".to_string()));
+        t.settings.company_skills = Some("/state/skill-sessions/ops-1".into());
+        assert_eq!(
+            Pi::argv(&cmd, "t1", &t, None)[without.len()..],
+            ["--skill", "/state/skill-sessions/ops-1/.claude/skills"]
+        );
     }
 
     #[test]

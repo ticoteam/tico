@@ -2010,7 +2010,23 @@ fn fingerprint(
     inputs.add("folder_id", &folder);
     inputs.add("records", &records.display().to_string());
     inputs.add("mcp_servers", &json!(settings.mcp_servers).to_string());
+    // A session reads its skills as it opens, so a bot whose skills changed goes on in a new process.
+    inputs.add(
+        "company_skills",
+        &json!(settings.company_skills).to_string(),
+    );
     inputs
+}
+
+/// `params` of a session's opening with the turn's staged company skills folder (crate::company_skills::stage) among
+/// its folders, on an `agy` whose `initialize` answer says it takes them. Given to the session, never written to its
+/// home, which may be the operator's own `~/.gemini`.
+fn with_skills(mut params: Value, init: &Value, settings: &Settings) -> Value {
+    let takes = &init["agentCapabilities"]["sessionCapabilities"]["additionalDirectories"];
+    if let (Some(dir), true) = (&settings.company_skills, takes.is_object()) {
+        params["additionalDirectories"] = json!([dir]);
+    }
+    params
 }
 
 /// One turn's stream as the reader sees it.
@@ -2974,6 +2990,7 @@ impl AntigravityHost {
                 Answer::Err(json!({"message": "this agy cannot resume a conversation"}))
             } else {
                 let params = acp::open_session(&saved, &settings.cwd, servers.clone());
+                let params = with_skills(params, &init, settings);
                 match self.call(c, method, params, Some(SESSION_WAIT)).await {
                     Ok(a) => a,
                     Err(why) => return Err(End::Closed(why)),
@@ -3002,7 +3019,7 @@ impl AntigravityHost {
         let (session, setup) = match resumed {
             Some(resumed) => resumed,
             None => {
-                let params = acp::new_session(&settings.cwd, servers);
+                let params = with_skills(acp::new_session(&settings.cwd, servers), &init, settings);
                 let v = match self
                     .call(c, "session/new", params, Some(SESSION_WAIT))
                     .await
@@ -4925,6 +4942,63 @@ for line in sys.stdin:
         format!(
             r#"session/set_config_option {{"configId": "{id}", "sessionId": "{SAVED}", "value": "{value}"}}"#
         )
+    }
+
+    #[tokio::test]
+    async fn a_turn_gets_its_company_skills_and_a_new_process_only_when_they_change() {
+        let rig = Rig::new();
+        let turn = |skills: &str| Settings {
+            company_skills: Some(rig.dir.join(skills).display().to_string()),
+            ..rig.settings(&[])
+        };
+        let mut thread = None;
+        for (at, skills) in ["ops-1", "ops-1", "ops-2"].into_iter().enumerate() {
+            let s = turn(skills);
+            let (host, mut rx) = rig.host();
+            let id = match &thread {
+                None => host.start_thread(&s),
+                Some(id) => {
+                    host.resume_thread(id, &s).unwrap();
+                    String::clone(id)
+                }
+            };
+            host.start_turn(&id, "go", Some("medium")).await.unwrap();
+            let events = turn_events(&mut rx).await;
+            assert!(
+                events.iter().any(|e| e["kind"] == "turn_completed"),
+                "turn {at}: {events:?}"
+            );
+            host.release(true, None).await;
+            thread = Some(id);
+        }
+        let opened: Vec<(String, Value)> = rig
+            .read(".calls")
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(m, _)| ["session/new", "session/resume"].contains(m))
+            .map(|(m, p)| {
+                let params: Value = serde_json::from_str(p).unwrap();
+                (m.to_string(), params["additionalDirectories"].clone())
+            })
+            .collect();
+        let dirs = |skills: &str| json!([rig.dir.join(skills)]);
+        assert_eq!(
+            opened,
+            [
+                ("session/new".to_string(), dirs("ops-1")),
+                ("session/resume".to_string(), dirs("ops-2")),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agy_that_takes_no_folders_is_sent_none() {
+        let s = Settings {
+            company_skills: Some("/state/skill-sessions/ops-1".into()),
+            ..Default::default()
+        };
+        let params = acp::new_session("/work", json!([]));
+        assert_eq!(with_skills(params.clone(), &json!({}), &s), params);
     }
 
     #[tokio::test]
