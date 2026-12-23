@@ -881,6 +881,7 @@ class Heartbeat(Contract):
             "attempt_credentials_v1",
             "burst_preparation_v1",
             "burst_lease_v1",
+            "compute_jobs_v1",  # runs commands agents send to their Pool (backend/compute_jobs.py)
             "plan_usage_v1",
             "browser_exit_v1",
             "model_exit_v1",

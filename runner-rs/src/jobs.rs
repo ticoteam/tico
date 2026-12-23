@@ -1,0 +1,572 @@
+//! The commands agents run on their Pool (backend/compute_jobs.py). Each heartbeat answer names every job this computer
+//! should be running (`Jobs::take`); a job's own task then reads it, runs it, reports its log and its end, and
+//! deletes its folder.
+//!
+//! - A job runs as the bot user, below turns in priority, in a folder of its own that is also its $HOME. Its
+//!   environment holds no Tico token and no granted credential.
+//! - It ends at its time limit, when it holds more memory than it asked for, or when this computer's disk is nearly
+//!   full: it shares the computer with turns.
+//! - A runner that starts again stops what the last one left running and runs the command again in the same folder, so
+//!   a command that saves its progress there goes on from it. Jobs hold back neither a restart nor an update.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
+
+use crate::client::{ApiError, Client};
+use crate::turn_sweep::{Tracking, Turn, MARK_ENV};
+use crate::util::log;
+use crate::wire::{decode, ComputeAnswer, ComputeJob, ListedJob};
+
+pub const CAPABILITY: &str = "compute_jobs_v1";
+/// How often a job's memory, time and the disk are looked at.
+const TICK: Duration = Duration::from_secs(5);
+const LOG_EVERY: Duration = Duration::from_secs(60);
+const LOG_BYTES: usize = 16_000;
+const OUTPUT_BYTES: usize = 10_000_000;
+/// The free disk a job stops at: the critical mark of backend/cloud_machines.py.
+const FREE_BYTES: u64 = 8 << 30;
+const FREE_PERCENT: u64 = 8;
+const GB: f64 = (1u64 << 30) as f64;
+
+/// The files are unpacked beside the work folder and moved in whole, so a folder that exists is always complete.
+const UNPACK: &str = r#"mkdir -p "$1/out" "$1/tmp" && { [ -d "$1/work" ] || {
+rm -rf "$1/new" && mkdir "$1/new" && { [ "$2" = 0 ] || tar -xzf - -C "$1/new"; } && mv "$1/new" "$1/work"; }; }"#;
+const PACK: &str = r#"[ -z "$(ls -A "$1/out")" ] || exec tar -czf - -C "$1/out" ."#;
+/// Linux takes the job before a turn when memory runs out.
+const RUN: &str =
+    r#"echo 900 2>/dev/null >/proc/self/oom_score_adj; exec nice -n 10 /bin/sh -c "$1""#;
+
+#[derive(Default)]
+pub struct Jobs {
+    /// The jobs this process holds, each with what stops it.
+    held: Mutex<HashMap<String, Arc<Notify>>>,
+    /// The folders an earlier process left have been looked at.
+    swept: std::sync::atomic::AtomicBool,
+}
+
+/// How a job ended, before it is told to the hub.
+struct End {
+    state: &'static str,
+    exit_code: Option<i32>,
+    reason: String,
+}
+
+impl End {
+    fn failed(reason: impl Into<String>) -> End {
+        End {
+            state: "failed",
+            exit_code: None,
+            reason: reason.into(),
+        }
+    }
+
+    fn stopped() -> End {
+        End {
+            state: "stopped",
+            exit_code: None,
+            reason: "Stopped".into(),
+        }
+    }
+
+    fn of(status: std::process::ExitStatus) -> End {
+        use std::os::unix::process::ExitStatusExt;
+        match (status.code(), status.signal()) {
+            (Some(0), _) => End {
+                state: "done",
+                exit_code: Some(0),
+                reason: String::new(),
+            },
+            (code, signal) => End {
+                state: "failed",
+                exit_code: code,
+                reason: match signal {
+                    Some(n) => format!("Ended by signal {n}"),
+                    None => format!("Exit code {}", code.unwrap_or(-1)),
+                },
+            },
+        }
+    }
+}
+
+impl Jobs {
+    pub fn busy(&self) -> bool {
+        !self.held.lock().unwrap().is_empty()
+    }
+
+    /// Run what the hub lists and is not running yet, and stop what it lists no more or asks to stop. Call it with
+    /// each heartbeat's list in turn: an older list would stop a newer job.
+    pub fn take(self: &Arc<Self>, client: &Client, state_dir: &Path, listed: Vec<ListedJob>) {
+        let root = crate::isolation::bot_state(state_dir).join("jobs");
+        if !self.swept.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            for name in left_behind(&root, &listed) {
+                tokio::spawn(clear(root.join(&name), name));
+            }
+        }
+        let mut held = self.held.lock().unwrap();
+        for (id, stop) in held.iter() {
+            if !listed.iter().any(|j| j.id == *id && !j.stop) {
+                stop.notify_one();
+            }
+        }
+        for job in listed {
+            // The id names a folder here.
+            if uuid::Uuid::parse_str(&job.id).is_err() || held.contains_key(&job.id) {
+                continue;
+            }
+            let stop = Arc::new(Notify::new());
+            if job.stop {
+                stop.notify_one();
+            }
+            held.insert(job.id.clone(), stop.clone());
+            let (jobs, client, root) = (self.clone(), client.clone(), root.clone());
+            tokio::spawn(async move {
+                if let Err(e) = run(&client, &root, &job.id, &stop).await {
+                    log(&format!("job[{}]: {} {}", job.id, e.code, e.detail));
+                }
+                jobs.held.lock().unwrap().remove(&job.id);
+            });
+        }
+    }
+}
+
+/// The folders of jobs an earlier process ran that are no longer this computer's.
+fn left_behind(root: &Path, listed: &[ListedJob]) -> Vec<String> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| uuid::Uuid::parse_str(name).is_ok())
+        .filter(|name| !listed.iter().any(|j| j.id == *name))
+        .collect()
+}
+
+/// Stop every process of a job, those that left its process group included.
+async fn end_processes(id: &str, tracking: Option<Arc<Mutex<Tracking>>>) {
+    let turn = Turn {
+        mark: id.into(),
+        tracking: Some(tracking.unwrap_or_default()),
+        ..Turn::default()
+    };
+    let _ = crate::turn_sweep::finish(turn, &format!("job[{id}]"), None).await;
+}
+
+async fn clear(folder: PathBuf, id: String) {
+    end_processes(&id, None).await;
+    // As the bot user: the folder holds whatever the command put there.
+    let _ = crate::isolation::command("rm")
+        .arg("-rf")
+        .arg(&folder)
+        .stdin(Stdio::null())
+        .status()
+        .await;
+}
+
+/// One job, from reading it to deleting its folder. An error leaves it to the next heartbeat's list.
+async fn run(client: &Client, root: &Path, id: &str, stop: &Notify) -> Result<(), ApiError> {
+    let path = format!("runners/compute/{id}");
+    let folder = root.join(id);
+    let job: ComputeJob = match client.get(&path).await {
+        Ok(v) => decode(v)?,
+        Err(e) if e.status == 404 => {
+            clear(folder, id.into()).await;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    end_processes(id, None).await;
+    let tail = Arc::new(Mutex::new(Vec::new()));
+    let end = match prepare(root, &folder, &job.files_base64).await {
+        Err(reason) => End::failed(reason),
+        Ok(()) => {
+            let told = client
+                .post(&path, &json!({"state": "running", "starting": true}), None)
+                .await;
+            match told {
+                Ok(v) if decode::<ComputeAnswer>(v)?.stop => End::stopped(),
+                Ok(_) => watch(client, &path, &folder, &job, stop, &tail).await,
+                Err(e) if e.status == 404 => End::stopped(),
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    let (output, end) = match pack(&folder).await {
+        Ok(output) => (output, end),
+        Err(why) => (Vec::new(), noted(end, &why)),
+    };
+    report_end(client, &path, &end, &text(&tail), &output).await;
+    clear(folder, id.into()).await;
+    Ok(())
+}
+
+fn noted(mut end: End, why: &str) -> End {
+    if !end.reason.is_empty() {
+        end.reason.push_str(". ");
+    }
+    end.reason.push_str(why);
+    end
+}
+
+/// Tell the hub the job ended, for as long as it takes: until then the hub counts it as running here. A hub that
+/// refuses the report for good, or no longer has the job here, is not asked again.
+async fn report_end(client: &Client, path: &str, end: &End, log_text: &str, output: &[u8]) {
+    let body = json!({
+        "state": end.state,
+        "exit_code": end.exit_code,
+        "reason": end.reason.chars().take(300).collect::<String>(),
+        "log": log_text,
+        "output_base64": STANDARD.encode(output),
+    });
+    let key = uuid::Uuid::new_v4().to_string();
+    while let Err(e) = client.post(path, &body, Some(&key)).await {
+        if !e.retryable && (400..500).contains(&e.status) {
+            log(&format!("{path}: its end was refused: {}", e.detail));
+            return;
+        }
+        tokio::time::sleep(LOG_EVERY).await;
+    }
+}
+
+/// The job's folder with its files in it. One that is there from an earlier start is kept as it is.
+async fn prepare(root: &Path, folder: &Path, files: &str) -> Result<(), String> {
+    let files = STANDARD
+        .decode(files)
+        .map_err(|_| "Its files could not be read".to_string())?;
+    crate::isolation::mkdir(root, 0o700).map_err(|e| format!("No folder for it: {e}"))?;
+    let mut child = crate::isolation::command("/bin/sh")
+        .args(["-c", UNPACK, "sh"])
+        .arg(folder)
+        .arg(if files.is_empty() { "0" } else { "1" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("No folder for it: {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    // A folder that is already there reads nothing: the closed pipe is no failure.
+    let write = async move {
+        let _ = stdin.write_all(&files).await;
+    };
+    let (_, done) = tokio::join!(write, child.wait_with_output());
+    let done = done.map_err(|e| e.to_string())?;
+    if done.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&done.stderr);
+    Err(format!(
+        "Its files could not be unpacked: {}",
+        said.lines().next().unwrap_or("tar failed")
+    ))
+}
+
+/// What the command left in $OUT, as a tar.gz; empty for nothing.
+async fn pack(folder: &Path) -> Result<Vec<u8>, String> {
+    let mut child = crate::isolation::command("/bin/sh")
+        .args(["-c", PACK, "sh"])
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("$OUT could not be read: {e}"))?;
+    let mut data = Vec::new();
+    let stdout = child.stdout.take().expect("piped stdout");
+    let read = stdout
+        .take(OUTPUT_BYTES as u64 + 1)
+        .read_to_end(&mut data)
+        .await;
+    if data.len() > OUTPUT_BYTES {
+        return Err("The files in $OUT are over 10 MB, so they were not kept".into());
+    }
+    match (read, child.wait().await) {
+        (Ok(_), Ok(status)) if status.success() => Ok(data),
+        _ => Err("The files in $OUT could not be read".into()),
+    }
+}
+
+/// Keep the end of what the command prints.
+async fn keep_tail(mut from: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
+    let mut buf = vec![0u8; 8192];
+    while let Ok(n @ 1..) = from.read(&mut buf).await {
+        let mut tail = tail.lock().unwrap();
+        tail.extend_from_slice(&buf[..n]);
+        let over = tail.len().saturating_sub(LOG_BYTES);
+        tail.drain(..over);
+    }
+}
+
+fn text(tail: &Mutex<Vec<u8>>) -> String {
+    String::from_utf8_lossy(&tail.lock().unwrap()).replace('\0', "")
+}
+
+fn command(folder: &Path, job: &ComputeJob) -> tokio::process::Command {
+    let work = folder.join("work");
+    let mut cmd = crate::isolation::command("/bin/sh");
+    cmd.args(["-c", RUN, "sh", &job.command])
+        .current_dir(&work)
+        .env_clear()
+        .env("HOME", &work)
+        .env("TMPDIR", folder.join("tmp"))
+        .env("OUT", folder.join("out"))
+        .env("TICO_JOB_ID", &job.id)
+        .env(MARK_ENV, &job.id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    for name in ["PATH", "LANG", "TZ"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    cmd
+}
+
+/// Why a job must end now, from what it holds and what the disk (total, free) has left.
+fn over(job: &ComputeJob, ran: Duration, memory: u64, disk: Option<(u64, u64)>) -> Option<String> {
+    if ran.as_secs_f64() >= job.hours * 3600.0 {
+        return Some(format!("It reached its limit of {} hours", job.hours));
+    }
+    if memory as f64 > job.memory_gb * GB {
+        return Some(format!(
+            "It used {:.1} GB of memory and asked for {}; ask for more with --memory",
+            memory as f64 / GB,
+            job.memory_gb
+        ));
+    }
+    disk.filter(|&(total, free)| free < FREE_BYTES || free < total / 100 * FREE_PERCENT)
+        .map(|_| "Its computer ran short of disk space".into())
+}
+
+/// Run the command to its end, or end it.
+async fn watch(
+    client: &Client,
+    path: &str,
+    folder: &Path,
+    job: &ComputeJob,
+    stop: &Notify,
+    tail: &Arc<Mutex<Vec<u8>>>,
+) -> End {
+    let mut child = match command(folder, job).spawn() {
+        Ok(child) => child,
+        Err(e) => return End::failed(format!("It could not start: {e}")),
+    };
+    let began = Instant::now();
+    let tracking = child.id().map(Tracking::new);
+    let mut readers = tokio::task::JoinSet::new();
+    readers.spawn(keep_tail(
+        child.stdout.take().expect("piped stdout"),
+        tail.clone(),
+    ));
+    readers.spawn(keep_tail(
+        child.stderr.take().expect("piped stderr"),
+        tail.clone(),
+    ));
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (mut told, mut said) = (Instant::now(), String::new());
+    let end = loop {
+        tokio::select! {
+            status = child.wait() => break match status {
+                Ok(status) => End::of(status),
+                Err(e) => End::failed(e.to_string()),
+            },
+            _ = stop.notified() => break End::stopped(),
+            _ = tick.tick() => {}
+        }
+        let (tracked, at) = (tracking.clone(), folder.to_path_buf());
+        let (memory, disk) = crate::util::off_worker(move || {
+            (
+                tracked.map_or(0, |t| Tracking::memory(&t)),
+                crate::readiness::disk_usage(&at),
+            )
+        })
+        .await;
+        if let Some(why) = over(job, began.elapsed(), memory, disk) {
+            break End::failed(why);
+        }
+        if told.elapsed() < LOG_EVERY {
+            continue;
+        }
+        told = Instant::now();
+        let now = text(tail);
+        if now != said {
+            // A missed log goes with the next one; a job that is no longer this computer's ends here.
+            let sent = client
+                .post(path, &json!({"state": "running", "log": now}), None)
+                .await;
+            match sent {
+                Ok(v) if decode::<ComputeAnswer>(v).is_ok_and(|a| a.stop) => break End::stopped(),
+                Ok(_) => said = now,
+                Err(e) if e.status == 404 => break End::stopped(),
+                Err(_) => {}
+            }
+        }
+    };
+    end_processes(&job.id, tracking).await;
+    // Nothing of the job is left to hold the pipes, so what it printed last is all there; a process that could not be
+    // stopped does not hold up the end.
+    let _ =
+        tokio::time::timeout(TICK, async { while readers.join_next().await.is_some() {} }).await;
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::tests::serve;
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Folder {
+            let dir = std::env::temp_dir().join(format!("jobs-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(std::fs::canonicalize(dir).unwrap())
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn job(command: &str) -> ComputeJob {
+        serde_json::from_value(json!({
+            "id": ID, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": "",
+        }))
+        .unwrap()
+    }
+
+    fn body(request: &str) -> Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    fn answer(command: &str) -> &'static str {
+        let job = json!({"id": ID, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": ""});
+        Box::leak(job.to_string().into_boxed_str())
+    }
+
+    #[tokio::test]
+    async fn a_job_runs_in_its_folder_with_a_bare_environment_and_reports_its_log_files_and_end() {
+        let dir = Folder::new();
+        let (url, seen) = serve(vec![
+            (200, answer("echo hello > $OUT/result; pwd; env; exit 3")),
+            (200, r#"{"stop": false}"#),
+            (200, r#"{"stop": true}"#),
+        ])
+        .await;
+        let client = Client::new(&url, "SYNTH_TOKEN_1", 5, 0).unwrap();
+        run(&client, &dir.0, ID, &Notify::new()).await.unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            body(&seen[1]),
+            json!({"state": "running", "starting": true})
+        );
+        let end = body(&seen[2]);
+        assert_eq!(
+            (&end["state"], &end["exit_code"]),
+            (&json!("failed"), &json!(3))
+        );
+        let printed = end["log"].as_str().unwrap();
+        let work = dir.0.join(ID).join("work");
+        assert!(printed.starts_with(&work.display().to_string()));
+        assert!(printed.contains(&format!("HOME={}", work.display())));
+        assert!(!printed.contains("SYNTH_TOKEN_1") && !printed.contains("CARGO"));
+        let files = STANDARD
+            .decode(end["output_base64"].as_str().unwrap())
+            .unwrap();
+        assert!(!files.is_empty());
+        assert!(!dir.0.join(ID).exists(), "its folder goes with it");
+    }
+
+    #[tokio::test]
+    async fn a_second_start_finds_the_folder_as_the_first_left_it() {
+        let dir = Folder::new();
+        let folder = dir.0.join(ID);
+        prepare(&dir.0, &folder, "").await.unwrap();
+        std::fs::write(folder.join("work/progress"), "7").unwrap();
+        prepare(&dir.0, &folder, "").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("work/progress")).unwrap(),
+            "7"
+        );
+        let refused = prepare(&dir.0, &dir.0.join("other"), &STANDARD.encode("not a tar")).await;
+        assert!(refused.unwrap_err().contains("unpacked"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_every_process_of_the_job() {
+        let dir = Folder::new();
+        let folder = dir.0.join(ID);
+        prepare(&dir.0, &folder, "").await.unwrap();
+        let client = Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let stop = Notify::new();
+        let job = job("sleep 900 & echo $!; wait");
+        let stopping = async {
+            while !text(&tail).contains('\n') {
+                tokio::task::yield_now().await;
+            }
+            stop.notify_one();
+        };
+        let (end, ()) = tokio::join!(watch(&client, "x", &folder, &job, &stop, &tail), stopping);
+        assert_eq!(end.state, "stopped");
+        let child: i32 = text(&tail).trim().parse().unwrap();
+        // SAFETY: signal 0 only asks whether the process this test started is there.
+        assert_ne!(unsafe { libc::kill(child, 0) }, 0, "its child went on");
+    }
+
+    #[test]
+    fn a_job_ends_at_what_it_asked_for_and_before_the_disk_is_full() {
+        let job = job("true");
+        let (minute, roomy) = (Duration::from_secs(60), Some((100 << 30, 50 << 30)));
+        assert_eq!(over(&job, minute, 1 << 30, roomy), None);
+        assert!(over(&job, Duration::from_secs(3600), 0, roomy)
+            .unwrap()
+            .contains("hours"));
+        assert!(over(&job, minute, 2 << 30, roomy)
+            .unwrap()
+            .contains("--memory"));
+        assert!(over(&job, minute, 0, Some((100 << 30, 7 << 30)))
+            .unwrap()
+            .contains("disk"));
+    }
+
+    #[test]
+    fn only_folders_of_jobs_that_moved_on_are_left_behind() {
+        let dir = Folder::new();
+        let gone = "22222222-2222-4222-8222-222222222222";
+        for name in [ID, gone, "notes"] {
+            std::fs::create_dir(dir.0.join(name)).unwrap();
+        }
+        let listed = [ListedJob {
+            id: ID.into(),
+            stop: false,
+        }];
+        assert_eq!(left_behind(&dir.0, &listed), [gone]);
+    }
+
+    #[tokio::test]
+    async fn the_log_keeps_the_end_of_what_was_printed() {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let printed = format!("{}last", "x".repeat(LOG_BYTES * 2));
+        keep_tail(printed.as_bytes(), tail.clone()).await;
+        assert_eq!(text(&tail).len(), LOG_BYTES);
+        assert!(text(&tail).ends_with("xlast"));
+    }
+}

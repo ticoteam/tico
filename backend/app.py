@@ -2019,9 +2019,10 @@ def _configure_features(
     api_routing.include(app, pools.router)
     cloud_machines.wire(app, settings, store, execution)
     api_routing.include(app, cloud_machines.router)
-    from . import compute_pool
+    from . import compute_jobs, compute_pool
 
     api_routing.include(app, compute_pool.router)
+    api_routing.include(app, compute_jobs.router)
     api_routing.include(app, company_server.router)
     from .modules.support import support_access
 

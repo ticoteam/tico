@@ -34,6 +34,7 @@ SECRET_TABLES = (
     "backup_verified_blobs",
     "google_connects",  # people's sealed Google grants
     "availability_endpoints",
+    "compute_jobs",  # agents' commands and logs
     "availability_bookings",  # guests' addresses and answers
     "sqlite_temp_master",
     "sqlite_sequence",

@@ -309,6 +309,8 @@ def busy(c, at):
         return "task_session"
     if c.execute("SELECT 1 FROM runner_harness_actions WHERE state IN ('requested','running') LIMIT 1").fetchone():
         return "runner_job"
+    if c.execute("SELECT 1 FROM compute_jobs WHERE state IN ('queued','running') LIMIT 1").fetchone():
+        return "compute_job"
     if cloud_access.strict_cell() and online_computer(c):
         return "computer_online"
     for name, where in SENDS.items():

@@ -357,6 +357,9 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
     # A Restart a person pressed goes to the runner once; it restarts when no turn is running.
     if restart_asked:
         c.execute("UPDATE runners SET restart_requested_at=NULL WHERE id=?", (who.runner_id,))
+    from . import compute_jobs
+
+    takes_jobs = compute_jobs.CAPABILITY in body.capabilities
     # The assignments are read after the commit (computers_routes.py heartbeat route), off the write lock.
     return {
         "server_time": E.H.now(),
@@ -385,6 +388,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
         "turns_at_once": turns_at_once,
         **({"worktree_actions_skipped": skipped} if skipped else {}),
         **({"restart": True} if restart_asked else {}),
+        **({"compute_jobs": compute_jobs.for_runner(c, who.runner_id)} if takes_jobs else {}),
     }
 
 

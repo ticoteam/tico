@@ -1,0 +1,161 @@
+"""Commands agents run on their Pool: who may, which computer gets one, and how each one ends."""
+
+import base64
+import time
+
+from backend import bot_settings, compute_jobs as CJ, performance
+from backend.store import H
+from backend.tests.helpers.api import get, headers, post, runner, setup_attempt
+
+GB = 1024**3
+
+
+def beat(api, r, **more):
+    body = {"version": "2", "platform": "linux", "capabilities": [CJ.CAPABILITY], **more}
+    return post(api, "runners/heartbeat", body, token=r["token"])
+
+
+def sample(api, r, *, free_disk=100, used=4, cpu=5, turns=0):
+    """The computer's newest reading: 16 GB of memory and a 200 GB disk."""
+    at = int(time.time())
+    minute = at // 60 * 60
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET performance='on' WHERE id=?", (r["runner_id"],))
+        c.execute(
+            """INSERT OR REPLACE INTO perf_points(runner_id,span,created_at,n,cpu,cpu_max,disk_free,disk_total)
+            VALUES(?,?,?,1,?,?,?,?)""",
+            (r["runner_id"], performance.MINUTE, minute, cpu, cpu, free_disk * GB, 200 * GB),
+        )
+        c.execute(
+            """INSERT OR REPLACE INTO runner_load_samples
+            (runner_id,created_at,sampled_at,cpu_pct,mem_used,mem_total,running_turns) VALUES(?,?,?,?,?,?,?)""",
+            (r["runner_id"], minute, at, cpu, used * GB, 16 * GB, turns),
+        )
+
+
+def pool(api, *labels):
+    post(api, "pools", {"name": "Default"})
+    made = []
+    for label in labels:
+        r = runner(api, label=label)
+        post(api, "pools/default/members", {"runner_id": r["runner_id"]})
+        sample(api, r)
+        beat(api, r)
+        made.append(r)
+    return made
+
+
+def ask(api, token="ana-test", expected=200, **fields):
+    return post(api, "compute/jobs", {"command": "python3 count.py", **fields}, token=token, expected=expected)
+
+
+def test_the_least_busy_computer_with_room_runs_it_and_its_files_come_back(api):
+    busy, idle = pool(api, "busy", "idle")
+    sample(api, busy, turns=12, cpu=60)
+    sent = base64.b64encode(b"input").decode()
+    job = ask(api, about="Count the listings", files_base64=sent, memory_gb=4)
+    assert (job["state"], job["computer"], job["name"]) == ("running", "idle", "python3")
+    assert beat(api, busy)["compute_jobs"] == []
+    assert beat(api, idle)["compute_jobs"] == [{"id": job["id"], "stop": False}]
+    path = "runners/compute/" + job["id"]
+    get(api, path, token=busy["token"], expected=404)
+    assert get(api, path, token=idle["token"]) == {
+        "id": job["id"],
+        "command": "python3 count.py",
+        "memory_gb": 4.0,
+        "hours": 1.0,
+        "files_base64": sent,
+    }
+    assert post(api, path, {"state": "running", "starting": True}, token=idle["token"]) == {"stop": False}
+    out = base64.b64encode(b"output").decode()
+    end = {"state": "done", "exit_code": 0, "log": "42\n", "output_base64": out}
+    assert post(api, path, end, token=idle["token"]) == {"stop": True}
+    shown = get(api, "compute/jobs/" + job["id"])
+    assert (shown["state"], shown["exit_code"], shown["log"], shown["starts"]) == ("done", 0, "42", 1)
+    assert get(api, f"compute/jobs/{job['id']}/output")["output_base64"] == out
+    assert beat(api, idle)["compute_jobs"] == []
+
+
+def test_a_job_waits_with_its_reason_until_a_computer_has_room(api):
+    (only,) = pool(api, "only")
+    first, second = ask(api, memory_gb=6), ask(api, memory_gb=6)
+    assert first["state"] == "running"
+    assert (second["state"], second["reason"]) == ("queued", "Waiting for memory on a computer")
+    assert ask(api, memory_gb=1, disk_gb=500)["reason"] == "Waiting for disk space on a computer"
+    post(api, "runners/compute/" + first["id"], {"state": "failed", "exit_code": 1}, token=only["token"])
+    assert get(api, "compute/jobs/" + second["id"])["state"] == "running"
+    assert [j["state"] for j in get(api, "compute/jobs")["jobs"]] == ["queued", "running", "failed"]
+
+
+def test_a_low_or_old_computer_gets_none(api):
+    low, old = pool(api, "low", "old")
+    sample(api, low, free_disk=20)
+    beat(api, old, capabilities=[])
+    assert ask(api)["reason"] == "Waiting for disk space on a computer"
+
+
+def test_a_lost_computer_gives_its_job_back_and_repeated_restarts_end_it(api):
+    lost, other = pool(api, "lost", "other")
+    sample(api, other, turns=9)
+    job = ask(api)
+    assert job["computer"] == "lost"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-CJ.GONE_SECONDS - 60), lost["runner_id"]),
+        )
+    assert [j["id"] for j in beat(api, other)["compute_jobs"]] == [job["id"]]
+    path = "runners/compute/" + job["id"]
+    for _ in range(CJ.MAX_STARTS):
+        assert not post(api, path, {"state": "running", "starting": True}, token=other["token"])["stop"]
+    assert post(api, path, {"state": "running", "starting": True}, token=other["token"])["stop"]
+    assert get(api, "compute/jobs/" + job["id"])["state"] == "failed"
+
+
+def test_stop_reaches_the_computer_and_a_waiting_job_stops_at_once(api):
+    (only,) = pool(api, "only")
+    job, waiting = ask(api, memory_gb=6), ask(api, memory_gb=6)
+    assert post(api, f"compute/jobs/{waiting['id']}/stop", {})["state"] == "stopped"
+    assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "running"
+    assert beat(api, only)["compute_jobs"] == [{"id": job["id"], "stop": True}]
+    post(api, "runners/compute/" + job["id"], {"state": "stopped"}, token=only["token"])
+    assert get(api, "compute/jobs/" + job["id"])["state"] == "stopped"
+
+
+def test_who_may_run_and_read_a_job(api):
+    pool(api, "only")
+    job = ask(api)
+    ask(api, token="cara-test", expected=403)
+    get(api, "compute/jobs/" + job["id"], token="cara-test", expected=404)
+    assert (
+        api.post("/api/v2/compute/jobs", json={"command": "x", "files_base64": "!"}, headers=headers()).status_code
+        == 422
+    )
+
+
+def test_an_agent_uses_only_its_own_pool_and_is_told_when_its_job_ends(api):
+    pool(api, "only")
+    _, _, attempt = setup_attempt(api)
+    token, bot = attempt["token"], attempt["bot"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM bot_pools WHERE bot=?", (bot,))
+    ask(api, token=token, expected=409)
+    post(api, "pools", {"name": "Other"})
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_pools(bot,pool_id,updated_at) VALUES(?,'default',?)", (bot, H.now()))
+        task = H.task_create(c, H.TICO_ACTOR, "Count listings", "", "bot:" + bot, deduplicate=False)
+        c.execute(
+            "UPDATE attempts SET task_id=? WHERE id=?", (task if isinstance(task, str) else task["id"], attempt["id"])
+        )
+    ask(api, token=token, pool="other", expected=403)
+    job = ask(api, token=token)
+    with api.app.state.store.read() as c:
+        rid = c.execute("SELECT runner_id FROM compute_jobs WHERE id=?", (job["id"],)).fetchone()[0]
+        before = c.execute("SELECT count(*) FROM messages").fetchone()[0]
+    assert rid
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT * FROM compute_jobs WHERE id=?", (job["id"],)).fetchone()
+        CJ.tell(c, row, "done", "")
+        assert c.execute("SELECT count(*) FROM messages").fetchone()[0] > before
+        bot_settings.update(c, bot, {"harness": "pi"})
+    ask(api, token=token, expected=403)

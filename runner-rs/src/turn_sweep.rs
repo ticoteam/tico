@@ -314,6 +314,35 @@ fn marks(turn: &Turn, procs: &HashMap<u32, Proc>) -> Result<HashMap<Process, boo
         .collect())
 }
 
+#[cfg(target_os = "linux")]
+fn held(pid: u32) -> u64 {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/statm")).unwrap_or_default();
+    let mut pages = text.split(' ').skip(1).map(|n| n.parse().unwrap_or(0u64));
+    let (resident, shared) = (pages.next().unwrap_or(0), pages.next().unwrap_or(0));
+    // SAFETY: sysconf has no preconditions.
+    resident.saturating_sub(shared) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+}
+
+#[cfg(target_os = "macos")]
+fn held(pid: u32) -> u64 {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: libproc writes at most the given buffer size. Only use a complete result.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if got != size {
+        return 0;
+    }
+    unsafe { info.assume_init() }.pti_resident_size
+}
+
 /// A group or session needs a verified member, or its original leader still held by the reaper.
 /// Make a fresh tracker for every app-server incarnation.
 #[derive(Debug, Default)]
@@ -386,6 +415,18 @@ impl Tracking {
     pub fn sample(tracking: &Mutex<Self>) {
         let procs = table();
         tracking.lock().unwrap().observe(&procs);
+    }
+
+    /// The bytes its processes hold now, those they started included. Linux leaves out pages shared with other
+    /// processes, which mapped files are; macOS reports whole resident sizes.
+    pub fn memory(tracking: &Mutex<Self>) -> u64 {
+        Self::sample(tracking);
+        let members: Vec<Process> = tracking.lock().unwrap().members.iter().copied().collect();
+        members
+            .into_iter()
+            .filter(|&p| running(p))
+            .map(|p| held(p.pid))
+            .sum()
     }
 
     #[cfg(target_os = "macos")]

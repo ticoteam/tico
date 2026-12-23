@@ -71,6 +71,7 @@ mod idle_load;
 mod inbox_rewrites;
 mod instructions;
 mod isolation;
+mod jobs;
 mod keeper;
 mod lanes;
 mod lease;

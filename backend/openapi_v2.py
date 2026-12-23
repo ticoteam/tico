@@ -34,7 +34,7 @@ TAGS = {
     "Subscriptions": "Provider logins and usage for a computer's own sign-in.",
     "Team chart": "Humans and bots, and who reports to whom.",
     "Bots": "The bots a person can see, and their live status.",
-    "Computers": "The computers that run bots: what each one runs at once.",
+    "Computers": "The computers that run bots: what each one runs at once, and the commands agents run on their Pool.",
     "Conversations": "Chats with bots: send, list, and stream replies.",
     "Tasks": "Work assigned to people and bots.",
     "Pipelines": "The stages a task goes through and what it takes to leave each one.",

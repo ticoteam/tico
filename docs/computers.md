@@ -384,6 +384,32 @@ tico pool show dev
 
 Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain or remove the computer.
 
+### Run a command on a Pool
+
+An agent can run a long or heavy command, such as a crawl or a large conversion, on its Pool instead of in its turn.
+It says what the command needs, and Tico gives it the least busy computer with room:
+
+```sh
+tico compute run --about "Convert the 2026 archive" --memory 4 --hours 6 --files ./convert -- python3 convert.py
+tico compute list
+tico compute show <job>
+tico compute get <job> --out ./result
+tico compute stop <job>
+```
+
+- The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
+  come back with `tico compute get`. Larger data moves by the command's own links.
+- With no room on any computer the job waits, and `tico compute show` says for what. Jobs take at most half of a
+  computer's memory and never start or rent a computer.
+- Tico wakes the agent on the task it started the job from when the job ends.
+- A job ends at its time limit, when it uses more memory than it asked for, or when its computer's disk is nearly full.
+- A computer that restarts, which every runner update does, runs the command again in the same folder, up to five
+  starts. Have a long command save its progress there and go on from it.
+- A job gets no Tico token and no saved credential. It runs as the same system user as the agents' turns.
+- An agent uses only its own Pool, and sees only its own jobs. Owners and admins can use any Pool with `--pool`.
+  Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.
+- Jobs and their files are deleted seven days after they end.
+
 ## The computers list
 
 Pool members appear in their Pool. **Your computers** lists standalone machines, including those with no agents. On a phone the row wraps onto two lines.

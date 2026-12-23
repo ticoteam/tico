@@ -251,6 +251,8 @@ POST /api/v2/company
 POST /api/v2/company/pause
 POST /api/v2/company/resume
 POST /api/v2/company/server-connection
+POST /api/v2/compute/jobs
+POST /api/v2/compute/jobs/{job}/stop
 POST /api/v2/computers/{rid}/browser-exit
 POST /api/v2/computers/{rid}/browser-host
 POST /api/v2/computers/{rid}/gateway-fallback
@@ -557,6 +559,7 @@ POST /api/v2/runner-logins/{lid}/subscription
 POST /api/v2/runner-model-subscription-refresh
 POST /api/v2/runner-subscription-refreshes/{rid}/report
 POST /api/v2/runners/adopt
+POST /api/v2/runners/compute/{job}
 POST /api/v2/runners/enroll
 POST /api/v2/runners/errors
 POST /api/v2/runners/heartbeat

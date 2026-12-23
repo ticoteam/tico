@@ -44,6 +44,30 @@ pub struct HeartbeatAnswer {
     /// Absent or null is automatic: the machine's own capacity is the limit.
     pub turns_at_once: Option<u64>,
     pub restart: Option<bool>,
+    /// Every job this computer should be running (crate::jobs); absent from a server that has none to give.
+    pub compute_jobs: Option<Vec<ListedJob>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListedJob {
+    pub id: String,
+    pub stop: bool,
+}
+
+/// `GET runners/compute/{id}`.
+#[derive(Debug, Deserialize)]
+pub struct ComputeJob {
+    pub id: String,
+    pub command: String,
+    pub memory_gb: f64,
+    pub hours: f64,
+    pub files_base64: String,
+}
+
+/// `POST runners/compute/{id}`.
+#[derive(Debug, Deserialize)]
+pub struct ComputeAnswer {
+    pub stop: bool,
 }
 
 /// `POST jobs/claim`. The attempt stays JSON: the turn reads it whole (execute.rs, state.rs).

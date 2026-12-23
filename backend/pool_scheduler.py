@@ -290,7 +290,9 @@ def drain(c, execution, m, targets, at, cloud):
         if not execution or hosted(c, m):
             return True
     rid = m["id"]
-    if rid and bases.unsaved(c, rid):
+    from .compute_jobs import busy  # it places jobs with this module's reads
+
+    if rid and (bases.unsaved(c, rid) or busy(c, rid)):
         return moved
     if m["tier"]:
         machine = m["cloud"]

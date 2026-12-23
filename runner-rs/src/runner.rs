@@ -131,6 +131,8 @@ pub struct Runner {
     pub keeper: Arc<crate::keeper::Keeper>,
     /// What each bot's bot.yaml adds: tools, MCP servers, watchers (crate::perbot).
     pub perbot: crate::perbot::PerBot,
+    /// The commands agents run on this computer (crate::jobs).
+    jobs: Arc<crate::jobs::Jobs>,
 }
 
 pub fn platform() -> &'static str {
@@ -295,6 +297,7 @@ impl Runner {
             )),
             state,
             perbot: crate::perbot::PerBot::default(),
+            jobs: Arc::default(),
         }
     }
 
@@ -1105,6 +1108,9 @@ impl Runner {
             if let Some(bots) = beat.browser_exit_bots.as_deref() {
                 crate::browser_exit::keep_proxies(bots, began);
             }
+            if let Some(listed) = beat.compute_jobs {
+                self.jobs.take(&self.client, &self.state.directory, listed);
+            }
             if beat.restart == Some(true) && self.restart.lock().unwrap().is_none() {
                 // Only a supervisor that starts the runner again may let it exit to restart; take main first if safe.
                 if supervised() {
@@ -1580,6 +1586,7 @@ impl Runner {
         if !asked
             || !self.is_idle(!turns)
             || self.perbot.watchers.busy()
+            || self.jobs.busy()
             || crate::afterwatch::watching()
             || crate::follow::shared().is_some_and(|f| f.draining())
         {

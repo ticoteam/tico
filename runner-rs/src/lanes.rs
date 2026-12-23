@@ -78,6 +78,7 @@ pub const CAPABILITIES: &[&str] = &[
     BURST_PREPARATION,
     // Antigravity turns and Connect's check over ACP (hosts/antigravity.rs): plans go only to a runner with this.
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
+    crate::jobs::CAPABILITY,
 ];
 const DROP_FOR: Duration = Duration::from_secs(600);
 // A 0.6.0 hub that reports only a list refusal can need several posts while the runner drops capabilities.
@@ -119,6 +120,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    crate::jobs::CAPABILITY,
     "inbox_rewrites_v2",
     "inbox_rewrites_v1",
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
@@ -704,6 +706,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    crate::jobs::CAPABILITY,
                     "inbox_rewrites_v2",
                     "inbox_rewrites_v1",
                     crate::model_subscriptions::AGY_ACP_CAPABILITY,
@@ -751,7 +754,7 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some("inbox_rewrites_v2")
+            Some(crate::jobs::CAPABILITY)
         );
         let index_v2 = CAPABILITIES
             .iter()
@@ -768,6 +771,14 @@ mod tests {
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
+            .filter(|c| *c != crate::jobs::CAPABILITY)
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some("inbox_rewrites_v2")
+        );
+        let older: Vec<&str> = older
+            .into_iter()
             .filter(|c| *c != "inbox_rewrites_v2")
             .collect();
         assert_eq!(
