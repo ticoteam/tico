@@ -811,6 +811,9 @@ def _name_of(c, actor):
     return _display_name(person) or "A teammate"
 
 
+_when = H.day_time  # a hold's end, as agent_subscriptions words it
+
+
 def hold_words(held, label, runtime, *, manages=False):
     """(problem, fix) for a computer whose plans for `runtime` are all passed over, at least one held at
     its usage limit (`plan_hold`), never "sign in": the plan, its limit and its reset, any given plan that needs
