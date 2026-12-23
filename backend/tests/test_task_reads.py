@@ -201,7 +201,8 @@ def test_a_stopped_agent_sends_only_the_tasks_that_say_so_and_never_every_list_a
     of them sit in a stage left by hand, are not sent, so no list is read in full."""
     monkeypatch.setattr(E, "FAN_CAP", 3)
     assign(api, runner(api), "ops")
-    post(api, "pipelines/ideas", {"name": "Ideas", "stages": [{"name": "Ideas", "by_hand": True}, {"name": "Build"}]})
+    stages = [{"name": "Ideas", "owner": "assignee", "by_hand": True}, {"name": "Build"}]
+    post(api, "pipelines/ideas", {"name": "Ideas", "stages": stages})
 
     def made(title, owner="ops", **more):
         return post(api, "tasks", {"owner": owner, "title": title, "body": "Please.", **more})["id"]
