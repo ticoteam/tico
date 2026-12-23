@@ -71,6 +71,8 @@ chmod 755 /opt/no-forks.sh /opt/end-runner.sh /opt/on-reclaim.sh /opt/grow-disk.
 usermod -aG docker runner
 systemctl start docker
 cd /home/runner
-sudo -u runner -H env ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/no-forks.sh ACTIONS_RUNNER_INPUT_JITCONFIG='` + config + `' ./run.sh
+# sudo puts its own short PATH in place of the image's, which also has cargo, pipx and more.
+path=$(. /etc/environment; echo "$PATH")
+sudo -u runner -H env PATH="$path" ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/no-forks.sh ACTIONS_RUNNER_INPUT_JITCONFIG='` + config + `' ./run.sh
 `, nil
 }

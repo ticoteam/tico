@@ -18,6 +18,10 @@ func TestTheBootScriptIsValidBashAndTakesOnlyAConfig(t *testing.T) {
 	if out, err := check.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
+	// The image's PATH, not sudo's shorter one: jobs look for cargo and more there.
+	if !strings.Contains(script, "path=$(. /etc/environment; echo \"$PATH\")\nsudo -u runner -H env PATH=\"$path\" ") {
+		t.Error("the runner does not get the image's PATH")
+	}
 	for _, bad := range []string{"", "a'; reboot; '", "a b", "a\nb"} {
 		if _, err := bootScript(bad); err == nil {
 			t.Errorf("took %q", bad)
