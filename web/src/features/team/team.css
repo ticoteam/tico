@@ -155,13 +155,6 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .lr-facts .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .lr-facts .fact{align-items:start;padding-top:var(--s-1h);padding-bottom:var(--s-1h);line-height:var(--lh-read)}
 
-/* A list's filter: one row per line, its field, its value, then remove */
-.list-rows{display:grid;gap:var(--s-2);margin-top:var(--s-3)}
-.list-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:var(--s-2);align-items:center}
-.list-value{display:flex;flex-wrap:wrap;gap:var(--s-2);align-items:center;font-size:var(--t-sm);color:var(--ink-2)}
-.list-old{font-size:var(--t-sm);color:var(--muted)}
-.list-rows>.btn{justify-self:start}
-
 /* ---------- a computer's mark: a plain tile ---------- */
 .comp-av{width:var(--a);height:var(--a);flex:none;display:grid;place-items:center;border-radius:var(--r-block);background:var(--well-2);color:var(--ink-2)}
 .comp-av .ico{width:55%;height:55%;stroke-width:1.6}
@@ -417,7 +410,6 @@ html:not([data-layout="cards"]) .rec.is-col .task .row-mark>.ico{width:12px;heig
 html:not([data-layout="cards"]) .rec.is-col .task .row-age{align-self:center;line-height:inherit;padding-left:var(--s-3);text-align:right}
 html:not([data-layout="cards"]) .rec.is-col .task .row-pills,html:not([data-layout="cards"]) .rec.is-col .task .row-pills:empty{display:flex;align-items:center;gap:var(--s-2);padding:0 0 0 var(--s-2h)}
 html:not([data-layout="cards"]) .rec.is-col .task .av-gap{width:0}
-
 
 /* An agent's repositories editor: a chosen repository and its level on one line (Repos.tsx). */
 .repo-pick{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2)}

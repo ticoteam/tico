@@ -150,20 +150,6 @@
   flex-direction: column;
   gap: var(--s-2);
 }
-.ibx-q-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-}
-.ibx-q-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 var(--s-1h);
-  color: var(--muted);
-  font-size: var(--t-xs);
-  font-weight: var(--w-strong);
-}
 .ibx-q-list {
   list-style: none;
   margin: 0;

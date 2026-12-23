@@ -258,11 +258,6 @@
   line-height: var(--lh);
 }
 
-.lim-hint {
-  font-size: var(--t-xs);
-  color: var(--muted);
-}
-
 @container (max-width: 680px) {
   .lim-row {
     grid-template-columns: minmax(0, 1fr) auto;
