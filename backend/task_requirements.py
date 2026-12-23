@@ -179,8 +179,11 @@ def _rows(cursor: "sqlite3.Cursor") -> list[Row]:
     return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
+_JSON = ("settings", "shows", "person_ids")  # a requirement's columns that hold JSON
+
+
 def _loaded(row: Row) -> Row:
-    for key in ("settings", "shows", "person_ids"):
+    for key in _JSON:
         value = row.get(key)
         if isinstance(value, str):
             try:
@@ -191,6 +194,23 @@ def _loaded(row: Row) -> Row:
     return row
 
 
+def _own(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _own(found) for key, found in cast("Row", value).items()}
+    if isinstance(value, list):
+        return [_own(found) for found in cast("list[Any]", value)]
+    return value
+
+
+def _copied(row: Row) -> Row:
+    """A caller's own copy of a stored row, its decoded JSON included (`_loaded`): every other value is plain."""
+    out = dict(row)
+    for key in _JSON:
+        if out.get(key) is not None:
+            out[key] = _own(out[key])
+    return out
+
+
 STAGE_SQL = (
     "SELECT * FROM requirements WHERE stage_id IN (%s) AND withdrawn_at IS NULL ORDER BY position, created_at, id"
 )
@@ -199,19 +219,19 @@ ANSWERS_SQL = "SELECT * FROM answers WHERE visit_id IN (%s) AND undone_at IS NUL
 
 
 def _by(conn: "sqlite3.Connection", sql: str, column: str, keys: list[str]) -> dict[str, list[Row]]:
-    """{key: its rows} for `sql` over many keys, one statement however many (the keys go in as one JSON list)."""
+    """{key: its rows} for `sql` over many keys, one statement however many (the keys go in as one JSON list).
+    Requirements come `_loaded`, so a snapshot decodes each once."""
     out: dict[str, list[Row]] = {key: [] for key in keys}
     if keys:
         for row in _rows(conn.execute(sql % "SELECT value FROM json_each(?)", (json.dumps(keys),))):
-            out[str(row[column])].append(row)
+            out[str(row[column])].append(row if sql is ANSWERS_SQL else _loaded(row))
     return out
 
 
 def _cached(conn: "sqlite3.Connection", what: str, sql: str, column: str, key: str) -> list[Row]:
     """The rows of `sql` for one key, read once in a snapshot (or seeded by `prime`)."""
-    # Stored rows hold only plain values, so a shallow copy of each is a full one; the snapshot keeps its own.
     found = read_cache.value(conn, (what, key), lambda: _by(conn, sql, column, [key])[key], shared=True)
-    return [dict(row) for row in found]
+    return [_copied(row) for row in found]
 
 
 def prime(conn: "sqlite3.Connection", tasks: Iterable[Row], *, reviews: bool = False) -> None:
@@ -265,13 +285,13 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row], *, reviews: bool 
     loaded: dict[str, Row] = {}
 
     def page_ids(what: str, key: str) -> list[str]:
-        # The rows `prime` just kept, read in place: copying and loading each task's requirements costs more here
-        # than the pages it finds. Only a page row's settings are loaded, once a requirement, for its document.
+        # The rows `prime` just kept, read in place and never changed: copying each task's requirements costs more
+        # here than the pages it finds.
         found = [r for r in values.get((what, key)) or () if r["kind"] == "page"]
         for r in found:
             if str(r["id"]) not in documents:
-                loaded[str(r["id"])] = _loaded(dict(r))
-                documents[str(r["id"])] = document_of(loaded[str(r["id"])])
+                loaded[str(r["id"])] = r
+                documents[str(r["id"])] = document_of(r)
         return [str(r["id"]) for r in found]
 
     on_stage: dict[str, list[str]] = {}
@@ -329,12 +349,12 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row], *, reviews: bool 
 
 def on_stage(conn: "sqlite3.Connection", stage_id: str) -> list[Row]:
     """A stage's requirements, in order."""
-    return [_loaded(r) for r in _cached(conn, "requirements_on_stage", STAGE_SQL, "stage_id", stage_id)]
+    return _cached(conn, "requirements_on_stage", STAGE_SQL, "stage_id", stage_id)
 
 
 def on_visit(conn: "sqlite3.Connection", visit_id: str) -> list[Row]:
     """The requirements added to one visit, oldest first."""
-    return [_loaded(r) for r in _cached(conn, "requirements_on_visit", VISIT_SQL, "visit_id", visit_id)]
+    return _cached(conn, "requirements_on_visit", VISIT_SQL, "visit_id", visit_id)
 
 
 def for_visit(conn: "sqlite3.Connection", visit: Row) -> list[Row]:
