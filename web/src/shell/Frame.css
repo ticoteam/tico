@@ -37,7 +37,7 @@
   display:flex;flex-direction:column;align-items:center;gap:var(--s-3);padding:var(--s-3h) 0 0;border:0;border-radius:var(--r-pane);border-top-left-radius:0;border-bottom-left-radius:0;background:none;color:var(--ink-2);cursor:pointer;
   transition:background var(--dur-fast) var(--ease)}
 .shell-edge[data-first]{border-radius:var(--r-pane)}
-.shell-edge:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.shell-edge:focus-visible{outline-offset:var(--focus-gap-in)}
 .shell-edge-mark{display:grid;place-items:center;min-height:24px}
 .shell-edge-mark>.ico{width:18px;height:18px;color:var(--muted)}
 .shell-edge-name{writing-mode:vertical-rl;transform:rotate(180deg);font-size:var(--t-xs);font-weight:var(--w-strong);white-space:nowrap}
@@ -58,7 +58,7 @@
 .shell-bar[data-bar="tico"]>.shell-bar-tico{flex:1 1 auto;cursor:pointer}
 .shell-bar-dot{flex:none;display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:0;border-radius:var(--r-ctl);background:none;cursor:pointer;
   transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
-.shell-bar-dot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.shell-bar-dot:focus-visible{outline-offset:var(--focus-gap-in)}
 .shell-bar-rule{flex:none;width:var(--s-6);height:0;margin:var(--s-1) 0;border:0;border-top:1px solid var(--line)}
 .shell-bar-menu{flex:1;min-height:0;width:100%;display:flex}
 /* the menu's rail inside the bar: the card under it is its sheet, so no sheet of its own; no head (the company is in
@@ -81,7 +81,7 @@
 .shell-handle:hover::after,.shell-handle:focus-visible::after{opacity:1;transition-delay:var(--dur-fast)}
 .shell-handle:focus-visible::after{transition-delay:0s}
 .shell-handle.is-drag::after{opacity:1;background:var(--ink-2);transition-delay:0s}
-.shell-handle:focus-visible{outline:var(--focus-ring);outline-offset:-5px}
+.shell-handle:focus-visible{outline-offset:-5px}
 /* on the seam (Tico beside the menu's rail, no gap): the line on Tico's own edge, just inside it */
 .shell-handle[data-seam]::after{left:auto;right:var(--s-1)}
 body.is-dragging{cursor:col-resize;user-select:none;-webkit-user-select:none}
@@ -95,7 +95,6 @@ body.is-dragging .shell-place{pointer-events:none}
 /* Recent views (shell/Recent.tsx): left of the first part, always full size */
 .shell-recent{flex:none;display:grid;place-items:center;width:var(--s-6);height:var(--s-6);margin-right:var(--s-1);padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--muted);cursor:pointer;transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
 .shell-recent:hover,.shell-recent[data-popup-open]{color:var(--ink);background:var(--raised-hover)}
-.shell-recent:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .shell-recent>.ico{width:14px;height:14px}
 /* .menu sets 200px in styles/parts.css, which loads later: two classes so the list sizes to its rows, up to 420px */
 .menu.shell-recent-list{width:max-content;min-width:200px;max-width:min(420px,calc(100vw - var(--s-6)))}
@@ -110,7 +109,6 @@ body.is-dragging .shell-place{pointer-events:none}
 .shell-trail>a{padding-block:var(--s-1h);margin-block:calc(-1 * var(--s-1h))}
 .shell-trail.is-waiting{visibility:hidden}
 .shell-trail>a:hover{color:var(--ink)}
-.shell-trail>a:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .shell-trail>[aria-current]{color:var(--ink-2)}
 .shell-trail>.ico{flex:none;width:12px;height:12px;stroke-width:2;color:var(--faint)}
 /* the Agent bar's one line to a question with no task that waits on you outside its chat (routes/__root.tsx OwnerBar) */

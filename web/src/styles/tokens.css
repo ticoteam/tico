@@ -340,6 +340,8 @@
   --focus-ring:var(--focus-w) solid var(--focus);
   --art:var(--line-strong);          /* what an empty state's drawing is made of; faded for its second and third stroke */
 }
+/* until the first key or press: focus a page set on its own as it opened is not ringed (lib/keyboard.ts) */
+html[data-untouched]{--focus-ring:none}
 
 /* ---------- colour by role, with contrast ----------
    WCAG 2 ratios, computed from the values above and rounded down. Floors: text 4.5, a mark or a ring that

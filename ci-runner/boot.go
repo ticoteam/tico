@@ -29,6 +29,19 @@ sleep 3
 kill -KILL -1
 `
 
+// onReclaim runs as root beside the job. AWS says two minutes ahead that it takes a Spot machine back. The job gets half of
+// that time to end by itself. Then GitHub's runner is stopped first, so that it can still tell GitHub why the job failed:
+// without this everything is killed at once, and the job looks like one that failed by itself (see Reruns).
+const onReclaim = `#!/bin/bash
+aws=http://169.254.169.254/latest
+until key=$(curl -sf -m 2 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' $aws/api/token) &&
+  curl -sf -m 2 -H "X-aws-ec2-metadata-token: $key" $aws/meta-data/spot/instance-action; do
+  sleep 5
+done
+sleep 60
+pkill -INT -x Runner.Listener
+`
+
 // bootScript runs as root on a new machine: one job as the user runner, then the machine is gone. The provider adds the
 // deadline that ends a machine whose script hangs. The image has GitHub's runner in /home/runner and Docker installed.
 func bootScript(config string) (string, error) {
@@ -40,7 +53,10 @@ cat > /opt/no-forks.sh <<'END'
 ` + noForks + `END
 cat > /opt/end-runner.sh <<'END'
 ` + endRunner + `END
-chmod 755 /opt/no-forks.sh /opt/end-runner.sh
+cat > /opt/on-reclaim.sh <<'END'
+` + onReclaim + `END
+chmod 755 /opt/no-forks.sh /opt/end-runner.sh /opt/on-reclaim.sh
+/opt/on-reclaim.sh &
 usermod -aG docker runner
 systemctl start docker
 cd /home/runner

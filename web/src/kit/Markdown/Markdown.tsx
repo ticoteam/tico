@@ -32,7 +32,9 @@ class NoHtml extends Tokenizer {
 }
 const DOC = { gfm: true, tokenizer: new NoHtml() };
 const CHAT = { ...DOC, breaks: true, extensions: MATH };
-const lex = (text: string, compact = false) => Lexer.lex(text, compact ? CHAT : DOC) as MarkedToken[];
+const FLOW = { ...CHAT, breaks: false };
+const lex = (text: string, compact = false, flow = false) =>
+  Lexer.lex(text, compact ? (flow ? FLOW : CHAT) : DOC) as MarkedToken[];
 
 // ---------------------------------------------------------------- headings
 
@@ -272,6 +274,8 @@ export interface MarkdownProps {
    * headings are the page's h2 and h3 (the page head holds the h1) with ids for the outline.
    */
   compact?: boolean;
+  /** With `compact`: written text (an instruction), whose wrapped lines run on in their paragraph as a doc's do. */
+  flow?: boolean;
   /** Ends the last paragraph (a chat's typing dots). */
   tail?: ReactNode;
   /** Draws each safe link its own way (a chat's chips); a plain link when left out. */
@@ -280,8 +284,8 @@ export interface MarkdownProps {
   streaming?: boolean;
 }
 
-export function Markdown({ text, compact = false, tail, link, streaming = false }: MarkdownProps) {
-  const tokens = lex(text, compact).filter((t) => t.type !== 'space' && t.type !== 'def');
+export function Markdown({ text, compact = false, flow = false, tail, link, streaming = false }: MarkdownProps) {
+  const tokens = lex(text, compact, flow).filter((t) => t.type !== 'space' && t.type !== 'def');
   const tailOwn = tail != null && tokens[tokens.length - 1]?.type !== 'paragraph';
   return (
     <>

@@ -121,7 +121,7 @@ def always_wakes(conn, actor, target, kind, refs, body, cause=None, in_reply_to=
     if refs.get("comment") and str(actor).startswith("bot:") and str(target).startswith("bot:"):
         from . import hubdb as H
 
-        row = H.task(conn, H._task_ref(refs.get("task")) or "")
+        row = H.task_untagged(conn, H._task_ref(refs.get("task")) or "")
         if row and actor not in (row["owner_id"], row["requester_id"]) and H.task_participant(conn, actor, row):
             return "manager"
     if kind in ALWAYS_KINDS:
@@ -392,9 +392,12 @@ def gate(conn, actor, target, kind, refs, body, conv, in_reply_to=None):
         if not _would_queue(conn, actor, target, refs):
             return None
         task_id = H.message_task_id({"refs": refs}, conv)
-        task_row = H.task(conn, task_id) if task_id else None
-        if _news(conn, actor, target, kind, refs, body, cause, in_reply_to):
-            return rule_for(conn, actor, target, kind, refs, body, task_row, cause, in_reply_to)
+        news = _news(conn, actor, target, kind, refs, body, cause, in_reply_to)
+        # The bot's own write is held whatever its task says, and same_state holds nothing but a stall check.
+        reads_task = cause != target if news else refs.get("trigger") == "stall_check"
+        task_row = H.task_untagged(conn, task_id) if task_id and reads_task else None
+        if news:
+            return hold_rule(conn, target, task_row, cause)
         return same_state(conn, actor, target, kind, refs, body, task_row, cause, in_reply_to)
     except Exception:  # noqa: BLE001 - fail open: a wake this cannot read starts its run as before
         return None
@@ -439,7 +442,6 @@ def hold(conn, msg, rule, rule_id=None):
     from . import hubdb as H
 
     task_id = H.message_task_id(msg, H.conversation(conn, msg["conversation_id"]))
-    task_row = H.task(conn, task_id) if task_id else None
     if rule in SILENT:
         # Nothing to carry: the check only asked whether anything moved and nothing did, or a rule said to ignore it.
         from . import run_triggers
@@ -461,6 +463,7 @@ def hold(conn, msg, rule, rule_id=None):
                 "note": None,
             },
         )
+    task_row = H.task_untagged(conn, task_id) if task_id else None
     where = f"on task {task_row['title']} ({task_row['id']})" if task_row else "in a direct message"
     why = (
         "a wake rule holds it"

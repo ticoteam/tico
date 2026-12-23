@@ -16,6 +16,7 @@ import type {
 import type { RuleBreak } from '@/conversation';
 import type { RuleActionFilter, RuleScope } from './addresses';
 import type { Dest } from './board';
+import { agentWords } from './words';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
 import type {
   DocFile,
@@ -73,7 +74,10 @@ const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 const now = () => new Date().toISOString();
 /* The contract declares an automation's trigger and steps as open objects (backend/api_schemas); this page reads them
    as its own Trigger and Step, so an answer is read as a Routine at this one boundary. */
-const routine = (a: Automation | AutomationHeld) => a as Routine;
+const routine = (a: Automation | AutomationHeld): Routine => {
+  const r = a as Routine;
+  return r.builtin && r.name ? { ...r, name: agentWords(r.name) } : r;
+};
 
 // ---------------------------------------------------------------- routines
 

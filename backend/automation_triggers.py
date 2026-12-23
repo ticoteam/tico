@@ -276,7 +276,7 @@ def _unhold(c: Any, aid: Any, actor: Any, how: Any, via: Any = None, moot: Any =
             "AND status IN ('held','running')",
             (now, aid),
         ).rowcount
-    task = AU.H.task(c, hold["task_id"]) if hold["task_id"] else None
+    task = AU.H.task_untagged(c, hold["task_id"]) if hold["task_id"] else None
     if task and task["status"] == "open":
         AU.H.attempt(c, AU.H.task_close, AU.H.TICO_ACTOR, task["id"], "Released." if how == "release" else "Dropped.")
     before = {"hold": {"rule": hold["rule"], "held_at": hold["held_at"], "dropped": hold["dropped"]}}
@@ -636,44 +636,61 @@ def on_event(c: Any, type_: Any, subject: Any, data: Any, actor: Any, access: An
     """A catalog event (backend/event_catalog.py): `event` automations on it, and `task_received` on a task that now
     has an owner. `access(row)`: whether this automation's owner may hear of it, for an event about something private."""
     AU = _AU()
-    from . import event_catalog as CAT
+    from . import event_catalog
 
-    name = cast(Any, CAT).canonical(type_) or type_
-    facts = data() if callable(data) else (data or cast("dict[Any, Any]", {}))
-    payload = {
-        "event": {
-            "name": name,
-            "subject": subject,
-            "actor": actor,
-            **({"data": facts} if facts else cast("dict[Any, Any]", {})),
-        }
-    }
-    # A trigger may name an event by an alias (a converted routine's `release_published`): it hears the canonical name.
-    AU.fire(
-        c,
-        "event",
-        payload,
-        f"{name}:{subject}",
-        lambda t: cast(Any, CAT).matches(t["name"], name) or (cast(Any, CAT).canonical(t["name"]) or t["name"]) == name,  # pyright: ignore[reportUnknownLambdaType]
-        access=access,
-    )
-    if (
-        name in ("task.created", "task.assigned")
-        and isinstance(facts, dict)
-        and cast("dict[Any, Any]", facts).get("owner_id")
-    ):
-        task = AU.H.task(c, subject)
-        if task and not AU.H.task_private(c, task) and AU.hub_checks(c, task):
-            # The owner is the event's: the one the task was given to by the change that published it.
-            task = AU._received_task(c, task, facts["owner_id"])
-            owner = AU.F.owner_ref(facts["owner_id"])
-            AU.fire(
-                c,
-                "task_received",
-                {"task": task, "event": {"name": name}},
-                f"task:{subject}:{name}",
-                lambda t: AU.F.owner_ref(t["to"]) == owner,  # pyright: ignore[reportUnknownLambdaType]
+    CAT = cast(Any, event_catalog)
+    name = CAT.canonical(type_) or type_
+    given = name in ("task.created", "task.assigned")
+    try:
+        # A read-only built-in is an enabled `event` row that `fire` never runs, so it is no listener.
+        active = {
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT trigger_type FROM automations WHERE deleted_at IS NULL AND enabled=1 "
+                "AND trigger_type IN ('event',?) AND (builtin=0 OR json_extract(flow,'$.readonly') IS NOT 1)",
+                ("task_received" if given else "event",),
             )
+        }
+    except Exception:  # noqa: BLE001 - logged, never raised into the event's write, as in `fire`
+        AU.log.warning("automations listening for %s were not read", name, exc_info=True)
+        return
+    if not active:
+        return
+    facts = data() if callable(data) else (data or cast("dict[Any, Any]", {}))
+    if "event" in active:
+        payload = {
+            "event": {
+                "name": name,
+                "subject": subject,
+                "actor": actor,
+                **({"data": facts} if facts else cast("dict[Any, Any]", {})),
+            }
+        }
+        # A trigger may name an event by an alias (a converted routine's `release_published`): it hears the canonical
+        # name.
+        AU.fire(
+            c,
+            "event",
+            payload,
+            f"{name}:{subject}",
+            lambda t: CAT.matches(t["name"], name) or (CAT.canonical(t["name"]) or t["name"]) == name,  # pyright: ignore[reportUnknownLambdaType]
+            access=access,
+        )
+    if "task_received" in active and isinstance(facts, dict):
+        event_facts: dict[Any, Any] = facts
+        if event_facts.get("owner_id"):
+            task = AU.H.task_untagged(c, subject)
+            if task and not AU.H.task_private(c, task) and AU.hub_checks(c, task):
+                # The owner is the event's: the one the task was given to by the change that published it.
+                task = AU._received_task(c, task, event_facts["owner_id"])
+                owner = AU.F.owner_ref(event_facts["owner_id"])
+                AU.fire(
+                    c,
+                    "task_received",
+                    {"task": task, "event": {"name": name}},
+                    f"task:{subject}:{name}",
+                    lambda t: AU.F.owner_ref(t["to"]) == owner,  # pyright: ignore[reportUnknownLambdaType]
+                )
 
 
 def _received_task(c: Any, task: Any, owner: Any):

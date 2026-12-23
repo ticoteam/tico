@@ -5,7 +5,7 @@
 .hl-drop>li.is-after-wait{margin-top:var(--s-1h);padding-top:var(--s-1h);border-top:1px solid var(--line-strong)}   /* --line is lost on a raised surface */
 .hl-row{width:100%;min-height:var(--row);display:grid;grid-template-columns:var(--s-2h) minmax(0,1fr) auto var(--s-8);gap:var(--s-2h);align-items:center;padding:0 var(--s-2h);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer}
 .hl-row:hover{background:var(--hover)}
-.hl-row:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.hl-row:focus-visible{outline-offset:var(--focus-gap-in)}
 .hl-line{font-size:var(--t-base);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hl-face{display:flex;width:22px;justify-content:center}
 .hl-age{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}

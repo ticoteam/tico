@@ -58,6 +58,7 @@ type Scaler struct {
 	Most    int    // runners at once
 	Log     *slog.Logger
 	Now     func() time.Time
+	Ended   func(context.Context, *scaleset.JobCompleted) // hears of every job that ended; may be nil
 
 	mu    sync.Mutex
 	state *State
@@ -103,6 +104,11 @@ func (s *Scaler) Scale(ctx context.Context, from Taker, message *scaleset.Runner
 		return nil
 	}
 	s.tell(message)
+	if s.Ended != nil {
+		for _, job := range message.JobCompletedMessages {
+			go s.Ended(context.WithoutCancel(ctx), job)
+		}
+	}
 	if offers := message.JobAvailableMessages; len(offers) > 0 {
 		var wanted []int64
 		for _, offer := range offers {

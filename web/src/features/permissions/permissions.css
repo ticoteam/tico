@@ -130,7 +130,6 @@ html[data-layout="cards"] .perm-lede {
 }
 
 .perm-row:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 
@@ -324,11 +323,6 @@ html[data-layout="cards"] .perm-lede {
   text-underline-offset: 2px;
 }
 
-.perm-acc-name.is-link:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-gap);
-}
-
 .perm-acc-level {
   font-weight: var(--w-strong);
   color: var(--ink);
@@ -348,8 +342,11 @@ html[data-layout="cards"] .perm-lede {
   width: auto;
 }
 
+/* where it comes from sits under its own name, not halfway to the next */
 :where(html[data-layout="cards"]) .perm-acc {
   grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  row-gap: var(--s-0);
 }
 
 :where(html[data-layout="cards"]) .perm-acc-src {

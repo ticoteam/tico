@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { keepPlace, showField, watchKeyboard } from './keyboard';
+import { keepPlace, ringOnceUsed, showField, watchKeyboard } from './keyboard';
 
 /** A scroller `room` high over `all` of content, with a field `at` that far down it. */
 function page(room: number, all: number, at: number) {
@@ -76,5 +76,14 @@ describe('what is typed in, as the keyboard takes room', () => {
     expect(scroller.scrollTop).toBe(462);
     stop();
     vi.unstubAllGlobals();
+  });
+});
+
+describe('the focus ring on a page just opened', () => {
+  it.each(['keydown', 'pointerdown'])('waits for the first %s', (first) => {
+    ringOnceUsed();
+    expect(document.documentElement.dataset.untouched).toBe('');
+    window.dispatchEvent(new Event(first));
+    expect(document.documentElement.dataset.untouched).toBeUndefined();
   });
 });

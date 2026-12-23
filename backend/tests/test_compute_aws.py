@@ -113,14 +113,14 @@ def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(clo
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
     calls.add_response("describe_instances", shown())
     runs(calls, "m6a.large", code="IdempotentParameterMismatch")
-    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
+    assert provider.start("job-2", aws.SPOT, ASKED, "echo hi") == Unknown()
 
     def lost(**_):
         raise ConnectTimeoutError(endpoint_url="https://ec2")
 
     calls.add_response("describe_instances", shown())
     monkeypatch.setattr(provider.ec2, "run_instances", lost)
-    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
+    assert provider.start("job-3", aws.SPOT, ASKED, "echo hi") == Unknown()
 
 
 @pytest.mark.parametrize("code", ["RequestLimitExceeded", "InsufficientInstanceCapacity"])
@@ -141,7 +141,7 @@ def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(clo
     images(calls)
     calls.add_response("describe_instances", shown())
     order = ["m6a.large", "m7a.large", "m7i.large", "m6i.large"]
-    for type_, subnet in zip(order * 2, ["a", "b", "c", "a", "b", "c", "a", "b"], strict=True):
+    for type_, subnet in zip(order * 2, ["b", "c", "a", "b", "c", "a", "b", "c"], strict=True):
         runs(calls, type_, subnet, code="InsufficientInstanceCapacity")
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
 
@@ -196,6 +196,10 @@ def test_a_type_the_region_does_not_sell_is_neither_tried_nor_priced(cloud):
     calls.add_response("describe_instances", shown())
     runs(calls, "m6i.large", code="InsufficientInstanceCapacity")
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
+    # A definite refusal has no ambiguous machine to wait for.
+    calls.add_response("describe_instances", shown())
+    runs(calls, "m6i.large")
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Started(machine_id="i-1")
 
 
 def test_repeating_a_start_finds_its_machine_and_never_makes_another(cloud):
@@ -335,3 +339,101 @@ def test_throttled_inventory_does_not_rule_out_the_market(cloud):
     images(calls)
     calls.add_client_error("describe_instances", "RequestLimitExceeded")
     assert provider.start("job-1", aws.SPOT, ASKED, "") == Unknown()
+
+
+def test_spot_burst_spreads_the_cheapest_type_across_subnets_and_leaves_on_demand_alone(cloud):
+    provider, calls, _ = cloud
+    provider.setup = replace(SETUP, subnets=("a", "b", "c"))
+    spot_prices(calls)
+    images(calls)
+    for request, subnet in [("job-1", "b"), ("job-2", "c"), ("job-4", "a")]:
+        calls.add_response("describe_instances", shown())
+        runs(calls, "m6a.large", subnet)
+        assert isinstance(provider.start(request, aws.SPOT, ASKED, ""), Started)
+        assert next(iter(provider._choices(request, aws.ON_DEMAND, ["m6a.large"]))) == ("m6a.large", "a")
+
+
+def test_recent_spot_reclaim_and_capacity_refusal_only_deprioritize_the_affected_choices(cloud):
+    provider, calls, _ = cloud
+    spot_prices(calls)
+    images(calls)
+
+    def ended(kind, reason):
+        return instance(
+            "i-old-" + kind,
+            "old",
+            "terminated",
+            InstanceType=kind,
+            SubnetId="subnet-a",
+            InstanceLifecycle="spot",
+            StateReason={"Code": reason},
+            StateTransitionReason="Stopped (2026-12-22 00:00:00 GMT)",
+        )
+
+    inventory = shown(
+        ended("m6a.large", "Server.SpotInstanceTermination"), ended("m7a.large", "Client.UserInitiatedShutdown")
+    )
+    calls.add_response("describe_instances", inventory)
+    runs(calls, "m7a.large", code="InsufficientInstanceCapacity")
+    runs(calls, "m7i.large")
+    assert isinstance(provider.start("job-1", aws.SPOT, ASKED, ""), Started)
+    for request, elapsed, expected in [
+        ("job-2", 20, "m7i.large"),
+        ("job-3", 301, "m7a.large"),
+        ("job-4", 3601, "m6a.large"),
+    ]:
+        provider.now = lambda seconds=elapsed: LAUNCHED.timestamp() + seconds
+        if elapsed > 3600:
+            spot_prices(calls)
+            images(calls)
+        calls.add_response("describe_instances", inventory)
+        runs(calls, expected)
+        assert isinstance(provider.start(request, aws.SPOT, ASKED, ""), Started)
+
+
+def test_a_reclaim_in_one_subnet_keeps_the_cheapest_type_in_its_other_zone(cloud):
+    provider, calls, _ = cloud
+    provider.setup = replace(SETUP, subnets=("a", "b", "c"))
+    spot_prices(calls)
+    images(calls)
+    lost = instance(
+        "i-old",
+        "other",
+        "terminated",
+        SubnetId="b",
+        InstanceLifecycle="spot",
+        StateReason={"Code": "Server.SpotInstanceTermination"},
+    )
+    calls.add_response("describe_instances", shown(lost))
+    runs(calls, "m6a.large", "c")
+    assert isinstance(provider.start("job-1", aws.SPOT, ASKED, ""), Started)
+
+
+def test_unknown_start_cannot_change_zones_before_its_machine_becomes_visible(cloud):
+    provider, calls, _ = cloud
+    provider.setup = replace(SETUP, subnets=("a", "b", "c"))
+    spot_prices(calls)
+    images(calls)
+    calls.add_response("describe_instances", shown())
+    runs(calls, "m6a.large", "b", code="InsufficientInstanceCapacity")
+    runs(calls, "m7a.large", "c", code="InternalError", status=500)
+    assert provider.start("job-1", aws.SPOT, ASKED, "") == Unknown()
+    calls.add_response("describe_instances", shown())
+    assert provider.start("job-1", aws.SPOT, ASKED, "") == Unknown()
+    calls.add_response("describe_instances", shown(instance("i-existing", "job-1")))
+    assert provider.start("job-1", aws.SPOT, ASKED, "") == Started(machine_id="i-existing")
+
+
+def test_production_spot_client_tries_another_pool_on_a_server_shortage(monkeypatch):
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    provider = aws.Aws.connect(SETUP)
+    assert provider.spot_ec2.meta.config.retries["total_max_attempts"] == 1
+    assert provider.ec2.meta.config.retries["total_max_attempts"] == 2
+    with Stubber(provider.ec2) as inventory, Stubber(provider.spot_ec2) as launches:
+        spot_prices(inventory)
+        images(inventory)
+        inventory.add_response("describe_instances", shown())
+        runs(launches, "m6a.large", code="InsufficientInstanceCapacity", status=500)
+        runs(launches, "m7a.large")
+        assert provider.start("job-1", aws.SPOT, ASKED, "") == Started(machine_id="i-1")
+        launches.assert_no_pending_responses()

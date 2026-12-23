@@ -1544,7 +1544,6 @@
   background: var(--hover);
 }
 .ibx-mob-env-toggle:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 .ibx-mob-env-chev {
@@ -1676,7 +1675,6 @@
   color: var(--muted);
 }
 .ibx-mob-feedback:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 .ibx-mob-dock-stack {
