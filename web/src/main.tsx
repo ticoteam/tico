@@ -14,6 +14,9 @@ import { startErrorReports } from '@/features/support/routing';
 import { markDesktop } from '@/shell';
 import '@/styles/index.css';
 
+// the text face, asked for before the first line of text needs it: drawn in another face first, every line shifts
+void document.fonts.load('1em "Atkinson Hyperlegible Next"').catch(() => undefined);
+
 /* The kit's links move through the router (no page load). An address is app-relative ("/tasks/engineering?view=list"),
    or an old app address (`/#/task/12`) that opens its new page; the router reads the search the way its routes do. */
 function AppLink({ href, onClick, ...rest }: LinkProps) {

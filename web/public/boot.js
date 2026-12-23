@@ -17,7 +17,8 @@
     var palette = document.createElement('link');
     palette.id = 'tico-palettes';
     palette.rel = 'stylesheet';
-    palette.href = new URL('looks/palettes.css', document.currentScript.src).href;
+    // from /boot.js in development and /next/assets/boot-<hash>.js in a build (vite.config.ts)
+    palette.href = new URL('../looks/palettes.css', document.currentScript.src).href;
     palette.onerror = function () { palette.remove(); };
     document.head.appendChild(palette);
     theme = theme === 'garden' || theme === 'sky' ? 'light' : 'dark';
