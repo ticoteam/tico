@@ -87,10 +87,11 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("another listener uses %s: %w", config.State, err)
 	}
-	client, err := config.connect()
+	client, auth, err := config.connect()
 	if err != nil {
 		return err
 	}
+	reruns := &Reruns{API: config.api(), Auth: auth, Log: log, Wait: 30 * time.Second}
 
 	scalers := map[string]*Scaler{}
 	for _, set := range config.Sets {
@@ -101,7 +102,7 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 		}
 		scalers[set.Name] = &Scaler{
 			Compute: newPool(config.Pool, config.Socket, set.Shape), Path: path, Most: set.Most,
-			Log: log.With("set", set.Name), Now: time.Now, state: state,
+			Log: log.With("set", set.Name), Now: time.Now, Ended: reruns.Ended, state: state,
 		}
 	}
 	var work sync.WaitGroup

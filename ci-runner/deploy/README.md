@@ -12,7 +12,11 @@ Each company has its own user, `tico-ci-NAME`, and its own folder `/etc/tico-ci/
 | `listener.json` | The GitHub app, and one runner set for each machine size (`Config` in `ci-runner/main.go`) |
 | `app.pem` | The GitHub app's key, mode 0600 |
 
-The GitHub app is private to one organization, with no webhook and one permission: self-hosted runners, read and write.
+The GitHub app is private to one organization, with no webhook. It needs the organization permission "Self-hosted runners"
+(read and write). With the repository permissions "Actions" (read and write) and "Checks" (read), the listener also starts
+a run's failed jobs again when AWS took back a Spot machine under one of them, up to twice. Without those two, such a job
+stays failed.
+
 Companies can share an AWS account. `aws.owner` in `compute.json` is what keeps them apart: a service lists and ends only
 machines tagged `tico-owner` with its own name. Give each service its own, such as `NAME-ci`, and never change it while
 machines run, or it loses sight of them. The spending limits are each service's own.
