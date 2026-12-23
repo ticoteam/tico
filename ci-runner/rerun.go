@@ -34,11 +34,13 @@ type Reruns struct {
 	runs sync.Map // runs that are waited for
 }
 
-// lost is what GitHub writes on a job whose machine was stopped or stopped answering. Exit code 143 is a step that was
-// told to stop. A machine that is turned off tells every process at once, and then the runner often says only that.
+// lost is what GitHub writes on a job whose machine was stopped or stopped answering. The last two were seen
+// when AWS took a machine back: with its notice (see onReclaim), and without it, when every process is told to stop at
+// once. A job that a person cancels says the same as the first of them, but its run ends as cancelled.
 var lost = []string{
 	"The runner has received a shutdown signal",
 	"lost communication with the server",
+	"The operation was canceled.",
 	"Process completed with exit code 143.",
 }
 

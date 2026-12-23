@@ -51,7 +51,7 @@ esac`,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "look\nsleep 5\nlook\nsleep 75\npkill -INT -x Runner.Listener\n"; string(got) != want {
+	if want := "look\nsleep 5\nlook\nsleep 60\npkill -INT -x Runner.Listener\n"; string(got) != want {
 		t.Fatalf("got %q", got)
 	}
 }
