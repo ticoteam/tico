@@ -56,7 +56,7 @@
 .co .pile-n{margin-bottom:var(--s-0);font-size:var(--t-xs);font-weight:var(--w-strong);line-height:14px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 /* a node is filled where work sits and a ring where none does */
 .co .node{width:10px;height:10px;flex:none;position:relative;border-radius:50%;background:var(--ink-2)}
-.co .st-name{max-width:100%;margin-top:var(--s-1h);font-size:var(--t-sm);line-height:16px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
+.co .st-name{max-width:100%;margin-top:var(--s-1h);font-size:var(--t-sm);line-height:16px;max-height:32px;color:var(--ink-2);text-align:center;overflow:hidden;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
 .co .st.is-zero .node{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--line-strong)}
 .co .st.is-zero .st-name{color:var(--muted)}
 /* what waits on you: the node in amber, and beside the pile how many of its tasks wait on you (never the whole pile);
@@ -77,7 +77,7 @@
 
 /* ---------- a phone: each pipeline on one line, a bubble a stage, no stage names ---------- */
 .co .pl{display:flex;align-items:center;gap:var(--s-2h);height:48px;border-top:1px solid var(--line)}
-.co .pl-name{width:124px;flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-weight:var(--w-strong)}
+.co .pl-name{width:144px;flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-weight:var(--w-strong)}
 /* a thumb gets the row's height; the name stays where it is */
 html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 .co .pl-track{flex:1;min-width:0;align-self:stretch;position:relative;display:flex;padding-right:var(--s-2)}
@@ -148,11 +148,12 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 /* fixed columns (records.js productCols, disputesPage): the name takes what is left and cuts with an ellipsis */
 .co .table:has(th.t-name){table-layout:fixed}
 .co .table:has(th.t-name) td{overflow:hidden;text-overflow:ellipsis}
-.co .table .c-kind,.co .table .c-status{width:80px}
+.co .table .c-kind{width:min(104px,10.5cqw)}
+.co .table .c-status{width:80px}
 .co .table .c-tax,.co .table .c-amt{width:112px}
-.co .table .c-agr{width:148px}
+.co .table .c-agr{width:min(200px,18cqw)}
 .co .table .c-owner{width:176px}
-.co .table .c-risk{width:128px}
+.co .table .c-risk{width:min(168px,16.8cqw)}
 .co .table .c-forum{width:116px}
 .co .table .c-stage{width:132px}
 .co .table .c-next{width:72px}
@@ -266,4 +267,7 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 
 /* Rules › Links (RuleLinks.tsx): a narrow sheet scrolls the table's counts sideways, never the page */
 .co .rl-scroll{overflow-x:auto}
+@container page (max-width:640px){
+  .co .rl-scroll :is(th,td){padding-inline:var(--s-2)}
+}
 .co .rl-scroll :is(th,td):first-child{padding-left:var(--page-x)} /* on the title's edge */

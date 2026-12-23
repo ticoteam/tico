@@ -214,8 +214,8 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
           <Table label="Sources" stick>
             <colgroup>
               <col />
-              <col className="t-line" />
-              <col className="t-line" />
+              <col className="t-feeds" />
+              <col className="t-feeds" />
               <col className="t-col" />
               <col className="t-act" />
             </colgroup>
@@ -241,7 +241,7 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
                       </ActLink>
                       {failing(r) && <Pill flag>Sign in again</Pill>}
                     </td>
-                    <td className="t-words">{feeds(g)}</td>
+                    <td className="t-words t-feeds">{feeds(g)}</td>
                     <td className="t-words">{r.manual ? 'Entered by hand' : holds(r)}</td>
                     <td className="num t-words">{r.sync?.last_ok_at ? fmtAge(r.sync.last_ok_at) : ''}</td>
                     <td className="t-act">{more.length > 0 && <Menu trigger={<IconButton icon="more" label={`More for ${r.name}`} size="sm" quiet />}>{more}</Menu>}</td>

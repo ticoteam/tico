@@ -28,6 +28,27 @@ import { SelectBar, StageMenu } from './many';
 import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
+
+/** The editor's place while its code loads, so the board beside it is drawn once, at the width it keeps. No Panel of its
+    own: that would take the focus, and the editor could not give it back to what opened it. */
+function EditorFrame({ panel, p, onClose }: { panel: string; p: Pipeline | undefined; onClose: () => void }) {
+  const stage = panel.startsWith('stage:') ? p?.stages.find((s) => `stage:${s.id}` === panel)?.name : undefined;
+  const cards = useCards();
+  return (
+    <aside className="pane side pnl" aria-busy="true">
+      <header className="side-head">
+        {cards && (
+          <button type="button" className="ib back pk-back" aria-label="Back" title="Back" onClick={onClose}>
+            <Icon name="chevron" className="flip" />
+          </button>
+        )}
+        <b>{panel === 'new-pipeline' ? 'New pipeline' : (stage ?? p?.name ?? 'Pipeline')}</b>
+        <span className="grow" />
+        {!cards && <IconButton icon="close" label="Close" quiet onClick={onClose} />}
+      </header>
+    </aside>
+  );
+}
 import { Blocks, Faces, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
 import { PipelinePick } from './PipelinePick';
 import {
@@ -154,7 +175,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     }
   }
   const editorPanel = search.panel ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<EditorFrame panel={search.panel} p={p} onClose={() => setPanel(undefined)} />}>
       <TasksEditorPanel
         pipeline={pipeline}
         p={p}
@@ -342,7 +363,7 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
     });
   };
   const editorPanel = search.panel ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<EditorFrame panel={search.panel} p={p} onClose={() => setPanel(undefined)} />}>
       <TasksEditorPanel
         pipeline={pipeline}
         p={p}

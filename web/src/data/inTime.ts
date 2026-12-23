@@ -1,3 +1,5 @@
+import type { FetchQueryOptions, QueryClient, QueryKey } from '@tanstack/react-query';
+
 /** A page's loader waits this long for a read that only places what the page draws. */
 const MOMENT = 600;
 
@@ -13,3 +15,11 @@ export const inTime = (read: Promise<unknown>, ms = MOMENT): Promise<void> =>
     };
     read.then(now, now);
   });
+
+/** For a loader: a read waited for only the first time. One already answered (or refused) is read again behind the page,
+    which draws what it holds, so going between a page's tabs never waits for what is on screen. */
+export function firstRead<T, E, D, K extends QueryKey>(qc: QueryClient, query: FetchQueryOptions<T, E, D, K>): Promise<unknown> {
+  const answered = (qc.getQueryState(query.queryKey)?.status ?? 'pending') !== 'pending';
+  const read = qc.prefetchQuery(query);
+  return answered ? Promise.resolve() : read;
+}

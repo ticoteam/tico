@@ -914,4 +914,17 @@ describe('mobile Inbox high-risk contracts', () => {
     await screen.findByRole('toolbar', { name: 'Triage' });
     expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
   });
+
+  it('an empty Snoozed has no reply bar, so nothing covers the way to message; one with a card keeps it', async () => {
+    let items: InboxItem[] = [];
+    getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox(items) : {});
+    const { container } = renderInbox(<InboxPage section="snoozed" />);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Snoozed'));
+    await waitFor(() => expect(container.querySelector('.ibx-foot')).toBeNull());
+    cleanup();
+
+    items = [ask('r1', 't1')];
+    const full = renderInbox(<InboxPage section="snoozed" />);
+    await waitFor(() => expect(full.container.querySelector('.ibx-foot')).toBeTruthy());
+  });
 });

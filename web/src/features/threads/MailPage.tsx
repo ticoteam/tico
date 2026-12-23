@@ -119,7 +119,7 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
             label="Mail"
             items={rows}
             getKey={(r) => r.letter.thread_id}
-            estimateSize={35}
+            estimateSize={55}
             measure
             onReachEnd={more}
             renderItem={(r) => <MailRow r={r} box={current} keep={keep} selected={!reading && r.letter.thread_id === letterId} />}
@@ -386,11 +386,10 @@ function PageFailure({ what, error }: { what: string; error: unknown }) {
 function ContactRow({ t, selected }: { t: Text; selected: boolean }) {
   const from = t.from || 'Unknown';
   return (
-    <Row className="tl-row" title={from} href={`/threads/messaging${defaultStringifySearch({ open: from })}`} selected={selected} target={`contact:${from}`}>
+    <Row className="tl-row is-contact" title={from} href={`/threads/messaging${defaultStringifySearch({ open: from })}`} selected={selected} target={`contact:${from}`}>
       <Avatar kind="person" name={from} className="is-out" decorative />
       <span className="row-title">{from}</span>
       <Ago at={t.received_at} className="row-age" />
-      <span className="tl-slot" />
     </Row>
   );
 }

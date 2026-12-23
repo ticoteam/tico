@@ -411,6 +411,10 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
             <PaidBy bot={bot} runtime={row?.resolved_runtime} fleet />
           </span>
         </div>
+        <div className="fact fl-computer">
+          <span>Computer</span>
+          <span className="fact-v">{row?.machine?.label ?? 'No computer'}</span>
+        </div>
         {(listed || bots.isPending) && (
           <Line label="Owners">
             {listed && (owners.map(ownerName).join(', ') || 'None')}
@@ -609,7 +613,7 @@ function FleetLine({ a, slug, r, by, picked, open, owner, machines, limit, onPic
         <Menu
           align="start"
           trigger={
-            <ValueButton label={`${a.name}'s computer`} muted={!computer} disabled={!manage}>
+            <ValueButton label={`${a.name}'s computer`} className="c-third" muted={!computer} disabled={!manage}>
               {computer ?? 'No computer'}
             </ValueButton>
           }
@@ -625,7 +629,7 @@ function FleetLine({ a, slug, r, by, picked, open, owner, machines, limit, onPic
           ))}
         </Menu>
       ) : (
-        <span className="row-cell">{computer ?? 'No computer'}</span>
+        <span className="row-cell c-third">{computer ?? 'No computer'}</span>
       )}
       <Link to="/limits" search={{ scope: `bot:${slug}` }} className="fl-lim" title="Manage limits" aria-label={`${a.name}'s limits`}>
         {limit?.monthly_usd != null ? usd(limit.monthly_usd) : 'Limits'}
@@ -797,7 +801,7 @@ export function AgentList({ open }: { open?: string }) {
             <span className="c-paid-by">Paid by</span>
             <span className="c-tasks">Tasks</span>
             <span className="c-own is-mid">Owner</span>
-            <span>Computer</span>
+            <span className="c-third">Computer</span>
             <span className="is-num">Limit</span>
           </div>
           {groups.map((g) => {

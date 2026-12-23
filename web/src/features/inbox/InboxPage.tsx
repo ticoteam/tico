@@ -12,7 +12,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Menu as Drop, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { SkeletonRows } from '@/kit/Skeleton';
+import { SkeletonRows, useHeld } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
@@ -446,7 +446,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         // a key held down presses the answer once
         if (e.repeat) return;
         // the card's answers, in left-to-right order in the footer slot
-        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button')[Number(k) - 1];
+        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button:not([aria-hidden])')[Number(k) - 1];
         if (chip && !chip.disabled) {
           chip.click();
         } else if (k === '1') {
@@ -693,7 +693,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     void answeredHere(triage, current, true);
   };
 
-  const reply = !everyThread && !isSendBatchAnchor && (!mobileSimple || mobileReply) && (
+  // nothing left to answer on a phone: no reply box, so the bar's own box (Message Tico) is back in its place
+  const bare = cards && !!pages && !current && !isFetchingNextPage;
+  const reply = !everyThread && !isSendBatchAnchor && !bare && (!mobileSimple || mobileReply) && (
     <ReplyBar
       item={pages ? current : undefined}
       segment={activeSegment}
@@ -703,14 +705,16 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     />
   );
   const showDesktopRail = railOpen && !cards && !everyThread;
+  // The quick read's few rows are not in the full read's order: the queue is drawn once, unless the full read is slow.
+  const queueHeld = useHeld(isQuick || (!pages && read.isPending));
   const queueNode = (
     <InboxList
-      items={items}
+      items={queueHeld ? [] : items}
       currentRef={current?.item_ref ?? null}
       section={section}
       lane={lane}
       passedCount={counts?.passed ?? 0}
-      loading={!pages && read.isPending}
+      loading={queueHeld || (!pages && read.isPending)}
       failed={!pages && read.isError}
       hasMore={hasNextPage}
       loadingMore={isFetchingNextPage}
@@ -904,7 +908,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           {/* the cards as last read, while they are there: the deck and the box under it show the same card, though a read
               again failed */}
           {everyThread ? (
-            <Suspense fallback={<SkeletonRows label="Loading your threads" />}>
+            <Suspense fallback={<div className="ca-list"><SkeletonRows rows={3} label="Loading your threads" /></div>}>
               <MenuThreads asks={asksOf(catchUp).threads} />
             </Suspense>
           ) : !pages && read.isPending ? (

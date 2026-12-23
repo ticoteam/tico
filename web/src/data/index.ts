@@ -3,7 +3,7 @@ export { queryClient, retryOnce } from './query-client';
 export { keys } from './keys';
 export { meQuery, useMyId } from './session';
 export { configQuery, modulesOff, pageShown, readConfigOnce, selfHosted, supportOn, useCompanyName, useInitialReleaseRefresh, useSupportOn, type ReleaseOffer } from './config';
-export { inTime } from './inTime';
+export { firstRead, inTime } from './inTime';
 export { recordVisit } from './visits';
 export {
   RECENT_VIEWS,

@@ -348,7 +348,8 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
               </Fold>
             )}
           </Section>
-          {othersN > 0 && <OthersSection slug={slug} needs={needs} />}
+          {/* under Done's line: drawn before that is read, the line would push it down */}
+          {othersN > 0 && !done.isPending && <OthersSection slug={slug} needs={needs} />}
         </>
       );
     if (id === 'files') return fileN > 0 ? <FilesSection slug={slug} list={actor.id} /> : null;

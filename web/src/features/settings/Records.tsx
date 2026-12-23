@@ -141,7 +141,7 @@ function isPayAsYouGo(cloud: BillingMonth['cloud']): boolean {
 
 /** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a priced or custom plan. */
 function billingPlan(b: BillingMonth): string {
-  if (!b.cloud) return 'Your own servers';
+  if (!b.cloud) return 'Self-hosted';
   if (isPayAsYouGo(b.cloud)) return 'Pay as you go';
   return b.cloud.plan?.trim() || 'Tico Cloud';
 }

@@ -7,7 +7,7 @@ import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { SkeletonRows } from '@/kit/Skeleton';
+import { SkeletonRows, useHeld } from '@/kit/Skeleton';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { contactsOf, conversationsOf, isDm, isTaskThread, letterAt, letterRows, letterUnread, othersOf, rowsOf, senderName, teamOf, unreadOf, type Letter, type LetterRow, type Text, type Thread } from './model';
 import { Face, press, useMe, useTitle } from './people';
@@ -64,6 +64,8 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
   // Archived takes its place once the rows over it are in: drawn sooner, each list that arrives would push it down.
   // A read that failed once has had its turn: Archived stays while it is tried again.
   const reading = [list, mailboxes, texts].some((r) => r.isLoading && !r.isFetched) || inboxes.some((x) => !x);
+  // Threads, mail and texts are one list by age: drawn as each arrives, the rows would slip in between one another.
+  const held = useHeld(reading) && !hideThreads;
   const swipe = (key: string) => (on: boolean) => setSwiped(on ? key : null);
 
   return (
@@ -72,13 +74,13 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
         <InboxRead key={b.address} box={b.address} />
       ))}
       <div className="ca-list">
-        {reading && !items.length && !hideThreads ? <SkeletonRows rows={3} label="Loading threads" /> : null}
+        {held || (reading && !items.length && !hideThreads) ? <SkeletonRows rows={3} label="Loading threads" /> : null}
         {hideThreads ? (
           <div className="tree-row ca-more">
             <ReadFault what="Threads" reads={[list]} inline />
           </div>
         ) : null}
-        {items.map((it) =>
+        {(held ? [] : items).map((it) =>
           it.kind === 'thread' ? (
             <ThreadLine key={it.key} t={it.t} ask={asks.has(it.t.id) || !!it.t.mentioned} />
           ) : it.kind === 'mail' ? (
@@ -93,7 +95,7 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
             <span className="tree-name">No threads yet</span>
           </div>
         ) : null}
-        {list.hasNextPage && !hideThreads ? (
+        {list.hasNextPage && !hideThreads && !held ? (
           <button type="button" className="tree-row ca-more" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
             <span className="tree-ic" />
             <span className="tree-name">{list.isFetchNextPageError ? 'Try again' : 'Older'}</span>
