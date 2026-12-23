@@ -222,7 +222,9 @@ under it when picked. `GET /api/v2/cloud-machines` gives every size `recommended
 setting it (Settings, `tico cloud set`, `tico settings set`, the API) works and the answer carries the same `note`.
 When a machine needs more room, give its busiest bots their own Large machine (the bot's Settings, Computer: Own cloud
 machine, Size: Large) rather than a bigger one. A shared machine's Performance page says which bots: the one or two
-that ran in every overload in the window ("Give A its own Large machine."). A disk cannot shrink, so a size with less disk than the machine has now is refused (422 `too_small`) and is off
+that ran in every overload in the window ("Give A its own Large machine."). In a Pool it says to run their heavy
+commands on the Pool instead ([`tico compute run`](computers.md#run-a-command-on-a-pool)), which costs nothing more.
+A disk cannot shrink, so a size with less disk than the machine has now is refused (422 `too_small`) and is off
 in Settings; replace the machine to start smaller. HQ resizes a machine only when it starts it, so a size chosen while
 the machine runs (by a person, or by growing) drains it first: its runner takes no new turn ("restarts at a new size
 once its turns finish"), and once no turn is out and no update is under way it stops, Always on too, and starts again

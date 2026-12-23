@@ -298,8 +298,8 @@ def computers(api, args):
 @tool(
     "tico_computer_performance",
     "A computer's CPU, memory, load, swap and free disk over the last hours (up to 336): a "
-    "summary of when it was overloaded and what ran then, `advice` (which bots to give their own "
-    "Large machine, when the same ones ran in every overload of a shared computer), its overloads, "
+    "summary of when it was overloaded and what ran then, `advice` (what to do about the bots that "
+    "ran in every overload of a shared computer), its overloads, "
     "the bots with the most turns there and the busiest processes, and up to 96 points (columns "
     "named in `columns`). Numbers and process names only.",
     {
