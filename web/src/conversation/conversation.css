@@ -343,7 +343,7 @@ html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 /* a bundle's rows on a rule of their own under its text, as a feed's rows (feedLines.css .feed-rows) */
 /* why the line above happened, under its words: never cut mid-word sideways, two lines at most (the whole on hover) */
-.stream-ev-detail{margin:var(--s-1) 0 0 calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);line-height:1.4;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.stream-ev-detail{margin:var(--s-1) 0 0 calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);line-height:1.4;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0 calc(22px + var(--s-2h));padding-left:var(--s-2h);border-left:2px solid var(--line);color:var(--muted);font-size:var(--t-sm);list-style:none}
 .stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
@@ -355,11 +355,11 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 [data-motion="off"] .vl-item.is-lit{animation:none;background:var(--well)}
 
 /* whom a task's Comments box writes to: a chip at the start of the box, × takes it away (paradigms v3.2 composer token) */
-.composer-aim{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}
+.composer-aim{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;min-height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm)}
 .composer.is-typing .composer-aim{align-self:center}
-/* a narrow box shortens the name on the chip before it cuts the box's own hint */
+/* a narrow box wraps the name on the chip, inside the box's own height, before it cuts the box's hint */
 .composer-aim+textarea.composer-text{min-width:8ch}
-.composer-aim-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.composer-aim-text{min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word;line-height:1.15}
 .composer-aim.is-at .composer-aim-text{font-weight:var(--w-strong)}
 .composer-aim-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--r-pill);background:none;color:var(--muted);cursor:pointer;position:relative}
 .composer-aim-x .ico{width:12px;height:12px}

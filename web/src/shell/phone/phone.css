@@ -135,7 +135,8 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone [data-pipelines] .nav-label{overflow-wrap:anywhere}
 .phone [data-pipelines] .nav-kid.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
 .phone [data-pipelines] .nav-kid>.ico{width:18px;height:18px;color:var(--accent)}
-.phone .tree-row,.phone .tree-team{height:44px;font-size:15px}
+.phone .tree-row,.phone .tree-team{height:auto;min-height:44px;padding-block:var(--s-1);font-size:15px}
+.phone .tree-name{white-space:normal;overflow-wrap:anywhere;line-height:1.25}
 .phone .tree-team{font-size:var(--t-base)}
 .phone .ly-menu .co-pick{min-height:44px;font-size:var(--t-md)}
 .phone .ly-menu .co-pick .co-mark{color:var(--c-menu)}

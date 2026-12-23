@@ -2,8 +2,8 @@
    words under it once opened. Rows start at --page-x so their edges line up with the title on both layouts. */
 
 .imp .imp-list{display:flex;flex-direction:column;max-width:880px;padding:0 var(--s-2) var(--s-6) calc(var(--page-x) - 8px);container-type:inline-size}
-.imp .imp-row{display:flex;gap:var(--s-3);width:100%;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
-.imp .imp-row .row-title{flex:1}
+.imp .imp-row{height:auto;min-height:var(--row);padding-block:var(--s-1h);display:flex;gap:var(--s-3);width:100%;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.imp .imp-row .row-title{flex:1;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
 .imp .imp-item.is-undone .row-title{color:var(--muted)}
 .imp .imp-undone,.imp .imp-where{flex:none;max-width:40%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
 .imp .imp-row .row-age{flex:none}

@@ -239,7 +239,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
 /* ---------- thread rows and the thread bar ---------- */
 .page-thread{flex-direction:row}
-.tl{width:min(var(--list-w),42%);flex:none;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.tl{width:min(var(--list-w),44%);flex:none;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line)}
 .tl .page-head{padding-right:8px}
 .search-wide{width:auto;margin:0 12px 8px;flex:none}
 :is(.modal,.pop) .search-wide{margin:0}
@@ -350,8 +350,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
   .stage-head{height:40px;padding-left:8px}
   .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px minmax(var(--av-sm),max-content) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
-  /* one line: a title wraps only in the task view */
-  .task .row-title{grid-area:title;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35;padding-right:10px}
+  /* a long title goes on to a second line, the row growing with it */
+  .task .row-title{grid-area:title;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere;line-height:1.35;padding-right:10px}
   .task .row-mark{grid-area:mark;justify-content:flex-start}
   .task .av,.task .card-faces{grid-area:av}
   .task .row-age{grid-area:age}

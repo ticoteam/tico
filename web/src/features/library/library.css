@@ -45,9 +45,9 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 /* a tag: a quiet pill on a row; greys only */
 .lib .tag{height:20px;max-width:100%;display:inline-flex;align-items:center;gap:var(--s-1);flex:none;padding:0 var(--s-1h);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);line-height:20px;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
 .lib .row:hover .tag{background:var(--well-2)}
-.lib .row-tags{min-width:0;display:flex;align-items:center;justify-content:flex-end;gap:var(--s-1);padding-right:var(--s-4)}
-/* the name keeps most of the row; its tags share what is left */
-.lib .row-tags .tag{flex:0 1 auto;min-width:0;max-width:240px}
+/* the name keeps most of the row; its tags share what is left, a short one whole before a long one grows */
+.lib .row-tags{min-width:0;display:grid;grid-auto-flow:column;grid-auto-columns:fit-content(240px);align-items:center;justify-content:end;gap:var(--s-1);padding-right:var(--s-4)}
+.lib .row-tags .tag{min-width:0}
 .lib .tag .ico{width:12px;height:12px;flex:none;color:var(--muted)}
 .lib .tag>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 
@@ -230,6 +230,9 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .trow-name{display:flex;align-items:center;gap:var(--s-1h);min-width:0;margin-left:var(--s-0)}
 .tools .trow-name>.row-title{flex:0 0 auto;margin-left:0;max-width:60%}
 .tools .trow-name>.row-title:only-child{max-width:100%}
+/* no summary to share with: the name has the room, and wraps when it is still short of it */
+.tools .trow:not(:has(.trow-sum)){height:auto;min-height:var(--row);padding-block:var(--s-1)}
+.tools .trow-name:not(:has(>.trow-sum))>.row-title{flex:0 1 auto;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.25}
 .tools .trow.is-off,.tools .trow.is-off .row-title{color:var(--ink-2)}
 .tools .trow.is-off .kind{background:none;color:var(--muted)}
 .tools .trow .trow-sum{flex:1 1 0;min-width:0;padding-right:0}

@@ -248,8 +248,8 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-c-where{color:var(--ink-2)}
 .rr .rr-c-do{color:var(--ink-2)}
 .rr .rr-tr>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-/* a rule reads whole: its words go on to a second line */
-.rr .rr-tr>.rr-c-rule{white-space:normal}
+/* a rule and where it applies read whole: their words go on to a second line */
+.rr .rr-tr>:is(.rr-c-rule,.rr-c-where){white-space:normal}
 :where(html[data-layout="cards"]){
   .rr .rr-bar,.rr .rr-who-bar,.rr .rr-table-wrap{padding-inline:var(--s-2)}
   .rr .rr-sugg-bar{margin-inline:var(--s-2)}
