@@ -441,7 +441,8 @@ class HubParser(argparse.ArgumentParser):
     whole = None  # on a section's root (parser_for): the whole parser, whose commands an error's hint names
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **{"formatter_class": CommandsOnce, **kwargs})
+        kwargs.setdefault("formatter_class", CommandsOnce)
+        super().__init__(*args, **kwargs)
 
     def parse_known_args(self, args=None, namespace=None):
         """argparse's parse, with each list, dict or set on the answer a copy: a flag left out gets its default object
