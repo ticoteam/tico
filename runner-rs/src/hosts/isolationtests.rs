@@ -31,6 +31,24 @@ pub(super) fn child(test: &str) -> bool {
     false
 }
 
+#[tokio::test]
+async fn isolated_harness_launch_starts_its_own_session() {
+    if !child("hosts::isolationtests::isolated_harness_launch_starts_its_own_session") {
+        return;
+    }
+    assert!(crate::isolation::enabled());
+    let mut command = tokio::process::Command::new("/bin/cat");
+    let mut harness = super::new_group(&mut command)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = harness.id().unwrap() as libc::pid_t;
+    // The stdin pipe keeps cat alive until wait closes it.
+    let session = unsafe { libc::getsid(pid) };
+    assert!(harness.wait().await.unwrap().success());
+    assert_eq!(session, pid, "the harness must lead its own session");
+}
+
 pub(super) fn prefix(command: &tokio::process::Command, argv: &[String]) {
     let mut expected = vec![
         crate::isolation::SETPRIV.into(),
