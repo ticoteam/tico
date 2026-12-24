@@ -388,6 +388,9 @@ tico pool show dev
 ```
 
 Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain or remove the computer.
+`tico pool show` also sums up the last seven days under `week`: minutes in which a turn waited because the Pool's
+computers were full, machine-minutes overflow machines ran and were in use, and the most turns at once on the Pool's
+computers, overflow included. A turn waiting for an offline computer is not counted.
 
 ### Say how a Pool should be used
 

@@ -25,7 +25,12 @@ def pool_list(api, args):
     return _as_person(api).get("pools", offset=args.get("offset", 0))
 
 
-@tool("tico_pool_show", "Show a Pool, its computers and assigned bots.", POOL, required=("pool",))
+@tool(
+    "tico_pool_show",
+    "Show a Pool, its computers, assigned bots and how busy the last week was.",
+    POOL,
+    required=("pool",),
+)
 def pool_show(api, args):
     return _as_person(api).get(path(args))
 

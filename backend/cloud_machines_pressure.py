@@ -10,7 +10,7 @@ The manager takes one reading a minute (`Manager.pressure`) and adds it to the h
   or the overflow scaler's own wait).
 - `ovf`: overflow machines running, summed over the hour's minutes; `ovb`: those of them with a turn or a guest
   (`cloud_machines.burst_work`).
-- `peak`: the most turns leased or running at once on the company's cloud machines in the hour.
+- `peak`: the most turns leased or running at once in the hour on the Pool's computers, overflow included.
 
 A quiet minute changes no bucket and writes nothing, and an hour with nothing in it has no bucket: an idle company's
 ledger never opens a write. A week of buckets is about 9 KB.
@@ -67,6 +67,17 @@ def ledger(c: Any, at: float | None = None, pid: str = "default") -> list[dict[s
     """The buckets of the last HOURS hours up to `at` (now), oldest first. An hour with no bucket had no pressure."""
     hour = int((_CM().now() if at is None else at) // 3600)
     return [b for b in _stored(c, pid) if hour - HOURS < b["h"] <= hour]
+
+
+def week(c: Any, pid: str) -> dict[str, int]:
+    """The ledger in four numbers, for `tico pool show`."""
+    buckets = ledger(c, pid=pid)
+    return {
+        "waiting_minutes": sum(b["sat"] for b in buckets),
+        "overflow_minutes": sum(b["ovf"] for b in buckets),
+        "overflow_busy_minutes": sum(b["ovb"] for b in buckets),
+        "peak_turns": max((b["peak"] for b in buckets), default=0),
+    }
 
 
 def since(c: Any, pid: str = "default") -> int | None:

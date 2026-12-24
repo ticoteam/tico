@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import Query, Request
 from pydantic import Field
 
-from . import api_routing, cloud_machines as CM, compute_pool, hubdb_pools as pools
+from . import api_routing, cloud_machines as CM, cloud_machines_pressure, compute_pool, hubdb_pools as pools
 from .api_contract import api_v2
 from .api_answers.pools import PoolSummary, PoolList, PoolDetail, PoolMembership, PoolDeleted
 from .store import encode
@@ -88,6 +88,7 @@ def show_pool(request: Request, pool: str, deps: Injected):
             **found,
             "members": pools.members(c, found["id"]),
             "bots": [b["slug"] for b in bots if (access.get(b["id"]) or {}).get("see")],
+            "week": cloud_machines_pressure.week(c, found["id"]),
         }
 
 
