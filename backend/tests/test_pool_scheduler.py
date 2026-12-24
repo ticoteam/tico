@@ -553,6 +553,10 @@ def test_drain_waits_for_left_behind_worktrees(cloud):
         assert pools.remove(c, pid, src["runner_id"])["draining"]
         c.execute("SAVEPOINT gone")
         computers.mark_revoked(c, src["runner_id"])
+        c.execute("SAVEPOINT rented")
+        c.execute("INSERT INTO cloud_machines(bot,runner_id) VALUES('_shared:7',?)", (src["runner_id"],))
+        assert pools.remove(c, pid, src["runner_id"])["draining"], "its machine's disk may hold the only copy"
+        c.execute("ROLLBACK TO rented")
         assert not pools.remove(c, pid, src["runner_id"])["draining"], "a removed computer has nothing left to save"
         c.execute("ROLLBACK TO gone")
         c.execute("UPDATE task_links SET state='removed' WHERE id=?", (link,))
