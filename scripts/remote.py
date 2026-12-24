@@ -12,7 +12,8 @@ runs go at once: a run past that waits up to 20 minutes for a slot, then exits w
 on 4 CPUs is free on GitHub's runner; one on 8 is billed by the minute, and Tico's CI permit (below) is what limits that
 spend. A 4-CPU run that GitHub has not started after two minutes moves to an 8-CPU machine of Tico's CI pool, while the
 repository variable TICO_CI_POOL is `true`. A run the pool has not started after five minutes (it stopped, or its daily
-limit is reached) goes to GitHub's 4-CPU runner and stays there. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
+limit is reached) goes to GitHub's 4-CPU runner and stays there, unless TICO_CI_HOSTED is `false`: 4-CPU runs go to the
+pool too then, so the run keeps its place. A run moves only once GitHub reports it cancelled. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
 dispatched but ended without the command's result).
 
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
@@ -200,23 +201,38 @@ def find_run(run_id, deadline):
     fail(EX_NO_RESULT, f'dispatched, but "{title}" did not appear; see the Remote run workflow in Actions')
 
 
-def leave_queue(run):
-    """Cancels a run that no machine has started, so it can go elsewhere: from GitHub to Tico's CI pool, or back. Only
-    while the pool is on: without it an 8-CPU run waits for RunsOn, and a 4-CPU one has nowhere else to go. False leaves
-    the run waiting."""
+def repository_variable(name):
+    """The repository variable's value, '' when it is not set, None when GitHub does not say."""
+    result = subprocess.run(['gh', 'variable', 'get', name], cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode:
+        return '' if 'not found' in (result.stderr or '').lower() else None
+    return result.stdout.strip()
 
-    def ask(*args):
-        return subprocess.run(['gh', *args], cwd=ROOT, capture_output=True, text=True, check=False)
 
-    pool = ask('variable', 'get', 'TICO_CI_POOL')
-    if pool.returncode or pool.stdout.strip() != 'true':
+def leave_queue(run, cpus):
+    """Asks GitHub to cancel a run that no machine has started, so it can go elsewhere: from GitHub to Tico's CI pool,
+    or back. Only while the pool is on: without it an 8-CPU run waits for RunsOn, and a 4-CPU one has nowhere else to
+    go. An 8-CPU run also needs GitHub's runners on: with TICO_CI_HOSTED=false remote-run.yml sends 4 CPUs to the same
+    pool. False leaves the run waiting; True means the request was taken, not that the run has ended."""
+    if repository_variable('TICO_CI_POOL') != 'true':
         return False
-    return ask('run', 'cancel', str(run['databaseId'])).returncode == 0
+    if cpus == '8' and repository_variable('TICO_CI_HOSTED') in ('false', None):
+        print(
+            'remote: the CI pool has started no machine, and 4-CPU runs are not known to go to GitHub '
+            '(TICO_CI_HOSTED); the run keeps waiting',
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    cancel = ['gh', 'run', 'cancel', str(run['databaseId'])]
+    return subprocess.run(cancel, cwd=ROOT, capture_output=True, text=True, check=False).returncode == 0
 
 
-def wait(run, start_limit=None):
-    """The run's conclusion. None when no machine started it in `start_limit` seconds and it was cancelled."""
-    last = None
+def wait(run, start_limit=None, cpus='4'):
+    """The run's conclusion. None when no machine started it in `start_limit` seconds and GitHub has since ended it as
+    cancelled, so nothing of it can still run. A job that starts while the cancellation is on its way may finish first:
+    then the run has a result of its own, and that is the answer."""
+    last, leaving = None, False
     started = _monotonic()
     deadline = started + RUN_LIMIT
     while True:
@@ -225,17 +241,16 @@ def wait(run, start_limit=None):
             print(f'remote: {view["status"]}', file=sys.stderr, flush=True)
             last = view['status']
         if view['status'] == 'completed':
-            return view['conclusion']
+            return None if leaving and view['conclusion'] == 'cancelled' else view['conclusion']
         if start_limit and view['status'] != 'in_progress' and _monotonic() - started >= start_limit:
-            if leave_queue(run):
-                return None
+            leaving = leave_queue(run, cpus)
             start_limit = None
         if _monotonic() >= deadline:
             fail(
                 EX_NO_RESULT,
                 f'run {run["databaseId"]} was still {view["status"]} after {RUN_LIMIT // 3600} hours; giving up on it',
             )
-        _sleep(30)
+        _sleep(5 if leaving else 30)
 
 
 def remote_cap():
@@ -400,7 +415,8 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_p
     )
     found = find_run(run_id, _monotonic() + 120)
     print(f'remote: {found["url"]}', file=sys.stderr, flush=True)
-    conclusion = wait(found, start_limit=None if stay else START_LIMIT if cpus == '4' else POOL_START_LIMIT)
+    start_limit = None if stay else START_LIMIT if cpus == '4' else POOL_START_LIMIT
+    conclusion = wait(found, start_limit=start_limit, cpus=cpus)
     if conclusion is None:
         again = {'setup': setup, 'ref': ref, 'echo': echo, 'pre_push_head': pre_push_head}
         if cpus == '4':

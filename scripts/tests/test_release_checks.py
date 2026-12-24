@@ -99,7 +99,11 @@ def test_isolation_uses_the_candidate_image_only_after_successful_builds(tmp_pat
             assert (tmp_path / 'images-ready').read_text() == 'ok'
             assert calls['journey'][1]['TICO_JOURNEY_CANDIDATE'] == 'v0.6.599'
             assert 'TICO_VERSION=v0.6.599' in runner_build
-            assert 'ghcr.io/ticoteam/tico-runner:v0.6.599' in runner_build
+            # v0.6.599 may be a release this computer has cached: a local build takes no published name.
+            images = dict(ref.split('=', 1) for ref in calls['journey'][1]['TICO_JOURNEY_CANDIDATE_IMAGES'].split(','))
+            for target, ref in images.items():
+                assert ref.startswith('tico-rc') and ref in calls[f'build-{target}'][0]
+                assert not any(word.startswith('ghcr.io/') for word in calls[f'build-{target}'][0])
         else:
             assert 'isolation' not in calls
             assert 'isolation: not run' in output

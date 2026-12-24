@@ -974,6 +974,73 @@ def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
         assert FC.day_spent(c, SL.book(c), _budget_of(c), AT) == 16  # posted, and nothing held
 
 
+class RemoteRuns(FakeGitHub):
+    """The ticket's remote runs, whose list still says `queued` just after they ended; `state` is each run's own page."""
+
+    def __init__(self, state, jobs):
+        runs = [
+            {
+                "id": n,
+                "path": ".github/workflows/remote-run.yml",
+                "event": "workflow_dispatch",
+                "display_title": f"Remote run {n:012x}",
+            }
+            for n in state
+        ]
+        super().__init__(runs, jobs)
+        self.state = state
+
+    def _call(self, method, path, headers=None, params=None):
+        if path.endswith("/workflows/remote-run.yml/runs"):
+            return Response(200, {"workflow_runs": [{**run, "status": "queued"} for run in self.runs]})
+        if path.endswith("/jobs"):
+            return super()._call(method, path, headers, params)
+        run = next(run for run in self.runs if str(run["id"]) == path.rsplit("/", 1)[-1])
+        return Response(200, {**run, "status": self.state[run["id"]]})
+
+
+def never_ran():
+    return {**job("2026-10-15T11:00:00Z", "2026-10-15T11:05:00Z", ["tico-public-8cpu-x64"]), "runner_id": 0}
+
+
+@pytest.mark.parametrize("share", [None, 3_100])
+def test_a_permit_counts_the_tickets_cancelled_runs_at_what_they_used(books, share):
+    """Two runs cancelled in the queue hold all 120 of the ticket's minutes until the next sweep."""
+    with books.transaction() as c:
+        if share:
+            set_ci_amount(c, share)
+        task_id = ticket(c)
+        for n, cpus in ((7001, 4), (7002, 8)):
+            assert permit(c, task_id, remote_id=f"{n:012x}", minutes=60, cpus=cpus)["allowed"] is True
+    ask = ci_runs.Permit(task_id=task_id, remote_id="0000000000ff", cpus=4, minutes=60)
+
+    def settle(github):
+        ci_runs.settle_ticket(books, github, "ticoteam/tico", ask, 0.0016, 120, AT)
+        with books.read() as c:
+            return ci_runs.ticket_used(c, task_id)
+
+    jobs = {7001: [never_ran()], 7002: [never_ran()]}
+    assert settle(None) == 120  # GitHub cannot be asked: the estimates stand
+    assert settle(RemoteRuns({7001: "in_progress", 7002: "queued"}, jobs)) == 120  # they may still use their minutes
+    assert settle(RemoteRuns({7001: "completed", 7002: "completed"}, jobs)) == 0
+    with books.transaction() as c:
+        assert not c.execute("SELECT 1 FROM fin_holds WHERE source='ci' AND status='held'").fetchone()
+        assert ci_runs.permit(c, CI_BOT, ask, 0.0016, 120, AT)["allowed"] is True
+
+
+def test_a_ticket_that_really_used_its_minutes_is_still_refused(books):
+    with books.transaction() as c:
+        task_id = ticket(c)
+        for n in (7001, 7002):
+            permit(c, task_id, remote_id=f"{n:012x}", minutes=60)
+    ran = [{**job("2026-10-15T10:00:00Z", "2026-10-15T11:00:00Z", ["ubuntu-24.04"]), "runner_id": 9}]
+    github = RemoteRuns({7001: "completed", 7002: "completed"}, {7001: ran, 7002: ran})
+    ask = ci_runs.Permit(task_id=task_id, remote_id="0000000000ff", cpus=4, minutes=60)
+    ci_runs.settle_ticket(books, github, "ticoteam/tico", ask, 0.0016, 120, AT)
+    with books.transaction() as c:
+        assert ci_runs.permit(c, CI_BOT, ask, 0.0016, 120, AT)["allowed"] is False
+
+
 def _budget_of(c):
     book = SL.book(c)
     return next(b for b in SB.budgets(c, book.id).values() if b.name == "CI")

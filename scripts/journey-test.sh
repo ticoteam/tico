@@ -14,7 +14,8 @@
 #
 # --release keeps the stages nothing else covers and drops the ones docker/smoke.sh already proves (server restart)
 # or that run on demand (replica restore, runner restart, backup). With TICO_JOURNEY_IMAGES_READY=<file> the candidate
-# images are built by the caller: the upgrade waits for that file to say "ok" instead of building them.
+# images are built by the caller: the upgrade waits for that file to say "ok" instead of building them, then takes them
+# from TICO_JOURNEY_CANDIDATE_IMAGES (server=REF,runner=REF,updater=REF).
 # A local candidate is ten patch releases after the previous one: later than what is published, and close enough that its
 # server still gives work to the previous release's runner (backend/runner_versions.py pauses one 16 behind, or on
 # another minor line). TICO_JOURNEY_CANDIDATE=vX.Y.Z names one built (or pulled and tagged) as that version instead.
@@ -86,10 +87,13 @@ fi
 BROKEN=v9.9.10   # newer than the candidate: the updater refuses a downgrade
 THIRD=v9.9.11    # the second updater hop's target: the candidate again, as another release
 RELEASES="${TICO_JOURNEY_RELEASES_URL:-https://github.com/ticoteam/tico/releases}"
-SERVER_IMAGE=ghcr.io/ticoteam/tico RUNNER_IMAGE=ghcr.io/ticoteam/tico-runner UPDATER_IMAGE=ghcr.io/ticoteam/tico-updater
+PUBLISHED=ghcr.io/ticoteam/tico   # the published server image; the runner's and the updater's add -runner and -updater
 # Every Docker name carries this run's id, so cleanup removes only what this run made, never a same-named
 # container or volume someone already had.
 RUN="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+# So do its images: every release it runs, the previous one included, is tagged under names of its own. A local candidate's
+# version may be a published release that this computer has cached or that another journey is running.
+SERVER_IMAGE=tico-journey-$RUN/tico RUNNER_IMAGE=tico-journey-$RUN/tico-runner UPDATER_IMAGE=tico-journey-$RUN/tico-updater
 PROJECT=tico-journey-$RUN NET=tico-journey-${RUN}_default RUNNER=journey-runner-$RUN RUNNER_VOLUME=journey-runner-$RUN
 REGISTRY_IMAGE=public.ecr.aws/docker/library/registry:2.8.3
 REGISTRY=127.0.0.1:${TICO_JOURNEY_REGISTRY_PORT:-5052} REGISTRY_NAME=journey-registry-$RUN RELEASE_SERVER=journey-releases-$RUN
@@ -182,6 +186,12 @@ sql() {  # a read-only query in the server's database; prints the first column o
 for row in sqlite3.connect("file:/data/hub.sqlite?mode=ro", uri=True).execute(sys.argv[1]): print(row[0])' "$1"
 }
 
+given_image() { tr ',' '\n' <<<"${TICO_JOURNEY_CANDIDATE_IMAGES:-}" | sed -n "s/^$1=//p"; }   # the caller's image for server, runner or updater
+own_images() {  # version: its published images, already in the local cache, under this run's names
+  docker tag "$PUBLISHED:$1" "$SERVER_IMAGE:$1" && docker tag "$PUBLISHED-runner:$1" "$RUNNER_IMAGE:$1" &&
+    docker tag "$PUBLISHED-updater:$1" "$UPDATER_IMAGE:$1"
+}
+
 cleanup() {
   cat "$WORK/stderr" >&2 2>/dev/null   # a step stopped mid-way (killed, or exited) still shows what it said on stderr
   [ "$KEEP" = 1 ] && { echo "journey: kept the stack (docker compose -p $PROJECT --project-directory $DIR ...), $RUNNER and volume $RUNNER_VOLUME"; return; }
@@ -190,8 +200,9 @@ cleanup() {
   docker volume rm "$RUNNER_VOLUME" >/dev/null 2>&1
   # The updater writes the install's bundle as the image's user; hand it back so the directory can go.
   docker run --rm --user 0 --entrypoint chown -v "$WORK:/w" "$SERVER_IMAGE:$PREV" -R "$(id -u):$(id -g)" /w >/dev/null 2>&1
-  for v in $([ "$LOCAL" = 1 ] && echo "$CAND") "$BROKEN" "$THIRD"; do docker rmi "$SERVER_IMAGE:$v" "$RUNNER_IMAGE:$v" "$UPDATER_IMAGE:$v" >/dev/null 2>&1; done
+  for v in "$PREV" "$CAND" "$BROKEN" "$THIRD"; do docker rmi "$SERVER_IMAGE:$v" "$RUNNER_IMAGE:$v" "$UPDATER_IMAGE:$v" >/dev/null 2>&1; done
   for v in "$PREV" "$CAND" "$THIRD"; do docker rmi "$INSTALL_UPDATER:$v" >/dev/null 2>&1; done
+  for v in server runner updater; do [[ "$(given_image "$v")" != *:journey-* ]] || docker rmi "$(given_image "$v")" >/dev/null 2>&1; done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -351,6 +362,7 @@ TICO_OWNER_EMAIL=owner@example.com
 TICO_AUTH_PROXY=none
 COMPOSE_PROFILES=updater
 TICO_UPDATER_URL=http://updater:8080
+TICO_IMAGE=$SERVER_IMAGE
 TICO_UPDATER_IMAGE=$INSTALL_UPDATER
 TICO_TAG=$PREV
 EOF
@@ -372,7 +384,7 @@ services:
 EOF
   say "pulling $PREV images"
   local image pids=() ok=1
-  for image in "$SERVER_IMAGE" "$UPDATER_IMAGE" "$RUNNER_IMAGE"; do   # a published tag does not change: a cached copy is enough
+  for image in "$PUBLISHED" "$PUBLISHED-updater" "$PUBLISHED-runner"; do   # a published tag does not change: a cached copy is enough
     { docker image inspect "$image:$PREV" >/dev/null 2>&1 || docker pull -q "$image:$PREV" >/dev/null; } & pids+=($!)
   done
   # Amazon's registry turns away GitHub's shared addresses at busy times, so Docker Hub is the second place to ask.
@@ -380,7 +392,7 @@ EOF
     { docker pull -q "${REGISTRY_IMAGE#*/docker/library/}" >/dev/null &&
       docker tag "${REGISTRY_IMAGE#*/docker/library/}" "$REGISTRY_IMAGE"; }; } & pids+=($!)
   for pid in "${pids[@]}"; do wait "$pid" || ok=0; done
-  [ "$ok" = 1 ] || { say "the $PREV images are not available"; return 1; }
+  if [ "$ok" = 0 ] || ! own_images "$PREV"; then say "the $PREV images are not available"; return 1; fi
   docker rm -f "$REGISTRY_NAME" "$RELEASE_SERVER" >/dev/null 2>&1
   docker run -d --name "$REGISTRY_NAME" -p "$REGISTRY:5000" "$REGISTRY_IMAGE" >/dev/null || { say "the registry did not start"; return 1; }
   docker tag "$UPDATER_IMAGE:$PREV" "$INSTALL_UPDATER:$PREV" || return 1
@@ -467,6 +479,10 @@ candidate_images() {  # the candidate's server, runner and updater images in the
     say "waiting for the candidate images"
     until [ -s "$TICO_JOURNEY_IMAGES_READY" ]; do sleep 0.5; done
     [ "$(cat "$TICO_JOURNEY_IMAGES_READY")" = ok ] || { say "the candidate images did not build"; return 1; }
+    if ! { docker tag "$(given_image server)" "$SERVER_IMAGE:$CAND" && docker tag "$(given_image runner)" "$RUNNER_IMAGE:$CAND" &&
+      docker tag "$(given_image updater)" "$UPDATER_IMAGE:$CAND"; }; then
+      say "the caller's candidate images are missing: ${TICO_JOURNEY_CANDIDATE_IMAGES:-TICO_JOURNEY_CANDIDATE_IMAGES is not set}"; return 1
+    fi
   elif [ "$LOCAL" = 1 ]; then
     say "building the candidate images from this checkout"
     for target in "server:$SERVER_IMAGE" "runner:$RUNNER_IMAGE" "updater:$UPDATER_IMAGE"; do
@@ -477,7 +493,8 @@ candidate_images() {  # the candidate's server, runner and updater images in the
     done
   else
     say "pulling the $CAND images"
-    for image in "$SERVER_IMAGE" "$UPDATER_IMAGE" "$RUNNER_IMAGE"; do docker pull -q "$image:$CAND" >/dev/null || { say "$image:$CAND is not published"; return 1; }; done
+    for image in "$PUBLISHED" "$PUBLISHED-updater" "$PUBLISHED-runner"; do docker pull -q "$image:$CAND" >/dev/null || { say "$image:$CAND is not published"; return 1; }; done
+    own_images "$CAND" || { say "the $CAND images are not in the local cache"; return 1; }
   fi
   CAND_READY=1
 }
@@ -633,16 +650,7 @@ step_second_hop() {
 step_backup() {
   [ -x docker/backup-test.sh ] || return 1
   # The upgrade may have failed before building; do not misreport a missing image as MinIO failure.
-  if ! docker image inspect "$SERVER_IMAGE:$CAND" >/dev/null 2>&1; then
-    if [ "$LOCAL" = 1 ]; then
-      docker build -q --target server --build-arg "TICO_VERSION=$CAND" \
-        --build-arg "TICO_COMMIT=$(git rev-parse HEAD)" \
-        --build-arg "TICO_REPOSITORY=${TICO_JOURNEY_REPOSITORY:-ticoteam/tico}" \
-        -t "$SERVER_IMAGE:$CAND" . >/dev/null || return 1
-    else
-      docker pull -q "$SERVER_IMAGE:$CAND" >/dev/null || return 1
-    fi
-  fi
+  docker image inspect "$SERVER_IMAGE:$CAND" >/dev/null 2>&1 || { CAND_READY=0; candidate_images; } || return 1
   # Its own project, network and MinIO.
   TICO_IMAGE="$SERVER_IMAGE" TICO_TAG="$CAND" docker/backup-test.sh > "$WORK/backup.log" 2>&1 || { tail -n 15 "$WORK/backup.log" | sed 's/^/    /'; say "docker/backup-test.sh failed: $(tail -n 3 "$WORK/backup.log" | tr '\n' ' ')"; return 1; }
 }

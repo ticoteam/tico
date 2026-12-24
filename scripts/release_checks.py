@@ -51,6 +51,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from xml.etree import ElementTree
 
 
@@ -711,12 +712,19 @@ def release(args):
         if not edge_ok:
             print('Release check failed: the gate stacks cannot hold their edge networks side by side', flush=True)
             return 1
+        # A local build never takes a published name: its version may be a release that this computer has cached, and
+        # another journey may be upgrading from. The journey removes these references when it ends.
+        own = f'journey-{uuid.uuid4().hex[:8]}'
+        journey_images = {
+            target: f'{published}:{candidate}' if prebuilt else f'{local}:{own}' for target, published, local in IMAGES
+        }
         journey_env = {
             **base_env,
             'TICO_JOURNEY_IMAGES_READY': str(ready),
             'TICO_JOURNEY_EDGE': EDGE['journey'],
             'TICO_BACKUP_EDGE': EDGE['backup-test'],
             'TICO_JOURNEY_CANDIDATE': candidate,
+            'TICO_JOURNEY_CANDIDATE_IMAGES': ','.join(f'{target}={ref}' for target, ref in journey_images.items()),
         }
         journey_cmd = ['bash', 'scripts/journey-test.sh', '--release'] + (
             ['--previous', args.previous] if args.previous else []
@@ -735,13 +743,13 @@ def release(args):
                         '-c',
                         'docker pull -q "$0" && docker tag "$0" "$1" && docker tag "$0" "$2"',
                         prebuilt[target],
-                        f'{published}:{candidate}',
+                        journey_images[target],
                         f'{local}:local',
                     ],
                     logs,
                     base_env,
                 )
-                for target, published, local in IMAGES
+                for target, _, local in IMAGES
             ]
         else:
             builds = [
@@ -760,7 +768,7 @@ def release(args):
                         '--build-arg',
                         f'TICO_REPOSITORY={os.environ.get("TICO_JOURNEY_REPOSITORY", "ticoteam/tico")}',
                         '-t',
-                        f'{published}:{candidate}',
+                        journey_images[target],
                         '-t',
                         f'{local}:local',
                         '.',
@@ -768,7 +776,7 @@ def release(args):
                     logs,
                     base_env,
                 )
-                for target, published, local in IMAGES
+                for target, _, local in IMAGES
             ]
         build_codes = [build.join() for build in builds]  # wait for every build, including after a failed one
         built = all(code == 0 for code in build_codes)
