@@ -50,6 +50,7 @@ SWEEP_HOURS = 6  # the runs created this far back are listed each sweep
 PAGES = 5  # 100 runs a page
 SWEEP_SECONDS = 30.0  # a pass reads jobs no longer than this; the rest wait for the next pass
 SETTLE_SECONDS = 10.0  # a permit request reads GitHub no longer than this (remote.py waits 30 s for its answer)
+SETTLE_PAGES = 10  # GitHub lists a search's newest 1,000 runs and no more
 SWEEP_FAILURES = 3  # after this many failed job reads GitHub is in trouble: the rest wait for the next pass
 REMOTE_TITLE = re.compile(r"Remote run ([0-9a-f]{12})")
 REMOTE_ID = re.compile(r"[0-9a-f]{12}")
@@ -503,7 +504,8 @@ def settle_fetch(
     waiting: set[str],
     clock: Callable[[], float] = time.monotonic,
 ) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
-    """The runs of `waiting` (remote ids) that GitHub says have finished, with their jobs. Each run is read by itself,
+    """The runs of `waiting` (remote ids) that GitHub says have finished, with their jobs. The list is read newest first,
+    until every one of them is found: other tickets' runs can fill any number of its pages. Each run is read by itself,
     since the list can lag behind a run that has just ended. Outside any write."""
     if not repo or github_app is None or not waiting:
         return []
@@ -511,25 +513,30 @@ def settle_fetch(
     token = cast(str, cast(Any, github_app).mint([repo], {"actions": "read"})[0])
     headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
     since = _shift(at, hours=-RESERVE_HOURS)[:19] + "Z"
-    status, body = _github_get(
-        github_app,
-        f"/repos/{repo}/actions/workflows/remote-run.yml/runs",
-        headers,
-        {"created": ">=" + since, "per_page": 100},
-    )
-    if status != 200:
-        raise RuntimeError(f"GitHub would not list the remote runs ({status})")
-    listed: list[dict[str, Any]] = body.get("workflow_runs") or []
+    left = set(waiting)
     read: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-    for row in listed:
-        found = REMOTE_TITLE.search(str(row.get("display_title") or ""))
-        if not found or found.group(1) not in waiting:
-            continue
-        if clock() - begun > SETTLE_SECONDS:
+    for page in range(1, SETTLE_PAGES + 1):
+        status, body = _github_get(
+            github_app,
+            f"/repos/{repo}/actions/workflows/remote-run.yml/runs",
+            headers,
+            {"created": ">=" + since, "per_page": 100, "page": page},
+        )
+        if status != 200:
+            raise RuntimeError(f"GitHub would not list the remote runs ({status})")
+        listed: list[dict[str, Any]] = body.get("workflow_runs") or []
+        for row in listed:
+            found = REMOTE_TITLE.search(str(row.get("display_title") or ""))
+            if not found or found.group(1) not in left:
+                continue
+            if clock() - begun > SETTLE_SECONDS:
+                return read
+            left.remove(found.group(1))
+            status, run = _github_get(github_app, f"/repos/{repo}/actions/runs/{row['id']}", headers, {})
+            if status == 200 and run.get("status") == "completed":
+                read.append((run, _jobs(github_app, repo, row["id"], headers)))
+        if not left or len(listed) < 100 or clock() - begun > SETTLE_SECONDS:
             break
-        status, run = _github_get(github_app, f"/repos/{repo}/actions/runs/{row['id']}", headers, {})
-        if status == 200 and run.get("status") == "completed":
-            read.append((run, _jobs(github_app, repo, row["id"], headers)))
     return read
 
 

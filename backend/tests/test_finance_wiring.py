@@ -975,9 +975,10 @@ def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
 
 
 class RemoteRuns(FakeGitHub):
-    """The ticket's remote runs, whose list still says `queued` just after they ended; `state` is each run's own page."""
+    """The ticket's remote runs, whose list still says `queued` just after they ended; `state` is each run's own page.
+    `newer` runs of other tickets come before them in the list."""
 
-    def __init__(self, state, jobs):
+    def __init__(self, state, jobs, newer=0):
         runs = [
             {
                 "id": n,
@@ -987,12 +988,15 @@ class RemoteRuns(FakeGitHub):
             }
             for n in state
         ]
-        super().__init__(runs, jobs)
+        others = [{**runs[0], "id": n, "display_title": f"Remote run {n:012x}"} for n in range(9000, 9000 + newer)]
+        super().__init__(others + runs, jobs)
         self.state = state
 
     def _call(self, method, path, headers=None, params=None):
         if path.endswith("/workflows/remote-run.yml/runs"):
-            return Response(200, {"workflow_runs": [{**run, "status": "queued"} for run in self.runs]})
+            end = params["page"] * params["per_page"]
+            listed = self.runs[end - params["per_page"] : end]
+            return Response(200, {"workflow_runs": [{**run, "status": "queued"} for run in listed]})
         if path.endswith("/jobs"):
             return super()._call(method, path, headers, params)
         run = next(run for run in self.runs if str(run["id"]) == path.rsplit("/", 1)[-1])
@@ -1025,6 +1029,20 @@ def test_a_permit_counts_the_tickets_cancelled_runs_at_what_they_used(books, sha
     assert settle(RemoteRuns({7001: "completed", 7002: "completed"}, jobs)) == 0
     with books.transaction() as c:
         assert not c.execute("SELECT 1 FROM fin_holds WHERE source='ci' AND status='held'").fetchone()
+        assert ci_runs.permit(c, CI_BOT, ask, 0.0016, 120, AT)["allowed"] is True
+
+
+def test_a_cancelled_run_behind_other_tickets_runs_in_the_list_still_frees_its_minutes(books):
+    with books.transaction() as c:
+        task_id = ticket(c)
+        for n in (7001, 7002):
+            permit(c, task_id, remote_id=f"{n:012x}", minutes=60)
+    jobs = {7001: [never_ran()], 7002: [never_ran()]}
+    # 199 newer runs: one of the ticket's is the last on page two, the other the first on page three.
+    github = RemoteRuns({7001: "completed", 7002: "completed"}, jobs, newer=199)
+    ask = ci_runs.Permit(task_id=task_id, remote_id="0000000000ff", cpus=4, minutes=60)
+    ci_runs.settle_ticket(books, github, "ticoteam/tico", ask, 0.0016, 120, AT)
+    with books.transaction() as c:
         assert ci_runs.permit(c, CI_BOT, ask, 0.0016, 120, AT)["allowed"] is True
 
 
