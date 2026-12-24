@@ -1068,6 +1068,64 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
 }
 
 #[tokio::test]
+async fn a_moved_agents_idle_worktrees_go_and_come_back_with_their_work() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let path = |task: &str| sessions::path_for(&projects, "ops", task);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+    let age = |task: &str| {
+        let admin = main.join(".git/worktrees").join(task);
+        for p in [path(task), admin.join("index"), admin.join("logs/HEAD")] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+    };
+    for task in ["idle", "open", "fresh"] {
+        let made = sessions::ensure(&main, &path(task), task, &env).await;
+        assert_eq!(made.unwrap().1, "");
+    }
+    std::fs::write(path("idle").join("draft.md"), "unsaved").unwrap();
+    sh(
+        &path("idle"),
+        &["commit", "-q", "--allow-empty", "-m", "unpushed"],
+    );
+    let commit = sh(&path("idle"), &["rev-parse", "HEAD"]);
+    age("idle");
+    age("open");
+
+    let config_file = tmp.0.join("runner.json");
+    std::fs::write(&config_file, json!({"projects_dir": projects}).to_string()).unwrap();
+    let runner = crate::runner::Runner::new(
+        crate::config::Config::load(&config_file).unwrap(),
+        crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    );
+    let assign = |bots: Vec<Value>| {
+        *runner.assignments.lock().unwrap() = std::sync::Arc::new(bots);
+    };
+    assign(vec![json!({"bot": "ops"})]);
+    assert!(runner.moved_worktrees().is_empty(), "its agent lives here");
+
+    assign(vec![]);
+    let held = std::collections::HashSet::from([path("open").join("server.log")]);
+    runner.evict_moved(runner.moved_worktrees(), &held).await;
+    assert!(!path("idle").exists());
+    assert!(
+        path("open").exists(),
+        "a process still has a file in it open"
+    );
+    assert!(path("fresh").exists(), "it changed today");
+
+    let back = sessions::ensure(&main, &path("idle"), "idle", &env).await;
+    assert_eq!(back.unwrap().1, "");
+    assert_eq!(sh(&path("idle"), &["rev-parse", "HEAD"]), commit);
+    assert_eq!(
+        std::fs::read_to_string(path("idle").join("draft.md")).unwrap(),
+        "unsaved"
+    );
+}
+
+#[tokio::test]
 async fn opening_or_closing_a_session_keeps_an_unowned_eviction_directory() {
     let tmp = Tmp::new();
     let (projects, main) = bot_checkout(&tmp.0);

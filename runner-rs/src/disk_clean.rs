@@ -573,7 +573,7 @@ fn under(root: &Path, relative: &str) -> Option<PathBuf> {
     path.is_dir().then_some(path)
 }
 
-fn held_under(path: &Path, held: &HashSet<PathBuf>) -> bool {
+pub(crate) fn held_under(path: &Path, held: &HashSet<PathBuf>) -> bool {
     held.iter().any(|h| h.starts_with(path))
 }
 

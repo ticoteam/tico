@@ -110,7 +110,7 @@ pub struct Runner {
     pub upload_load: crate::upload_pace::Load,
     pub upload_bounds: crate::upload_pace::Bounds,
     /// The last `runners/assignments` answer. A writer replaces the Arc; a reader takes a clone of it, not the list.
-    assignments: Mutex<Arc<Vec<Value>>>,
+    pub(crate) assignments: Mutex<Arc<Vec<Value>>>,
     burst: Mutex<Vec<Value>>,
     /// Whether `assignments` holds an answer from the server yet, not the empty list it starts with.
     assignments_loaded: AtomicBool,
