@@ -19,8 +19,10 @@ def pool(api, name="Production", **fields):
         return pid
 
 
-def report(api, r, free, *bots, installed=True):
-    tools = {name: {"installed": installed} for name in ("fake", "pi", "codex", "claude", "claude-code")}
+def report(api, r, free, *bots, installed=True, state="idle"):
+    tools = {
+        name: {"installed": installed, "state": state} for name in ("fake", "pi", "codex", "claude", "claude-code")
+    }
     doc = dict(
         schema_version=1,
         isolated=True,

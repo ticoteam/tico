@@ -591,8 +591,9 @@ def tools_ready(document: Row, runtime: str, harness: str) -> bool:
     manifest = manifest_row.get("manifest") or harness
     tool: Row = document.get("harnesses", empty).get(manifest) or empty
     return (
+        # Whatever its state: an update is staged beside the version in use, which works until the switch, and a daily
+        # one can wait days for quiet sessions. While a first install runs, `installed` is false unless PATH has a copy.
         tool.get("installed") is True
-        and tool.get("state") not in ("installing", "updating")
         and (document.get("runtimes", empty).get(runtime) or empty).get("installed") is True
     )
 

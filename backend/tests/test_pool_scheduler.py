@@ -44,6 +44,18 @@ def test_byo_first_and_wakeable_fallback(cloud):
         assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
 
 
+def test_a_computer_whose_tools_wait_to_update_still_takes_agents(cloud):
+    api = cloud.api
+    pid = pool(api)
+    byo = add(api, pid)
+    report(api, byo, 70, state="updating")
+    with cloud.store.read() as c:
+        assert [m["id"] for m in scheduler.options(c, pid, "ops")] == [byo["runner_id"]]
+    report(api, byo, 70, installed=False, state="installing")
+    with cloud.store.read() as c:
+        assert scheduler.options(c, pid, "ops") == []
+
+
 def test_offline_only_evacuates_published_claimable_work(cloud):
     api = cloud.api
     pid = pool(api)
