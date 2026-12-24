@@ -143,6 +143,33 @@ def test_work_spreads_onto_a_rented_computer_that_never_pauses_and_stays_there(c
     assert gentle(cloud, "ops", "finance") == spread, "A restart is no reason to leave"
 
 
+def test_uneven_load_moves_an_agent_every_half_hour_until_it_is_even(cloud):
+    api = cloud.api
+    pid = pool(api)
+    own = add(api, pid)
+    rented = add(api, pid, 95, base_computer(cloud, CM.SHARED, 95))
+    bots = ["ops", "finance", "cpo"]
+    host(api, pid, own, *bots)
+    worked(cloud, *bots)
+    with cloud.store.transaction() as c:
+        # So much that moving it only makes the other computer the busy one: the two small ones go.
+        c.execute("UPDATE attempts SET started_at=? WHERE bot_id='cpo'", (CM.stamp(cloud.at[0] - 4 * 7200),))
+        CM.save(c, CM.SHARED, always_on=1)
+
+    def moved():
+        report(api, own, 70, *bots)
+        report(api, rented, 95, *bots)
+        return gentle(cloud, *bots).count(rented["runner_id"])
+
+    def half_an_hour_later():
+        with cloud.store.transaction() as c:
+            CM.put_meta(c, bases.GENTLE_KEY + own["runner_id"], str(cloud.at[0] - bases.EVEN_GAP))
+        return moved()
+
+    assert [moved(), moved()] == [1, 1]
+    assert [half_an_hour_later(), half_an_hour_later()] == [2, 2], "The large one stays: it evens nothing"
+
+
 def test_an_agent_the_pool_keeper_moved_is_not_sent_back_to_even_the_load(cloud):
     api = cloud.api
     pid = pool(api)
