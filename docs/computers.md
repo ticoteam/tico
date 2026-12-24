@@ -442,6 +442,22 @@ tico compute stop <job>
   Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.
 - Jobs and their files are deleted seven days after they end.
 
+### Move an agent to more room
+
+An agent whose own turns need more disk, memory or Docker than its computer has asks to move:
+
+```bash
+tico compute move --about "Build the full site" --disk 80 --memory 8
+```
+
+- With the room already there, Tico says so and nothing moves. Otherwise the agent ends its turn, and moves to a computer
+  of its Pool once one has the room and none of its turns is running. Tico wakes it there, on the task or in the chat it
+  asked from.
+- Only what is on GitHub comes along, so the agent commits and pushes first. An agent whose repository is on no GitHub
+  stays, and `tico compute show` says why.
+- The request waits like a job: a message after 15 minutes, for up to a day. An agent an admin keeps on one computer
+  cannot move itself.
+
 ## The computers list
 
 Pool members appear in their Pool. **Your computers** lists standalone machines, including those with no agents. On a phone the row wraps onto two lines.

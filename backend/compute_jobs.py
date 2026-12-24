@@ -11,6 +11,8 @@
   up, gives the job back to the queue. MAX_STARTS starts in all.
 - The agent that asked is woken, on the task or in the chat it asked from, when its job ends and once when it has
   waited STUCK_SECONDS, so it can ask for less or say what it needs.
+- An agent whose own turns need more room asks to move (`moves`): the same queue finds the computer, the move happens once
+  no turn of its runs (`shift`), and it is woken there to go on.
 """
 
 import base64
@@ -23,7 +25,8 @@ from types import SimpleNamespace
 from fastapi import Query, Request
 from pydantic import Field
 
-from . import api_routing, blobs as B, cloud_machines as CM, hubdb_pools as pools, performance, pool_scheduler
+from . import api_routing, blobs as B, bot_settings, cloud_machines as CM, cloud_machines_bases as bases
+from . import hubdb_pools as pools, performance, pool_scheduler
 from . import runner_online, start_places
 from . import task_privacy as privacy
 from .api_answers.compute_jobs import ComputeJob, ComputeJobList, ComputeOutput
@@ -38,6 +41,7 @@ BODY = api_routing.BodyLimit(14_000_000, roles=("bot", "human", "owner"))
 REPORT = api_routing.BodyLimit(14_000_000, roles=("runner",))
 OPEN_PER_ACTOR = 20
 DISK_MAX = 2000
+AFTER_TURN = "It moves when none of your turns is running"
 QUEUE_HOURS = 24
 STUCK_SECONDS = 15 * 60
 # How a runner says it ended a job because the disk was nearly full (`over` in runner-rs/src/jobs.rs).
@@ -68,6 +72,13 @@ class ComputeRun(Contract):
     files_base64: str = Field("", max_length=13_400_000)
 
 
+class ComputeMove(Contract):
+    about: str = Field("", max_length=500)
+    memory_gb: float = Field(2, ge=0.25, le=512)
+    disk_gb: float = Field(5, ge=0, le=DISK_MAX)
+    docker: bool = False
+
+
 class ComputeReport(Contract):
     state: str = Field(pattern="^(running|done|failed|stopped)$")
     starting: bool = False
@@ -83,6 +94,7 @@ def view(row, *, log=True):
     return {
         **out,
         "docker": bool(row["docker"]),
+        "moves": bool(row["moves"]),
         "computer": row["label"],
         "log": row["log"] if log else "",
         "has_output": bool(row["output_blob"]),
@@ -142,7 +154,7 @@ def pool_for(c, deps, who, asked):
         return pools.find(c, asked or "default")
     from clients import harness_manifests
 
-    from . import bot_settings, gateway_connection
+    from . import gateway_connection
 
     bot = who.actor.removeprefix("bot:")
     config = bot_settings.read(c, bot)
@@ -185,6 +197,7 @@ def room(c, pid, at):
             {
                 "id": m["id"],
                 "label": m["label"],
+                "member": m,
                 "disk": m["disk"],
                 "disk_busy": start_places.disk_busy(m),
                 "docker": pool_scheduler.docker(m),
@@ -259,7 +272,39 @@ def stuck(c, job, why, computers):
     )
 
 
-def place(c, pid):
+def shift(c, execution, job, fits):
+    """Move the agent to the best computer that has the room it asked for, and wake it there. Returns why it stays for
+    now: `Execution.assign` refuses while a turn of its runs, or while its repository is only on the computer it is on."""
+    if not execution:
+        return AFTER_TURN
+    bot, at = job["bot"], CM.now()
+    held = c.execute("SELECT runner_id,generation FROM assignments WHERE bot=?", (bot,)).fetchone()
+    config = bot_settings.read(c, bot)
+    why = "Waiting for a computer that can run this agent's model"
+    for m in fits:
+        if held and m["id"] == held["runner_id"]:
+            end(c, job, "done", f"{m['label']}, where you already are, has the room now", runner_id=m["id"])
+            return ""
+        if not pool_scheduler.compatible(m["member"], bot, config):
+            continue
+        c.execute("SAVEPOINT compute_move")
+        try:
+            asked = SimpleNamespace(runner_id=m["id"], expected_generation=held["generation"] if held else 0)
+            execution.assign(c, execution.auth.owner_identity(c), bot, asked)
+        except Problem as refused:
+            c.execute("ROLLBACK TO compute_move")
+            why = AFTER_TURN if refused.code == "busy" else refused.detail[:300]
+            continue
+        finally:
+            c.execute("RELEASE compute_move")
+        bases.settle(c, bot, at)
+        now_on = f"You are on {m['label']} now, with {m['disk']['free_bytes'] // GB} GB of disk free. Go on there"
+        end(c, job, "done", now_on, runner_id=m["id"])
+        return ""
+    return why
+
+
+def place(c, pid, execution=None):
     """Give the Pool's waiting jobs a computer, oldest first; a small one may pass a large one that finds no room."""
     now = H.now()
     for row in c.execute(
@@ -286,7 +331,13 @@ def place(c, pid):
                 c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
             stuck(c, job, why, computers)
             continue
-        best = min(fits, key=lambda m: (m["disk_busy"], m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
+        fits.sort(key=lambda m: (m["disk_busy"], m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
+        if job["moves"]:
+            why = shift(c, execution, job, fits)
+            if why and why != job["reason"]:
+                c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
+            continue
+        best = fits[0]
         c.execute(
             "UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,reason='' WHERE id=?",
             (best["id"], now, job["id"]),
@@ -300,8 +351,8 @@ def place(c, pid):
 class Upkeep:
     """The loop that gives waiting jobs a computer, takes them back from one that is gone, and drops old ones."""
 
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, execution=None):
+        self.store, self.execution = store, execution
         self.since = self.last = time.time()
 
     def periodic(self):
@@ -327,7 +378,7 @@ class Upkeep:
             if at - self.since >= GONE_SECONDS:
                 give_back(c)
             for row in c.execute("SELECT DISTINCT pool_id FROM compute_jobs WHERE state='queued'").fetchall():
-                place(c, row["pool_id"])
+                place(c, row["pool_id"], self.execution)
             forget(c)
 
 
@@ -370,7 +421,7 @@ def tell(c, job, news):
     from .execution import Execution
 
     read = f" Read it with `tico compute show {job['id']}`."
-    words = f"Your job {job['name']} ({job['id']}) {news}{read}"
+    words = f"Your {'move' if job['moves'] else 'job'} {job['name']} ({job['id']}) {news}{read}"
     if job["task_id"]:
         task = H.task(c, job["task_id"])
         if watchers.live(task):
@@ -438,6 +489,58 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
         return view(c.execute(SELECT + " WHERE j.id=?", (row["id"],)).fetchone())
 
     return deps.mutate(request, said, run)
+
+
+@router.post(
+    "/api/v2/compute/moves",
+    **api_v2("Computers", "moveForCompute", "Move the calling agent to a computer of its Pool with room", ComputeJob),
+)
+def ask_move(request: Request, body: ComputeMove, deps: Injected):
+    who = request.state.identity
+
+    def run(c):
+        if who.role != "bot":
+            raise Problem("forbidden", "Agents ask for this themselves; move one with `tico bot place`", 403)
+        bot = who.actor.removeprefix("bot:")
+        own = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
+        if not own or c.execute("SELECT 1 FROM assignment_pins WHERE bot=?", (bot,)).fetchone():
+            raise Problem("conflict", "This agent is kept on its computer; an admin can place it in a Pool", 409)
+        if c.execute("SELECT 1 FROM compute_jobs WHERE bot=? AND moves=1 AND state='queued'", (bot,)).fetchone():
+            raise Problem("conflict", "You already asked to move; stop that first to ask for something else", 409)
+        attempt, now = who.attempt_id or None, H.now()
+        task = c.execute("SELECT task_id FROM attempts WHERE id=?", (attempt,)).fetchone() if attempt else None
+        here = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
+        memory, disk = body.memory_gb * GB, body.disk_gb * GB
+        # Answered at once, with no wake, when it needs no move.
+        roomy = [m for m in room(c, own["pool_id"], CM.now()) if not refusal(m, memory, disk, body.docker)]
+        stays = next((m for m in roomy if here and m["id"] == here["runner_id"]), None)
+        row = {
+            "id": H.new_id(),
+            "pool_id": own["pool_id"],
+            "actor": who.actor,
+            "bot": bot,
+            "attempt_id": attempt,
+            "task_id": task["task_id"] if task else None,
+            "name": "to more room",
+            "about": body.about.strip(),
+            "command": "",
+            "memory_gb": body.memory_gb,
+            "disk_gb": body.disk_gb,
+            "docker": body.docker,
+            "hours": 0,
+            "moves": 1,
+            "state": "done" if stays else "queued",
+            "runner_id": stays["id"] if stays else None,
+            "reason": f"{stays['label']}, where you already are, has the room" if stays else AFTER_TURN,
+            "created_at": now,
+            "queued_at": now,
+            "ended_at": now if stays else None,
+        }
+        c.execute(f"INSERT INTO compute_jobs({','.join(row)}) VALUES({','.join('?' * len(row))})", (*row.values(),))
+        place(c, own["pool_id"])
+        return view(c.execute(SELECT + " WHERE j.id=?", (row["id"],)).fetchone())
+
+    return deps.mutate(request, body, run)
 
 
 @router.get("/api/v2/compute/jobs", **api_v2("Computers", "listComputeJobs", "List your jobs", ComputeJobList))

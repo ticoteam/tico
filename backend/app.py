@@ -790,7 +790,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             # Commands agents run on their Pool (backend/compute_jobs.py): placed, taken back and dropped.
             from . import compute_jobs
 
-            loops.start(compute_jobs.Upkeep(store).periodic())
+            loops.start(compute_jobs.Upkeep(store, execution).periodic())
             # Decide moves an agent when a computer is full or its Pool has guidance (backend/pool_keeper.py).
             from . import pool_keeper
 

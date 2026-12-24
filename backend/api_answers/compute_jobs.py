@@ -18,6 +18,7 @@ class ComputeJob(TypedDict):
     disk_gb: float
     hours: float
     docker: bool
+    moves: bool
     starts: int
     exit_code: int | None
     log: str

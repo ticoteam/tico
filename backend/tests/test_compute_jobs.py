@@ -324,3 +324,71 @@ def test_an_agent_hears_in_its_chat_once_that_its_job_is_stuck_and_again_when_it
     look(api)
     post(api, "runners/compute/" + job["id"], {"state": "done", "exit_code": 0}, token=only["token"])
     assert len(said(api, job, "ended: done")) == 1
+
+
+def mover(api, home):
+    """A running turn of an agent in the default Pool, on `home`."""
+    r, _, attempt = setup_attempt(api)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO bot_pools(bot,pool_id,updated_at) VALUES(?,'default',?)", (attempt["bot"], H.now())
+        )
+        c.execute("UPDATE assignments SET runner_id=? WHERE bot=?", (home["runner_id"], attempt["bot"]))
+        c.execute("UPDATE attempts SET runner_id=? WHERE id=?", (home["runner_id"], attempt["id"]))
+    return r, attempt
+
+
+def home_of(api, bot):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()[0]
+
+
+def work(api):
+    CJ.Upkeep(api.app.state.store, api.app.state.execution).one_pass()
+
+
+def test_an_agent_that_needs_room_moves_after_its_turn_and_is_woken_there(api, monkeypatch):
+    small, large = pool(api, "small", "large")
+    sample(api, small, free_disk=40)
+    sample(api, large, free_disk=150, turns=9)
+    monkeypatch.setattr(CJ.pool_scheduler, "compatible", lambda member, bot, config: member["label"] == "large")
+    _, attempt = mover(api, small)
+    bot, token = attempt["bot"], attempt["token"]
+    asked = post(api, "compute/moves", {"disk_gb": 80, "about": "A big build"}, token=token)
+    assert (asked["state"], asked["moves"], asked["reason"]) == ("queued", True, CJ.AFTER_TURN)
+    post(api, "compute/moves", {"disk_gb": 90}, token=token, expected=409)
+    work(api)
+    assert home_of(api, bot) == small["runner_id"], "its turn still runs"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id=?", (attempt["id"],))
+    work(api)
+    assert home_of(api, bot) == large["runner_id"]
+    (told,) = said(api, asked, "ended: done")
+    assert "You are on large now, with 150 GB of disk free" in told
+    assert beat(api, large)["compute_jobs"] == [], "a move is no command for the computer"
+    work(api)
+    assert len(said(api, asked, "ended: done")) == 1
+
+
+def test_a_move_is_not_needed_where_there_is_room_and_waits_where_there_is_none(api):
+    (only,) = pool(api, "only")
+    _, attempt = mover(api, only)
+    stays = post(api, "compute/moves", {"disk_gb": 50}, token=attempt["token"])
+    assert (stays["state"], stays["computer"], stays["reason"]) == (
+        "done",
+        "only",
+        "only, where you already are, has the room",
+    )
+    assert said(api, stays, "ended") == [], "the answer said it"
+    waits = post(api, "compute/moves", {"disk_gb": 500}, token=attempt["token"])
+    assert (waits["state"], waits["reason"]) == ("queued", "Waiting for disk space on a computer")
+    assert post(api, f"compute/jobs/{waits['id']}/stop", {}, token=attempt["token"])["state"] == "stopped"
+
+
+def test_only_an_agent_no_admin_keeps_in_place_moves_itself(api):
+    (only,) = pool(api, "only")
+    post(api, "compute/moves", {}, expected=403)
+    _, attempt = mover(api, only)
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO assignment_pins(bot) VALUES(?)", (attempt["bot"],))
+    post(api, "compute/moves", {}, token=attempt["token"], expected=409)
