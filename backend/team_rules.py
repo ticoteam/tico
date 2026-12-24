@@ -1,8 +1,8 @@
-"""Company permission rules (6 toggles) and operational rule compatibility shims.
+"""Company permission rules (8 toggles) and operational rule compatibility shims.
 
 One record, `rules`, holds only what the owner (or an admin for ADMIN_RULES) changed.
 
-The 6 real company permission toggles (`PERMISSION_RULES`):
+The 8 real company permission toggles (`PERMISSION_RULES`):
   1. `delegated_bots_direct`     Assistant, Agent Ops, and Tools Owner run safe Direct writes without a Confirm card
                                  (merges legacy `assistant_direct`, `assistant_approvals`, `agent_ops_direct` via AND)
   2. `agent_ops_manages_bots`    Agent Ops, in its own scheduled runs, manages every non-built-in bot
@@ -10,6 +10,8 @@ The 6 real company permission toggles (`PERMISSION_RULES`):
   4. `members_add_bots_and_keys` Members add bots (within Limits) and store vault keys for bots they manage
   5. `support_access`            An owner or admin may let Tico support in from a ticket
   6. `personal_token_approvals` A person may give their own OK using a personal API credential
+  7. `bot_owners_give_access`    Whoever manages a bot gives it repositories in use and tools they can see (off by default)
+  8. `repository_write_when_asked`  Write on a repository in use is granted when a bot asks, as Read is (off by default)
 
 Non-permission operational settings (`RELOCATED_DEFAULTS`, `NUMBERS`) remain stored here as compatibility shims for
 their owning surfaces (Tasks, Rules, Limits, Support outbound) so nothing breaks while those surfaces own them.
@@ -36,7 +38,7 @@ def register_support_access_off(end):
         SUPPORT_ACCESS_OFF.append(end)
 
 
-# The 6 real company permission toggles.
+# The 8 real company permission toggles.
 PERMISSION_RULES = {
     "delegated_bots_direct": True,  # Assistant, Agent Ops, and Tools Owner run safe Direct writes without a Confirm card
     "agent_ops_manages_bots": True,  # Agent Ops, in its own runs, manages every bot that is not built in
@@ -44,6 +46,8 @@ PERMISSION_RULES = {
     "members_add_bots_and_keys": True,  # members add bots and store credentials for bots they manage
     "support_access": True,  # an owner or admin may let Tico support in from a ticket
     PERSONAL_TOKEN_APPROVALS: True,
+    "bot_owners_give_access": False,  # whoever manages a bot gives it repositories in use and tools they can see
+    "repository_write_when_asked": False,  # an access request for Write on a repository in use is granted at once
 }
 
 # Non-permission operational toggles kept as compatibility shims for their owning surfaces.
@@ -82,7 +86,7 @@ RETIRED_META = {
     },
 }
 
-# Active boolean rules (6 permission toggles + relocated operational shims).
+# Active boolean rules (8 permission toggles + relocated operational shims).
 DEFAULTS = {**PERMISSION_RULES, **RELOCATED_DEFAULTS}
 
 # Rules an admin may change too, not only the owner (Settings > General / Rules).
@@ -98,7 +102,7 @@ CREDENTIAL_RULES = (
     "support_access",
 )
 
-# Rules controlling delegated bots' own powers: always require the owner's own tap (never direct for Agent Ops or Assistant).
+# Rules controlling delegated bots' own powers, or what a bot reaches by asking: always require the owner's own tap (never direct for Agent Ops or Assistant).
 OWN_POWER_RULES = (
     "delegated_bots_direct",
     "assistant_direct",
@@ -106,6 +110,8 @@ OWN_POWER_RULES = (
     "agent_ops_direct",
     "agent_ops_manages_bots",
     "managers_manage_reports",
+    "bot_owners_give_access",
+    "repository_write_when_asked",
 )
 
 # A rule whose default the server's environment sets (`TICO_TOPIC_FRESH=1` on Tico Team's own server).
@@ -169,7 +175,7 @@ def _resolve_members_add_bots_and_keys(stored):
 
 
 def load(c):
-    """Every rule with its effective value: the 6 canonical toggles, relocated operational keys, legacy aliases, and
+    """Every rule with its effective value: the 8 canonical toggles, relocated operational keys, legacy aliases, and
     any still-enforced retired restrictive keys."""
     stored = _stored(c)
     delegated_direct = _resolve_delegated_direct(stored)
@@ -194,7 +200,7 @@ def load(c):
 
 
 def company_rules(c):
-    """The 6 real company permission toggles."""
+    """The 8 real company permission toggles."""
     loaded = load(c)
     return {name: loaded[name] for name in PERMISSION_RULES}
 

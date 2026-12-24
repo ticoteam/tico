@@ -462,10 +462,11 @@ Tools Owner and people name the bot with `--for`). It never files a task for it.
 - It already has that level (a grant, Everyone can read, a repository it reaches): the answer says so.
 - Read on a tool every bot could read by default (a Read key, or the proxy's read filter, and Everyone can read on), or on
   a repository the team ticked that is no bot's own, is granted at once. The person who added the tool or the
-  repository gets a card saying so, with Take back.
+  repository gets a card saying so, with Take back. With the team rule **Repository write when asked** on
+  ([Team rules](permissions.md#team-rules)), so is write on such a repository; Take back leaves the read it had.
 - Anything else (a write, a tool switched off, an Only listed tool, a database or a key on computers, a bot's
   repository) is one card for each of the bot's own owners who can see it through (grant it and read the task that
-  asked); when none of them can, for each person who can grant it, the one who added it first, in their chat with
+  asked), and with the team rule **Agent owners give access** on, each person above it on the org chart who can; when none of them can, for each person who can grant it, the one who added it first, in their chat with
   the Tools page's owner. The first Grant or Decline decides; the other copies show it and ask nothing.
 - Asking again adds nothing and notifies nobody, except from a task nobody asked can read: then each person who can
   grant it and read that task (and the task that first asked, if any) gets a card too, and the task waits on theirs.

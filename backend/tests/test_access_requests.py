@@ -145,6 +145,44 @@ def test_a_request_goes_to_the_bots_own_owner_alone_when_they_can_see_it_through
     assert [p.actor for p in people] == ["human:ben"] and len(seen) < 40, len(seen)
 
 
+def test_a_bots_manager_gives_it_a_tool_they_see_only_with_the_rule_on(api):
+    """The team rule `bot_owners_give_access`: Cara, a member, runs ops and reads Acme Search and Close."""
+    world(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+    made = {}
+    for name, host in (("Acme Search", "search.acme.example"), ("Acme Stock", "stock.acme.example")):
+        made[name] = tool(api, name, base_url="https://" + host)["id"]
+        key(api, made[name], SECRET + name[-5:])
+    seen, unseen, crm = made["Acme Search"], made["Acme Stock"], tool(api)["id"]
+    key(api, crm, SECRET + "-crm")
+    for tid in (seen, crm):
+        level(api, tid, "human:cara", "read")
+
+    off = ask(api, seen, "read_write")
+    assert "human:cara" not in cards(api, off["id"])
+    post(api, f"access-requests/{off['id']}/grant", {}, "cara-test", expected=403)
+    level(api, seen, "bot:ops", "read_write", "cara-test", expected=403)
+    post(api, f"access-requests/{off['id']}/decline", {})
+
+    put(api, "access/rules", {"bot_owners_give_access": True})
+    asked = ask(api, seen, "read_write")
+    assert "human:cara" in cards(api, asked["id"])
+    assert post(api, f"access-requests/{asked['id']}/grant", {}, "cara-test")["state"] == "granted"
+    assert lv(api, seen) == "read_write"
+    level(api, seen, "bot:ops", "none", "cara-test")  # and takes it away
+    assert lv(api, seen) != "read_write"
+
+    # Never a tool she does not see, a CRM tool she does, another bot, a person, or the tool itself.
+    for tid in (unseen, crm):
+        level(api, tid, "bot:ops", "read_write", "cara-test", expected=403)
+        assert "human:cara" not in cards(api, ask(api, tid, "read_write")["id"])
+    level(api, seen, "bot:cpo", "read", "cara-test", expected=403)
+    level(api, seen, "human:cara", "read_write", "cara-test", expected=403)
+    r = api.patch(f"/api/v2/api-tools/{seen}", json={"everyone_reads": False}, headers=headers("cara-test"))
+    assert r.status_code == 403, r.text
+
+
 def test_a_card_is_read_by_its_recipient_alone_in_their_agent_bar_chat_even_when_the_tools_owner_is_shared(api):
     world(api)
     owned_by_ben(api)

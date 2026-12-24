@@ -10,15 +10,14 @@ from backend import models as M
 from backend.store import H, digest, encode
 from backend.tests.helpers.api import headers
 
+SINCE = ("personal_token_approvals", "bot_owners_give_access", "repository_write_when_asked")
 WAVE_3B = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
 
 
 def _as_hashed(wave3b=False, **sent):
     """The body as a release before Wave 3b (and every release since) hashed it: every AccessRules field, the Wave 3b
     additions only when sent. `wave3b`: as the Wave 3b release itself did, those too when unset."""
-    body = {
-        k: None for k in M.AccessRules.model_fields if k != "personal_token_approvals" and (wave3b or k not in WAVE_3B)
-    }
+    body = {k: None for k in M.AccessRules.model_fields if k not in SINCE and (wave3b or k not in WAVE_3B)}
     body.update(sent)
     return body
 

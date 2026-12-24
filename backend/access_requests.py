@@ -11,13 +11,16 @@ owner and any person or their agent ask for a bot (`--for <bot>`). The answer, i
 - Read on a resource whose Read is enforceable is granted at once (`auto_approved`), with an audit event and a notice
   card to the resource's connector, who can take it back in one tap: a Tools tool that every bot could read by default
   (`default_read.enforceable`, Everyone can read on, not Only listed), and a repository the team ticked that is not a
-  bot's own. Writes, a tool whose switch is off, Only listed tools, a tool whose Read cannot be held to reads (database
-  URLs, SSH keys, files on computers) and bot repositories always ask.
+  bot's own. With the team rule `repository_write_when_asked` on, Write on such a repository too, never its workflows
+  (`_auto_repository`). Other writes, a tool whose switch is off, Only listed tools, a tool whose Read cannot be held
+  to reads (database URLs, SSH keys, files on computers) and bot repositories always ask.
 - Otherwise one card per person who can unblock it (`tool_access.may_change_access` for a tool; the Owner and the
-  admins for a repository, the Owner alone for a built-in bot), the resource's connector first, each in their chat
-  with the Tools page's owner (Agent Ops when there is none). The bot's own owners come first: when any of them can
-  finish it (`_finishes`), only they are asked. The first to Grant or Decline resolves it; every other copy of the card
-  shows it resolved and asks nothing.
+  admins for a repository, the Owner alone for a built-in bot; with the team rule `bot_owners_give_access` on, whoever
+  manages the bot too, for a repository in use or a tool they can see: `Auth.gives_access`), the resource's connector
+  first, each in their chat with the Tools page's owner (Agent Ops when there is none). The bot's own owners come first,
+  and with that rule on the people above it on the org chart with them (`_first_asked`): when any of them can finish it
+  (`_finishes`), only they are asked. The first to Grant or Decline resolves it; every other copy of the card shows it
+  resolved and asks nothing.
 
 A request closes itself the moment the access exists, however it was given: its card, the Tools page, the Tools Owner,
 the API, Everyone can read turning on, a repository change (`settled`, called from those writes, and the hourly
@@ -43,7 +46,7 @@ from contextlib import AbstractContextManager
 from fastapi import Request
 from pydantic import Field
 
-from . import api_routing, key_grants, read_cache, row_clock
+from . import api_routing, key_grants, read_cache, row_clock, team_rules
 from typing import TYPE_CHECKING, Any, cast
 
 from .deps import Deps, Injected
@@ -475,7 +478,8 @@ def _tool_grantable_by(c: Any, who: Any, tool_id: Any, subject: Any, level: Any,
 
 def may_unblock(c: Any, who: Any, row: Any, vault: Any, auth: Any, *, for_grant: bool = True, level: Any = None) -> Any:
     """Whether `who` can give this access: the one Tools rule + matching key capability for a tool; the page's
-    managers for a page; the Owner or an admin for a repository (the Owner alone for a built-in bot)."""
+    managers for a page; the Owner, an admin or whoever `repositories.owner_gives` lets for a repository (the Owner
+    alone for a built-in bot)."""
     if getattr(who, "support", None) or getattr(who, "role", "") not in ("owner", "human"):
         return False
     if row["resource_type"] == TOOL:
@@ -495,7 +499,10 @@ def may_unblock(c: Any, who: Any, row: Any, vault: Any, auth: Any, *, for_grant:
         return page is not None and bool(pages_mod.may_manage(c, auth, who, page))
     if auth.system_bot(H.actor_id(row["subject"])):
         return who.role == "owner"
-    return bool(auth.bot_admin(who))
+    R = _mod("repositories")
+    return bool(
+        auth.bot_admin(who) or R.owner_gives(c, auth, who, H.actor_id(row["subject"]), row["resource_id"], _org(c))
+    )
 
 
 def tool_keys_changed(c: Any, tool_id: Any) -> None:
@@ -526,6 +533,15 @@ def _bot_owners(c: Any, subject: Any) -> list[str]:
     return list(dict.fromkeys("human:" + str(pid).removeprefix("human:") for pid in ids if pid))
 
 
+def _first_asked(c: Any, auth: Any, subject: Any) -> list[str]:
+    """Who is asked before anyone else: the bot's owners, and with the team rule `bot_owners_give_access` on the people
+    above it on the org chart too."""
+    owners = _bot_owners(c, subject)
+    if not team_rules.load(c)["bot_owners_give_access"]:
+        return owners
+    return list(dict.fromkeys([*owners, *auth.people_above(c, H.actor_id(subject))]))
+
+
 def _finishes(c: Any, who: Any, row: Any, vault: Any, auth: Any) -> bool:
     """Whether `who` can see the request through: grant it, and read the task that waits on it (it pauses on them and
     their Decline wakes it)."""
@@ -536,10 +552,10 @@ def _finishes(c: Any, who: Any, row: Any, vault: Any, auth: Any) -> bool:
 
 
 def approvers(c: Any, row: Any, vault: Any, auth: Any) -> Any:
-    """Who is asked: the bot's own owners who can see it through (`_finishes`), read before anyone else; when none can,
-    everyone who can unblock it, the connector first, then the Owner, then the rest by name."""
+    """Who is asked: those of `_first_asked` who can see it through (`_finishes`), read before anyone else; when none
+    can, everyone who can unblock it, the connector first, then the Owner, then the rest by name."""
     people: list[Any] = []
-    for actor in _bot_owners(c, row["subject"]):
+    for actor in _first_asked(c, auth, row["subject"]):
         try:
             person = auth.identity_for_actor(c, actor)
         except Problem:
@@ -716,19 +732,19 @@ def _give_tool_read(c: Any, row: Any, keys: Any) -> Any:
 
 def _auto_repository(c: Any, auth: Any, row: Any) -> Any:
     """Read on a repository the team ticked that is no bot's own, for a bot whose access is its own repository or
-    chosen ones (All ticked repos already reaches every ticked one)."""
+    chosen ones (All ticked repos already reaches every ticked one). With the team rule `repository_write_when_asked`
+    on, Write too, also for a bot that reads All ticked repos."""
     R = _mod("repositories")
 
     repo = c.execute("SELECT * FROM repositories WHERE full_name=?", (row["resource_id"],)).fetchone()
     bot = H.actor_id(row["subject"])
-    if row["level"] != "read" or repo is None or auth.system_bot(bot):
+    write = row["level"] != "read"
+    if (write and not team_rules.load(c)["repository_write_when_asked"]) or repo is None or auth.system_bot(bot):
         return False
-    if not repo["enabled"] or repo["bot_repo"] or repo["reachable"] == 0:
-        return False
-    if repo["full_name"].split("/")[-1].lower().startswith("bot-"):
+    if not repo["enabled"] or repo["reachable"] == 0 or R.is_bot_repository(c, repo["full_name"], _org(c)):
         return False
     try:
-        return R.access(c, bot, _org(c))["mode"] in ("own", "chosen")
+        return R.access(c, bot, _org(c))["mode"] in ("own", "chosen", *(("all",) if write else ()))
     except Problem:
         return False
 
@@ -798,10 +814,10 @@ def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, A
 
 
 def _give_repository(c: Any, row: Any, actor: Any, person: Any = False, only: Any = False) -> Any:
-    """The bot reaches the repository at the request's level: ticked for the team if a person grants it, then chosen for
-    the bot (its other chosen repositories kept). A bot on All ticked repos already reaches every ticked one at its
-    level; past that level it is a choice in Settings. `only` (Read only): this repository at exactly that level, even
-    for a bot on All ticked repos at Write, whose other repositories keep theirs."""
+    """The bot reaches the repository at the request's level: ticked for the team if an Owner or admin grants it
+    (`person`), then chosen for the bot (its other chosen repositories kept). A bot on All ticked repos already reaches
+    every ticked one at its level; past that level it is a choice in Settings. `only` (Read only): this repository at
+    exactly that level, even for a bot on All ticked repos at Write, whose other repositories keep theirs."""
     R = _mod("repositories")
 
     bot, name, org = H.actor_id(row["subject"]), row["resource_id"], _org(c)
@@ -1007,8 +1023,9 @@ def ask(c: Any, who: Any, body: Any, vault: Any, auth: Any) -> Any:
 
 
 def _approve_at_once(c: Any, auth: Any, row: Any, vault: Any) -> Any:
-    """Read on an enforceable resource: granted now by Tico itself, with a notice card to its connector (else the
-    first person who could have granted it), who can take it back. Pages always ask a manager."""
+    """Read on an enforceable resource, or Write on a repository where the team says so (`_auto_repository`): granted now
+    by Tico itself, with a notice card to its connector (else the first person who could have granted it), who can take
+    it back. Pages always ask a manager."""
     if row["resource_type"] == PAGE:
         return False
     if row["resource_type"] == TOOL:
@@ -1017,8 +1034,10 @@ def _approve_at_once(c: Any, auth: Any, row: Any, vault: Any) -> Any:
             return False
         _give_tool_read(c, row, keys)
     else:
+        R = _mod("repositories")
         if not _auto_repository(c, auth, row):
             return False
+        reached = R.access(c, H.actor_id(row["subject"]), _org(c))["effective"]
         c.execute("SAVEPOINT access_request_auto")
         try:
             _give_repository(c, row, H.TICO_ACTOR)
@@ -1027,6 +1046,8 @@ def _approve_at_once(c: Any, auth: Any, row: Any, vault: Any) -> Any:
             c.execute("RELEASE access_request_auto")
             return False
         c.execute("RELEASE access_request_auto")
+        if any(r["full_name"].lower() == row["resource_id"].lower() for r in reached):  # Take back leaves it at Read
+            c.execute("UPDATE access_requests SET grant_detail=? WHERE id=?", (json.dumps({"had": "read"}), row["id"]))
     if not has(c, row):
         return False
     c.execute("UPDATE access_requests SET auto_approved=1 WHERE id=?", (row["id"],))
@@ -1224,7 +1245,8 @@ def grant(c: Any, who: Any, rid: Any, vault: Any, auth: Any, level: Any = None) 
     page_detail: dict[str, bool] | None = None
     try:
         if row["resource_type"] == REPOSITORY and only:
-            _give_repository(c, given, who.actor, person=True, only=True)  # exactly Read there, even over Write
+            # Exactly Read there, even over Write.
+            _give_repository(c, given, who.actor, person=auth.bot_admin(who), only=True)
         elif not has(c, given, auth=auth):
             if row["resource_type"] == TOOL:
                 api_tools.set_level(c, who, vault, row["resource_id"], row["subject"], given["level"])
@@ -1244,7 +1266,7 @@ def grant(c: Any, who: Any, rid: Any, vault: Any, auth: Any, level: Any = None) 
                     raise
                 c.execute("RELEASE access_request_page_grant")
             else:
-                _give_repository(c, given, who.actor, person=True)
+                _give_repository(c, given, who.actor, person=auth.bot_admin(who))
         if page_detail is not None:
             c.execute(
                 "UPDATE access_requests SET grant_detail=? WHERE id=?",
@@ -1291,8 +1313,8 @@ def _prime_open(c: Any, rows: list[Row]) -> None:
 
 def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
     """The open requests `who` may currently approve (computed live in O(R) without walking the full company roster):
-    anyone who received a card and still holds `may_unblock`, or a live approver (bot owner who `_finishes`, else
-    anyone with `may_unblock` when no bot owner finishes). Excludes archived bots and deleted resources."""
+    anyone who received a card and still holds `may_unblock`, or a live approver (one of `_first_asked` who `_finishes`,
+    else anyone with `may_unblock` when none of them finishes). Excludes archived bots and deleted resources."""
     if not _present(c):
         return []
     rows: list[Row] = [
@@ -1311,7 +1333,7 @@ def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
         if who.actor in json.loads(row["cards"] or "{}"):
             out.append(card_of(c, row) | {"created_at": row["created_at"]})
             continue
-        owners = _bot_owners(c, row["subject"])
+        owners = _first_asked(c, auth, row["subject"])
         if who.actor in owners:
             if _finishes(c, who, row, vault, auth):
                 out.append(card_of(c, row) | {"created_at": row["created_at"]})
@@ -1405,6 +1427,9 @@ def take_back(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
         current = R.access(c, bot, org)
         if current["mode"] == "chosen":
             kept = [r for r in current["chosen"] if r["full_name"].lower() != row["resource_id"].lower()]
+            had = (H._json(row.get("grant_detail"), {}) or {}).get("had")
+            if had and len(kept) < len(current["chosen"]):
+                kept.append({"full_name": row["resource_id"], "access": had})  # it read the repository before
             body = R.RepoAccessUpdate(
                 mode="chosen", chosen=[R.Grant(full_name=r["full_name"], access=r["access"]) for r in kept]
             )

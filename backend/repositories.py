@@ -319,6 +319,52 @@ def own_repositories(c, org):
     return out
 
 
+def is_bot_repository(c, name, org):
+    """Whether this repository is some bot's own: writing to it edits that bot's instructions."""
+    from .github_app import repo_of
+
+    row = c.execute('SELECT bot_repo FROM repositories WHERE full_name=?', (name,)).fetchone()
+    return (
+        name.split('/')[-1].lower().startswith('bot-')
+        or bool(row and row['bot_repo'])
+        or any(str(repo_of(r[0], org) or '').lower() == name.lower() for r in c.execute('SELECT repo FROM bot_config'))
+    )
+
+
+def _managed(c, auth, who, org):
+    """The bot repositories (lowercased) whose every bot this person manages."""
+    return {
+        name for name, bots in own_repositories(c, org).items() if all(auth.bot_manager(c, who, b['id']) for b in bots)
+    }
+
+
+def _terms(c, auth, who, org):
+    """`set_access`'s terms for this caller: Agent Ops in its own run, the Owner and an admin choose any repository on
+    the team list; a person let in as the bot's manager (`Auth.gives_access`) only what `team_list=False` leaves."""
+    if who.role == 'bot' or auth.bot_admin(who):
+        return {'team_list': True, 'owner': who.role == 'owner'}
+    return {'team_list': False, 'managed': _managed(c, auth, who, org)}
+
+
+def owner_gives(c, auth, who, bot, name, org):
+    """Whether whoever manages `bot` may give it this repository (`Auth.gives_access`): one in use, and no other bot's
+    own unless they manage that bot too. Nor where giving it brings back a kept Run workflows or Edit workflow files."""
+    if not auth.gives_access(c, who, bot):
+        return False
+    repo = c.execute('SELECT enabled FROM repositories WHERE full_name=?', (name,)).fetchone()
+    if not repo or not repo['enabled']:
+        return False
+    if is_bot_repository(c, name, org) and name.lower() not in _managed(c, auth, who, org):
+        return False
+    held = access(c, bot, org)
+    if held['mode'] == 'chosen':
+        return True
+    kept = [r for r in held['chosen'] if r['full_name'].lower() == name.lower()]
+    if held['mode'] == 'all' and held['all_access'] == 'write':
+        kept += held['all_repos']
+    return not any(r.get(flag) for r in kept for flag in STORED)
+
+
 def _names_of(c, bots):
     """{bot id: names Tico gives its repository unasked}: `bot-`/`emp-` with its slug, its id or a slug it was renamed
     from (as the backfill 20261117210532 reads them), and its checkout's folder."""
@@ -599,10 +645,14 @@ def access(c, bot, org, reads=None):
     }
 
 
-def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_click=True, owner=False, default=False):
-    """`own_click` is False when a bot's turn makes the change for a person: it may grant with their rights, but
-    not let a bot run workflows or edit workflow files. `owner`: the Owner is making the change. `default`: Tico gives
-    a seat's bot its template's access (`seat_default`); the event says so, and it is not a choice (`untouched`)."""
+def set_access(
+    c, bot, body, org, actor, legacy=False, team_list=False, own_click=True, owner=False, default=False, managed=()
+):
+    """`team_list`: an Owner's or admin's terms, any repository on the team list. Without it, only a repository in use,
+    and a bot's own only when it is in `managed` (lowercased names). `own_click` is False when a bot's turn makes the
+    change for a person: it may grant with their rights, but not let a bot run workflows or edit workflow files.
+    `owner`: the Owner is making the change. `default`: Tico gives a seat's bot its template's access
+    (`seat_default`); the event says so, and it is not a choice (`untouched`)."""
     from .github_app import repo_of, save_extra_repos
 
     before = access(c, bot, org)
@@ -626,21 +676,24 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
     wanted = {}
     was = {flag: {r['full_name'].lower() for r in before['chosen'] if r.get(flag)} for flag in STORED}
     flagged = {flag: set(names) for flag, names in was.items()}
-    for grant in body.chosen or []:
+    stored = {r['full_name'].lower(): r['access'] for r in before['chosen']}
+    chosen = body.chosen
+    if chosen is None and not team_list and body.mode == 'chosen' and before['mode'] != 'chosen':
+        chosen = [Grant(**r) for r in before['chosen']]  # kept choices apply again: on the same terms as new ones
+    for grant in chosen or []:
         name = repo_of(grant.full_name, org)
         if not name or name.split('/')[0].lower() != org.lower():
             raise Problem('github_repo', 'Choose a repository in the connected account or organization', 422)
-        existing = c.execute('SELECT enabled,bot_repo FROM repositories WHERE full_name=?', (name,)).fetchone()
-        if legacy and not team_list and (not existing or not existing['enabled']):
+        existing = c.execute('SELECT enabled FROM repositories WHERE full_name=?', (name,)).fetchone()
+        had = stored.get(name.lower())
+        widens = had != 'write' and had != grant.access
+        if not team_list and (legacy or widens) and (not existing or not existing['enabled']):
             raise Problem('github_repo', 'Ask an Owner or admin to tick it in Settings > General > Repositories', 422)
-        previous = {r['full_name'].lower(): r['access'] for r in before['chosen']}
-        bot_repo = name.split('/')[1].lower().startswith('bot-') or any(
-            str(repo_of(r[0], org) or '').lower() == name.lower() for r in c.execute('SELECT repo FROM bot_config')
-        )
         if (
-            (bot_repo or existing and existing['bot_repo'])
-            and not team_list
-            and (name.lower() not in previous or previous[name.lower()] == 'read' and grant.access == 'write')
+            not team_list
+            and (widens or before['mode'] != 'chosen')
+            and name.lower() not in managed
+            and is_bot_repository(c, name, org)
         ):
             raise Problem('forbidden', 'An Owner or admin chooses bot repositories', 403)
         if legacy and team_list:
@@ -980,22 +1033,22 @@ def needs_card(result):
     )
 
 
-def trial(c, bot, update, org, actor, owner=False):
-    """The change made as the person's own click on its card would make it (`owner`: the Owner's), then rolled back:
+def trial(c, bot, update, org, actor, **terms):
+    """The change made as the person's own click on its card would make it (`terms`: `_terms`), then rolled back:
     `access()` before it and what it did (`set_access` and `started_at`), or the refusal that click would get."""
     c.execute('SAVEPOINT repo_preview')
     try:
         before = access(c, bot, org)
-        result = set_access(c, bot, update, org, actor, team_list=True, owner=owner)
+        result = set_access(c, bot, update, org, actor, **(terms or {'team_list': True}))
         return before, {**result, **started(before, access(c, bot, org))}
     finally:
         c.execute('ROLLBACK TO repo_preview')
         c.execute('RELEASE repo_preview')
 
 
-def tried(c, bot, update, org, actor, name, owner=False):
+def tried(c, bot, update, org, actor, name):
     """`trial` in plain words (`plain_change`)."""
-    return plain_change(name, *trial(c, bot, update, org, actor, owner))
+    return plain_change(name, *trial(c, bot, update, org, actor))
 
 
 def card_words(c, settings, auth, who, bot, body):
@@ -1016,7 +1069,7 @@ def card_words(c, settings, auth, who, bot, body):
     org = row['org'] if row else getattr(settings, 'github_owner', '')
     found = H.bot(c, bot) or {}
     name = found.get('display_name') or found.get('slug') or bot
-    before, result = trial(c, bot, update, org, who.actor, owner=who.role == 'owner')
+    before, result = trial(c, bot, update, org, who.actor, **_terms(c, auth, who, org))
     return needs_card(result), plain_change(name, before, result)
 
 
@@ -1747,9 +1800,10 @@ def update(request: Request, owner: str, repo: str, body: RepoUpdate, deps: Inje
 
 
 def _may_change(c, request, bot):
-    """(who, may change `bot`'s repositories, why not): Agent Ops in its own run, the owner, or an admin, and a
-    built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this. A bot may read its own
-    (`tico bot repos <itself>`): which repositories it can use."""
+    """(who, may change `bot`'s repositories, why not): Agent Ops in its own run, the owner, an admin, or whoever manages
+    the bot while the team lets them give access (`Auth.gives_access`, on `_terms`), and a built-in agent's only by the
+    Owner. The PUT and the read's `can_change` both ask this. A bot may read its own (`tico bot repos <itself>`): which
+    repositories it can use."""
     auth: Auth = request.app.state.auth
     who = request.state.identity
     validate_identity(c, who)
@@ -1759,7 +1813,11 @@ def _may_change(c, request, bot):
         _teammate(request)
     if auth.system_bot(bot) and who.role != 'owner':
         return who, False, 'Only the Owner changes Built-in bots'
-    ok = by_agent_ops or who.role == 'owner' or (who.role == 'human' and bool(auth.bot_admin(who)))
+    ok = (
+        by_agent_ops
+        or who.role == 'owner'
+        or (who.role == 'human' and (bool(auth.bot_admin(who)) or auth.gives_access(c, who, bot)))
+    )
     return who, ok, 'Only the owner or an admin changes repository access'
 
 
@@ -1789,6 +1847,7 @@ def bot_get(request: Request, bot: str, deps: Injected):
 def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
+    auth: Auth = request.app.state.auth
     with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
         who, ok, why = _may_change(c, request, bot)
@@ -1797,17 +1856,9 @@ def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
     with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
         row = service.row(c)
         org = row['org'] if row else store.settings.github_owner
+        terms = _terms(c, auth, who, org)
         if not who.task_actor or who.task_actor == 'bot:' + bot:
-            return set_access(
-                c,
-                bot,
-                body,
-                org,
-                who.actor,
-                team_list=True,
-                own_click=not who.task_actor,
-                owner=who.role == 'owner',
-            )
+            return set_access(c, bot, body, org, who.actor, own_click=not who.task_actor, **terms)
         # A bot's turn acting for a person (Agent Ops, the Assistant) may give another bot access with their rights, but
         # taking any away is the person's own call: Agent Ops once set two bots to own, and their product repositories
         # stopped applying with nobody asked. Letting a bot run workflows or edit workflow files, or turning Create
@@ -1819,7 +1870,7 @@ def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
         c.execute('SAVEPOINT repo_narrowing')
         try:
             result = {
-                **set_access(c, bot, body, org, who.actor, team_list=True, owner=who.role == 'owner'),
+                **set_access(c, bot, body, org, who.actor, **terms),
                 **started(before, access(c, bot, org)),
             }
         except Problem:

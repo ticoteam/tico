@@ -6,7 +6,9 @@ token reaches what was granted."""
 import json
 import time
 import uuid
+from dataclasses import replace
 
+from backend import access_requests
 from backend.repositories import save_metadata
 from backend.tests.helpers.github_app import api, auth, gh, runner_token, turn_token  # noqa: F401
 from backend.tests.helpers.repositories import catalog, put
@@ -260,3 +262,156 @@ def test_read_only_wakes_only_its_own_tasks_and_a_separate_read_request_settles_
     with api.app_state.store.read() as c:
         assert reconnects.hold(c, reads) is None
     assert row(api, reading["id"])["state"] == "granted"
+
+
+# ------------------------------------------------ the team rules: agent owners give access, repository write when asked
+def rules(api, **on):
+    put(api, "access/rules", on)
+    api.app_state.auth.owner_email = (
+        "ana@acme.example"  # the save syncs it from settings, which the fixture leaves empty
+    )
+
+
+def managed_by_riley(api, gh):
+    """Riley, a plain member, is above cpo on the org chart and owns nothing; product and bot-sales are in use."""
+    catalog(api, gh)
+    put(api, "page-owners/tools", {"bot": "cfo"})  # the bot whose chat carries the cards
+    api.app_state.auth.owner_email = "ana@acme.example"
+    with api.app_state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:riley' WHERE bot='cpo'")
+    for name in ("product", "bot-sales"):
+        put(api, "repositories/Acme/" + name, {"enabled": True})
+
+
+def change(api, bot, body, expected=200, token="person-test"):
+    r = api.put(
+        f"/api/v2/bots/{bot}/repositories", json=body, headers={**auth(token), "Idempotency-Key": uuid.uuid4().hex}
+    )
+    assert r.status_code == expected, r.text
+    return r.json()
+
+
+def chosen(*grants, **more):
+    return {"mode": "chosen", "chosen": [{"full_name": n, "access": a, **more} for n, a in grants]}
+
+
+def asked_of(api, rid):
+    return set(json.loads(row(api, rid)["approvers"]))
+
+
+def needs(api, person="human:riley"):
+    guard = api.app_state.auth
+    with api.app_state.store.read() as c:
+        who = guard.identity_for_actor(c, person)
+        return {x["id"] for x in access_requests.open_for(c, who, api.app_state.vault, guard)}
+
+
+def test_with_the_rules_off_a_bots_manager_is_not_asked_and_gives_nothing(api, gh):
+    managed_by_riley(api, gh)
+    asked = ask(api, "Acme/product", "read_write")
+    assert asked["state"] == "open" and "human:riley" not in asked_of(api, asked["id"])
+    tap(api, asked["id"], "grant", "person-test", expected=403)
+    change(api, "cpo", chosen(("Acme/product", "read")), expected=403)
+    assert api.get("/api/v2/bots/cpo/repositories", headers=auth("person-test")).json()["can_change"] is False
+    assert reach(api) == {"Acme/emp-cpo": "write"}
+
+
+def test_a_bots_manager_gives_and_takes_back_a_repository_in_use(api, gh):
+    managed_by_riley(api, gh)
+    rules(api, bot_owners_give_access=True)
+    asked = ask(api, "Acme/product", "read_write")
+    # The bot's listed owner and the person above it are both asked, and either one finishes it.
+    assert {"human:ana", "human:riley"} <= asked_of(api, asked["id"])
+    assert asked["id"] in needs(api) and asked["id"] in needs(api, "human:ana")
+    assert tap(api, asked["id"], "grant", "person-test")["state"] == "granted"
+    assert reach(api) == {"Acme/emp-cpo": "write", "Acme/product": "write"}
+    assert api.get("/api/v2/bots/cpo/repositories", headers=auth("person-test")).json()["can_change"] is True
+    change(api, "cpo", chosen())
+    assert reach(api) == {"Acme/emp-cpo": "write"}
+    change(api, "cmo", chosen(("Acme/product", "read")), expected=403)  # a bot Riley does not manage
+
+    # A bot's turn acting with Riley's rights never uses them on itself.
+    guard = api.app_state.auth
+    with api.app_state.store.read() as c:
+        riley = guard.identity_for_actor(c, "human:riley")
+        assert guard.gives_access(c, riley, "cpo")
+        assert guard.gives_access(c, replace(riley, via="assistant", task_actor="bot:cfo"), "cpo")
+        assert not guard.gives_access(c, replace(riley, via="assistant", task_actor="bot:cpo"), "cpo")
+
+
+def test_what_stays_the_owners_or_an_admins_is_refused_to_a_bots_manager(api, gh):
+    managed_by_riley(api, gh)
+    rules(api, bot_owners_give_access=True)
+    with api.app_state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='Acme/bot-sales' WHERE bot='cmo'")
+
+    # A repository not in use, and another bot's own: neither asked of Riley nor theirs to give.
+    for name in ("Acme/docs", "Acme/bot-sales"):
+        asked = ask(api, name, "read_write")
+        assert asked["state"] == "open" and "human:riley" not in asked_of(api, asked["id"]), name
+        tap(api, asked["id"], "grant", "person-test", expected=403)
+        assert asked["id"] not in needs(api)
+    change(api, "cpo", chosen(("Acme/docs", "read")), expected=422)
+    change(api, "cpo", chosen(("Acme/bot-sales", "read")), expected=403)
+
+    # Workflows, creating repositories, and a built-in bot.
+    for flag in ("run_workflows", "edit_workflows"):
+        change(api, "cpo", chosen(("Acme/product", "write"), **{flag: True}), expected=403)
+    change(api, "cpo", {"mode": "own", "create_repositories": True}, expected=403)
+    change(api, "cpo", {"mode": "own", "create_product_repositories": False}, expected=403)
+    change(api, "botops", chosen(("Acme/product", "read")), expected=403)
+    assert reach(api) == {"Acme/emp-cpo": "write"}
+
+    # Choices the Owner made before, kept while the bot is on its own repository, do not come back by a manager's hand:
+    # neither a bot repository nor a workflow tick.
+    change(api, "cpo", chosen(("Acme/bot-sales", "write")), token="owner-test")
+    change(api, "cpo", {"mode": "own"}, token="owner-test")
+    change(api, "cpo", {"mode": "chosen"}, expected=403)
+    change(api, "cpo", chosen(("Acme/product", "write"), run_workflows=True), token="owner-test")
+    change(api, "cpo", {"mode": "own"}, token="owner-test")
+    change(api, "cpo", {"mode": "chosen"}, expected=403)
+    again = ask(api, "Acme/product", "read_write")
+    assert "human:riley" not in asked_of(api, again["id"])
+    tap(api, again["id"], "grant", "person-test", expected=403)
+    assert reach(api) == {"Acme/emp-cpo": "write"}
+
+    # A manager of that other bot too may give its repository.
+    with api.app_state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:riley' WHERE bot='cmo'")
+    change(api, "cpo", chosen(("Acme/bot-sales", "write")))
+    assert reach(api)["Acme/bot-sales"] == "write"
+
+
+def test_write_is_granted_when_asked_within_the_limits_of_read(api, gh):
+    managed_by_riley(api, gh)
+    rules(api, repository_write_when_asked=True)
+    done = ask(api, "Acme/product", "read_write")
+    assert (done["state"], done["auto"], done["kind"]) == ("granted", True, "repository_write")
+    assert reach(api) == {"Acme/emp-cpo": "write", "Acme/product": "write"}
+    grants = api.get("/api/v2/bots/cpo/repositories", headers=auth()).json()["effective"]
+    assert not any(g.get("run_workflows") or g.get("edit_workflows") for g in grants)
+    assert json.loads(row(api, done["id"])["cards"])  # the notice card, with Take back
+    assert tap(api, done["id"], "take-back")["state"] == "revoked"
+    assert reach(api) == {"Acme/emp-cpo": "write"}
+
+    # A bot that read it already reads it still after Take back, and keeps its other reads.
+    put(api, "repositories/Acme/docs", {"enabled": True})
+    put(api, "bots/cpo/repositories", {"mode": "all", "all_access": "read"})
+    raised = ask(api, "Acme/product", "read_write")
+    assert raised["auto"] is True
+    assert reach(api) == {"Acme/emp-cpo": "write", "Acme/product": "write", "Acme/docs": "read"}
+    tap(api, raised["id"], "take-back")
+    assert reach(api) == {"Acme/emp-cpo": "write", "Acme/product": "read", "Acme/docs": "read"}
+
+
+def test_write_when_asked_still_asks_for_a_bot_repository_an_unticked_one_and_a_built_in_bot(api, gh):
+    managed_by_riley(api, gh)
+    rules(api, repository_write_when_asked=True)
+    assert ask(api, "Acme/bot-sales", "read_write")["state"] == "open"
+    assert ask(api, "Acme/docs", "read_write")["state"] == "open"
+    assert ask(api, "Acme/product", "read_write", bot="botops")["state"] == "open"
+    # A workflow tick kept from before would come back with write: a person decides.
+    change(api, "cpo", chosen(("Acme/product", "write"), run_workflows=True), token="owner-test")
+    change(api, "cpo", {"mode": "own"}, token="owner-test")
+    assert ask(api, "Acme/product", "read_write")["state"] == "open"
+    assert reach(api) == {"Acme/emp-cpo": "write"}
