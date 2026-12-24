@@ -198,8 +198,9 @@ cleanup() {
   docker rm -f "$RUNNER" "$SWAP_HELPER" "$RELEASE_SERVER" "$REGISTRY_NAME" >/dev/null 2>&1
   dc down -v >/dev/null 2>&1
   docker volume rm "$RUNNER_VOLUME" >/dev/null 2>&1
-  # The updater writes the install's bundle as the image's user; hand it back so the directory can go.
-  docker run --rm --user 0 --entrypoint chown -v "$WORK:/w" "$SERVER_IMAGE:$PREV" -R "$(id -u):$(id -g)" /w >/dev/null 2>&1
+  # The updater writes the install's bundle as the image's user; hand it back so the directory can go. Under its published
+  # name: after the second hop the updater has removed this run's own tag of the previous release.
+  docker run --rm --user 0 --entrypoint chown -v "$WORK:/w" "$PUBLISHED:$PREV" -R "$(id -u):$(id -g)" /w >/dev/null 2>&1
   for v in "$PREV" "$CAND" "$BROKEN" "$THIRD"; do docker rmi "$SERVER_IMAGE:$v" "$RUNNER_IMAGE:$v" "$UPDATER_IMAGE:$v" >/dev/null 2>&1; done
   for v in "$PREV" "$CAND" "$THIRD"; do docker rmi "$INSTALL_UPDATER:$v" >/dev/null 2>&1; done
   for v in server runner updater; do [[ "$(given_image "$v")" != *:journey-* ]] || docker rmi "$(given_image "$v")" >/dev/null 2>&1; done
