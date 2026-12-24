@@ -5,6 +5,7 @@ import time
 
 from backend import bot_settings, performance
 from backend import compute_jobs as CJ
+from backend.execution import DRAINING_SQL
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, runner, setup_attempt
 from backend.tests.helpers.pools import sample
@@ -196,7 +197,7 @@ def test_a_job_waits_a_day_from_when_it_was_queued_and_an_ended_one_is_dropped_a
     ended = get(api, "compute/jobs/" + late["id"])
     assert (ended["state"], ended["reason"]) == (
         "failed",
-        "No computer had room within a day. Waiting for disk space on a computer",
+        "It waited a day. Waiting for disk space on a computer",
     )
     change(api, late, ended_at=H.shift(H.now(), seconds=-CJ.KEEP_DAYS * 86400 - 60))
     look(api)
@@ -275,12 +276,18 @@ def test_a_job_whose_computer_fills_up_starts_again_where_there_is_room(api):
     path = "runners/compute/" + job["id"]
     filled = {"state": "failed", "reason": "Its computer ran short of disk space"}
     post(api, path, {"state": "running", "starting": True}, token=full["token"])
-    sample(api, full, free_disk=3)
+    change(api, job, stuck_at=H.now())
+    # Its newest reading is still from before the job filled it.
     assert post(api, path, filled, token=full["token"]) == {"stop": True}
     moved = get(api, "compute/jobs/" + job["id"])
     assert (moved["state"], moved["computer"], moved["disk_gb"], moved["ended_at"]) == ("running", "other", 60.0, None)
+    post(api, f"runners/compute/{job['id']}", filled, token=other["token"])
+    # The first computer may have room by now. Only the one it just left is passed over, and only for a while.
+    change(api, job, disk_gb=5)
+    look(api)
+    assert get(api, "compute/jobs/" + job["id"])["computer"] == "full"
     change(api, job, starts=CJ.MAX_STARTS)
-    post(api, path, filled, token=other["token"])
+    post(api, path, filled, token=full["token"])
     ended = get(api, "compute/jobs/" + job["id"])
     assert (ended["state"], ended["reason"]) == ("failed", "Its computer ran short of disk space")
 
@@ -326,6 +333,28 @@ def test_an_agent_hears_in_its_chat_once_that_its_job_is_stuck_and_again_when_it
     assert len(said(api, job, "ended: done")) == 1
 
 
+def test_an_archived_agents_job_still_ends_and_others_still_start(api):
+    (only,) = pool(api, "only")
+    _, _, attempt = setup_attempt(api)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO bot_pools(bot,pool_id,updated_at) VALUES(?,'default',?)", (attempt["bot"], H.now())
+        )
+    ran = ask(api, token=attempt["token"])
+    waits = ask(api, token=attempt["token"], disk_gb=500)
+    other = ask(api, disk_gb=500)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='archived' WHERE id=?", (attempt["bot"],))
+    done = {"state": "done", "exit_code": 0}
+    assert post(api, "runners/compute/" + ran["id"], done, token=only["token"]) == {"stop": True}
+    change(api, waits, queued_at=H.shift(H.now(), seconds=-CJ.QUEUE_HOURS * 3600 - 60))
+    change(api, other, disk_gb=5)
+    look(api)
+    with api.app.state.store.read() as c:
+        states = {r["id"]: r["state"] for r in c.execute("SELECT id,state FROM compute_jobs").fetchall()}
+    assert [states[j["id"]] for j in (ran, waits, other)] == ["done", "failed", "running"]
+
+
 def mover(api, home):
     """A running turn of an agent in the default Pool, on `home`."""
     r, _, attempt = setup_attempt(api)
@@ -343,15 +372,26 @@ def home_of(api, bot):
         return c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()[0]
 
 
+def draining(api, bot):
+    with api.app.state.store.read() as c:
+        return c.execute(f"SELECT {DRAINING_SQL} FROM assignments a WHERE a.bot=?", (bot,)).fetchone()[0]
+
+
+def roomy(api, monkeypatch):
+    """A computer short of room, and one with it that can run the agent's model."""
+    small, large = pool(api, "small", "large")
+    sample(api, small, free_disk=40)
+    sample(api, large, free_disk=150, turns=9)
+    monkeypatch.setattr(CJ.pool_scheduler, "compatible", lambda member, bot, config: member["label"] == "large")
+    return small, large
+
+
 def work(api):
     CJ.Upkeep(api.app.state.store, api.app.state.execution).one_pass()
 
 
 def test_an_agent_that_needs_room_moves_after_its_turn_and_is_woken_there(api, monkeypatch):
-    small, large = pool(api, "small", "large")
-    sample(api, small, free_disk=40)
-    sample(api, large, free_disk=150, turns=9)
-    monkeypatch.setattr(CJ.pool_scheduler, "compatible", lambda member, bot, config: member["label"] == "large")
+    small, large = roomy(api, monkeypatch)
     _, attempt = mover(api, small)
     bot, token = attempt["bot"], attempt["token"]
     asked = post(api, "compute/moves", {"disk_gb": 80, "about": "A big build"}, token=token)
@@ -392,3 +432,53 @@ def test_only_an_agent_no_admin_keeps_in_place_moves_itself(api):
     with api.app.state.store.transaction() as c:
         c.execute("INSERT INTO assignment_pins(bot) VALUES(?)", (attempt["bot"],))
     post(api, "compute/moves", {}, token=attempt["token"], expected=409)
+
+
+def test_an_agent_kept_in_place_since_it_asked_does_not_move(api, monkeypatch):
+    small, _ = roomy(api, monkeypatch)
+    _, attempt = mover(api, small)
+    asked = post(api, "compute/moves", {"disk_gb": 80}, token=attempt["token"])
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id=?", (attempt["id"],))
+        c.execute("INSERT INTO assignment_pins(bot) VALUES(?)", (attempt["bot"],))
+    work(api)
+    assert home_of(api, attempt["bot"]) == small["runner_id"]
+    (told,) = said(api, asked, "ended: failed")
+    assert "kept on its computer" in told
+
+
+def test_an_agent_with_a_cloud_machine_of_its_own_stays_on_it(api):
+    (only,) = pool(api, "only")
+    _, attempt = mover(api, only)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO cloud_machines(bot,mode,placement,updated_at) VALUES(?,'cloud','own',?)",
+            (attempt["bot"], H.now()),
+        )
+    refused = post(api, "compute/moves", {"disk_gb": 80}, token=attempt["token"], expected=409)
+    assert "cloud machine of its own" in str(refused)
+
+
+def test_a_move_held_up_by_turns_lets_no_new_one_start_and_says_so_once(api, monkeypatch):
+    small, large = roomy(api, monkeypatch)
+    _, attempt = mover(api, small)
+    asked = post(api, "compute/moves", {"disk_gb": 80}, token=attempt["token"])
+    assert draining(api, attempt["bot"]) == 0
+    work(api)
+    assert draining(api, attempt["bot"]) == 2
+    change(api, asked, queued_at=H.shift(H.now(), seconds=-CJ.STUCK_SECONDS - 60))
+    work(api)
+    work(api)
+    (told,) = said(api, asked, "still waiting")
+    assert CJ.AFTER_TURN in told
+    sample(api, large, free_disk=30)
+    work(api)
+    assert draining(api, attempt["bot"]) == 0, "with nowhere to go it works on where it is"
+
+
+def test_a_computer_that_runs_no_jobs_still_has_room_for_an_agent(api):
+    (only,) = pool(api, "only")
+    _, attempt = mover(api, only)
+    beat(api, only, capabilities=[])
+    assert post(api, "compute/moves", {"disk_gb": 50}, token=attempt["token"])["state"] == "done"
+    assert ask(api)["reason"] == "Waiting for a computer that can run jobs"

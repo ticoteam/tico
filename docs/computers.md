@@ -451,12 +451,12 @@ tico compute move --about "Build the full site" --disk 80 --memory 8
 ```
 
 - With the room already there, Tico says so and nothing moves. Otherwise the agent ends its turn, and moves to a computer
-  of its Pool once one has the room and none of its turns is running. Tico wakes it there, on the task or in the chat it
-  asked from.
+  of its Pool once one has the room and none of its turns is running. While only its running turns hold it up, it gets no
+  new ones. Tico wakes it there, on the task or in the chat it asked from.
 - Only what is on GitHub comes along, so the agent commits and pushes first. An agent whose repository is on no GitHub
   stays, and `tico compute show` says why.
-- The request waits like a job: a message after 15 minutes, for up to a day. An agent an admin keeps on one computer
-  cannot move itself.
+- The request waits like a job: a message after 15 minutes, for up to a day. An agent an admin keeps on one computer,
+  or with a cloud machine of its own, cannot move itself.
 
 ## The computers list
 

@@ -19,6 +19,7 @@ import base64
 import binascii
 import json
 import logging
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ from fastapi import Query, Request
 from pydantic import Field
 
 from . import api_routing, blobs as B, bot_settings, cloud_machines as CM, cloud_machines_bases as bases
-from . import hubdb_pools as pools, performance, pool_scheduler
+from . import compute_pool, hubdb_pools as pools, performance, pool_scheduler
 from . import runner_online, start_places
 from . import task_privacy as privacy
 from .api_answers.compute_jobs import ComputeJob, ComputeJobList, ComputeOutput
@@ -170,12 +171,11 @@ def pool_for(c, deps, who, asked):
 
 
 def room(c, pid, at):
-    """The Pool's computers that can take a job, each with what is left of it and how busy it is."""
+    """The Pool's computers in use, each with what is left of it, how busy it is and whether it runs jobs."""
     members = [
         m
         for m in pool_scheduler.fleet(c, pid, at).values()
-        if m["id"] and m["online"] and CAPABILITY in json.loads(m["capabilities"] or "[]")
-        if pool_scheduler.available(c, m)
+        if m["id"] and m["online"] and pool_scheduler.available(c, m)
     ]
     load = performance.load_statuses(c, [m["id"] for m in members], at)
     held = {
@@ -198,6 +198,7 @@ def room(c, pid, at):
                 "id": m["id"],
                 "label": m["label"],
                 "member": m,
+                "runs_jobs": CAPABILITY in json.loads(m["capabilities"] or "[]"),
                 "disk": m["disk"],
                 "disk_busy": start_places.disk_busy(m),
                 "docker": pool_scheduler.docker(m),
@@ -235,7 +236,8 @@ def end(c, row, state, reason, **more):
 
 def again(c, row, reason, **more):
     """Queue a job again after its computer let it down, where it may start `MAX_STARTS` times in all."""
-    values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason, **more}
+    values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason}
+    values |= {"stuck_at": None, "filled": None, **more}
     c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
 
 
@@ -255,8 +257,10 @@ def give_back(c):
             again(c, row, "Its computer went away")
 
 
-def stuck(c, job, why, computers):
-    """Tell the agent once that its job still has no computer, with the most any has, so it can ask for less."""
+def waits(c, job, why, computers, leaving=False):
+    """Keep why a job still waits. Its agent is told once, with the most disk any computer has, so it can ask for less."""
+    if (why, leaving) != (job["reason"], bool(job["leaving"])):
+        c.execute("UPDATE compute_jobs SET reason=?,leaving=? WHERE id=?", (why, leaving, job["id"]))
     if job["stuck_at"] or job["queued_at"] > H.shift(H.now(), seconds=-STUCK_SECONDS):
         return
     c.execute("UPDATE compute_jobs SET stuck_at=? WHERE id=?", (H.now(), job["id"]))
@@ -264,7 +268,7 @@ def stuck(c, job, why, computers):
     tell(
         c,
         job,
-        f"is still waiting for a computer. {why}. It asked for {job['memory_gb']:g} GB of memory and "
+        f"is still waiting. {why}. It asked for {job['memory_gb']:g} GB of memory and "
         f"{job['disk_gb']:g} GB of disk."
         + (f" The most free disk now is {max(most[0], 0) // GB} GB, on {most[1]}." if most else "")
         + " It starts by itself once there is room, within a day. If less will do, stop it and run it again asking for "
@@ -272,36 +276,66 @@ def stuck(c, job, why, computers):
     )
 
 
+def kept(c, bot, pid):
+    """Why this agent may not move itself about this Pool, or ""."""
+    if (
+        not c.execute("SELECT 1 FROM bot_pools WHERE bot=? AND pool_id=?", (bot, pid)).fetchone()
+        or c.execute("SELECT 1 FROM assignment_pins WHERE bot=?", (bot,)).fetchone()
+    ):
+        return "This agent is kept on its computer; an admin can place it in a Pool"
+    if c.execute("SELECT 1 FROM cloud_machines WHERE bot=? AND mode='cloud' AND placement='own'", (bot,)).fetchone():
+        return "This agent has a cloud machine of its own; an admin can place it in a Pool"
+    return ""
+
+
 def shift(c, execution, job, fits):
     """Move the agent to the best computer that has the room it asked for, and wake it there. Returns why it stays for
-    now: `Execution.assign` refuses while a turn of its runs, or while its repository is only on the computer it is on."""
+    now, and whether only its running turns hold it up: it then gets no new one, or a busy agent would never move."""
     if not execution:
-        return AFTER_TURN
+        return AFTER_TURN, False
     bot, at = job["bot"], CM.now()
+    if no := kept(c, bot, job["pool_id"]):
+        end(c, job, "failed", no)
+        return "", False
     held = c.execute("SELECT runner_id,generation FROM assignments WHERE bot=?", (bot,)).fetchone()
+    if here := next((m for m in fits if held and m["id"] == held["runner_id"]), None):
+        end(c, job, "done", f"{here['label']}, where you already are, has the room now", runner_id=here["id"])
+        return "", False
     config = bot_settings.read(c, bot)
-    why = "Waiting for a computer that can run this agent's model"
-    for m in fits:
-        if held and m["id"] == held["runner_id"]:
-            end(c, job, "done", f"{m['label']}, where you already are, has the room now", runner_id=m["id"])
-            return ""
-        if not pool_scheduler.compatible(m["member"], bot, config):
-            continue
+    able = [m for m in fits if pool_scheduler.compatible(m["member"], bot, config)]
+    if not able:
+        return "Waiting for a computer that can run this agent's model", False
+    free = c.execute(
+        f"""SELECT 1 FROM assignments a WHERE a.bot=? AND {compute_pool.stays_put(False)}
+        AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)""",
+        (bot,),
+    ).fetchone()
+    if held and not free:
+        # A call's turns go on until the call ends, and a turn waiting to continue has to run before the agent can go.
+        turns = c.execute(
+            """SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running')
+            AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs v ON v.id=x.voice_job
+                WHERE x.bot=bot_id AND v.state IN ('queued','leased','running','input','uncertain'))""",
+            (bot,),
+        ).fetchone()
+        return AFTER_TURN, bool(turns)
+    why = ""
+    for m in able:
         c.execute("SAVEPOINT compute_move")
         try:
             asked = SimpleNamespace(runner_id=m["id"], expected_generation=held["generation"] if held else 0)
             execution.assign(c, execution.auth.owner_identity(c), bot, asked)
-        except Problem as refused:
+        except (Problem, H.Refused) as refused:
             c.execute("ROLLBACK TO compute_move")
-            why = AFTER_TURN if refused.code == "busy" else refused.detail[:300]
+            why = AFTER_TURN if getattr(refused, "code", "") == "busy" else refused.detail[:300]
             continue
         finally:
             c.execute("RELEASE compute_move")
         bases.settle(c, bot, at)
         now_on = f"You are on {m['label']} now, with {m['disk']['free_bytes'] // GB} GB of disk free. Go on there"
         end(c, job, "done", now_on, runner_id=m["id"])
-        return ""
-    return why
+        return "", False
+    return why, False
 
 
 def place(c, pid, execution=None):
@@ -311,7 +345,7 @@ def place(c, pid, execution=None):
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
         (pid, H.shift(now, seconds=-QUEUE_HOURS * 3600)),
     ).fetchall():
-        end(c, row, "failed", f"No computer had room within a day. {row['reason']}".strip())
+        end(c, row, "failed", f"It waited a day. {row['reason']}".strip())
     waiting = c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
     ).fetchall()
@@ -319,23 +353,27 @@ def place(c, pid, execution=None):
         return
     from . import events
 
-    computers = room(c, pid, CM.now())
+    everywhere = room(c, pid, CM.now())
     for job in waiting:
+        computers = [m for m in everywhere if job["moves"] or m["runs_jobs"]]
         memory, disk = job["memory_gb"] * GB, job["disk_gb"] * GB
-        short = {m["id"]: refusal(m, memory, disk, job["docker"]) for m in computers}
+        # The computer whose disk just filled still shows the room it had, until its readings from before are too old.
+        fresh = job["queued_at"] > H.shift(now, seconds=-performance.DISK_FRESH_S)
+        left = job["filled"] if fresh else None
+        short = {
+            m["id"]: "disk space" if m["id"] == left else refusal(m, memory, disk, job["docker"]) for m in computers
+        }
         fits = [m for m in computers if not short[m["id"]]]
         if not fits:
             lacking = " or ".join(sorted(set(short.values())))
             why = f"Waiting for {lacking} on a computer" if short else "Waiting for a computer that can run jobs"
-            if why != job["reason"]:
-                c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
-            stuck(c, job, why, computers)
+            waits(c, job, why, computers)
             continue
         fits.sort(key=lambda m: (m["disk_busy"], m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
         if job["moves"]:
-            why = shift(c, execution, job, fits)
-            if why and why != job["reason"]:
-                c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
+            why, leaving = shift(c, execution, job, fits)
+            if why:
+                waits(c, job, why, computers, leaving)
             continue
         best = fits[0]
         c.execute(
@@ -414,9 +452,21 @@ def forget(c):
 
 
 def tell(c, job, news):
-    """Wake the agent that asked, on the task its run was for, or else in the chat it was answering."""
+    """Wake the agent that asked, on the task its run was for, or else in the chat it was answering. An agent that can
+    no longer be told (archived, say) changes nothing about the job, nor about the others looked at with it."""
     if not job["bot"] or not job["attempt_id"]:
         return
+    c.execute("SAVEPOINT compute_tell")
+    try:
+        _tell(c, job, news)
+    except (Problem, H.Refused, sqlite3.IntegrityError) as refused:
+        c.execute("ROLLBACK TO compute_tell")
+        log.warning("Job %s: its agent was not told: %s", job["id"], refused)
+    finally:
+        c.execute("RELEASE compute_tell")
+
+
+def _tell(c, job, news):
     from . import watchers
     from .execution import Execution
 
@@ -503,8 +553,8 @@ def ask_move(request: Request, body: ComputeMove, deps: Injected):
             raise Problem("forbidden", "Agents ask for this themselves; move one with `tico bot place`", 403)
         bot = who.actor.removeprefix("bot:")
         own = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
-        if not own or c.execute("SELECT 1 FROM assignment_pins WHERE bot=?", (bot,)).fetchone():
-            raise Problem("conflict", "This agent is kept on its computer; an admin can place it in a Pool", 409)
+        if no := kept(c, bot, own["pool_id"] if own else None):
+            raise Problem("conflict", no, 409)
         if c.execute("SELECT 1 FROM compute_jobs WHERE bot=? AND moves=1 AND state='queued'", (bot,)).fetchone():
             raise Problem("conflict", "You already asked to move; stop that first to ask for something else", 409)
         attempt, now = who.attempt_id or None, H.now()
@@ -646,7 +696,7 @@ def runner_report(request: Request, job: str, body: ComputeReport, deps: Injecte
             (starts, now, body.log or row["log"], row["id"]),
         )
         if moves:
-            again(c, row, reason, disk_gb=min(max(row["disk_gb"], 5) * 2, DISK_MAX))
+            again(c, row, reason, disk_gb=min(max(row["disk_gb"], 5) * 2, DISK_MAX), filled=who.runner_id)
         elif ended:
             end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
         if ended:
