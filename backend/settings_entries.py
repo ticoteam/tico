@@ -40,7 +40,7 @@ _RULE_NAMES = {
     "personal_token_approvals": (
         "Personal API approvals",
         "person",
-        "Allow people to use their own API credentials to approve outbound actions and give OKs",
+        "Allow people to use their own API credentials to approve outbound actions, confirm agent mail setups and give OKs",
     ),
     "health_monitor_reports": ("Health Monitor sends reports to Tico support without asking", "confirm", ""),
     "bot_reports_direct": ("Agents send reports to Tico support without asking", "confirm", ""),

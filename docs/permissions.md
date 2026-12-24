@@ -237,7 +237,7 @@ Settings > People links to Permissions > Rules & defaults. Changes are saved thr
 | **Members store credentials for their bots** | anyone on the team stores a credential for a bot they own or manage, granted to that bot | only credential administrators store credentials |
 | **Admins see SQL** | Admins open the SQL page | the SQL page is the owner's |
 | **Members make personal tokens** | any human makes a personal API token, which sees what they see | the owner and the Admins do |
-| **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions and give their own OKs with a personal API credential | people give those approvals in their own browser session |
+| **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions, confirm an agent's mail setup and give their own OKs with a personal API credential | people give those approvals in their own browser session |
 | **Owners and admins may let Tico support in** (`support_access`) | an owner or admin may open a time-limited support session from their own request ([below](#tico-support)) | nobody can, and a live session ends |
 | **Bots send reports to Tico support without asking** (`bot_reports_direct`, and `health_monitor_reports` for Health Monitor's own; **Reports to Tico support** in Settings > General > Agents sets both). Off by default on a self-hosted server, on where the Tico team runs it | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
 

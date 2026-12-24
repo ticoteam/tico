@@ -5,7 +5,8 @@ Agent Ops, asked by a person (or the person themselves), prepares one setup for 
 access level on that mailbox and values for the bot's own sending policy layer (`bot:<id>`), with an optional end
 date. Preparing changes nothing but this: in the same write, Tico itself posts the setup's Confirm card to each person
 who must confirm a part (`post_cards`), and with nobody to ask nothing is prepared. The setup is applied only when
-every part of it has been confirmed by a person who holds that right today, by their own click while signed in to Tico:
+every part of it has been confirmed by a person who holds that right today, themselves: signed in to Tico, or with their
+own API token while the company's Personal API approvals rule is on (`task_asks.own_click`):
 
 - the access part: the mailbox's own person for a personal mailbox, an admin for a shared inbox
   (`mailbox_access._manager`, the right a grant by hand needs);
@@ -39,6 +40,7 @@ from pydantic import Field
 from backend import api_routing
 from backend import audit_log
 from backend import connect_cards
+from backend import task_asks
 from backend import threads
 from backend.deps import Injected
 from backend.models import Contract, Empty
@@ -226,18 +228,6 @@ def _who_prepares(who):
     raise Problem("forbidden", "Only a person, or Agent Ops asked by a person, prepares a mail setup", 403)
 
 
-def signed_in(who):
-    """A person's own click, signed in to Tico: no token, no Agent Ops or Assistant, no support, no view-as."""
-    from backend.assistant import signed_in_person
-
-    return (
-        who.role in ("owner", "human")
-        and str(who.actor).startswith("human:")
-        and signed_in_person(who)
-        and not who.via_token
-    )
-
-
 def _person(auth, c, actor):
     try:
         return auth.identity_for_actor(c, actor)
@@ -325,6 +315,11 @@ def _audit(c, row, event, actor, extra=None, via=None):
         **(extra or {}),
     }
     audit_log.write(c, actor, "mail_setup:" + row["id"], None, after, via=via)
+
+
+def _token(who):
+    """The person's API token a confirm or decline came through, for its audit row; None for a signed-in click."""
+    return "token:" + who.token_label if who.via_token else None
 
 
 def _set(c, sid, **values):
@@ -600,15 +595,15 @@ def _standing(c, row, who):
 def confirm(c, auth, who, sid, body):
     """The person's own click confirms every part of the setup they hold the right for. The last part applies it."""
     row = _row(c, sid)
-    if not signed_in(who):
+    if not task_asks.own_click(who, c):
         raise refuse(
             c,
             row,
             who,
             Problem(
                 "own_click",
-                "Only a person signed in to Tico confirms a mail setup, by their own click: not an agent, Agent Ops, "
-                "the Assistant, a token or Tico support",
+                "Only the person confirms a mail setup, signed in to Tico or with their own API token where the company "
+                "allows it: not an agent, Agent Ops, the Assistant or Tico support",
                 403,
             ),
         )
@@ -626,7 +621,7 @@ def confirm(c, auth, who, sid, body):
     for part in mine:
         confirms[part] = {"by": who.actor, "at": now}
     row = _set(c, sid, confirms=S.dump(confirms))
-    _audit(c, row, "confirmed", who.actor, {"parts": mine})
+    _audit(c, row, "confirmed", who.actor, {"parts": mine}, via=_token(who))
     if all(p in confirms for p in content["parts"]):
         row = _apply(c, auth, row)
     return view(c, auth, row, who=who)
@@ -704,14 +699,23 @@ def _write(c, sid, content, confirms):
 
 def decline(c, auth, who, sid):
     row = _row(c, sid)
-    if not signed_in(who):
-        raise refuse(c, row, who, Problem("own_click", "Only a person signed in to Tico declines a setup", 403))
+    if not task_asks.own_click(who, c):
+        raise refuse(
+            c,
+            row,
+            who,
+            Problem(
+                "own_click",
+                "Only the person declines a setup, signed in to Tico or with their own API token where the company allows it",
+                403,
+            ),
+        )
     _standing(c, row, who)
     content = _content(row)
     if not any(holds(auth, c, content, p, who.actor) for p in content["parts"]):
         raise refuse(c, row, who, Problem("forbidden", "Only a person who may confirm it declines it", 403))
     row = _set(c, sid, state="declined", ended_at=H.now(), ended_by=who.actor)
-    _audit(c, row, "declined", who.actor)
+    _audit(c, row, "declined", who.actor, via=_token(who))
     return view(c, auth, row, who=who)
 
 

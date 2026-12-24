@@ -4,7 +4,7 @@
 
    The card reads the setup with the reader's own rights and says each setting "before → after", what it keeps as it
    is, its end date and who still has to confirm. Confirm sends the content hash it showed, so a setup that changed
-   since is refused; only the person's own click confirms (the actions are kept from Tico, and the server refuses any
+   since is refused; only the person confirms (the actions are kept from Tico, and the server refuses any
    other way in). A refusal, or a part that failed to apply, is said on the card. */
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
