@@ -46,6 +46,23 @@ def compute_run(api, args):
     return api.post("compute/jobs", {k: args[k] for k in RUN if args.get(k) is not None}, key=_key(args))
 
 
+MOVE = {k: RUN[k] for k in ("about", "memory_gb", "disk_gb")} | {
+    "docker": {"type": "boolean", "description": "It needs Docker: only a computer where Docker works will do"}
+}
+
+
+@tool(
+    "tico_compute_move",
+    "Ask to work on a computer with more room, when your own turns need it (a big checkout, a build). Commit and push "
+    "first: only what is on GitHub comes along. Then end your turn: you move once a computer has the room, and are "
+    "woken there on the same task or chat to go on. For one heavy command use tico_compute_run instead.",
+    MOVE,
+    writes=True,
+)
+def compute_move(api, args):
+    return api.post("compute/moves", {k: args[k] for k in MOVE if args.get(k) not in (None, False)}, key=_key(args))
+
+
 @tool(
     "tico_compute_list",
     "List your compute jobs, newest first.",
@@ -117,6 +134,12 @@ CLI = (
         omit=("command",),
         run=run_here,
         example="tico compute run --about 'Count listings' --memory 4 --hours 2 --files job -- python3 count.py",
+    ),
+    Command(
+        "compute move",
+        "move yourself to a computer with more room",
+        args=(Arg("memory_gb", flag="--memory"), Arg("disk_gb", flag="--disk")),
+        example="tico compute move --about 'Build the full site' --disk 80",
     ),
     Command("compute list", "list your jobs", example="tico compute list"),
     Command("compute show", "show a job and its log", example="tico compute show 1f2e3d4c"),

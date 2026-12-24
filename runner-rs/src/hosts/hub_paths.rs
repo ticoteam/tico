@@ -226,6 +226,7 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "compute",
     "compute get",
     "compute list",
+    "compute move",
     "compute run",
     "compute show",
     "compute stop",

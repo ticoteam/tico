@@ -72,3 +72,9 @@ def test_the_other_commands_and_a_folder_too_large(tmp_path, monkeypatch):
         compute.packed(tmp_path)
     with pytest.raises(ValueError, match="not a folder"):
         compute.packed(tmp_path / "none")
+
+
+def test_move_sends_only_what_was_asked_for():
+    client = Client()
+    call(client, "move", "--disk", "80", "--about", "A big build")
+    assert client.sent == [("compute/moves", {"disk_gb": 80.0, "about": "A big build"})]

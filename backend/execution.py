@@ -720,10 +720,12 @@ def checkpoint_safe(c, aid, task):
 
 
 # A drained bot (a deploy finishing its running turns, or a person's pause) is given no new work: 1. Nor is a bot
-# waiting for its running turns to end to move to its cloud machine's computer (cloud_machines.moving): 2.
+# waiting for its running turns to end to move to its cloud machine's computer (cloud_machines.moving) or to one with
+# the room it asked for (compute_jobs.shift): 2.
 DRAINING_SQL = (
     "CASE WHEN EXISTS(SELECT 1 FROM bot_control ctl WHERE ctl.bot=a.bot AND ctl.draining=1) THEN 1 "
     "WHEN EXISTS(SELECT 1 FROM cloud_machines cmv WHERE cmv.bot=a.bot AND cmv.move_drain IS NOT NULL) THEN 2 "
+    "WHEN EXISTS(SELECT 1 FROM compute_jobs mv WHERE mv.bot=a.bot AND mv.leaving=1 AND mv.state='queued') THEN 2 "
     "ELSE 0 END"
 )
 
