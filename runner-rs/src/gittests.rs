@@ -1105,6 +1105,11 @@ async fn a_moved_agents_idle_worktrees_go_and_come_back_with_their_work() {
     };
     assign(vec![json!({"bot": "ops"})]);
     assert!(runner.moved_worktrees().is_empty(), "its agent lives here");
+    assign(vec![
+        json!({"bot": "ops-branch", "config": {"shared_from": "ops"}}),
+    ]);
+    let shared = runner.moved_worktrees().is_empty();
+    assert!(shared, "an agent here still works in its repository");
 
     assign(vec![]);
     let held = std::collections::HashSet::from([path("open").join("server.log")]);

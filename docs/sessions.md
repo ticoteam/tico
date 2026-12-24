@@ -158,16 +158,17 @@ waiting reason as the thread (a paused bot, an update, a computer being set up) 
 Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `tico-session/<task>`. A bot holds
 up to 30 of these session worktrees on a computer, and a new one is made only while the computer has at least 5 GB
 free. This limit is separate from the 100 code worktrees a bot can hold ([Task worktrees](worktrees.md)). At
-the limit the longest idle one makes room, its commits and unsaved work kept in the bot's repository on that computer
-and put back by the next turn on its task. When none is idle, a task that gets no session worktree waits up to two minutes for one, then its turn runs in
-the bot's own checkout, one turn at a time, and the turn's log says why. A task that already has its worktree keeps
-using it at the limit or on a low disk. A task's worktree goes when the task is finished: at the end of
-that bot's turn, or within about 10 minutes for another bot's copy or one whose files were still uploading. A worktree
-with unsaved changes, or commits that are on no remote, stays until someone saves or discards them. On a low disk,
-the computer's own clean-up also takes away an open task's worktree that its bot has had no turn in for 24 hours and
-that holds nothing unsaved, other bots' tasks first; the next turn on the task checks it out again
-([Low disk](worktrees.md#low-disk)). When a bot moves to another computer, the worktrees it leaves behind go a day after
-they last changed, up to ten an hour, with their work kept and put back the same way as at the limit.
+the limit the longest idle one makes room: its commits and unsaved files stay in the bot's repository on that computer,
+all but build output, and the next turn on its task puts them back. When none is idle, a task that gets no session
+worktree waits up to two minutes for one, then its turn runs in the bot's own checkout, one turn at a time, and the
+turn's log says why. A task that already has its worktree keeps using it at the limit or on a low disk. A task's
+worktree goes when the task is finished: at the end of that bot's turn, or within about 10 minutes for another bot's
+copy or one whose files were still uploading. A finished task's worktree with unsaved changes, or commits that are on no
+remote, stays until someone saves or discards them. On a low disk, the computer's own clean-up also takes away an open
+task's worktree that its bot has had no turn in for 24 hours and that holds nothing unsaved, other bots' tasks first;
+the next turn on the task checks it out again ([Low disk](worktrees.md#low-disk)). When a bot moves away from a Linux
+computer, the worktrees it leaves go a day after they last changed, up to ten an hour, kept and put back as at the
+limit.
 Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
 warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
 bot whose worktrees take the most. A worktree whose checkout was stopped before it finished (Git's "initializing" lock) is removed at once, with the

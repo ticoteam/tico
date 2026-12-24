@@ -1700,14 +1700,20 @@ fn task_checkouts(folder: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// The repository in `projects` a session worktree belongs to, and when either last changed. A worktree's `.git` file
-/// names `<repository>/.git/worktrees/<name>`.
+/// names `<repository>/.git/worktrees/<name>`, and that folder's `gitdir` has to name the worktree back: an agent can
+/// write the first in its own folder, but not the second in another agent's repository.
 fn worktree_of(projects: &Path, path: &Path) -> Option<(PathBuf, f64)> {
     let link = crate::regular_file::text(path.join(".git"), crate::regular_file::SMALL).ok()?;
     let admin = PathBuf::from(link.trim().strip_prefix("gitdir: ")?);
-    let main = admin.ancestors().nth(3)?.to_path_buf();
-    if main.parent()?.canonicalize().ok()? != projects.canonicalize().ok()? {
+    let found = admin.ancestors().nth(3)?;
+    let back = crate::regular_file::text(admin.join("gitdir"), crate::regular_file::SMALL).ok()?;
+    if found.parent()?.canonicalize().ok()? != projects.canonicalize().ok()?
+        || Path::new(back.trim()).canonicalize().ok()? != path.join(".git").canonicalize().ok()?
+    {
         return None;
     }
+    // Named as a turn names it, so both take the same Git lock where `projects` is reached through a symlink.
+    let main = projects.join(found.file_name()?);
     let changed = [
         path.to_path_buf(),
         admin.join("index"),
@@ -3591,9 +3597,16 @@ impl Runner {
             .any(|e| text_of(&e["bot"]) == bot)
     }
 
-    /// The session worktrees of agents no longer assigned to this computer that last changed over a day ago.
+    /// The session worktrees of agents no longer assigned to this computer that last changed over a day ago. Not one in
+    /// a repository an agent still here works in, as branches of one agent do: its turn on the same task would take the
+    /// work kept there for its own.
     pub(crate) fn moved_worktrees(&self) -> Vec<Left> {
         let projects = self.config.projects_dir();
+        let used: HashSet<PathBuf> = self
+            .assignments_seen()
+            .iter()
+            .map(|e| local_path(&self.config, &text_of(&e["bot"]), &e["config"]))
+            .collect();
         let root = projects.join("sessions");
         let mut left = vec![];
         if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -3609,7 +3622,7 @@ impl Runner {
             }
             for (task, path) in task_checkouts(&entry.path()) {
                 if let Some((main, changed)) = worktree_of(&projects, &path) {
-                    if crate::util::epoch_s() - changed >= IDLE_EVICT_S {
+                    if !used.contains(&main) && crate::util::epoch_s() - changed >= IDLE_EVICT_S {
                         left.push(Left {
                             bot: bot.to_string(),
                             task,
