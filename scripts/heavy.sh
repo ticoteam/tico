@@ -10,7 +10,7 @@
 # command waits for one and says so once: "waiting for heavy-job slot (n holders)". Start a wrapped job detached
 # when a turn must not wait. The command runs under nice -n 10, in its own process group, and keeps its exit code.
 # A TERM, INT or HUP stops that whole group (TERM, then KILL after 10 s) before the slot goes, so a suite's workers
-# never outlive their slot. A Mac has no flock command, so perl (part of macOS) takes the same lock there. With
+# never outlive their slot; a KILL of this script does the same. A Mac has no flock command, so perl (part of macOS) takes the same lock there. With
 # neither, or a lock folder that cannot be locked, it runs unlocked with a warning. On hosted CI (CI set), or inside a
 # job that already holds a slot (TICO_HEAVY_HELD), it runs as it is.
 # With TICO_HEAVY_REMOTE=1 the command runs on a fresh VM instead (scripts/remote.py), on the pushed HEAD.
@@ -57,17 +57,51 @@ mkdir -p "$dir" 2>/dev/null || unlocked "cannot create the lock folder $dir (set
 # however it ends. Job control puts the command in its own process group, which a stop ends as a whole: the
 # coordinator and the workers it started, never the caller's group.
 run() {
+  # Only this shell holds the pipe's write end (fd 8), so its read end (fd 7) closes when this shell ends. The slot
+  # is ours, so its pipe's name is too. A lock folder that takes no pipe means no watcher.
+  pipe="$dir/pipe.$i"
+  watcher=""
+  rm -f "$pipe"
+  # shellcheck disable=SC2094  # two ends of one pipe
+  if mkfifo "$pipe" 2>/dev/null && { exec 8<>"$pipe" 7<"$pipe"; } 2>/dev/null; then watcher=wanted; fi
+  rm -f "$pipe"
   set -m
-  nice -n 10 "$@" 9>&- &
+  nice -n 10 "$@" 7<&- 8>&- 9>&- &
   child=$!
+  # A KILL cannot be trapped, and a caller that kills this script's group misses the command's. This watcher, in a
+  # group of its own, then ends the command, and keeps the slot (fd 9) until it has.
+  if [ -n "$watcher" ]; then
+    (
+      exec 8>&-
+      read -r _ <&7
+      end_command
+    ) </dev/null >/dev/null 2>&1 &
+    watcher=$!
+    exec 7<&-
+  fi
   set +m
   trap stop TERM INT HUP
   wait "$child"
-  exit $?
+  finish $?
+}
+
+finish() {
+  trap '' TERM INT HUP
+  if [ -n "$watcher" ]; then
+    kill -TERM -- "-$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+  fi
+  exit "$1"
 }
 
 stop() {
   trap '' TERM INT HUP
+  end_command
+  wait "$child"
+  finish $?
+}
+
+end_command() {
   kill -TERM -- "-$child" 2>/dev/null
   n=0
   while kill -0 -- "-$child" 2>/dev/null; do
@@ -75,8 +109,6 @@ stop() {
     [ "$n" -eq 100 ] && kill -KILL -- "-$child" 2>/dev/null
     sleep 0.1
   done
-  wait "$child"
-  exit $?
 }
 
 said=""
