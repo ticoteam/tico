@@ -317,6 +317,11 @@ def _audit(c, row, event, actor, extra=None, via=None):
     audit_log.write(c, actor, "mail_setup:" + row["id"], None, after, via=via)
 
 
+def _token(who):
+    """The person's API token a confirm or decline came through, for its audit row; None for a signed-in click."""
+    return "token:" + who.token_label if who.via_token else None
+
+
 def _set(c, sid, **values):
     values["updated_at"] = H.now()
     sets = ",".join(f"{key}=?" for key in values)
@@ -616,7 +621,7 @@ def confirm(c, auth, who, sid, body):
     for part in mine:
         confirms[part] = {"by": who.actor, "at": now}
     row = _set(c, sid, confirms=S.dump(confirms))
-    _audit(c, row, "confirmed", who.actor, {"parts": mine})
+    _audit(c, row, "confirmed", who.actor, {"parts": mine}, via=_token(who))
     if all(p in confirms for p in content["parts"]):
         row = _apply(c, auth, row)
     return view(c, auth, row, who=who)
@@ -710,7 +715,7 @@ def decline(c, auth, who, sid):
     if not any(holds(auth, c, content, p, who.actor) for p in content["parts"]):
         raise refuse(c, row, who, Problem("forbidden", "Only a person who may confirm it declines it", 403))
     row = _set(c, sid, state="declined", ended_at=H.now(), ended_by=who.actor)
-    _audit(c, row, "declined", who.actor)
+    _audit(c, row, "declined", who.actor, via=_token(who))
     return view(c, auth, row, who=who)
 
 

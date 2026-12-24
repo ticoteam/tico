@@ -17,7 +17,7 @@ const RULE_LABELS: readonly { key: string; label: string; detail: string }[] = [
   {
     key: 'personal_token_approvals',
     label: 'Personal API approvals',
-    detail: 'Allow people to use their own API credentials to approve outbound actions and give OKs',
+    detail: 'Allow people to use their own API credentials to approve outbound actions, confirm agent mail setups and give OKs',
   },
   { key: 'support_access', label: 'Tico support access', detail: 'Allow owners or admins to grant time-limited support sessions' },
   { key: 'delegated_bots_direct', label: 'Direct delegated writes', detail: 'Allow Tico, Agent Ops and the Tools Owner to make safe changes without confirmation cards' },

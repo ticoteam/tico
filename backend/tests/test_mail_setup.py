@@ -140,6 +140,12 @@ def test_a_persons_own_token_confirms_but_an_agents_token_does_not(api, agent_op
     done = confirm(api, setup, personal)
     assert done.status_code == 200 and done.json()["state"] == "active", done.text
     assert state(api) == ("read_write", OUTREACH)
+    with api.app.state.store.read() as c:  # the record tells a token's confirm from a signed-in click
+        vias = c.execute(
+            "SELECT via FROM audit_log WHERE object=? AND json_extract(after,'$.event')='confirmed'",
+            ("mail_setup:" + setup["id"],),
+        ).fetchall()
+    assert [r["via"] for r in vias] == ["token:Mine"]
 
 
 def test_a_bot_never_prepares_a_setup_and_agent_ops_needs_a_person(api):
