@@ -49,7 +49,7 @@ DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
     # `compute_jobs.docker` goes on the table the compute jobs migration makes, and `stuck_at` and `filled` come after it,
-    # then `moves` and `leaving`, then `short_at` and `woke`, whichever runs first.
+    # then `moves` and `leaving`, then `short_at`, `woke` and `added`, whichever runs first.
     "20261223201500_compute_jobs_docker": ("20261223132338_compute_jobs.sql",),
     "20261224010500_compute_jobs_stuck": (
         "20261223132338_compute_jobs.sql",

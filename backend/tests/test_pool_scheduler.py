@@ -371,7 +371,7 @@ def test_a_waiting_job_wakes_one_paused_machine_with_the_room_once(cloud):
     found = job(cloud, pid, disk_gb=60)
     with cloud.store.read() as c:
         assert c.execute("SELECT short_at FROM compute_jobs WHERE id=?", (found,)).fetchone()[0] is None
-    assert facts()[1]["wants"] == [CM.COMPUTE_WANT + found]
+    assert [w.split("@")[0] for w in facts()[1]["wants"]] == [CM.COMPUTE_WANT + found]
     cloud.tick()
     assert cloud.hq.actions().count("start") == 1
     current, now = facts()
@@ -381,6 +381,43 @@ def test_a_waiting_job_wakes_one_paused_machine_with_the_room_once(cloud):
         c.execute("UPDATE compute_jobs SET state='running',runner_id=? WHERE id=?", (paid["runner_id"], large))
     assert facts()[1]["turns"], "a running job keeps the machine on as a turn does"
     assert get(api, f"compute/jobs/{found}", token="ana-test")["state"] == "queued"
+
+
+def test_jobs_sent_together_wake_the_machines_they_need_before_any_is_added(cloud):
+    pid, _ = pool_short_of_room(cloud, tico_machines_mode="auto", tico_machines_count=2)
+    takes_jobs(cloud, sleeping(cloud, pid), free=75)
+    second = add(cloud.api, pid, 75, base_computer(cloud, "_shared:2", 75, hq=True))
+    takes_jobs(cloud, second, free=75)
+    away(cloud.api, second, 900)
+    with cloud.store.transaction() as c:
+        CM.save(c, "_shared:2", state="stopped")
+    cloud.hq.machines["m-_shared:2"]["state"] = "stopped"
+
+    def woke(found):
+        with cloud.store.read() as c:
+            return c.execute("SELECT woke FROM compute_jobs WHERE id=?", (found,)).fetchone()[0]
+
+    first = woke(job(cloud, pid, disk_gb=45))
+    cloud.tick()
+    assert cloud.hq.actions().count("start") == 1
+    assert woke(job(cloud, pid, disk_gb=45)) not in (None, first), "the first is promised"
+    cloud.tick()
+    assert cloud.hq.actions().count("start") == 2
+    assert machines(cloud, pid) == 2
+
+
+def test_a_job_joins_a_machine_that_is_still_starting(cloud):
+    pid, _ = pool_short_of_room(cloud)
+    paid = sleeping(cloud, pid)
+    report(cloud.api, paid, 95)
+    away(cloud.api, paid, 900)
+    takes_jobs(cloud, paid, free=95)
+    for disk_gb, expected in ((45, CM.SHARED), (60, None), (42, CM.SHARED)):
+        found = job(cloud, pid, disk_gb=disk_gb, memory_gb=1)
+        cloud.tick()
+        with cloud.store.read() as c:
+            assert c.execute("SELECT woke FROM compute_jobs WHERE id=?", (found,)).fetchone()[0] == expected
+    assert cloud.hq.actions().count("start") == 1
 
 
 def test_a_machine_just_told_to_stop_is_given_no_job(cloud):
