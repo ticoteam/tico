@@ -48,10 +48,14 @@ from .. import hubdb as H
 DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
-    # `compute_jobs.docker`, `stuck_at` and `moves` go on the table the compute jobs migration makes, whichever runs first.
+    # `compute_jobs.docker` goes on the table the compute jobs migration makes, and `stuck_at` and `filled` come after it,
+    # then `moves` and `leaving`, whichever runs first.
     "20261223201500_compute_jobs_docker": ("20261223132338_compute_jobs.sql",),
-    "20261224010500_compute_jobs_stuck": ("20261223132338_compute_jobs.sql",),
-    "20261224013000_compute_jobs_moves": ("20261223132338_compute_jobs.sql",),
+    "20261224010500_compute_jobs_stuck": (
+        "20261223132338_compute_jobs.sql",
+        "20261223201500_compute_jobs_docker.sql",
+    ),
+    "20261224013000_compute_jobs_moves": ("20261224010500_compute_jobs_stuck.sql",),
     # `compute_pools.guidance` goes on the table the Pools migration makes, whichever runs first.
     "20261223150000_pool_guidance": ("20261217071708_compute_pools.py",),
     # An endpoint's `booking_url` goes on the table the availability migration makes, whichever runs first.
