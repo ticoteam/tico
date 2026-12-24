@@ -136,7 +136,9 @@ def remove(c, pid, rid):
         WHERE (a.runner_id=? OR g.base_runner=?) AND b.pool_id=?""",
         (rid, rid, pid),
     ).fetchone()
-    busy = busy or unsaved(c, rid) or compute_jobs.busy(c, rid)
+    gone = c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NOT NULL", (rid,)).fetchone()
+    # A computer already removed never comes back to save a checkout or end a job: only its agents still have to move.
+    busy = busy or not gone and (unsaved(c, rid) or compute_jobs.busy(c, rid))
     action = "UPDATE compute_pool_members SET draining=1" if busy else "DELETE FROM compute_pool_members"
     if not c.execute(action + " WHERE pool_id=? AND runner_id=?", (pid, rid)).rowcount:
         raise Problem("not_found", "Computer is not in this Pool", 404)

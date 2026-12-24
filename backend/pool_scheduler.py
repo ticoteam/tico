@@ -322,7 +322,7 @@ def drain(c, execution, m, targets, at, cloud):
     rid = m["id"]
     from .compute_jobs import busy  # it places jobs with this module's reads
 
-    if rid and (bases.unsaved(c, rid) or busy(c, rid)):
+    if rid and not m["revoked_at"] and (bases.unsaved(c, rid) or busy(c, rid)):
         return moved
     if m["tier"]:
         machine = m["cloud"]
