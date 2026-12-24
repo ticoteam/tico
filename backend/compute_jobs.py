@@ -7,14 +7,17 @@
   no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
 - A job is no way around access: an agent uses only its own Pool, and one whose turns run as a user of their own (or on
   the Tico Gateway) is refused, since a job as the shared bot user would reach more than its turns do.
-- A computer that restarts runs the command again in the same folder; one gone for GONE_SECONDS gives the job back to
-  the queue. MAX_STARTS starts in all.
+- A computer that restarts runs the command again in the same folder; one gone for GONE_SECONDS, or whose disk fills
+  up, gives the job back to the queue. MAX_STARTS starts in all.
+- The agent that asked is woken, on the task or in the chat it asked from, when its job ends and once when it has
+  waited STUCK_SECONDS, so it can ask for less or say what it needs.
 """
 
 import base64
 import binascii
 import json
 import logging
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -35,7 +38,11 @@ FILES_MAX = 10_000_000  # one tar.gz in or out; larger data moves by the command
 BODY = api_routing.BodyLimit(14_000_000, roles=("bot", "human", "owner"))
 REPORT = api_routing.BodyLimit(14_000_000, roles=("runner",))
 OPEN_PER_ACTOR = 20
+DISK_MAX = 2000
 QUEUE_HOURS = 24
+STUCK_SECONDS = 15 * 60
+# How a runner says it ended a job because the disk was nearly full (`over` in runner-rs/src/jobs.rs).
+DISK_FILLED = "ran short of disk space"
 # Longer than a runner goes on with a job while it cannot reach the server (CUT_OFF in runner-rs/src/jobs.rs), so one job
 # never runs on two computers.
 GONE_SECONDS = 30 * 60
@@ -55,7 +62,7 @@ class ComputeRun(Contract):
     about: str = Field("", max_length=500)
     name: str = Field("", max_length=80)
     memory_gb: float = Field(2, ge=0.25, le=512)
-    disk_gb: float = Field(5, ge=0, le=2000)
+    disk_gb: float = Field(5, ge=0, le=DISK_MAX)
     hours: float = Field(1, gt=0, le=24)
     docker: bool = False
     pool: str | None = Field(None, max_length=100)
@@ -178,6 +185,7 @@ def room(c, pid, at):
         out.append(
             {
                 "id": m["id"],
+                "label": m["label"],
                 "disk": m["disk"],
                 "disk_busy": start_places.disk_busy(m),
                 "docker": pool_scheduler.docker(m),
@@ -210,7 +218,14 @@ def end(c, row, state, reason, **more):
     values = {"state": state, "reason": reason, "ended_at": H.now(), **more}
     c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
     if state != "stopped" or row["stopped_by"] != row["actor"]:
-        tell(c, row, state, reason)
+        tell(c, row, f"ended: {state}." + (f" {reason}." if reason else ""))
+
+
+def again(c, row, reason, **more):
+    """Queue a job again after its computer let it down, where it may start `MAX_STARTS` times in all."""
+    values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason}
+    values |= {"stuck_at": None, "filled": None, **more}
+    c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
 
 
 def give_back(c):
@@ -226,11 +241,24 @@ def give_back(c):
         elif row["starts"] >= MAX_STARTS:
             end(c, row, "failed", "Its computer went away")
         else:
-            c.execute(
-                """UPDATE compute_jobs SET state='queued',runner_id=NULL,assigned_at=NULL,queued_at=?,
-                reason='Its computer went away' WHERE id=?""",
-                (now, row["id"]),
-            )
+            again(c, row, "Its computer went away")
+
+
+def stuck(c, job, why, computers):
+    """Tell the agent once that its job still has no computer, with the most any has, so it can ask for less."""
+    if job["stuck_at"] or job["queued_at"] > H.shift(H.now(), seconds=-STUCK_SECONDS):
+        return
+    c.execute("UPDATE compute_jobs SET stuck_at=? WHERE id=?", (H.now(), job["id"]))
+    most = max((((m["disk"] or {}).get("free_bytes", 0) - m["jobs_disk"], m["label"]) for m in computers), default=None)
+    tell(
+        c,
+        job,
+        f"is still waiting for a computer. {why}. It asked for {job['memory_gb']:g} GB of memory and "
+        f"{job['disk_gb']:g} GB of disk."
+        + (f" The most free disk now is {max(most[0], 0) // GB} GB, on {most[1]}." if most else "")
+        + " It starts by itself once there is room, within a day. If less will do, stop it and run it again asking for "
+        "less; if not, tell the person you work for what it needs.",
+    )
 
 
 def place(c, pid):
@@ -240,7 +268,7 @@ def place(c, pid):
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
         (pid, H.shift(now, seconds=-QUEUE_HOURS * 3600)),
     ).fetchall():
-        end(c, row, "failed", f"No computer had room within a day. {row['reason']}".strip())
+        end(c, row, "failed", f"It waited a day. {row['reason']}".strip())
     waiting = c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
     ).fetchall()
@@ -251,13 +279,19 @@ def place(c, pid):
     computers = room(c, pid, CM.now())
     for job in waiting:
         memory, disk = job["memory_gb"] * GB, job["disk_gb"] * GB
-        short = {m["id"]: refusal(m, memory, disk, job["docker"]) for m in computers}
+        # The computer whose disk just filled still shows the room it had, until its readings from before are too old.
+        fresh = job["queued_at"] > H.shift(now, seconds=-performance.DISK_FRESH_S)
+        left = job["filled"] if fresh else None
+        short = {
+            m["id"]: "disk space" if m["id"] == left else refusal(m, memory, disk, job["docker"]) for m in computers
+        }
         fits = [m for m in computers if not short[m["id"]]]
         if not fits:
             lacking = " or ".join(sorted(set(short.values())))
             why = f"Waiting for {lacking} on a computer" if short else "Waiting for a computer that can run jobs"
             if why != job["reason"]:
                 c.execute("UPDATE compute_jobs SET reason=? WHERE id=?", (why, job["id"]))
+            stuck(c, job, why, computers)
             continue
         best = min(fits, key=lambda m: (m["disk_busy"], m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
         c.execute(
@@ -335,17 +369,36 @@ def forget(c):
     c.executemany("DELETE FROM compute_jobs WHERE id=?", [(r["id"],) for r in old])
 
 
-def tell(c, job, state, reason):
-    """Wake the agent on the task the job was started from; a job from anywhere else is read with `tico compute show`."""
-    if not job["bot"] or not job["task_id"]:
+def tell(c, job, news):
+    """Wake the agent that asked, on the task its run was for, or else in the chat it was answering. An agent that can
+    no longer be told (archived, say) changes nothing about the job, nor about the others looked at with it."""
+    if not job["bot"] or not job["attempt_id"]:
         return
-    from . import watchers
+    c.execute("SAVEPOINT compute_tell")
+    try:
+        _tell(c, job, news)
+    except (Problem, H.Refused, sqlite3.IntegrityError) as refused:
+        c.execute("ROLLBACK TO compute_tell")
+        log.warning("Job %s: its agent was not told: %s", job["id"], refused)
+    finally:
+        c.execute("RELEASE compute_tell")
 
-    task = H.task(c, job["task_id"])
-    if not watchers.live(task):
+
+def _tell(c, job, news):
+    from . import watchers
+    from .execution import Execution
+
+    read = f" Read it with `tico compute show {job['id']}`."
+    words = f"Your job {job['name']} ({job['id']}) {news}{read}"
+    if job["task_id"]:
+        task = H.task(c, job["task_id"])
+        if watchers.live(task):
+            watchers.tell(c, job["bot"], task, words, "watcher")
         return
-    words = f"Your job {job['name']} ({job['id']}) ended: {state}." + (f" {reason}." if reason else "")
-    watchers.tell(c, job["bot"], task, words + f" Read it with `tico compute show {job['id']}`.", "watcher")
+    row = c.execute("SELECT * FROM attempts WHERE id=?", (job["attempt_id"],)).fetchone()
+    if row:
+        bare = f"Something changed about your job {job['id']}.{read}"
+        Execution._wake_after_turn(c, row, row["id"], words, "background-done", "background_done", bare=bare)
 
 
 def keep(request, data, name):
@@ -502,12 +555,17 @@ def runner_report(request: Request, job: str, body: ComputeReport, deps: Injecte
         if state == "running" and body.starting and starts > MAX_STARTS:
             state, reason = "failed", "Its computer restarted too many times"
         ended = state != "running"
+        # Other work can fill a disk that had room when the job was placed, and a job can need more than it asked for.
+        moves = state == "failed" and DISK_FILLED in reason and starts < MAX_STARTS and not row["stopped_by"]
         c.execute(
             "UPDATE compute_jobs SET starts=?,started_at=coalesce(started_at,?),log=? WHERE id=?",
             (starts, now, body.log or row["log"], row["id"]),
         )
-        if ended:
+        if moves:
+            again(c, row, reason, disk_gb=min(max(row["disk_gb"], 5) * 2, DISK_MAX), filled=who.runner_id)
+        elif ended:
             end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
+        if ended:
             place(c, row["pool_id"])
         return {"stop": ended or bool(row["stopped_by"])}
 
