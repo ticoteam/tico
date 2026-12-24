@@ -20,6 +20,8 @@ cd "$(dirname "$0")/.." || exit 2
 if [ -x .venv/bin/python3 ]; then PATH="$PWD/.venv/bin:$PATH"; fi
 PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
 export PATH
+# About ten checks run at once: outside CI they yield to the other work on this computer.
+if [ -z "${CI:-}" ]; then renice -n 10 -p $$ >/dev/null 2>&1 || true; fi
 
 ALL=0
 case ${1:-} in
