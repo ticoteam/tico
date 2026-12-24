@@ -389,16 +389,17 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
     if not isinstance(change, dict) or not all(type(change.get(k)) in (int, float) for k in ("at", "from", "to")):
         change = {}
     after = at - change.get("at", float("-inf"))
-    reason = None
+    reason = job = None
     sources = []
     if mode == "auto" and count == target and len(disks) == len(members):
         if "up" in looks:
             if after >= UP_COOLDOWN:
                 reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at)
             # Work that cannot start does not wait out another change's cooldown, only that of the last machine added
-            # for a job, so one that a new machine does not help adds no more of them.
+            # for a job.
             if not reason and (after >= UP_COOLDOWN or change.get("reason") != "job"):
-                reason = "job" if compute_jobs.wants_machine(c, pool, at) else None
+                job = compute_jobs.wants_machine(c, pool)
+                reason = "job" if job else None
             if reason:
                 sources = [
                     m
@@ -459,6 +460,8 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
             grow_storage=pool["grow_storage"],
         )
         c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (key, pid))
+        if job:
+            compute_jobs.added(c, job)
         if sources:
             if reason == "load":
                 sources.sort(key=lambda m: -sum(bases.turn_minutes(c, scheduler.hosted(c, m), at).values()))

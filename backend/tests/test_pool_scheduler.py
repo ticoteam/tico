@@ -3,7 +3,7 @@
 from backend import cloud_machines as CM
 from backend import cloud_machines_bases as bases
 from backend import cloud_machines_pressure as pressure
-from backend import compute_pool, placement, providers, start_places
+from backend import compute_jobs, compute_pool, placement, providers, start_places
 from backend import hubdb_pools as pools
 from backend import pool_scheduler as scheduler
 from backend.store import H, encode
@@ -276,86 +276,124 @@ def test_scale_to_zero_with_room_on_byo(cloud):
         assert paid["runner_id"] != where(api)
 
 
-def job(cloud, pid, *, waited=0, **needs):
-    """A person's compute job in this Pool, which its loop found no room for `waited` minutes ago."""
+def job(cloud, pid, **needs):
+    """A person's compute job in this Pool that finds no room at first."""
     made = post(cloud.api, "compute/jobs", {"command": "make", "pool": pid, **needs}, token="ana-test")
     assert made["state"] == "queued" and made["reason"]
-    if waited:
-        with cloud.store.transaction() as c:
-            c.execute(
-                "UPDATE compute_jobs SET stuck_at=? WHERE id=?", (H.shift(H.now(), seconds=-60 * waited), made["id"])
-            )
     return made["id"]
 
 
-def disks_of(cloud, gb):
-    """HQ lists every size with this much disk. A large machine has 8 GB of memory here."""
-    cloud.hq.sizes = [{**size, "disk_gb": gb} for size in SIZES]
+def waited(cloud, *jobs, minutes=20):
+    with cloud.store.transaction() as c:
+        since = H.shift(H.now(), seconds=-60 * minutes)
+        c.executemany("UPDATE compute_jobs SET short_at=? WHERE id=?", [(since, found) for found in jobs])
+
+
+def look(cloud, pid):
+    with cloud.store.transaction() as c:
+        compute_jobs.place(c, pid)
+
+
+def takes_jobs(cloud, r, *, free, cpu=5):
+    """Computer `r` runs jobs, with 16 GB of memory and `free` GB of its disk left."""
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET capabilities=? WHERE runner_id=?",
+            (encode([compute_jobs.CAPABILITY]), r["runner_id"]),
+        )
+    sample(cloud.api, r, free_disk=free, cpu=cpu, at=cloud.at[0])
+
+
+def pool_short_of_room(cloud, **fields):
+    """A Pool of one computer of the company's own, with 40 GB of disk free, where a new machine has 100 GB and 8 GB of
+    memory."""
+    cloud.hq.sizes = [{**size, "disk_gb": 100} for size in SIZES]
     cloud.tick(3600)
+    pid = pool(cloud.api, **fields)
+    own = add(cloud.api, pid, 40)
+    takes_jobs(cloud, own, free=40)
+    host(cloud.api, pid, own, "ops", "finance", "cpo")
+    report(cloud.api, own, 40, "ops", "finance", "cpo")
+    return pid, own
+
+
+def machines(cloud, pid):
+    balance(cloud)
+    with cloud.store.read() as c:
+        return pools.find(c, pid)["tico_machines_count"]
 
 
 def test_a_job_no_computer_has_room_for_adds_one_machine(cloud):
-    api = cloud.api
-    disks_of(cloud, 100)
-    pid = pool(api, tico_machines_mode="auto")
-    own = add(api, pid, 40)
-    sample(api, own)
-    host(api, pid, own, "ops", "finance")
-    report(api, own, 40, "ops", "finance")
-
-    def machines():
-        balance(cloud)
-        with cloud.store.read() as c:
-            return pools.find(c, pid)["tico_machines_count"]
-
-    job(cloud, pid, disk_gb=60)
-    assert machines() == 0, "a job that only just started to wait costs nothing"
-    job(cloud, pid, disk_gb=90, waited=20)
-    job(cloud, pid, memory_gb=6, waited=20)
-    assert machines() == 0, "nor does one that a new machine would have no room for either"
-    job(cloud, pid, disk_gb=60, waited=20)
-    assert machines() == 1
+    pid, _ = pool_short_of_room(cloud, tico_machines_mode="auto")
+    fits = job(cloud, pid, disk_gb=60)
+    assert machines(cloud, pid) == 0, "a job that only just started to wait costs nothing"
+    waited(cloud, job(cloud, pid, disk_gb=90), job(cloud, pid, disk_gb=60, memory_gb=4))
+    assert machines(cloud, pid) == 0, "nor does one that a new machine would have no room for either"
+    waited(cloud, fits)
+    assert machines(cloud, pid) == 1
     with cloud.store.read() as c:
         change = CM._stored_json(c, pressure.scoped(CM.BASES_CHANGE_KEY, pid))
-        assert (change["reason"], CM.row(c, "finance")["placement"]) == ("job", "shared")
+        assert change["reason"] == "job"
+        assert compute_jobs.wants_machine(c, pools.find(c, pid)) is None, "it adds no second one"
     cloud.tick()
     assert "create" in cloud.hq.actions()
 
 
-def test_a_job_never_adds_a_machine_to_a_pool_a_person_fixed(cloud):
-    api = cloud.api
-    disks_of(cloud, 100)
-    pid = pool(api, tico_machines_mode="off")
-    own = add(api, pid, 40)
-    sample(api, own)
-    host(api, pid, own, "ops")
-    report(api, own, 40, "ops")
-    job(cloud, pid, disk_gb=60, waited=20)
-    balance(cloud)
-    with cloud.store.read() as c:
-        assert pools.find(c, pid)["tico_machines_count"] == 0
+def test_a_job_adds_no_machine_while_a_computer_may_yet_take_it_or_the_pool_is_fixed(cloud):
+    pid, own = pool_short_of_room(cloud, tico_machines_mode="auto")
+    found = job(cloud, pid, disk_gb=60)
+    waited(cloud, found)
+    takes_jobs(cloud, own, free=90, cpu=95)
+    look(cloud, pid)
+    assert machines(cloud, pid) == 0, "its CPU is only busy"
+    takes_jobs(cloud, own, free=40)
+    look(cloud, pid)
+    assert machines(cloud, pid) == 0, "it waits for room from now on"
+    waited(cloud, found)
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_mode": "off"})
+    assert machines(cloud, pid) == 0
 
 
-def test_a_waiting_job_wakes_a_paused_machine_with_the_room_and_keeps_it_on(cloud):
+def test_a_waiting_job_wakes_one_paused_machine_with_the_room_once(cloud):
     api = cloud.api
-    pid = pool(api)
-    own = add(api, pid, 20)
-    sample(api, own, free_disk=30)
+    pid, own = pool_short_of_room(cloud)
     paid = sleeping(cloud, pid)
+    takes_jobs(cloud, paid, free=75)
 
-    def found():
+    def facts():
         with cloud.store.read() as c:
-            return CM.facts(c, cloud.store.settings, CM.row(c, CM.SHARED), cloud.at[0])
+            current = CM.row(c, CM.SHARED)
+            return current, CM.facts(c, cloud.store.settings, current, cloud.at[0])
 
     large = job(cloud, pid, disk_gb=90)
-    assert found()["wants"] == []
-    fits = job(cloud, pid, disk_gb=60)
-    assert found()["wants"] == [CM.COMPUTE_WANT + fits]
+    assert facts()[1]["wants"] == []
+    found = job(cloud, pid, disk_gb=60)
+    with cloud.store.read() as c:
+        assert c.execute("SELECT short_at FROM compute_jobs WHERE id=?", (found,)).fetchone()[0] is None
+    assert facts()[1]["wants"] == [CM.COMPUTE_WANT + found]
     cloud.tick()
-    assert "start" in cloud.hq.actions()
+    assert cloud.hq.actions().count("start") == 1
+    current, now = facts()
+    paused = {**current, "state": "stopped"}
+    assert CM.wake_for(paused, {**now, "activity": cloud.at[0] + 60}) == (None, False), "once, and nothing is stuck"
     with cloud.store.transaction() as c:
         c.execute("UPDATE compute_jobs SET state='running',runner_id=? WHERE id=?", (paid["runner_id"], large))
-    assert found()["turns"], "a running job keeps the machine on as a turn does"
+    assert facts()[1]["turns"], "a running job keeps the machine on as a turn does"
+    assert get(api, f"compute/jobs/{found}", token="ana-test")["state"] == "queued"
+
+
+def test_a_machine_just_told_to_stop_is_given_no_job(cloud):
+    pid, _ = pool_short_of_room(cloud)
+    paid = add(cloud.api, pid, 75, base_computer(cloud, CM.SHARED, 75, hq=True))
+    takes_jobs(cloud, paid, free=75)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, stop_until=cloud.at[0] + CM.STOP_HOLD)
+    found = job(cloud, pid, disk_gb=60)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, stop_until=None)
+    look(cloud, pid)
+    assert get(cloud.api, f"compute/jobs/{found}", token="ana-test")["state"] == "running"
 
 
 def test_scale_from_byo_only_respects_global_cpu_and_isolates_pressure(cloud):

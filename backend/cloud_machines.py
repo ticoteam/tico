@@ -2096,11 +2096,10 @@ def facts(c, settings, current, at):
         from . import compute_jobs
         from .cloud_machines_bases import unsaved_due
 
-        # A job running there keeps it on as a turn does. One waiting for the room it has wakes it, and keeps it on for
-        # no longer than its Pause after.
+        # A job running there keeps it on as a turn does. One waiting for the room it has wakes it once.
         if compute_jobs.busy(c, runner_id):
             out["active"] = out["turns"] = True
-        elif job := compute_jobs.wakes(c, current, at):
+        if job := compute_jobs.woken_for(c, key):
             out["wants"].append(COMPUTE_WANT + job["id"])
             out["active"], out["want_at"] = True, max(out["want_at"], epoch(job["queued_at"]) or 0)
 
@@ -2261,7 +2260,9 @@ def wake_for(current, found):
     if current["always_on"]:
         return "always_on", False
     fresh = (found["activity"] or 0) > (current["woke_at"] or 0)
-    spent = lambda k: covers(current["wake_key"], k) and current["state"] not in DEAD and not fresh
+    # Other work on the machine since says nothing about a compute job, which wakes it once.
+    again = lambda k: fresh and not k.startswith(COMPUTE_WANT)
+    spent = lambda k: covers(current["wake_key"], k) and current["state"] not in DEAD and not again(k)
     update = found.get("update")
     wants = found.get("wants") or ([found["want"]] if found["want"] else [])
     # The key names the want it wakes for first, then every other bot's queued work waiting at this moment: all of it
@@ -2273,8 +2274,8 @@ def wake_for(current, found):
             return rest(want), False
     if update and not spent(update):
         return rest(update), False
-    # A drained bot's turn is not expected to run where it was woken for: it is waiting, not stuck.
-    return None, any(not w.startswith(DRAINED_WANT) for w in wants)
+    # A drained bot's turn is not expected to run where it was woken for: it is waiting, not stuck. Nor is a compute job.
+    return None, any(not w.startswith((DRAINED_WANT, COMPUTE_WANT)) for w in wants)
 
 
 def runner_updating(c, runner_id, at):
