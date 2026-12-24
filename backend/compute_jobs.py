@@ -17,6 +17,7 @@ import base64
 import binascii
 import json
 import logging
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -222,7 +223,8 @@ def end(c, row, state, reason, **more):
 
 def again(c, row, reason, **more):
     """Queue a job again after its computer let it down, where it may start `MAX_STARTS` times in all."""
-    values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason, **more}
+    values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason}
+    values |= {"stuck_at": None, "filled": None, **more}
     c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
 
 
@@ -266,7 +268,7 @@ def place(c, pid):
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
         (pid, H.shift(now, seconds=-QUEUE_HOURS * 3600)),
     ).fetchall():
-        end(c, row, "failed", f"No computer had room within a day. {row['reason']}".strip())
+        end(c, row, "failed", f"It waited a day. {row['reason']}".strip())
     waiting = c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
     ).fetchall()
@@ -277,7 +279,12 @@ def place(c, pid):
     computers = room(c, pid, CM.now())
     for job in waiting:
         memory, disk = job["memory_gb"] * GB, job["disk_gb"] * GB
-        short = {m["id"]: refusal(m, memory, disk, job["docker"]) for m in computers}
+        # The computer whose disk just filled still shows the room it had, until its readings from before are too old.
+        fresh = job["queued_at"] > H.shift(now, seconds=-performance.DISK_FRESH_S)
+        left = job["filled"] if fresh else None
+        short = {
+            m["id"]: "disk space" if m["id"] == left else refusal(m, memory, disk, job["docker"]) for m in computers
+        }
         fits = [m for m in computers if not short[m["id"]]]
         if not fits:
             lacking = " or ".join(sorted(set(short.values())))
@@ -363,9 +370,21 @@ def forget(c):
 
 
 def tell(c, job, news):
-    """Wake the agent that asked, on the task its run was for, or else in the chat it was answering."""
+    """Wake the agent that asked, on the task its run was for, or else in the chat it was answering. An agent that can
+    no longer be told (archived, say) changes nothing about the job, nor about the others looked at with it."""
     if not job["bot"] or not job["attempt_id"]:
         return
+    c.execute("SAVEPOINT compute_tell")
+    try:
+        _tell(c, job, news)
+    except (Problem, H.Refused, sqlite3.IntegrityError) as refused:
+        c.execute("ROLLBACK TO compute_tell")
+        log.warning("Job %s: its agent was not told: %s", job["id"], refused)
+    finally:
+        c.execute("RELEASE compute_tell")
+
+
+def _tell(c, job, news):
     from . import watchers
     from .execution import Execution
 
@@ -543,7 +562,7 @@ def runner_report(request: Request, job: str, body: ComputeReport, deps: Injecte
             (starts, now, body.log or row["log"], row["id"]),
         )
         if moves:
-            again(c, row, reason, disk_gb=min(max(row["disk_gb"], 5) * 2, DISK_MAX))
+            again(c, row, reason, disk_gb=min(max(row["disk_gb"], 5) * 2, DISK_MAX), filled=who.runner_id)
         elif ended:
             end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
         if ended:
