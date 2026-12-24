@@ -72,7 +72,7 @@ import {
   useStableRewrite,
 } from './mobileRewrite';
 import { rereadInbox, type InboxItem, type InboxItemRewrite } from './queries';
-import { answeredHere, answerLabel, inlineOf, nativeHref, returnToOwner, type Triage } from './triage';
+import { answeredHere, answerLabel, inlineOf, nativeHref, pendingKey, returnToOwner, type Triage } from './triage';
 
 const mateHref = (id: string | null | undefined) => {
   const m = id ? /^(agent|bot|person|human):(.+)$/.exec(id) : null;
@@ -1421,6 +1421,9 @@ function MobileGeneralItem({
   const navigate = useNavigate();
   const eligible = isRewriteEligible(item);
   const [stableRewrite, revealRewrite] = useRevealableRewrite(item, eligible);
+  // a summary the reader asked for mid-thread goes above the thread, which stays mounted so their place is kept
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const keepThread = item.lane === 'threads' && revealedKey === pendingKey(item);
   const showSide = segment === 'team' && !!item.side?.thread_id;
   const rawTitle = item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title;
   const title = stableRewrite ? stableRewrite.ask : rawTitle;
@@ -1434,7 +1437,13 @@ function MobileGeneralItem({
       <h2 className="ibx-mob-title">{title}</h2>
       {!showSide && item.lane === 'threads' && revealRewrite && (
         <div className="ibx-mob-inline-act">
-          <Button variant="quiet" onClick={revealRewrite}>
+          <Button
+            variant="quiet"
+            onClick={() => {
+              setRevealedKey(pendingKey(item));
+              revealRewrite();
+            }}
+          >
             Show summary
           </Button>
         </div>
@@ -1445,9 +1454,10 @@ function MobileGeneralItem({
           {item.passed_from.waiting && <span className="ibx-passed-wait">Waiting for you to send back</span>}
         </div>
       )}
+      {!showSide && keepThread && stableRewrite?.context && <p className="ibx-mob-ctx">{stableRewrite.context}</p>}
       {showSide ? (
         <SideChatBody threadId={item.side!.thread_id} onUseInEmail={item.lane === 'mail' ? onUseInEmail : undefined} />
-      ) : stableRewrite ? (
+      ) : stableRewrite && !keepThread ? (
         <>
           {stableRewrite.context && <p className="ibx-mob-ctx">{stableRewrite.context}</p>}
           {item.lane === 'tasks' && href && (

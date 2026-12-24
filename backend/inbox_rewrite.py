@@ -811,7 +811,13 @@ def _focus_sender_name(c: Any, auth: Any, who: Any, sender: str, root_id: str) -
         return ""
     row = c.execute("SELECT name FROM humans WHERE id=?", (H.actor_id(sender),)).fetchone()
     name = " ".join(str(row["name"] or "").split()) if row else ""
-    if not name or "@" in name or contains_secret(name) or len(name) > _FOCUS_NAME_MAX:
+    if (
+        not name
+        or "@" in name
+        or name.startswith(("human:", "bot:"))
+        or contains_secret(name)
+        or len(name) > _FOCUS_NAME_MAX
+    ):
         return ""
     return name
 

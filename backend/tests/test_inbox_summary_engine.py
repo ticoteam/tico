@@ -100,7 +100,7 @@ def test_summary_names_only_a_visible_requester_without_exposing_email_or_secret
     rename("Ana Lima")
     assert _source(api, cand, ALL)["messages"][0]["name"] == "Ana Lima"
     assert "name" not in _source(api, cand, UNCLEAR)["messages"][0]
-    for private in ("ana@acme.example", SYNTHETIC_ANTHROPIC_KEY, ""):
+    for private in ("ana@acme.example", "human:ana", SYNTHETIC_ANTHROPIC_KEY, ""):
         rename(private)
         assert "name" not in _source(api, cand, ALL)["messages"][0]
 

@@ -746,6 +746,27 @@ describe('mobile Inbox high-risk contracts', () => {
     expect(screen.getByRole('heading', { name: 'Original ask text?' })).toBeTruthy();
   });
 
+  it('shows a late thread summary above the thread, which stays mounted', async () => {
+    const thread: InboxItem = {
+      ...ask('late', 't-late'), item_ref: 'thread:m1', lane: 'threads', kind: 'thread', needs_id: undefined, requirement_id: undefined,
+      task_id: undefined, thread_id: 'm1', message_id: 'x1', title: 'Lease', sender: 'human:ben',
+    };
+    let setCur!: (next: InboxItem) => void;
+    const Host = () => {
+      const [cur, set] = useState(thread);
+      setCur = set;
+      return <MobileInboxItem item={cur} triage={triage()} />;
+    };
+    renderInbox(<Host />);
+    const chat = await screen.findByTestId('chat');
+    act(() => setCur({ ...thread, rewrite: { ask: 'Renew the lease until June?', context: 'It ends in May.' } }));
+    expect(screen.getByRole('heading', { name: 'Lease' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show summary' }));
+    expect(screen.getByRole('heading', { name: 'Renew the lease until June?' })).toBeTruthy();
+    expect(screen.getByText('It ends in May.')).toBeTruthy();
+    expect(screen.getByTestId('chat')).toBe(chat);
+  });
+
   it('draws an update’s summary as a plain statement, adding no question or control, on the phone card alone', async () => {
     const summary = { ask: 'The March invoices were paid.', context: 'Nothing is needed from you.' };
     const update: InboxItem = {
