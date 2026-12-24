@@ -518,6 +518,7 @@ POOL_REASONS = {
     "disk": "every Base was nearly full",
     "disk_critical": "a Base stayed critically low on disk",
     "load": "overflow busy every day",
+    "job": "a job had no room",
     "quiet": f"{QUIET_DAYS} quiet days",
     "create_failed": "it couldn't be made",
 }

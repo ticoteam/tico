@@ -246,6 +246,7 @@ SIGNIN_ASK = 45  # the page asks every few seconds: a want not asked for again t
 SIGNIN_START = 5 * 60  # a machine not up this long after the first ask is not coming: the page stops waiting
 UPDATE_WANT = "update:"  # a stopped machine's want to update, keyed "update:" and this server's release
 UNSAVED_WANT = "unsaved:"  # a Base's want while a moved bot's checkout on it is due to be saved: + computer[@retry]
+COMPUTE_WANT = "compute:"  # a Base's want while a compute job waits for the room it has: + job
 DRAINED_WANT = "drained-job:"  # a drained bot's waiting turn (`bot_want`): wakes its machine, never runs there yet
 UPDATE_STALE = 15 * 60  # an update its runner reports with no progress this long has failed (runner-rs follow.rs)
 UPDATE_RETRY = 6 * 3600  # a runner tries a failed update again this long after it failed (runner-rs follow.rs)
@@ -2092,7 +2093,15 @@ def facts(c, settings, current, at):
         if asked or (runner_id and signin_live(c, runner_id, at)):
             out["active"], out["want_at"] = True, max(out["want_at"], at)
     if runner_id and shared_key(key):
+        from . import compute_jobs
         from .cloud_machines_bases import unsaved_due
+
+        # A job running there keeps it on as a turn does. One waiting for the room it has wakes it once.
+        if compute_jobs.busy(c, runner_id):
+            out["active"] = out["turns"] = True
+        for want, since in compute_jobs.woken_for(c, key):
+            out["wants"].append(want)
+            out["active"], out["want_at"] = True, max(out["want_at"], epoch(since) or 0)
 
         # A bot moved off this Base left a task checkout only its disk holds: it runs, or wakes, until it has saved
         # it for the bot's new computer (`worktrees.left_behind`); stopped first, nothing would ever save it. A save
@@ -2251,20 +2260,22 @@ def wake_for(current, found):
     if current["always_on"]:
         return "always_on", False
     fresh = (found["activity"] or 0) > (current["woke_at"] or 0)
-    spent = lambda k: covers(current["wake_key"], k) and current["state"] not in DEAD and not fresh
+    # Other work on the machine since says nothing about a compute job, which wakes it once.
+    again = lambda k: fresh and not k.startswith(COMPUTE_WANT)
+    spent = lambda k: covers(current["wake_key"], k) and current["state"] not in DEAD and not again(k)
     update = found.get("update")
     wants = found.get("wants") or ([found["want"]] if found["want"] else [])
     # The key names the want it wakes for first, then every other bot's queued work waiting at this moment: all of it
     # is woken for now, so none of it is woken for again if nothing runs, and work that turns up later still is.
-    also = [w for w in wants if w.startswith("job:") or w == wants[0]]
+    also = [w for w in wants if w.startswith(("job:", COMPUTE_WANT)) or w == wants[0]]
     rest = lambda first: " ".join([first] + [w for w in also if w != first])
     for want in wants:
         if not spent(want):
             return rest(want), False
     if update and not spent(update):
         return rest(update), False
-    # A drained bot's turn is not expected to run where it was woken for: it is waiting, not stuck.
-    return None, any(not w.startswith(DRAINED_WANT) for w in wants)
+    # A drained bot's turn is not expected to run where it was woken for: it is waiting, not stuck. Nor is a compute job.
+    return None, any(not w.startswith((DRAINED_WANT, COMPUTE_WANT)) for w in wants)
 
 
 def runner_updating(c, runner_id, at):

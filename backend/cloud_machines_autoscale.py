@@ -13,6 +13,8 @@ writes nothing.
     plenty of room for `rebalance`;
   - load: turns waited on a Base (`sat`) SAT_LEAST of the last SAT_HOURS hours' minutes, and overflow machines ran
     OVF_LEAST VM-minutes in the last OVF_HOURS: the Bases are short every day and overflow covers for them.
+  - job: in a Pool (`pool_scale`), a compute job has waited for room that only a new machine would have
+    (`compute_jobs.wants_machine`), whatever the last change but another of these.
   The new Base is made at once with one movable bot from the fullest Base (disk / disk_critical), or the busiest bot of
   the busiest Base (load).
 - Remove (`down`), down to the policy's floor and never below 1, nothing being made or emptied, DOWN_AFTER_ADD after an
@@ -348,6 +350,7 @@ def room_for_base(c, pool):
 
 def pool_scale(c, execution, pool, members, at, looks, cloud):
     from . import (
+        compute_jobs,
         pool_scheduler as scheduler,
         cloud_machines_pressure as pressure,
         hubdb_pools,
@@ -386,11 +389,17 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
     if not isinstance(change, dict) or not all(type(change.get(k)) in (int, float) for k in ("at", "from", "to")):
         change = {}
     after = at - change.get("at", float("-inf"))
-    reason = None
+    reason = job = None
     sources = []
     if mode == "auto" and count == target and len(disks) == len(members):
-        if "up" in looks and after >= UP_COOLDOWN:
-            reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at)
+        if "up" in looks:
+            if after >= UP_COOLDOWN:
+                reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at)
+            # Work that cannot start does not wait out another change's cooldown, only that of the last machine added
+            # for a job.
+            if not reason and (after >= UP_COOLDOWN or change.get("reason") != "job"):
+                job = compute_jobs.wants_machine(c, pool)
+                reason = "job" if job else None
             if reason:
                 sources = [
                     m
@@ -451,6 +460,8 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
             grow_storage=pool["grow_storage"],
         )
         c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (key, pid))
+        if job:
+            compute_jobs.added(c, job)
         if sources:
             if reason == "load":
                 sources.sort(key=lambda m: -sum(bases.turn_minutes(c, scheduler.hosted(c, m), at).values()))

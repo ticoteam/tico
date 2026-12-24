@@ -120,8 +120,7 @@ this.
     `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
-    quiet or create_failed; `by`). Each change is a
-    `cloud_machine.bases_changed` event.
+    job, quiet or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
   - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
     Each Pool shows working and assigned agents, machine status and free disk where reported.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
@@ -131,8 +130,10 @@ this.
     company is open: when no Base has room to take another bot and one has been under 15% or 10 GB free for 6 hours
     (disk) or under 8% or 8 GB free for 2 hours (disk_critical). It can also add capacity
     when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
-    (load, from the pool pressure ledger, `cloud-pool-pressure`). One idle bot from the fullest or busiest Base moves to it at once, so its
-    machine is made now.
+    (load, from the pool pressure ledger, `cloud-pool-pressure`). A Pool on Automatic also adds one when a compute job
+    has waited 15 minutes for room that no computer has and a new machine would (job); the 6 hours then count only from
+    the last machine added for a job. Before that, a paused machine with the room is woken for it. One idle bot
+    from the fullest or busiest Base moves to a new Base at once, so its machine is made now.
   - **Auto removes a Base** above the floor 7 days after an add and 72 hours after any change, when each of the last 3
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk, and
     their turn places would have held those days' busiest hour at 60%. The highest Base is emptied as below. A Base

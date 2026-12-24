@@ -1,8 +1,10 @@
 """Commands an agent runs on its Pool: it says what the command needs, and the server gives it a computer.
 
 - A job is one shell command with the memory, disk and hours it asks for, and whether it needs Docker. It goes to the
-  least busy computer of the Pool with room, so machines already paid for are used first; it never starts or rents one. With no room it waits,
+  least busy computer of the Pool with room, so machines already paid for are used first. With no room it waits,
   `reason` says why, and the loop (`Upkeep`) looks again every LOOK seconds, as does the end of another job.
+- One paused Tico machine with the room is woken for it (`woke`). With no room for STUCK_SECONDS (`short_at`), it is a
+  reason to add one machine, where the Pool is on Automatic (`wants_machine`).
 - The computer hears its jobs' ids in the heartbeat answer (`for_runner`), reads each one, runs it as the bot user with
   no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
 - A job is no way around access: an agent uses only its own Pool, and one whose turns run as a user of their own (or on
@@ -22,11 +24,13 @@ import logging
 import sqlite3
 import time
 from types import SimpleNamespace
+from typing import Any
 
 from fastapi import Query, Request
 from pydantic import Field
 
 from . import api_routing, blobs as B, bot_settings, cloud_machines as CM, cloud_machines_bases as bases
+from . import cloud_machines_cluster as cluster
 from . import compute_pool, hubdb_pools as pools, performance, pool_scheduler
 from . import runner_online, start_places
 from . import task_privacy as privacy
@@ -45,6 +49,9 @@ DISK_MAX = 2000
 AFTER_TURN = "It moves when none of your turns is running"
 QUEUE_HOURS = 24
 STUCK_SECONDS = 15 * 60
+BOOT_SECONDS = 10 * 60  # a machine woken less than this ago and not heard from yet is on its way
+SEEN_MEMORY = 0.9  # of a size's memory; its computer reports a little less than the size says
+FRESH_DISK = 0.7  # of a new Tico machine's disk; the rest is its system, checkouts and what must stay free
 # How a runner says it ended a job because the disk was nearly full (`over` in runner-rs/src/jobs.rs).
 DISK_FILLED = "ran short of disk space"
 # Longer than a runner goes on with a job while it cannot reach the server (CUT_OFF in runner-rs/src/jobs.rs), so one job
@@ -171,12 +178,28 @@ def pool_for(c, deps, who, asked):
 
 
 def room(c, pid, at):
-    """The Pool's computers in use, each with what is left of it, how busy it is and whether it runs jobs."""
-    members = [
-        m
-        for m in pool_scheduler.fleet(c, pid, at).values()
-        if m["id"] and m["online"] and pool_scheduler.available(c, m)
-    ]
+    """The Pool's computers in use, each with what is left of it, how busy it is and whether it runs jobs. A paused Tico
+    machine, or one `starting`, is `asleep`, with the room it has once up beside the jobs it was woken for. One just told
+    to stop still looks online, and is neither."""
+    members: list[Any] = []
+    for m in pool_scheduler.fleet(c, pid, at).values():
+        cloud = m["cloud"]
+        going = m["tier"] and (cloud["state"] in CM.GOING or (cloud["stop_until"] or 0) > at)
+        starting = bool(
+            m["tier"]
+            and not going
+            and not m["online"]
+            and cloud["state"] in CM.ON
+            and at - (cloud["woke_at"] or 0) < BOOT_SECONDS
+        )
+        if starting:  # as available as it was before its start
+            m = {**m, "cloud": {**cloud, "state": "stopped"}}
+        if (
+            m["id"]
+            and pool_scheduler.available(c, m)
+            and (m["online"] and not going or m["cloud"].get("state") == "stopped")
+        ):
+            members.append({**m, "asleep": going or starting, "starting": starting})
     load = performance.load_statuses(c, [m["id"] for m in members], at)
     held = {
         r["runner_id"]: r
@@ -186,18 +209,30 @@ def room(c, pid, at):
             (pid,),
         )
     }
+    promised = {
+        r["woke"]: r
+        for r in c.execute(
+            """SELECT woke,sum(memory_gb) AS memory,sum(disk_gb) AS disk FROM compute_jobs
+            WHERE pool_id=? AND state='queued' AND woke IS NOT NULL GROUP BY woke""",
+            (pid,),
+        )
+    }
     out = []
     for m in members:
         sample = load[m["id"]]["latest_sample"] or {}
         # A busy computer reports late, so a reading counts for as long as one of its disk does.
         if sample and at - sample["at"] > performance.DISK_FRESH_S:
             sample = {}
-        jobs = held.get(m["id"])
+        if m["asleep"]:
+            sample = {"mem_total": memory_of(size_of(CM.machine_sizes(c, m["cloud"]), m["cloud"]["size"]))}
+        jobs = promised.get(m["key"]) if m["asleep"] else held.get(m["id"])
         out.append(
             {
                 "id": m["id"],
                 "label": m["label"],
                 "member": m,
+                "asleep": m["asleep"],
+                "starting": m["starting"],
                 "runs_jobs": CAPABILITY in json.loads(m["capabilities"] or "[]"),
                 "disk": m["disk"],
                 "disk_busy": start_places.disk_busy(m),
@@ -226,6 +261,55 @@ def refusal(m, memory, disk, docker=False):
     return "CPU" if m["cpu"] >= BUSY_CPU else ""
 
 
+def woken_for(c, key):
+    """The jobs still waiting for machine `key`, each with its want (`cloud_machines.facts`)."""
+    rows = c.execute(
+        "SELECT id,queued_at FROM compute_jobs WHERE state='queued' AND woke=? ORDER BY created_at", (key,)
+    )
+    return [(want_key(row), row["queued_at"]) for row in rows]
+
+
+def want_key(job):
+    """A job queued again, because its computer let it down, is a new want."""
+    return f"{CM.COMPUTE_WANT}{job['id']}@{job['queued_at']}"
+
+
+def wants_machine(c, pool):
+    """The job that has had no room for STUCK_SECONDS and would on one more Tico machine of the Pool's size, or None.
+    One machine is all a job adds: a second would have no more room for it than the first."""
+    long_ago = H.shift(H.now(), seconds=-STUCK_SECONDS)
+    jobs = c.execute(
+        """SELECT id,memory_gb,disk_gb,docker FROM compute_jobs WHERE pool_id=? AND state='queued' AND short_at<?
+        AND added=0 ORDER BY created_at""",
+        (pool["id"], long_ago),
+    ).fetchall()
+    if not jobs:
+        return None
+    provider = cluster.wanted(c, CM.SHARED)[0]
+    name = pool["tico_machines_size"] if provider == cluster.BOAT else cluster.size_for(c, provider)
+    size = size_of(CM.sizes(c, provider), name)
+    memory, disk = memory_of(size) / 2, (size.get("disk_gb") or 0) * GB * FRESH_DISK
+    docker = any(j["docker"] for j in jobs) and any(
+        m["tier"] and pool_scheduler.docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
+    )
+    fit = (
+        j for j in jobs if j["memory_gb"] * GB <= memory and j["disk_gb"] * GB <= disk and (docker or not j["docker"])
+    )
+    return next((j["id"] for j in fit), None)
+
+
+def added(c, job_id):
+    c.execute("UPDATE compute_jobs SET added=1 WHERE id=?", (job_id,))
+
+
+def size_of(sizes, name):
+    return next((s for s in sizes if s["name"] == name), {})
+
+
+def memory_of(size):
+    return (size.get("memory_gb") or 0) * GB * SEEN_MEMORY
+
+
 def end(c, row, state, reason, **more):
     """End a job and tell the agent that asked for it, unless it stopped the job itself."""
     values = {"state": state, "reason": reason, "ended_at": H.now(), **more}
@@ -237,7 +321,7 @@ def end(c, row, state, reason, **more):
 def again(c, row, reason, **more):
     """Queue a job again after its computer let it down, where it may start `MAX_STARTS` times in all."""
     values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason}
-    values |= {"stuck_at": None, "filled": None, **more}
+    values |= {"stuck_at": None, "filled": None, "short_at": None, "woke": None, **more}
     c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
 
 
@@ -309,18 +393,7 @@ def shift(c, execution, job, fits):
         (bot,),
     ).fetchone()
     if held and not free:
-        # Holding back new turns helps only when nothing else keeps it here: a call's turns go on until the call ends, a
-        # run of uncertain effect waits for a person, and a turn waiting to continue has to run first.
-        turns = c.execute(
-            """SELECT 1 FROM attempts r WHERE r.bot_id=? AND r.state IN ('leased','running')
-            AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=r.bot_id)
-            AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=r.bot_id
-                AND (q.state='uncertain' OR q.state='queued' AND q.attempt_id IS NOT NULL))
-            AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs v ON v.id=x.voice_job
-                WHERE x.bot=r.bot_id AND v.state IN ('queued','leased','running','input','uncertain'))""",
-            (bot,),
-        ).fetchone()
-        return AFTER_TURN, bool(turns)
+        return AFTER_TURN, only_turns(c, bot)
     why = ""
     for m in able:
         c.execute("SAVEPOINT compute_move")
@@ -339,6 +412,42 @@ def shift(c, execution, job, fits):
         take(m, job)
         return "", False
     return why, False
+
+
+def only_turns(c, bot):
+    """Whether running turns are all that keeps the agent where it is, so that holding back new ones lets it move: a
+    call's turns go on until the call ends, a run of uncertain effect waits for a person, and a turn waiting to continue
+    has to run first."""
+    return bool(
+        c.execute(
+            """SELECT 1 FROM attempts r WHERE r.bot_id=? AND r.state IN ('leased','running')
+            AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=r.bot_id)
+            AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=r.bot_id
+                AND (q.state='uncertain' OR q.state='queued' AND q.attempt_id IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs v ON v.id=x.voice_job
+                WHERE x.bot=r.bot_id AND v.state IN ('queued','leased','running','input','uncertain'))""",
+            (bot,),
+        ).fetchone()
+    )
+
+
+def refused(m, job, left):
+    """`refusal` for this job, whose files filled the disk of computer `left`."""
+    if m["id"] == left:
+        return "disk space"
+    return refusal(m, job["memory_gb"] * GB, job["disk_gb"] * GB, job["docker"])
+
+
+def rested(job, asleep, left):
+    """The paused or starting machine this job waits for, and whether it was already chosen. One woken for it before
+    without taking it is not tried again."""
+    tried = lambda m: CM.covers(m["member"]["cloud"]["wake_key"], want_key(job))
+    if chosen := next(
+        (m for m in asleep if m["member"]["key"] == job["woke"] and (m["starting"] or not tried(m))), None
+    ):
+        return chosen, True
+    able = (m for m in asleep if (job["moves"] or m["runs_jobs"]) and not tried(m) and not refused(m, job, left))
+    return next(able, None), False
 
 
 def take(m, job):
@@ -365,17 +474,35 @@ def place(c, pid, execution=None):
         return
     from . import events
 
-    everywhere = room(c, pid, CM.now())
+    found = room(c, pid, CM.now())
+    everywhere, asleep = [m for m in found if not m["asleep"]], [m for m in found if m["asleep"]]
     for job in waiting:
         computers = [m for m in everywhere if job["moves"] or m["runs_jobs"]]
-        memory, disk = job["memory_gb"] * GB, job["disk_gb"] * GB
         # The computer whose disk just filled still shows the room it had, until its readings from before are too old.
         fresh = job["queued_at"] > H.shift(now, seconds=-performance.DISK_FRESH_S)
         left = job["filled"] if fresh else None
-        short = {
-            m["id"]: "disk space" if m["id"] == left else refusal(m, memory, disk, job["docker"]) for m in computers
-        }
+        short = {m["id"]: refused(m, job, left) for m in computers}
         fits = [m for m in computers if not short[m["id"]]]
+        # A busy CPU passes, so it is no reason to wake or pay for another computer.
+        lacks = not fits and "CPU" not in short.values()
+        rest, chosen = rested(job, asleep, left) if lacks else (None, False)
+        # An agent moves between turns, so a machine woken during one could have paused again by then.
+        turning = bool(
+            rest
+            and job["moves"]
+            and c.execute(
+                "SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running') LIMIT 1", (job["bot"],)
+            ).fetchone()
+        )
+        if rest and not chosen and not turning:
+            c.execute("UPDATE compute_jobs SET woke=? WHERE id=?", (rest["member"]["key"], job["id"]))
+            take(rest, job)
+        since = (job["short_at"] or now) if lacks and (chosen or not rest) else None
+        if since != job["short_at"]:
+            c.execute("UPDATE compute_jobs SET short_at=? WHERE id=?", (since, job["id"]))
+        if turning:
+            waits(c, job, AFTER_TURN, computers, only_turns(c, job["bot"]))
+            continue
         if not fits:
             lacking = " or ".join(sorted(set(short.values())))
             why = f"Waiting for {lacking} on a computer" if short else "Waiting for a computer that can run jobs"
