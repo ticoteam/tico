@@ -5403,8 +5403,18 @@ mod tests {
         assert_eq!(sh(&base, &["rev-parse", "tico/task"]), local);
     }
 
+    // Two tests, so they run side by side: twelve repositories one after the other ended the whole suite 16 s late.
     #[tokio::test]
-    async fn restore_and_recovery_choose_the_newest_saved_history() {
+    async fn restore_chooses_the_newest_saved_history() {
+        newest_saved_history(false).await;
+    }
+
+    #[tokio::test]
+    async fn recovery_chooses_the_newest_saved_history() {
+        newest_saved_history(true).await;
+    }
+
+    async fn newest_saved_history(recovery: bool) {
         for (case, branch_tip, snapshot_tip, local_tip, expected) in [
             (
                 "snapshot-newer",
@@ -5431,128 +5441,126 @@ mod tests {
             ),
             ("neither", None, None, None, "main"),
         ] {
-            for recovery in [false, true] {
-                let (folder, old_base, published) = retired_repository();
-                let workspace = folder.0.join("workspace");
-                let base = workspace.join("repos/org__product");
-                std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-                std::fs::rename(old_base, &base).unwrap();
-                let remote = folder.0.join("origin.git");
-                let mut heads = HashMap::from([
-                    ("published", published.clone()),
-                    ("main", sh(&base, &["rev-parse", "main"])),
-                ]);
-                sh(&base, &["checkout", "-b", "saved", &published]);
-                for tip in ["snapshot", "latest"] {
-                    std::fs::write(base.join("file"), tip).unwrap();
-                    sh(&base, &["commit", "-am", tip]);
-                    heads.insert(tip, sh(&base, &["rev-parse", "HEAD"]));
-                }
-                sh(&base, &["checkout", "main"]);
-                if let Some(tip) = branch_tip {
-                    sh(
-                        &base,
-                        &[
-                            "push",
-                            "origin",
-                            &format!("{}:refs/heads/tico/task", heads[tip]),
-                        ],
-                    );
-                } else {
-                    sh(&base, &["push", "origin", "--delete", "tico/task"]);
-                }
-                if let Some(tip) = snapshot_tip {
-                    sh(
-                        &base,
-                        &[
-                            "push",
-                            "origin",
-                            &format!("{}:refs/heads/wip/task-link", heads[tip]),
-                        ],
-                    );
-                }
-                if let Some(tip) = local_tip {
-                    sh(&base, &["branch", "tico/task", &heads[tip]]);
-                }
+            let (folder, old_base, published) = retired_repository();
+            let workspace = folder.0.join("workspace");
+            let base = workspace.join("repos/org__product");
+            std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+            std::fs::rename(old_base, &base).unwrap();
+            let remote = folder.0.join("origin.git");
+            let mut heads = HashMap::from([
+                ("published", published.clone()),
+                ("main", sh(&base, &["rev-parse", "main"])),
+            ]);
+            sh(&base, &["checkout", "-b", "saved", &published]);
+            for tip in ["snapshot", "latest"] {
+                std::fs::write(base.join("file"), tip).unwrap();
+                sh(&base, &["commit", "-am", tip]);
+                heads.insert(tip, sh(&base, &["rev-parse", "HEAD"]));
+            }
+            sh(&base, &["checkout", "main"]);
+            if let Some(tip) = branch_tip {
                 sh(
                     &base,
                     &[
-                        "config",
-                        "remote.origin.url",
-                        "https://github.com/org/product.git",
+                        "push",
+                        "origin",
+                        &format!("{}:refs/heads/tico/task", heads[tip]),
                     ],
                 );
+            } else {
+                sh(&base, &["push", "origin", "--delete", "tico/task"]);
+            }
+            if let Some(tip) = snapshot_tip {
                 sh(
                     &base,
                     &[
-                        "config",
-                        &format!("url.{}.insteadOf", remote.display()),
-                        "https://github.com/org/product.git",
+                        "push",
+                        "origin",
+                        &format!("{}:refs/heads/wip/task-link", heads[tip]),
                     ],
                 );
-                let mut row = json!({"id": "link", "task_id": "task", "path": "tasks/task/product",
-                                     "repo": "org/product", "full_name": "org/product", "branch": "tico/task",
-                                     "default_branch": "main", "state": "pending"}).as_object().unwrap().clone();
-                if recovery {
-                    row.insert("detail_json".into(), json!(json!({"checkout_state": "queued", "setup_pending": true,
-                        "recovery": {"branch": "tico/task", "published_heads": [published], "fallback_branch": "tico/recovery"}}).to_string()));
-                    let (url, server) = serve_rows(Arc::new(Mutex::new(json!({})))).await;
-                    let client = Client::new(&url, "fixture", 5, 0).unwrap();
-                    let mut repo = json!({"full_name": "org/product", "default_branch": "main", "setup_command": "touch setup-ran"}).as_object().unwrap().clone();
-                    prepare(
-                        &workspace,
-                        &Value::Object(row.clone()),
-                        &mut repo,
-                        &test_env(),
-                        &client,
-                    )
-                    .await
-                    .unwrap_or_else(|e| panic!("{case}, recovery: {}", e.text()));
-                    assert!(
-                        workspace.join("tasks/task/product/setup-ran").exists(),
-                        "{case}"
-                    );
-                    server.abort();
-                } else {
-                    act(
-                        &workspace,
-                        &mut row,
-                        "restore",
-                        &test_env(),
-                        &[],
-                        || async { false },
-                    )
-                    .await
-                    .unwrap_or_else(|e| panic!("{case}, restore: {}", e.text()));
-                }
-                let path = workspace.join("tasks/task/product");
-                assert_eq!(
-                    sh(&path, &["rev-parse", "HEAD"]),
-                    heads[expected],
-                    "{case}, recovery={recovery}"
-                );
-                let branch = if recovery && branch_tip.is_none() && snapshot_tip.is_none() {
-                    "tico/recovery"
-                } else {
-                    "tico/task"
-                };
-                assert_eq!(
-                    sh(&path, &["symbolic-ref", "--short", "HEAD"]),
-                    branch,
+            }
+            if let Some(tip) = local_tip {
+                sh(&base, &["branch", "tico/task", &heads[tip]]);
+            }
+            sh(
+                &base,
+                &[
+                    "config",
+                    "remote.origin.url",
+                    "https://github.com/org/product.git",
+                ],
+            );
+            sh(
+                &base,
+                &[
+                    "config",
+                    &format!("url.{}.insteadOf", remote.display()),
+                    "https://github.com/org/product.git",
+                ],
+            );
+            let mut row = json!({"id": "link", "task_id": "task", "path": "tasks/task/product",
+                                 "repo": "org/product", "full_name": "org/product", "branch": "tico/task",
+                                 "default_branch": "main", "state": "pending"}).as_object().unwrap().clone();
+            if recovery {
+                row.insert("detail_json".into(), json!(json!({"checkout_state": "queued", "setup_pending": true,
+                    "recovery": {"branch": "tico/task", "published_heads": [published], "fallback_branch": "tico/recovery"}}).to_string()));
+                let (url, server) = serve_rows(Arc::new(Mutex::new(json!({})))).await;
+                let client = Client::new(&url, "fixture", 5, 0).unwrap();
+                let mut repo = json!({"full_name": "org/product", "default_branch": "main", "setup_command": "touch setup-ran"}).as_object().unwrap().clone();
+                prepare(
+                    &workspace,
+                    &Value::Object(row.clone()),
+                    &mut repo,
+                    &test_env(),
+                    &client,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{case}, recovery: {}", e.text()));
+                assert!(
+                    workspace.join("tasks/task/product/setup-ran").exists(),
                     "{case}"
                 );
-                if let Some(tip) = branch_tip {
-                    assert_eq!(
-                        sh(&remote, &["rev-parse", "tico/task"]),
-                        heads[tip],
-                        "{case}"
-                    );
-                } else {
-                    assert!(
-                        !sh_ok(&remote, &["show-ref", "--verify", "refs/heads/tico/task"]),
-                        "{case}"
-                    );
-                }
+                server.abort();
+            } else {
+                act(
+                    &workspace,
+                    &mut row,
+                    "restore",
+                    &test_env(),
+                    &[],
+                    || async { false },
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{case}, restore: {}", e.text()));
+            }
+            let path = workspace.join("tasks/task/product");
+            assert_eq!(
+                sh(&path, &["rev-parse", "HEAD"]),
+                heads[expected],
+                "{case}, recovery={recovery}"
+            );
+            let branch = if recovery && branch_tip.is_none() && snapshot_tip.is_none() {
+                "tico/recovery"
+            } else {
+                "tico/task"
+            };
+            assert_eq!(
+                sh(&path, &["symbolic-ref", "--short", "HEAD"]),
+                branch,
+                "{case}"
+            );
+            if let Some(tip) = branch_tip {
+                assert_eq!(
+                    sh(&remote, &["rev-parse", "tico/task"]),
+                    heads[tip],
+                    "{case}"
+                );
+            } else {
+                assert!(
+                    !sh_ok(&remote, &["show-ref", "--verify", "refs/heads/tico/task"]),
+                    "{case}"
+                );
             }
         }
     }

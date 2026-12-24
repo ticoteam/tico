@@ -51,6 +51,7 @@ def additional_checks(names, root):
 
 
 CONFORMANCE = "runner_support/tests/test_conformance.py"
+RUST_TESTS = "rust-tests"  # the job that runs cargo test alone, no pytest
 # Test files that read this checkout's git history (a commit count, origin/main, HEAD~1). The plan marks a test VM
 # holding one "history" so the tests job of pr-checks.yml can check out only the commit under test on every other VM
 # (fetch-depth from matrix.history), which saves the full-history fetch. scripts/tests/test_pr_checks.py fails when a test file runs such
@@ -191,7 +192,7 @@ def sweep_env(files, sweeps):
     return env
 
 
-# Each crate's `cargo test --locked` runs in the conformance job when any of its test inputs change:
+# Each crate's `cargo test --locked` runs in the rust-tests job when any of its test inputs change:
 # runner-rs tests read runner_support/ and runner/ (the Python helpers they compare against: source_id, the redactor)
 # and the backend's gateway enroll contract fixture, which gateway_relay's tests check the runner against, and the runner wire
 # contract's recorded answers (runner-rs/src/wire.rs), and the SQLite pin its bundled SQLite must match (state.rs).
@@ -1712,8 +1713,8 @@ def groups(counts, timings, total=None, kind="python", fallback=1.0, target=JOB_
 
 def size_groups(counts, timings, fixed=0, ceiling=CEILING["pull_request"], cap=MAX_JOB_SECONDS):
     """The Python VM groups of a plan at the smallest target that keeps its test jobs within `ceiling`. `fixed` is the
-    jobs that always run (conformance and contracts). The target starts at JOB_SECONDS and rises by TARGET_STEP_SECONDS
-    up to `cap`; past that the plan keeps the cap's VMs, and its count may exceed the ceiling."""
+    jobs that always run (conformance, the Rust tests and contracts). The target starts at JOB_SECONDS and rises by
+    TARGET_STEP_SECONDS up to `cap`; past that the plan keeps the cap's VMs, and its count may exceed the ceiling."""
     target = JOB_SECONDS
     while True:
         split, loads = groups(counts, timings, target=target)
@@ -2330,7 +2331,7 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
     if record is not None:
         counts, timings = cap_light(record, counts, timings)
         picked["python"] = sorted(counts)
-    fixed = int(bool(picked["conformance"])) + int(bool(picked["contracts"]))
+    fixed = sum(1 for lane in ("conformance", "rust", "contracts") if picked[lane])
     ceiling = CEILING["merge_group" if event == "merge_group" else "pull_request"]
     sized = size_groups(
         counts,
@@ -2347,9 +2348,12 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
         print(line)
     jobs = [{"suite": f"python-{i + 1}", "files": files} for i, files in enumerate(split) if files]
     if picked["conformance"]:
+        jobs.append({"suite": "conformance", "files": [CONFORMANCE]})
+    if picked["rust"]:
+        # Its own VM beside conformance: one after the other they took about eight minutes and held the whole run.
         # Always full history: runner-rs's updater test (follow.rs) reads main's parser from origin/main and falls back
         # to the checkout's own copy without it, so a one-commit checkout would quietly stop checking compatibility.
-        jobs.append({"suite": "conformance", "files": [CONFORMANCE], "crates": picked["rust"], "history": True})
+        jobs.append({"suite": RUST_TESTS, "files": [], "crates": picked["rust"], "history": True})
     if picked["contracts"]:
         # The release contracts, and the content sweeps the change turned on, run their slow tests (-m slow); packed by
         # measured seconds like the python VMs. A job holding a sweep names the environment it runs with (sweep_env).
@@ -2516,6 +2520,10 @@ def run(plan_path, suite, root=None, retry=False):
             raise RuntimeError("Selection-only job requires an explicitly unaffected plan")
         print("Documentation-only change: no affected tests")
         return 0
+    if suite == RUST_TESTS:
+        if not job.get("crates"):
+            raise RuntimeError("The Rust tests job requires at least one crate")
+        return cargo_tests(job["crates"])
     results = root / "ci-results"
     results.mkdir(exist_ok=True)
     report = results / f"{suite}.xml"
@@ -2548,6 +2556,7 @@ def run(plan_path, suite, root=None, retry=False):
         env = {**(env or os.environ), "COVERAGE_FILE": str(data), "COVERAGE_CORE": "sysmon"}
     command += files
     print("Test files: " + " ".join(files), flush=True)  # flake_detect.test_files: what a rerun ran again
+    # An incremental release plan (release_increment.build_jobs) still gives its conformance VM the crates.
     rust = cargo_tests(job.get("crates", [])) if suite == "conformance" else 0
     if retry:
         for path in (
@@ -2613,7 +2622,7 @@ def cargo_tests(crates):
     for crate in crates:
         if crate not in RUST_INPUTS:
             raise RuntimeError(f"Unknown Rust crate selected: {crate}")
-        # runner-rs/target is the directory the conformance job caches; relay-rs builds in a nested target there.
+        # runner-rs/target is the directory both Rust jobs cache; relay-rs builds in a nested target there.
         target = ROOT / "runner-rs" / "target" / ("" if crate == "runner-rs" else crate)
         print(f"cargo test --locked: {crate}", flush=True)
         if subprocess.run(
@@ -2801,7 +2810,7 @@ def local(base=LOCAL_BASE, jobs=LOCAL_JOBS, ready=False, root=ROOT, execute=subp
     A draft pull request runs no CI, so a builder pushes freely, runs this once at the head it wants reviewed and marks
     the pull request ready (`--ready` does that after a pass). The selection is the plan's: the branch's own change
     against `base`, as a pull_request event. The Python files and the contract tests run through scripts/heavy.sh (the computer's shared slots, or a RunsOn VM with TICO_HEAVY_REMOTE=1). What only CI runs (the
-    Rust conformance job) is named, not run. The last line is a receipt naming the full head
+    Rust tests and conformance jobs) is named, not run. The last line is a receipt naming the full head
     sha and the result, which the review gate accepts on the ticket (backend/test_receipts.py).
 
     Exit codes: 0 passed, 1 failed (or the pull request could not be marked ready), 2 nothing to check here.
@@ -2877,7 +2886,7 @@ def local(base=LOCAL_BASE, jobs=LOCAL_JOBS, ready=False, root=ROOT, execute=subp
         files = contract_files(sweeps)
         legs.append(("the contract tests", pytest_leg(interpreter, jobs, "contracts", ["-m", "slow", *files])))
         leg_env["the contract tests"] = sweep_env(files, sweeps)
-    ci_only = ["conformance"] if picked["conformance"] else []
+    ci_only = [name for name, on in (("conformance", picked["conformance"]), (RUST_TESTS, picked["rust"])) if on]
     scope = "the whole pull request selection" if full else "the light pull request plan"
     print(f"Selected for {head[:12]} against {base} ({scope}): {picked.get('reason', '')}", flush=True)
     # CI sets no PYTEST_ADDOPTS; one inherited here (a -k, a -m) could deselect the selection.

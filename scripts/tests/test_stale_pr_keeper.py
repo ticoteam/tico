@@ -349,7 +349,7 @@ def finding(*tests, job="python-5", step="Run selected tests", **kw):
         ([finding((CRASHED, True), log_missing=True)], False),
         ([finding(step="Shell scripts (shellcheck, pinned)")], False),
         ([finding(scripts=[UI_SCRIPT])], False),
-        # conformance runs cargo tests in the same step: a Rust failure there leaves no pytest summary line
+        # conformance builds the runner with cargo in the same step: a failure there leaves no pytest summary line
         ([finding((CRASHED, True), job="conformance")], False),
         ([finding((CRASHED, True), job="browser-1")], False),
         ([], False),

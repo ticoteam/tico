@@ -405,12 +405,9 @@ def test_rust_crates_run_cargo_test_when_their_inputs_change_and_a_red_crate_fai
     )
     target = tmp_path / "plan.json"
     jobs = checks.prepare("pull_request", "base", target)["matrix"]["include"]
-    assert {
-        "suite": "conformance",
-        "files": [checks.CONFORMANCE],
-        "crates": ["relay-rs", "runner-rs"],
-        "history": True,
-    } in jobs
+    # Two VMs side by side: conformance builds the runner and drives it, the crates' own tests run apart.
+    assert {"suite": "conformance", "files": [checks.CONFORMANCE]} in jobs
+    assert {"suite": "rust-tests", "files": [], "crates": ["relay-rs", "runner-rs"], "history": True} in jobs
 
     monkeypatch.setattr(checks, "ROOT", tmp_path)
     (tmp_path / "runner_support/tests").mkdir(parents=True)
@@ -425,17 +422,28 @@ def test_rust_crates_run_cargo_test_when_their_inputs_change_and_a_red_crate_fai
 
     monkeypatch.setattr(checks.subprocess, "run", fake)
     monkeypatch.setattr(checks.shutil, "which", lambda name: "/usr/bin/cargo")
-    # relay-rs is red: runner-rs and the conformance tests still run, and the job fails.
-    assert checks.run(target, "conformance") == 1
-    assert [c[:2] for c in calls[:2]] == [
+    # relay-rs is red: runner-rs still runs, no pytest does, and the job fails.
+    assert checks.run(target, "rust-tests") == 1
+    assert [c[:2] for c in calls] == [
         (["cargo", "test", "--locked"], tmp_path / "relay-rs"),
         (["cargo", "test", "--locked"], tmp_path / "runner-rs"),
     ]
-    assert [c[2] for c in calls[:2]] == [
+    assert [c[2] for c in calls] == [
         str(tmp_path / "runner-rs/target/relay-rs"),
         str(tmp_path / "runner-rs/target"),
     ]
-    assert calls[2][0][-1] == checks.CONFORMANCE and len(calls) == 3
+    calls.clear()
+    assert checks.run(target, "conformance") == 0
+    assert calls[0][0][-1] == checks.CONFORMANCE and len(calls) == 1
+    # An incremental release plan keeps both on one VM: a red crate fails it after conformance has run.
+    target.write_text(
+        json.dumps(
+            {"jobs": [{"name": "conformance", "files": [checks.CONFORMANCE], "crates": ["relay-rs", "runner-rs"]}]}
+        )
+    )
+    calls.clear()
+    assert checks.run(target, "conformance") == 1
+    assert [c[0][0] for c in calls[:2]] == ["cargo", "cargo"] and calls[2][0][-1] == checks.CONFORMANCE
     monkeypatch.setattr(checks.shutil, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="cargo is not installed"):
         checks.run(target, "conformance")
@@ -475,7 +483,7 @@ def test_install_retry_is_bounded_and_warm_browser_or_python_never_downloads_apt
     cache = tmp_path / "playwright-system"
     cache.mkdir()
     (cache / "installed.tar").touch()
-    for suite in ("python", "browser", "types", "python-3", "contracts-2", "conformance"):
+    for suite in ("python", "browser", "types", "python-3", "contracts-2", "conformance", "rust-tests"):
         log.write_text("")
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/ci_install.sh"), "--once", suite], env=env, capture_output=True
@@ -483,7 +491,7 @@ def test_install_retry_is_bounded_and_warm_browser_or_python_never_downloads_apt
         assert result.returncode == 0, result.stderr.decode()
         calls = log.read_text()
         assert "apt-get" not in calls and "--with-deps" not in calls  # a restored snapshot never contacts apt
-        if suite in ("types", "python-3", "contracts-2", "conformance"):
+        if suite in ("types", "python-3", "contracts-2", "conformance", "rust-tests"):
             # The venv alone: no npm (a test leg's Python tests never read the root packages), no system packages.
             assert calls == "", suite
         elif suite == "python":
@@ -2635,7 +2643,7 @@ def test_what_ci_alone_runs_is_named_and_the_receipt_still_passes(branch, monkey
     assert branch.run() == 0
     assert len(branch.commands) == 1  # the Python leg only: conformance is left to CI
     line = receipt_line(capsys.readouterr().out)
-    assert "conformance" in line
+    assert "conformance, rust-tests" in line
     assert gate(line, branch.head) == "passed"
 
 
@@ -3809,10 +3817,10 @@ def test_every_test_that_reads_this_checkouts_history_gets_a_full_checkout(tmp_p
     marked = {job["suite"]: job.get("history", False) for job in jobs}
     assert marked == {"python-1": True, "python-2": False}
 
-    # The conformance VM always keeps full history: the Rust updater test reads main's parser from origin/main.
+    # The Rust tests VM always keeps full history: the Rust updater test reads main's parser from origin/main.
     picked |= {"conformance": True, "rust": ["runner-rs"]}
     jobs = checks.prepare("pull_request", "base", tmp_path / "plan.json")["matrix"]["include"]
-    assert {job["suite"]: job.get("history", False) for job in jobs}["conformance"] is True
+    assert {job["suite"]: job.get("history", False) for job in jobs}["rust-tests"] is True
 
 
 def _two_groups(counts):

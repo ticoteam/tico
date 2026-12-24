@@ -241,7 +241,7 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: bash scripts/ci_install.sh "$SUITE"
-      - if: matrix.suite == 'conformance'
+      - if: matrix.suite == 'conformance' || matrix.suite == 'rust-tests'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: runner-rs -> target

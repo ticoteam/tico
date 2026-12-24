@@ -176,5 +176,5 @@ jobs:
           lookup-only: true
       - if: steps.cache.outputs.cache-hit != 'true'
         working-directory: runner-rs
-        # The conformance tests build the release runner (runner_support/engine.py) and run cargo test.
+        # The conformance job builds the release runner (runner_support/engine.py); the rust-tests job runs cargo test.
         run: cargo build --release --locked && cargo test --locked --no-run

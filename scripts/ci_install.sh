@@ -90,9 +90,9 @@ if [ "${GITHUB_WORKFLOW:-}" = "Remote run" ]; then
   esac
 fi
 # The types suite installs the Python venv alone (used by the web job to generate API types). A PR test leg (python-N,
-# contracts, conformance) runs pytest alone: no Python test reads the root packages (they run Node itself, never tsc
+# contracts, conformance) runs pytest alone, and rust-tests runs cargo: no Python test reads the root packages (they run Node itself, never tsc
 # or the root Playwright), so the leg skips npm.
-case $suite in types | python-* | contracts* | conformance) exit 0 ;; esac
+case $suite in types | python-* | contracts* | conformance | rust-tests) exit 0 ;; esac
 # The root packages: TypeScript for scripts/check_node_types.py (the merge commit checks) and Playwright for a browser VM.
 npm ci --fetch-retries=1 --no-audit --no-fund --prefer-offline
 # Python tests do not use Playwright. The browser VM also needs Python for its synthetic server.

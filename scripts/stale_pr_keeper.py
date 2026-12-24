@@ -43,8 +43,8 @@ LABEL = "needs-main-merge"
 STALE_DAYS = 7
 BASE = "main"
 TEST_STEP = "Run selected tests"
-# The (job, step) pairs that run pytest alone, so pytest's summary tells the whole story of their failure. conformance
-# also runs cargo tests in its "Run selected tests" step, and browser legs run UI scripts: neither can be a flake.
+# The (job, step) pairs that run pytest alone, so pytest's summary tells the whole story of their failure. rust-tests
+# runs cargo there, conformance builds the runner with cargo, and browser legs run UI scripts: none can be a flake.
 PYTEST_STEPS = [
     (re.compile(r"python-\d+|contracts"), TEST_STEP),
     (re.compile(r"caddy-linux-[\w-]+"), "Actual pinned Linux Caddy runtime and lifecycle"),

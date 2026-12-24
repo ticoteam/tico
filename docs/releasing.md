@@ -411,7 +411,7 @@ them first on your computer is optional and never waited for: when a heavy slot 
 `python3 scripts/pr_checks.py local --ready` applies the same selection rules (through `scripts/heavy.sh`; CI caps with
 recent queue timings and diffs from the merge base, so the files kept can differ when the time cap applies), prints a receipt line
 naming the full head sha and the result for the task's review, and marks the draft ready after a pass; without
-`--ready` it only runs and prints. It names what only CI runs (Rust conformance). A change that reaches most of
+`--ready` it only runs and prints. It names what only CI runs (the Rust tests and conformance). A change that reaches most of
 the suite (a catalog template, a shared module) selects most of it: with `TICO_HEAVY_REMOTE=1` each part runs on a remote
 VM against the pushed head instead. Mark a pull request ready once:
 each later push runs its checks again. A push to a ready pull request runs the cheap checks on free GitHub-hosted runners:

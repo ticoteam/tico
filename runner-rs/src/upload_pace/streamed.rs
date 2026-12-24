@@ -523,10 +523,10 @@ async fn a_batch_the_hub_refuses_as_too_large_is_sent_again_in_halves() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ac5_a_delta_written_during_a_slow_upload_waits_at_most_the_maximum_age_from_its_write() {
-    // A hub write of 300 ms: rows written while an upload is in flight are seen by the stream loop only after it.
+    // A hub write of 600 ms: rows written while an upload is in flight are seen by the stream loop only after it.
     // Their age counts from their write, so they are sent within 1 s of it, not 1 s after the upload ended.
     let hub = hub(Behaviour {
-        write: Duration::from_millis(300),
+        write: Duration::from_millis(600),
         ..Default::default()
     })
     .await;
@@ -544,8 +544,9 @@ async fn ac5_a_delta_written_during_a_slow_upload_waits_at_most_the_maximum_age_
         worst = worst.max(sent.saturating_duration_since(*written));
     }
     // From its write, a delta is sent within the 1 s maximum age (plus scheduling); counted from when the stream
-    // loop first saw it, the rows written as an upload began would go about 1.3 s after their write.
-    assert!(worst < Duration::from_millis(1150), "{worst:?}");
+    // loop first saw it, the rows written as an upload began would go about 1.6 s after their write. The bound sits
+    // between the two with room for a busy machine on the right side.
+    assert!(worst < Duration::from_millis(1450), "{worst:?}");
     assert!(kept.refused.is_empty(), "{:?}", kept.refused);
     assert_eq!(kept.stored["a-slow"], local(&runner, "a-slow"));
     std::fs::remove_dir_all(dir).ok();
@@ -572,8 +573,9 @@ async fn idle_turns_do_not_widen_the_window_and_a_turn_counts_out_a_second_after
     // One streaming turn: about 1.2 s of deltas paces at the 50 ms floor, not at the 1 s that 21 turns would set.
     let steps = reply(120, Duration::from_millis(10), 1000);
     turn_with(runner.clone(), "a-busy".into(), steps, false).await;
+    // About 24 uploads at the floor and 2 at 1 s; a busy machine has made as few as 9.
     let uploads = hub.kept.lock().unwrap().uploads.len();
-    assert!(uploads >= 10, "{uploads} uploads");
+    assert!(uploads >= 5, "{uploads} uploads");
     // A live stream loop: counted while it has rows and for a second after its last upload, then not.
     let aid = "a-once".to_string();
     runner.state.record(&json!({"id": aid})).unwrap();
