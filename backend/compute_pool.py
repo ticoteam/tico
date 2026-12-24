@@ -592,7 +592,7 @@ def tools_ready(document: Row, runtime: str, harness: str) -> bool:
     tool: Row = document.get("harnesses", empty).get(manifest) or empty
     return (
         # Whatever its state: an update is staged beside the version in use, which works until the switch, and a daily
-        # one can wait two days for quiet sessions. While a first install runs, `installed` is false.
+        # one can wait days for quiet sessions. While a first install runs, `installed` is false unless PATH has a copy.
         tool.get("installed") is True
         and (document.get("runtimes", empty).get(runtime) or empty).get("installed") is True
     )
