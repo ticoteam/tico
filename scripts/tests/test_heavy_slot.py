@@ -45,13 +45,13 @@ def test_runs_outside_a_bot_turn_or_already_in_a_slot_go_straight_on(env):
 def test_a_coding_agents_large_run_takes_a_slot_and_a_few_files_go_straight_on(agent):
     env = {agent: '1'}
     many = [f'backend/tests/test_{i}.py' for i in range(4)]
-    for args in ([], ['backend/tests'], many):
-        orig = [*ORIG[:-1], *args]
-        assert slotted_command(env, ARGV, orig, PY, 'posix') == ['bash', str(HEAVY), PY, *orig[1:]]
-        assert slotted_command({**env, 'CI': 'true'}, ARGV, orig, PY, 'posix') is None
-        assert slotted_command({**env, 'TICO_HEAVY_HELD': '1'}, ARGV, orig, PY, 'posix') is None
-    for args in (many[:1], many[:3], [f'{many[0]}::test_b']):
-        assert slotted_command(env, ARGV, [*ORIG[:-1], *args], PY, 'posix') is None
+    # pytest's own paths: the start folder when none is named, and never an option's value (--ignore test_0.py).
+    for targets in (['/repo'], ['backend/tests'], ['backend/tests', many[0]], many):
+        assert slotted_command(env, ARGV, ORIG, PY, 'posix', targets) == ['bash', str(HEAVY), PY, *ORIG[1:]]
+        assert slotted_command({**env, 'CI': 'true'}, ARGV, ORIG, PY, 'posix', targets) is None
+        assert slotted_command({**env, 'TICO_HEAVY_HELD': '1'}, ARGV, ORIG, PY, 'posix', targets) is None
+    for targets in (many[:1], many[:3], [f'{many[0]}::test_{i}' for i in range(5)]):
+        assert slotted_command(env, ARGV, ORIG, PY, 'posix', targets) is None
 
 
 def test_pytest_main_inside_another_program_and_listing_go_straight_on():
