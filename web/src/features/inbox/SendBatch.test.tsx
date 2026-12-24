@@ -64,13 +64,32 @@ describe('SendBatch', () => {
     expect(isSendAsk(other)).toBe(false);
 
     const single = collapseSendAsks([other, s1]);
-    expect(single.batch).toHaveLength(0);
+    expect(single.batches).toHaveLength(0);
     expect(single.items).toHaveLength(2);
 
     const grouped = collapseSendAsks([other, s1, s2, pinned]);
-    expect(grouped.batch.map((i) => i.item_ref)).toEqual([s1.item_ref, s2.item_ref]);
+    expect(grouped.batches[0]!.map((i) => i.item_ref)).toEqual([s1.item_ref, s2.item_ref]);
     expect(grouped.items.map((i) => i.item_ref)).toEqual([other.item_ref, s1.item_ref, pinned.item_ref]);
     expect(grouped.items[1]!.title).toBe('Send 2 emails?');
+  });
+
+  it('keeps approvals labeled as tests out of the regular batch, even when a second one arrives', () => {
+    const r1 = makeSend(1);
+    const t2 = makeSend(2, { title: 'Send: [TEST 1] Pitch 2 → a2@example.com' });
+    const r3 = makeSend(3);
+    const t4 = makeSend(4, { title: 'Send: [Test-2]: Pitch 4 → a4@example.com' });
+    expect(collapseSendAsks([r1, t2, r3]).batches).toEqual([[r1, r3]]);
+    const mixed = collapseSendAsks([r1, t2, r3, t4]);
+    expect(mixed.batches).toEqual([[r1, r3], [t2, t4]]);
+    expect(mixed.items.map((i) => i.item_ref)).toEqual([r1.item_ref, t2.item_ref]);
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <SendBatchCard batch={mixed.batches[1]!} onExpand={vi.fn()} onStep={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole('button', { name: 'Select previewed' })).toBeNull();
+    expect(opMock).not.toHaveBeenCalled();
   });
 
   it('fetches previews lazily on expand (oks + email/sends) and approves only explicitly selected complete emails', async () => {

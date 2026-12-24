@@ -1241,6 +1241,15 @@ def items(
                     for s, mid_, w, body in recent.get(at_thread, ())
                     if (s, mid_) > (focus_seq, found["focus_message_id"])
                 ]
+            if (
+                not later_replies
+                and at_thread == rid
+                and found["focus_message_id"] == preview_id == msg_id
+                and preview_wrote.startswith("human:")
+                and sender
+            ):
+                # Only the current root request can be compared using the full text already read for clarity.
+                found["_matchable"] = True
         else:
             clarity_text = preview_clean
             later_replies = [

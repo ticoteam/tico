@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { timelineKey } from '@/conversation';
 import { queryClient } from '@/data';
@@ -100,6 +100,40 @@ beforeEach(() => {
     if (body === 'fail') return new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
     if (!body) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+});
+
+describe('matching threads', () => {
+  const ask = (n: number, anchor?: string) => ({ ...item(n, 10 - n), sender: 'human:ana', ...(anchor ? { matching_thread_ref: anchor } : {}) }) as InboxItem;
+  const cards = () => screen.getAllByTestId('card').map((c) => c.textContent);
+  const group = () => within(screen.getByText('2 matching threads').closest('details')!);
+
+  it('keeps the remaining request in front after reading one matching thread', async () => {
+    answer = page([ask(1), ask(3), ask(2, 'thread:t1')]);
+    draw();
+    await screen.findByText('2 matching threads');
+    act(() => drawnWith.get('Thread 1')!.hold(ask(1), 'read'));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+  });
+
+  it('shows one card for matching threads, names the reply destination, and keeps a picked sibling when its anchor goes', async () => {
+    answer = page([ask(1), ask(2, 'thread:t1'), ask(3)]);
+    const client = draw();
+    fireEvent.click(await screen.findByText('2 matching threads'));
+    expect(cards()).toContain('Thread 1');
+    expect(cards()).not.toContain('Thread 2');
+    expect(group().getByText('Replying to Thread 1')).toBeTruthy();
+    fireEvent.click(group().getByRole('button', { name: 'Thread 2' }));
+    await waitFor(() => expect(cards()).toContain('Thread 2'));
+    expect(group().getByText('Replying to Thread 2')).toBeTruthy();
+    expect(group().getByRole('button', { name: 'Thread 2' }).getAttribute('aria-current')).toBe('true');
+    expect(group().getByRole('button', { name: 'Thread 1' }).getAttribute('aria-current')).toBeNull();
+    answer = page([ask(2, 'thread:t1'), ask(3)]);
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(screen.queryByText('2 matching threads')).toBeNull());
+    expect(cards()).toContain('Thread 2');
   });
 });
 afterEach(() => {

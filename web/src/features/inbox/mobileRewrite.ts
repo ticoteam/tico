@@ -34,6 +34,16 @@ export function isRewriteEligible(item: InboxItem, opts: RewriteEligibility = {}
     viewing or typing, drop the displayed rewrite immediately if a refresh removes it on the same version, and reset
     cleanly whenever the item or its version changes. */
 export function useStableRewrite(item: InboxItem, eligible: boolean): InboxItemRewrite | null {
+  return useRevealableRewrite(item, eligible)[0];
+}
+
+/** Latch as `useStableRewrite` does, and offer a reveal when a rewrite arrives on the same version after an empty latch:
+    calling it shows that rewrite for this version only, so nothing swaps in unasked and nothing carries to the next
+    version or past a loss of eligibility. */
+export function useRevealableRewrite(
+  item: InboxItem,
+  eligible: boolean,
+): [InboxItemRewrite | null, (() => void) | undefined] {
   const key = pendingKey(item);
   const current = normalizeRewrite(item.rewrite);
   const [latched, setLatched] = useState<{ key: string; rewrite: InboxItemRewrite | null }>(() => ({
@@ -42,13 +52,18 @@ export function useStableRewrite(item: InboxItem, eligible: boolean): InboxItemR
   }));
   if (latched.key !== key) {
     setLatched({ key, rewrite: current });
-    return eligible ? current : null;
+    return [eligible ? current : null, undefined];
   }
   if (latched.rewrite !== null && current === null) {
     setLatched({ key, rewrite: null });
-    return null;
+    return [null, undefined];
   }
-  return eligible ? latched.rewrite : null;
+  if (!eligible) return [null, undefined];
+  const reveal =
+    latched.rewrite === null && current !== null
+      ? () => setLatched((l) => (l.key === key && l.rewrite === null ? { key, rewrite: current } : l))
+      : undefined;
+  return [latched.rewrite, reveal];
 }
 
 export interface EmailApprovalSummary {
