@@ -291,8 +291,6 @@ def kept(c, bot, pid):
 def shift(c, execution, job, fits):
     """Move the agent to the best computer that has the room it asked for, and wake it there. Returns why it stays for
     now, and whether only its running turns hold it up: it then gets no new one, or a busy agent would never move."""
-    if not execution:
-        return AFTER_TURN, False
     bot, at = job["bot"], CM.now()
     if no := kept(c, bot, job["pool_id"]):
         end(c, job, "failed", no)
@@ -311,11 +309,15 @@ def shift(c, execution, job, fits):
         (bot,),
     ).fetchone()
     if held and not free:
-        # A call's turns go on until the call ends, and a turn waiting to continue has to run before the agent can go.
+        # Holding back new turns helps only when nothing else keeps it here: a call's turns go on until the call ends, a
+        # run of uncertain effect waits for a person, and a turn waiting to continue has to run first.
         turns = c.execute(
-            """SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running')
+            """SELECT 1 FROM attempts r WHERE r.bot_id=? AND r.state IN ('leased','running')
+            AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=r.bot_id)
+            AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=r.bot_id
+                AND (q.state='uncertain' OR q.state='queued' AND q.attempt_id IS NOT NULL))
             AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs v ON v.id=x.voice_job
-                WHERE x.bot=bot_id AND v.state IN ('queued','leased','running','input','uncertain'))""",
+                WHERE x.bot=r.bot_id AND v.state IN ('queued','leased','running','input','uncertain'))""",
             (bot,),
         ).fetchone()
         return AFTER_TURN, bool(turns)
@@ -334,12 +336,21 @@ def shift(c, execution, job, fits):
         bases.settle(c, bot, at)
         now_on = f"You are on {m['label']} now, with {m['disk']['free_bytes'] // GB} GB of disk free. Go on there"
         end(c, job, "done", now_on, runner_id=m["id"])
+        take(m, job)
         return "", False
     return why, False
 
 
+def take(m, job):
+    """Count what a computer was just given against its room, for the jobs looked at after this one."""
+    m["jobs_memory"] += job["memory_gb"] * GB
+    m["jobs_disk"] += job["disk_gb"] * GB
+    m["free"] -= job["memory_gb"] * GB
+
+
 def place(c, pid, execution=None):
-    """Give the Pool's waiting jobs a computer, oldest first; a small one may pass a large one that finds no room."""
+    """Give the Pool's waiting jobs a computer, oldest first; a small one may pass a large one that finds no room. Moves
+    are for the loop, which has `execution`: a job asked for or ended in between leaves them as they are."""
     now = H.now()
     for row in c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
@@ -349,6 +360,7 @@ def place(c, pid, execution=None):
     waiting = c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
     ).fetchall()
+    waiting = [job for job in waiting if execution or not job["moves"]]
     if not waiting:
         return
     from . import events
@@ -380,9 +392,7 @@ def place(c, pid, execution=None):
             "UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,reason='' WHERE id=?",
             (best["id"], now, job["id"]),
         )
-        best["jobs_memory"] += memory
-        best["jobs_disk"] += disk
-        best["free"] -= memory
+        take(best, job)
         events.tell_runners(c, "capacity", "SELECT ? AS rid", (best["id"],))
 
 
@@ -581,13 +591,14 @@ def ask_move(request: Request, body: ComputeMove, deps: Injected):
             "moves": 1,
             "state": "done" if stays else "queued",
             "runner_id": stays["id"] if stays else None,
-            "reason": f"{stays['label']}, where you already are, has the room" if stays else AFTER_TURN,
+            "reason": f"{stays['label']}, where you already are, has the room"
+            if stays
+            else (AFTER_TURN if roomy else "Waiting for a computer with that much room"),
             "created_at": now,
             "queued_at": now,
             "ended_at": now if stays else None,
         }
         c.execute(f"INSERT INTO compute_jobs({','.join(row)}) VALUES({','.join('?' * len(row))})", (*row.values(),))
-        place(c, own["pool_id"])
         return view(c.execute(SELECT + " WHERE j.id=?", (row["id"],)).fetchone())
 
     return deps.mutate(request, body, run)

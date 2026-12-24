@@ -377,6 +377,11 @@ def draining(api, bot):
         return c.execute(f"SELECT {DRAINING_SQL} FROM assignments a WHERE a.bot=?", (bot,)).fetchone()[0]
 
 
+def shown(api, job):
+    with api.app.state.store.read() as c:
+        return dict(c.execute("SELECT * FROM compute_jobs WHERE id=?", (job["id"],)).fetchone())
+
+
 def roomy(api, monkeypatch):
     """A computer short of room, and one with it that can run the agent's model."""
     small, large = pool(api, "small", "large")
@@ -421,7 +426,9 @@ def test_a_move_is_not_needed_where_there_is_room_and_waits_where_there_is_none(
     )
     assert said(api, stays, "ended") == [], "the answer said it"
     waits = post(api, "compute/moves", {"disk_gb": 500}, token=attempt["token"])
-    assert (waits["state"], waits["reason"]) == ("queued", "Waiting for disk space on a computer")
+    assert (waits["state"], waits["reason"]) == ("queued", "Waiting for a computer with that much room")
+    work(api)
+    assert shown(api, waits)["reason"] == "Waiting for disk space on a computer"
     assert post(api, f"compute/jobs/{waits['id']}/stop", {}, token=attempt["token"])["state"] == "stopped"
 
 
@@ -466,6 +473,16 @@ def test_a_move_held_up_by_turns_lets_no_new_one_start_and_says_so_once(api, mon
     assert draining(api, attempt["bot"]) == 0
     work(api)
     assert draining(api, attempt["bot"]) == 2
+    ask(api)
+    assert draining(api, attempt["bot"]) == 2, "someone else's job changes nothing for it"
+    with api.app.state.store.transaction() as c:
+        run = c.execute("SELECT job_id FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+        c.execute("UPDATE jobs SET state='uncertain' WHERE id=?", (run,))
+    work(api)
+    assert draining(api, attempt["bot"]) == 0, "it cannot go before a person has looked, so it works on"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE jobs SET state='running' WHERE id=?", (run,))
+    work(api)
     change(api, asked, queued_at=H.shift(H.now(), seconds=-CJ.STUCK_SECONDS - 60))
     work(api)
     work(api)
@@ -474,6 +491,18 @@ def test_a_move_held_up_by_turns_lets_no_new_one_start_and_says_so_once(api, mon
     sample(api, large, free_disk=30)
     work(api)
     assert draining(api, attempt["bot"]) == 0, "with nowhere to go it works on where it is"
+
+
+def test_the_room_a_move_takes_is_not_given_away_again(api, monkeypatch):
+    small, _ = roomy(api, monkeypatch)
+    _, attempt = mover(api, small)
+    asked = post(api, "compute/moves", {"disk_gb": 90}, token=attempt["token"])
+    job = ask(api, disk_gb=500)
+    change(api, job, disk_gb=90)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id=?", (attempt["id"],))
+    work(api)
+    assert [shown(api, j)["state"] for j in (asked, job)] == ["done", "queued"]
 
 
 def test_a_computer_that_runs_no_jobs_still_has_room_for_an_agent(api):
