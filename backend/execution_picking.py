@@ -77,7 +77,6 @@ def _candidate(
     accept: Any = None,
     preparing: Any = False,
     prepare_after: Any = None,
-    preview: bool = False,
 ):
     """The queued job this runner would be given next, or None. Reads only. `people_only`: only a person's own
     message (start_places.from_person), on a computer that holds every other start. `failed`: the claim's
@@ -191,8 +190,6 @@ def _candidate(
         except Exception as exc:
             # A check of one bot (its back-off or budget) that raises is that bot's alone: the claim passes it over.
             if eligible is not None and not E.storage_error(exc):
-                if preview:
-                    raise  # The preview logs only the exception type at its boundary.
                 E.report("burst", bot, exc)
                 continue
             if failed is None or E.storage_error(exc) or E.shared_scope(exc) == "team":
@@ -315,8 +312,6 @@ def _candidate(
             # claim holds the job, so no other claim evaluates it again.
             scope = E.shared_scope(exc)
             if eligible is not None and not E.storage_error(exc):
-                if preview:
-                    raise  # The preview logs only the exception type at its boundary.
                 E.report("burst", row["id"], exc)
                 continue
             if failed is None or E.storage_error(exc) or scope == "team":
