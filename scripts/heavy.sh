@@ -10,8 +10,9 @@
 # command waits for one and says so once: "waiting for heavy-job slot (n holders)". Start a wrapped job detached
 # when a turn must not wait. The command runs under nice -n 10, in its own process group, and keeps its exit code.
 # A TERM, INT or HUP stops that whole group (TERM, then KILL after 10 s) before the slot goes, so a suite's workers
-# never outlive their slot. With no flock (a Mac), or a lock folder flock cannot lock, it runs unlocked with a
-# warning. On hosted CI (CI set), or inside a job that already holds a slot (TICO_HEAVY_HELD), it runs as it is.
+# never outlive their slot. A Mac has no flock command, so perl (part of macOS) takes the same lock there. With
+# neither, or a lock folder that cannot be locked, it runs unlocked with a warning. On hosted CI (CI set), or inside a
+# job that already holds a slot (TICO_HEAVY_HELD), it runs as it is.
 # With TICO_HEAVY_REMOTE=1 the command runs on a fresh VM instead (scripts/remote.py), on the pushed HEAD.
 set -u
 
@@ -34,7 +35,18 @@ unlocked() {
   exec nice -n 10 "$@"
 }
 
-command -v flock >/dev/null 2>&1 || unlocked "flock not found" "$@"
+# Locks fd 9 without waiting: 0 when taken, 1 when another job holds it, anything else when it cannot be locked. The
+# lock belongs to the open file this shell keeps, so it outlives the command that took it.
+if command -v flock >/dev/null 2>&1; then
+  take() { flock -n 9; }
+elif command -v perl >/dev/null 2>&1; then
+  take() {
+    perl -MErrno=EWOULDBLOCK -MFcntl=:flock -e \
+      'open(my $f, ">>&=", 9) or exit 71; exit 0 if flock($f, LOCK_EX | LOCK_NB); exit($! == EWOULDBLOCK ? 1 : 71)'
+  }
+else
+  unlocked "flock not found" "$@"
+fi
 
 slots=${TICO_HEAVY_SLOTS:-2}
 case $slots in '' | *[!0-9]* | 0) slots=2 ;; esac
@@ -73,13 +85,13 @@ while :; do
   i=0
   while [ "$i" -lt "$slots" ]; do
     { exec 9>>"$dir/slot.$i"; } 2>/dev/null || unlocked "cannot open $dir/slot.$i (set TICO_HEAVY_LOCK_DIR)" "$@"
-    flock -n 9
+    take
     case $? in
       0) run "$@" ;;
       1) holders=$((holders + 1)) ;;   # another job holds this slot
       *)
         exec 9>&-
-        unlocked "flock cannot lock $dir/slot.$i (set TICO_HEAVY_LOCK_DIR to a local folder)" "$@"
+        unlocked "cannot lock $dir/slot.$i (set TICO_HEAVY_LOCK_DIR to a local folder)" "$@"
         ;;
     esac
     exec 9>&-
