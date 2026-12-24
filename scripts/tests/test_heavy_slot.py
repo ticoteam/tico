@@ -41,6 +41,19 @@ def test_runs_outside_a_bot_turn_or_already_in_a_slot_go_straight_on(env):
     assert slotted_command(env, ARGV, ORIG, PY, 'posix') is None
 
 
+@pytest.mark.parametrize('agent', ['CLAUDECODE', 'CODEX_THREAD_ID'])
+def test_a_coding_agents_large_run_takes_a_slot_and_a_few_files_go_straight_on(agent):
+    env = {agent: '1'}
+    many = [f'backend/tests/test_{i}.py' for i in range(4)]
+    for args in ([], ['backend/tests'], many):
+        orig = [*ORIG[:-1], *args]
+        assert slotted_command(env, ARGV, orig, PY, 'posix') == ['bash', str(HEAVY), PY, *orig[1:]]
+        assert slotted_command({**env, 'CI': 'true'}, ARGV, orig, PY, 'posix') is None
+        assert slotted_command({**env, 'TICO_HEAVY_HELD': '1'}, ARGV, orig, PY, 'posix') is None
+    for args in (many[:1], many[:3], [f'{many[0]}::test_b']):
+        assert slotted_command(env, ARGV, [*ORIG[:-1], *args], PY, 'posix') is None
+
+
 def test_pytest_main_inside_another_program_and_listing_go_straight_on():
     # pytest.main from a script: orig_argv is that script's, so re-running it would run something else.
     assert slotted_command({'HUB_BOT': 'ops'}, ['scripts/tool.py'], ['python3', 'scripts/tool.py'], PY, 'posix') is None

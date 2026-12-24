@@ -1,6 +1,7 @@
 """A bot's own pytest run takes one of the box's heavy-job slots (scripts/heavy.sh), as release_checks.py and
 ui-tests.cts do. Bots on one shared computer each ran the suite directly, with xdist workers, until the load held
-every new turn on that computer; heavy.sh lets a few run at once, at low priority, and the rest wait.
+every new turn on that computer; heavy.sh lets a few run at once, at low priority, and the rest wait. Coding agents
+(Claude Code, Codex) in several checkouts on one developer's computer do the same, so their large runs take one too.
 
 The root conftest.py calls `reexec` from pytest_configure, before collection and before xdist starts workers."""
 
@@ -14,14 +15,23 @@ from pathlib import Path
 HEAVY = Path(__file__).resolve().parent / ('heavy' + '.sh')
 
 
+# Set in every command a coding agent runs: Claude Code's, and Codex's.
+CODING_AGENT = ('CLAUDECODE', 'CODEX_THREAD_ID')
+
+
 def slotted_command(env, argv, orig_argv, executable, os_name=os.name):
     """The command that re-runs this pytest inside a heavy-job slot, or None when it runs as it is.
 
-    Only in a bot's turn (the runner sets HUB_BOT): a person's own run is theirs to schedule. Never on hosted CI,
-    inside a slot already held (heavy.sh exports TICO_HEAVY_HELD, so full-suite.sh, release_checks.py and the re-run
-    itself go straight on), in an xdist worker, or for pytest started by something other than its own command line
-    (pytest.main in-process, where orig_argv is another program's). Listing tests runs nothing, so it never waits."""
-    if not env.get('HUB_BOT') or env.get('CI') or env.get('TICO_HEAVY_HELD') or env.get('PYTEST_XDIST_WORKER'):
+    In a bot's turn (the runner sets HUB_BOT), and in a coding agent's session when the run is more than LOCAL_FILES
+    named test files (a few files are quick, and an agent waits for them). A person's own run is theirs to schedule.
+    Never on hosted CI, inside a slot already held (heavy.sh exports TICO_HEAVY_HELD, so full-suite.sh,
+    release_checks.py and the re-run itself go straight on), in an xdist worker, or for pytest started by something
+    other than its own command line (pytest.main in-process, where orig_argv is another program's). Listing tests
+    runs nothing, so it never waits."""
+    few = 0 < len(named_files(orig_argv[1:])) <= LOCAL_FILES
+    if not env.get('HUB_BOT') and (few or not any(env.get(name) for name in CODING_AGENT)):
+        return None
+    if env.get('CI') or env.get('TICO_HEAVY_HELD') or env.get('PYTEST_XDIST_WORKER'):
         return None
     if os_name == 'nt' or len(orig_argv) < 2:
         return None
@@ -33,7 +43,7 @@ def slotted_command(env, argv, orig_argv, executable, os_name=os.name):
     command = ['bash', str(HEAVY), executable, *orig_argv[1:]]
     # With TICO_HEAVY_REMOTE=1 heavy.sh sends a run to a RunsOn VM, which tests the pushed commit. A run of the few
     # test files a bot just changed tests its uncommitted work, so it stays here; a whole suite goes.
-    if env.get('TICO_HEAVY_REMOTE') == '1' and 0 < len(named_files(orig_argv[1:])) <= LOCAL_FILES:
+    if env.get('TICO_HEAVY_REMOTE') == '1' and few:
         return ['env', 'TICO_HEAVY_REMOTE=0', *command]
     return command
 

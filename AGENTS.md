@@ -22,7 +22,7 @@ Tico is an open-source operating system for a team of humans and bots (Apache-2.
 ## Tests
 - Run the tests for what you changed before you mark a PR ready: up to about 100 Python tests at once, under
   `nice -n 19`, with `-n 2` at most and never `-m slow`. Release validation runs the full suite.
-- On a computer several bots share, start a full suite or a cargo build through `scripts/heavy.sh`.
+- On a computer several bots or coding agents share, start a full suite or a cargo build through `scripts/heavy.sh`.
 - Write as many tests as the change needs, each guarding a real failure: a privacy or permission boundary, migrations
   and data safety, a core task or run flow, a regression, an edge case that would lose or duplicate work. No tests of
   wording, docs or trivial getters, and no exhaustive parametrizations of one path.
