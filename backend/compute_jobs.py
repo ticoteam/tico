@@ -1,8 +1,10 @@
 """Commands an agent runs on its Pool: it says what the command needs, and the server gives it a computer.
 
 - A job is one shell command with the memory, disk and hours it asks for, and whether it needs Docker. It goes to the
-  least busy computer of the Pool with room, so machines already paid for are used first; it never starts or rents one. With no room it waits,
+  least busy computer of the Pool with room, so machines already paid for are used first. With no room it waits,
   `reason` says why, and the loop (`Upkeep`) looks again every LOOK seconds, as does the end of another job.
+- A Tico machine that is paused and has the room is woken for it (`wakes`). A job still waiting after STUCK_SECONDS is
+  a reason to add one, where the Pool is on Automatic (`wants_machine`).
 - The computer hears its jobs' ids in the heartbeat answer (`for_runner`), reads each one, runs it as the bot user with
   no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
 - A job is no way around access: an agent uses only its own Pool, and one whose turns run as a user of their own (or on
@@ -45,6 +47,7 @@ DISK_MAX = 2000
 AFTER_TURN = "It moves when none of your turns is running"
 QUEUE_HOURS = 24
 STUCK_SECONDS = 15 * 60
+FRESH_DISK = 0.7  # of a new Tico machine's disk; the rest is its system, checkouts and what must stay free
 # How a runner says it ended a job because the disk was nearly full (`over` in runner-rs/src/jobs.rs).
 DISK_FILLED = "ran short of disk space"
 # Longer than a runner goes on with a job while it cannot reach the server (CUT_OFF in runner-rs/src/jobs.rs), so one job
@@ -224,6 +227,65 @@ def refusal(m, memory, disk, docker=False):
     if m["jobs_memory"] + memory > m["total"] / 2 or m["free"] < memory + SPARE_MEMORY:
         return "memory"
     return "CPU" if m["cpu"] >= BUSY_CPU else ""
+
+
+def queued(c, pid):
+    return c.execute("SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued'", (pid,)).fetchall()
+
+
+def unplaceable(job, computers):
+    """Whether no computer has this job's room. A busy CPU alone passes, so it is no reason to pay for another."""
+    needs = job["memory_gb"] * GB, job["disk_gb"] * GB, job["docker"]
+    return all(refusal(m, *needs) not in ("", "CPU") for m in computers if job["moves"] or m["runs_jobs"])
+
+
+def wakes(c, machine, at):
+    """The oldest waiting job that this Tico machine, paused or just woken, has the room for and no other does, or None."""
+    found = c.execute(
+        "SELECT pool_id FROM compute_pool_members WHERE runner_id=? AND draining=0", (machine["runner_id"],)
+    ).fetchone()
+    # `reason` is set once the loop has looked and found no place.
+    jobs = [job for job in queued(c, found["pool_id"]) if job["reason"]] if found else []
+    if not jobs:
+        return None
+    m = pool_scheduler.fleet(c, found["pool_id"], at).get(machine["bot"])
+    if not m or not m["disk"] or CM.low_disk(m["disk"]):
+        return None
+    memory = size_of(c, machine["machine_size"] or machine["size"]).get("memory_gb") or 0
+    computers = [other for other in room(c, found["pool_id"], at) if other["id"] != machine["runner_id"]]
+    return next(
+        (
+            job
+            for job in sorted(jobs, key=lambda j: j["created_at"])
+            if job["memory_gb"] <= memory / 2
+            and job["disk_gb"] * GB <= m["disk"]["free_bytes"]
+            and (pool_scheduler.docker(m) or not job["docker"])
+            and unplaceable(job, computers)
+        ),
+        None,
+    )
+
+
+def wants_machine(c, pool, at):
+    """Whether a job has waited STUCK_SECONDS for room that one more Tico machine of the Pool's size would have."""
+    jobs = [job for job in queued(c, pool["id"]) if job["stuck_at"]]
+    if not jobs:
+        return False
+    size = size_of(c, pool["tico_machines_size"])
+    memory, disk = (size.get("memory_gb") or 0) / 2, (size.get("disk_gb") or 0) * FRESH_DISK
+    computers = room(c, pool["id"], at)
+    docker = any(m["docker"] and m["member"]["tier"] for m in computers)
+    return any(
+        job["memory_gb"] <= memory
+        and job["disk_gb"] <= disk
+        and (docker or not job["docker"])
+        and unplaceable(job, computers)
+        for job in jobs
+    )
+
+
+def size_of(c, name):
+    return next((s for s in CM.sizes(c) if s["name"] == name), {})
 
 
 def end(c, row, state, reason, **more):

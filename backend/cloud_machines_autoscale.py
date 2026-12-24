@@ -13,6 +13,8 @@ writes nothing.
     plenty of room for `rebalance`;
   - load: turns waited on a Base (`sat`) SAT_LEAST of the last SAT_HOURS hours' minutes, and overflow machines ran
     OVF_LEAST VM-minutes in the last OVF_HOURS: the Bases are short every day and overflow covers for them.
+  - job: in a Pool (`pool_scale`), a compute job has waited for room that only a new machine would have
+    (`compute_jobs.wants_machine`), whatever the last change but another of these.
   The new Base is made at once with one movable bot from the fullest Base (disk / disk_critical), or the busiest bot of
   the busiest Base (load).
 - Remove (`down`), down to the policy's floor and never below 1, nothing being made or emptied, DOWN_AFTER_ADD after an
@@ -348,6 +350,7 @@ def room_for_base(c, pool):
 
 def pool_scale(c, execution, pool, members, at, looks, cloud):
     from . import (
+        compute_jobs,
         pool_scheduler as scheduler,
         cloud_machines_pressure as pressure,
         hubdb_pools,
@@ -389,8 +392,13 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
     reason = None
     sources = []
     if mode == "auto" and count == target and len(disks) == len(members):
-        if "up" in looks and after >= UP_COOLDOWN:
-            reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at)
+        if "up" in looks:
+            if after >= UP_COOLDOWN:
+                reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at)
+            # Work that cannot start does not wait out another change's cooldown, only that of the last machine added
+            # for a job, so one that a new machine does not help adds no more of them.
+            if not reason and (after >= UP_COOLDOWN or change.get("reason") != "job"):
+                reason = "job" if compute_jobs.wants_machine(c, pool, at) else None
             if reason:
                 sources = [
                     m
