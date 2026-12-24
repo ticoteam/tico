@@ -398,7 +398,8 @@ def spread(c, at, made, disks, candidates, load, pid, always=False):
         return found
     busy = {k: load(k) for k in made}
     source = max(made, key=lambda k: (busy[k], -made.index(k)))
-    targets = [k for k in made if k != source and not CM.low_disk(disks[k])]
+    # At the faster pace a computer short of room would soon be full, and then have to give the agents away again.
+    targets = [k for k in made if k != source and (CM.roomy(disks[k]) if always else not CM.low_disk(disks[k]))]
     if CM.low_disk(disks[source]) or not targets or _gapped(c, source, at, EVEN_GAP if always else GENTLE_GAP):
         return found
     target = min(targets, key=lambda k: (busy[k], made.index(k)))

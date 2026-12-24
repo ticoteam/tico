@@ -156,9 +156,9 @@ def test_uneven_load_moves_an_agent_every_half_hour_until_it_is_even(cloud):
         c.execute("UPDATE attempts SET started_at=? WHERE bot_id='cpo'", (CM.stamp(cloud.at[0] - 4 * 7200),))
         CM.save(c, CM.SHARED, always_on=1)
 
-    def moved():
+    def moved(free=95):
         report(api, own, 70, *bots)
-        report(api, rented, 95, *bots)
+        report(api, rented, free, *bots)
         return gentle(cloud, *bots).count(rented["runner_id"])
 
     def half_an_hour_later():
@@ -166,6 +166,7 @@ def test_uneven_load_moves_an_agent_every_half_hour_until_it_is_even(cloud):
             CM.put_meta(c, bases.GENTLE_KEY + own["runner_id"], str(cloud.at[0] - bases.EVEN_GAP))
         return moved()
 
+    assert moved(free=17) == 0, "One short of room takes none"
     assert [moved(), moved()] == [1, 1]
     assert [half_an_hour_later(), half_an_hour_later()] == [2, 2], "The large one stays: it evens nothing"
 
