@@ -166,6 +166,8 @@ def pytest_xdist_auto_num_workers(config):
     than vCPUs measured slower.
     A run of a few named files gets two: every worker imports the app and collects for itself, so on a 12-core Mac
     eight workers took 5.4 s and 32 s of CPU for a 12-test file that two ran in 4.8 s and 9 s.
+    The slowest files pay for it: on 8 vCPUs test_gateway_connection.py took 31 s with two and 17 s with eight, for
+    40 s and 93 s of CPU.
     PYTEST_XDIST_AUTO_NUM_WORKERS still sets the number, and an explicit -n N still wins."""
     if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
         return int(os.environ["PYTEST_XDIST_AUTO_NUM_WORKERS"])
