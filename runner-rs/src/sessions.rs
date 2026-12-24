@@ -28,6 +28,10 @@ use crate::util::{log, text_of, truthy};
 pub const BRANCH: &str = "tico-session/";
 pub const CLOSED: &[&str] = &["done", "closed", "declined"];
 const SESSION_SWEEP_S: u64 = 60;
+/// How often the worktrees of agents that moved away are looked at, and how many go in one look: removing many at once
+/// slows the disk every agent here shares.
+const MOVED_SWEEP_S: u64 = 3600;
+const MOVED_AT_ONCE: usize = 10;
 const RULES_CAP: usize = 16 * 1024;
 const MEMORY_FOLDERS: &[&str] = &["memory", "knowledge"];
 /// Problems no wait clears: the bot has no checkout, or one Git confirms has no upstream for a worktree to share. A
@@ -1666,6 +1670,61 @@ pub async fn remove_idle(main: &Path, path: &Path, task: &str, turn: &Env) -> bo
         return false;
     }
     remove(main, path, task, turn).await
+}
+
+/// A session worktree an agent left here when it moved to another computer.
+pub(crate) struct Left {
+    bot: String,
+    task: String,
+    main: PathBuf,
+    path: PathBuf,
+}
+
+/// The task worktrees in one bot's `sessions/` folder, sorted by task.
+fn task_checkouts(folder: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
+        .filter(|(name, path)| {
+            path.join(".git")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+                && task_of(&format!("task:{name}")) == *name
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The repository in `projects` a session worktree belongs to, and when either last changed. A worktree's `.git` file
+/// names `<repository>/.git/worktrees/<name>`, and that folder's `gitdir` has to name the worktree back: an agent can
+/// write the first in its own folder, but not the second in another agent's repository.
+fn worktree_of(projects: &Path, path: &Path) -> Option<(PathBuf, f64)> {
+    let link = crate::regular_file::text(path.join(".git"), crate::regular_file::SMALL).ok()?;
+    let admin = PathBuf::from(link.trim().strip_prefix("gitdir: ")?);
+    let found = admin.ancestors().nth(3)?;
+    let back = crate::regular_file::text(admin.join("gitdir"), crate::regular_file::SMALL).ok()?;
+    if found.parent()?.canonicalize().ok()? != projects.canonicalize().ok()?
+        || Path::new(back.trim()).canonicalize().ok()? != path.join(".git").canonicalize().ok()?
+    {
+        return None;
+    }
+    // Named as a turn names it, so both take the same Git lock where `projects` is reached through a symlink.
+    let main = projects.join(found.file_name()?);
+    let changed = [
+        path.to_path_buf(),
+        admin.join("index"),
+        admin.join("logs/HEAD"),
+    ]
+    .iter()
+    .filter_map(|p| p.symlink_metadata().ok()?.modified().ok())
+    .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    .map(|d| d.as_secs_f64())
+    .fold(0.0, f64::max);
+    Some((main, changed))
 }
 
 /// The `session-tasks` request bodies that ask about every found session folder, at most 500 (the route's limit) each.
@@ -3437,31 +3496,8 @@ impl Runner {
             if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
                 continue;
             }
-            let mut entries: Vec<PathBuf> = std::fs::read_dir(folder)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .collect();
-            entries.sort();
-            for path in entries {
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                if path.is_dir()
-                    && !path
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.file_type().is_symlink())
-                    && path
-                        .join(".git")
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.is_file())
-                    && task_of(&format!("task:{name}")) == name
-                {
-                    found.push(((bot.clone(), name), path));
-                }
+            for (task, path) in task_checkouts(&folder) {
+                found.push(((bot.clone(), task), path));
             }
         }
         (configs, found)
@@ -3536,9 +3572,113 @@ impl Runner {
     pub async fn session_sweep_loop(self: Arc<Self>) {
         let interval = Duration::from_secs(SESSION_SWEEP_S);
         let mut wait = interval;
+        let mut moved: Option<Instant> = None;
         while !self.stopping() {
             tokio::time::sleep(wait).await;
             wait = self.sweep_sessions(&self.assignments_seen()).await;
+            if self.assignments_read()
+                && moved.is_none_or(|at| at.elapsed().as_secs() >= MOVED_SWEEP_S)
+            {
+                moved = Some(Instant::now());
+                let left = self.moved_worktrees();
+                if !left.is_empty() {
+                    let held = tokio::task::spawn_blocking(crate::disk_clean::held_paths).await;
+                    if let Some(held) = held.ok().flatten() {
+                        self.evict_moved(left, &held).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn assigned_here(&self, bot: &str) -> bool {
+        self.assignments_seen()
+            .iter()
+            .any(|e| text_of(&e["bot"]) == bot)
+    }
+
+    /// The session worktrees of agents no longer assigned to this computer that last changed over a day ago. Not one in
+    /// a repository an agent still here works in, as branches of one agent do: its turn on the same task would take the
+    /// work kept there for its own.
+    pub(crate) fn moved_worktrees(&self) -> Vec<Left> {
+        let projects = self.config.projects_dir();
+        let used: HashSet<PathBuf> = self
+            .assignments_seen()
+            .iter()
+            .map(|e| local_path(&self.config, &text_of(&e["bot"]), &e["config"]))
+            .collect();
+        let root = projects.join("sessions");
+        let mut left = vec![];
+        if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return left;
+        }
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(bot) = name.strip_prefix("bot-").filter(|bot| slug_ok(bot)) else {
+                continue;
+            };
+            if self.assigned_here(bot) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            for (task, path) in task_checkouts(&entry.path()) {
+                if let Some((main, changed)) = worktree_of(&projects, &path) {
+                    if !used.contains(&main) && crate::util::epoch_s() - changed >= IDLE_EVICT_S {
+                        left.push(Left {
+                            bot: bot.to_string(),
+                            task,
+                            main,
+                            path,
+                        });
+                    }
+                }
+            }
+        }
+        left
+    }
+
+    /// Take these away as an idle one at the cap goes (`remove_at_cap`): the agent's repository here keeps its commits
+    /// and unsaved work, and a turn back on this computer restores both. `held` is every path a process has open.
+    pub(crate) async fn evict_moved(&self, left: Vec<Left>, held: &HashSet<PathBuf>) {
+        let env = crate::safegit::environment(&crate::env::process_environment());
+        let mut gone = 0;
+        for Left {
+            bot,
+            task,
+            main,
+            path,
+        } in left
+        {
+            if gone == MOVED_AT_ONCE || self.stopping() {
+                return;
+            }
+            let Ok(_lane) = self
+                .lanes
+                .lane(&bot, &lane_of_folder(&task))
+                .try_lock_owned()
+            else {
+                continue;
+            };
+            let Ok(_git) = self.lanes.git_lock(&main).try_lock_owned() else {
+                continue;
+            };
+            if self.assigned_here(&bot)
+                || session_in_use(&self.lanes, &bot, &task)
+                || crate::files_publish::pending_under(&self.state, &path)
+                || crate::disk_clean::held_under(&path, held)
+                || crate::repo_safety::outside_installation(&main).is_err()
+            {
+                continue;
+            }
+            if remove_at_cap(&main, &path, &task, &env)
+                .await
+                .unwrap_or(false)
+            {
+                gone += 1;
+                log(&format!(
+                    "Tico runner: {bot}: moved to another computer; removed its idle session worktree of task {task}, keeping its work in {}",
+                    main.display()
+                ));
+            }
         }
     }
 

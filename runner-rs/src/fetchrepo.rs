@@ -324,6 +324,17 @@ pub async fn replace_checkout(
             list.join(", ")
         ));
     }
+    // Work of a session worktree that made room, put back by the next turn on its task (sessions::ensure).
+    let safe = crate::safegit::environment(env);
+    let saved = [
+        "for-each-ref",
+        "refs/tico/session-wip",
+        "refs/tico/session-recovery",
+    ];
+    let kept = gitrun::git_as_bot(path, &safe, &saved, 15).await;
+    if !kept.is_ok_and(|o| o.ok() && o.stdout.trim().is_empty()) {
+        return Err("it may hold saved work of a task, so it is not replaced".into());
+    }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("it has no parent folder to clone beside".into());
     };
