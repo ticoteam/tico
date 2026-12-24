@@ -156,7 +156,7 @@ this.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
-    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time), gives it the bot that best evens them (never flipping which is busier). A bot moved
+    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days; nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
     Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
