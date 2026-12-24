@@ -61,6 +61,7 @@ def test_pool_controls_and_access(api):
     page = get(api, "pools?limit=1")
     assert page["next_offset"] == 1 and page["pools"][0]["is_default"]
     assert get(api, "pools?offset=1")["pools"] == [dev]
+    assert get(api, "pools/dev-pool")["week"]["overflow_minutes"] == 0
     change(api, "DELETE", "pools/default", status=409)
     change(api, "PATCH", "pools/dev-pool", {"name": "No"}, 403, "cara-test")
     change(api, "PATCH", "pools/dev-pool", {"tico_machines_count": 9}, 422)

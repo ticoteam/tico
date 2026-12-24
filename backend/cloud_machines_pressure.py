@@ -69,6 +69,17 @@ def ledger(c: Any, at: float | None = None, pid: str = "default") -> list[dict[s
     return [b for b in _stored(c, pid) if hour - HOURS < b["h"] <= hour]
 
 
+def week(c: Any, pid: str) -> dict[str, int]:
+    """The ledger in four numbers, for the Pool's page and `tico pool show`."""
+    buckets = ledger(c, pid=pid)
+    return {
+        "waiting_minutes": sum(b["sat"] for b in buckets),
+        "overflow_minutes": sum(b["ovf"] for b in buckets),
+        "overflow_busy_minutes": sum(b["ovb"] for b in buckets),
+        "peak_turns": max((b["peak"] for b in buckets), default=0),
+    }
+
+
 def since(c: Any, pid: str = "default") -> int | None:
     """The epoch hour the ledger began keeping readings, or None before its first."""
     found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (scoped(SINCE_KEY, pid),)).fetchone()
