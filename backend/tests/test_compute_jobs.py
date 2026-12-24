@@ -257,3 +257,70 @@ def test_an_agent_uses_only_its_own_pool_and_is_told_when_its_job_ends(api):
         assert told.fetchone()[0] == 0, "it knows what it stopped itself"
         bot_settings.update(c, bot, {"harness": "pi"})
     ask(api, token=token, expected=403)
+
+
+def said(api, job, words):
+    with api.app.state.store.read() as c:
+        return [
+            r["body"]
+            for r in c.execute("SELECT body FROM messages WHERE body LIKE ?", (f"%({job['id']})%{words}%",)).fetchall()
+        ]
+
+
+def test_a_job_whose_computer_fills_up_starts_again_where_there_is_room(api):
+    full, other = pool(api, "full", "other")
+    sample(api, other, turns=9)
+    job = ask(api, disk_gb=30)
+    assert job["computer"] == "full"
+    path = "runners/compute/" + job["id"]
+    filled = {"state": "failed", "reason": "Its computer ran short of disk space"}
+    post(api, path, {"state": "running", "starting": True}, token=full["token"])
+    sample(api, full, free_disk=3)
+    assert post(api, path, filled, token=full["token"]) == {"stop": True}
+    moved = get(api, "compute/jobs/" + job["id"])
+    assert (moved["state"], moved["computer"], moved["disk_gb"], moved["ended_at"]) == ("running", "other", 60.0, None)
+    change(api, job, starts=CJ.MAX_STARTS)
+    post(api, path, filled, token=other["token"])
+    ended = get(api, "compute/jobs/" + job["id"])
+    assert (ended["state"], ended["reason"]) == ("failed", "Its computer ran short of disk space")
+
+
+def test_a_job_stopped_as_its_computer_fills_up_does_not_start_again(api):
+    (only,) = pool(api, "only")
+    job = ask(api)
+    path = "runners/compute/" + job["id"]
+    post(api, path, {"state": "running", "starting": True}, token=only["token"])
+    post(api, f"compute/jobs/{job['id']}/stop", {})
+    post(api, path, {"state": "failed", "reason": "Its computer ran short of disk space"}, token=only["token"])
+    assert get(api, "compute/jobs/" + job["id"])["state"] == "failed"
+
+
+def test_an_agent_hears_in_its_chat_once_that_its_job_is_stuck_and_again_when_it_ends(api):
+    (only,) = pool(api, "only")
+    _, _, attempt = setup_attempt(api)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO bot_pools(bot,pool_id,updated_at) VALUES(?,'default',?)", (attempt["bot"], H.now())
+        )
+    job = ask(api, token=attempt["token"], disk_gb=500)
+    look(api)
+    assert said(api, job, "still waiting") == []
+    change(api, job, queued_at=H.shift(H.now(), seconds=-CJ.STUCK_SECONDS - 60))
+    look(api)
+    look(api)
+    (told,) = said(api, job, "still waiting")
+    assert "Waiting for disk space on a computer. It asked for 2 GB of memory and 500 GB of disk." in told
+    assert "The most free disk now is" in told and "on only." in told
+    with api.app.state.store.read() as c:
+        first = c.execute("SELECT conversation_id FROM messages WHERE body=?", (told,)).fetchone()[0]
+        origin = c.execute(
+            "SELECT m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id "
+            "WHERE a.id=?",
+            (attempt["id"],),
+        ).fetchone()[0]
+    assert first == origin
+    sample(api, only, free_disk=900)
+    change(api, job, disk_gb=5)
+    look(api)
+    post(api, "runners/compute/" + job["id"], {"state": "done", "exit_code": 0}, token=only["token"])
+    assert len(said(api, job, "ended: done")) == 1

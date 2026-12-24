@@ -390,6 +390,7 @@ fn over(job: &ComputeJob, ran: Duration, memory: u64, disk: Option<(u64, u64)>) 
             job.memory_gb
         ));
     }
+    // The hub starts a job that ended for this elsewhere: it knows it by these words (backend/compute_jobs.py).
     disk.filter(|&(total, free)| free < FREE_BYTES || free < total / 100 * FREE_PERCENT)
         .map(|_| "Its computer ran short of disk space".into())
 }

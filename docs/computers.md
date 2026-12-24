@@ -430,8 +430,10 @@ tico compute stop <job>
   `--user "$(id -u):$(id -g)"` (files root leaves in the job's folder cannot be deleted), and stop what runs in the
   background.
 - Only Linux computers take jobs, and only while **Performance** is on, which is how Tico knows their free memory.
-- Tico wakes the agent on the task it started the job from when the job ends.
-- A job ends at its time limit, when it uses more memory than it asked for, or when its computer's disk is nearly full.
+- Tico wakes the agent when the job ends, and once if it has waited 15 minutes, on the task or in the chat it started the
+  job from. The wait message says what is short and the most free disk any computer has.
+- A job ends at its time limit or when it uses more memory than it asked for. When its computer's disk is nearly full it
+  starts again in a new folder on a computer with room, asking for twice the disk, up to five starts in all.
 - A computer that restarts, which every runner update does, runs the command again in the same folder, up to five
   starts. Have a long command save its progress there and go on from it.
 - A job whose computer is not heard from for 30 minutes starts again on another one, in a new folder.
