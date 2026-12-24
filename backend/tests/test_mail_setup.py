@@ -88,7 +88,7 @@ def test_one_value_failing_applies_none_and_says_which(api, agent_ops):
 
 
 # ------------------------------------------------------------------------------- criterion 4, Security Owner line 1
-def test_agent_ops_the_bot_itself_a_token_and_the_assistant_never_confirm(api, agent_ops):
+def test_agent_ops_the_bot_itself_and_the_assistant_never_confirm_nor_a_token_with_the_rule_off(api, agent_ops):
     mailbox(api)
     setup = prepared(api, agent_ops)
     lent = turn(api, agent_ops, person="ana-test", text="Confirm it for me")
@@ -98,6 +98,8 @@ def test_agent_ops_the_bot_itself_a_token_and_the_assistant_never_confirm(api, a
     finish(api, agent_ops, lent)
     bot_token = setup_attempt(api, "ops")[2]["token"]
     refused.append(confirm(api, setup, bot_token))
+    rule_off = api.put("/api/v2/access/rules", json={"personal_token_approvals": False}, headers=headers("ana-test"))
+    assert rule_off.status_code == 200, rule_off.text
     personal = post(api, "me/tokens", {"label": "Mine"}, token="ana-test")["token"]
     refused.append(confirm(api, setup, personal))
     for res in refused:
@@ -115,6 +117,29 @@ def test_agent_ops_the_bot_itself_a_token_and_the_assistant_never_confirm(api, a
                 MS.confirm(c, api.app.state.auth, who, setup["id"], MS.Confirm(content_sha256=setup["content_sha256"]))
             assert e.value.status == 403 and e.value.code == "own_click", who
     assert confirm(api, setup).json()["state"] == "active"  # Ana's own click still can
+
+
+def test_a_persons_own_token_confirms_but_an_agents_token_does_not(api, agent_ops):
+    mailbox(api)
+    setup = prepared(api, agent_ops)
+    agents = post(api, "me/tokens", {"label": "Agent"}, token="ana-test")
+    with api.app.state.store.transaction() as c:  # issued to an external agent through OAuth
+        c.execute(
+            "INSERT INTO oauth_clients(id,name,redirect_uris,created_at) VALUES('c1','Agent','[]',?)",
+            (setup["created_at"],),
+        )
+        c.execute(
+            "INSERT INTO oauth_grants(id,client_id,human,redirect_uri,code_challenge,state,created_at,token_id) "
+            "VALUES('g1','c1','ana','https://acme.example/cb','x','',?,?)",
+            (setup["created_at"], agents["id"]),
+        )
+    res = confirm(api, setup, agents["token"])
+    assert res.status_code == 403 and res.json()["error"]["code"] == "own_click", res.text
+    assert state(api) == ("none", {})
+    personal = post(api, "me/tokens", {"label": "Mine"}, token="ana-test")["token"]
+    done = confirm(api, setup, personal)
+    assert done.status_code == 200 and done.json()["state"] == "active", done.text
+    assert state(api) == ("read_write", OUTREACH)
 
 
 def test_a_bot_never_prepares_a_setup_and_agent_ops_needs_a_person(api):

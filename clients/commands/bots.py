@@ -204,7 +204,7 @@ def bot_mail(api, args):
 @tool(
     "tico_bot_mail_setup",
     "Read a bot's active owner-confirmed mail setup: the mailbox, its access and the sending policy values the setup "
-    "set, with its end date. Read only: a setup is prepared by Agent Ops and confirmed by a person's own click, never "
+    "set, with its end date. Read only: a setup is prepared by Agent Ops and confirmed by its person, never "
     "changed here. The bot itself reads its own resulting settings.",
     {"slug": _s("The bot"), "setup": {"type": "boolean", "description": "Read the active setup"}},
     required=("slug",),
