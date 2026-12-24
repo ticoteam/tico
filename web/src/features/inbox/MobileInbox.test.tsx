@@ -749,7 +749,7 @@ describe('mobile Inbox high-risk contracts', () => {
   it('shows a late thread summary above the thread, which stays mounted', async () => {
     const thread: InboxItem = {
       ...ask('late', 't-late'), item_ref: 'thread:m1', lane: 'threads', kind: 'thread', needs_id: undefined, requirement_id: undefined,
-      task_id: undefined, thread_id: 'm1', message_id: 'x1', title: 'Lease', sender: 'human:ben',
+      task_id: undefined, thread_id: 'm1', title: 'Lease', sender: 'human:ben',
     };
     let setCur!: (next: InboxItem) => void;
     const Host = () => {
