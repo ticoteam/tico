@@ -406,10 +406,11 @@ def test_a_run_that_never_shows_up_exits_76(monkeypatch, tmp_path, capsys):
     assert 'did not appear' in capsys.readouterr().err
 
 
-def queues(monkeypatch, tmp_path, stopped, *, pool='true', hosted=None, on_cancel='cancelled'):
+def queues(monkeypatch, tmp_path, stopped, *, pool='true', hosted=None, on_cancel='cancelled', steps=()):
     """GitHub with the machines in `stopped` ('github', 'pool') starting nothing for 15 minutes, and remote-run.yml's
     choice of machine. A cancelled run ends 20 seconds after the request, as `on_cancel`: 'cancelled', or 'success' for
-    a job that started first. Returns the dispatches (their inputs and machine) and the ids cancelled."""
+    a job that started first. `steps` are the cancelled job's (name, conclusion) pairs, none when no machine took it.
+    Returns the dispatches (their inputs and machine) and when each cancel was asked for."""
     current = stub_remote(monkeypatch, tmp_path, artifact='0')
     stubbed, sent, cancelled, ends = remote.subprocess.run, [], [], {}
 
@@ -424,6 +425,8 @@ def queues(monkeypatch, tmp_path, stopped, *, pool='true', hosted=None, on_cance
             cancelled.append(now - sent[-1]['at'])
             ends[len(sent)] = now + 20
             return reply('')
+        if argv[:3] == ['gh', 'run', 'view'] and argv[-1] == 'jobs':
+            return reply(json.dumps({'jobs': [{'steps': [{'name': n, 'conclusion': c} for n, c in steps]}]}))
         if argv[:3] == ['gh', 'run', 'view'] and sent[-1]['machine'] in stopped:
             end = ends.get(len(sent))
             if end is not None and now >= end:
@@ -476,6 +479,24 @@ def test_a_job_that_starts_as_it_is_cancelled_and_finishes_is_not_run_again(monk
     sent, cancelled = queues(monkeypatch, tmp_path, {'pool'}, on_cancel='success')
     assert remote.main(['--cpus', '8', *COMMAND]) == 0
     assert len(sent) == len(cancelled) == 1
+
+
+@pytest.mark.parametrize(
+    'steps, sends',
+    [
+        ([('Set up job', 'success'), ('Run the command', 'cancelled')], 1),  # stopped part-way: it may have written
+        ([('Set up job', 'success')], 1),  # GitHub does not say what became of the command
+        ([('Install', 'cancelled'), ('Run the command', 'skipped')], 2),  # stopped during setup
+    ],
+)
+def test_a_cancelled_run_is_sent_again_only_if_its_command_never_began(monkeypatch, tmp_path, steps, sends):
+    sent, _ = queues(monkeypatch, tmp_path, {'pool'}, steps=steps)
+    remote.main(['--cpus', '8', *COMMAND])
+    assert len(sent) == sends
+
+
+def test_the_workflow_still_names_the_step_that_runs_the_command():
+    assert f'- name: {remote.COMMAND_STEP}\n' in (ROOT / '.github/workflows/remote-run.yml').read_text()
 
 
 def test_a_run_stays_in_the_pool_while_4_cpu_runs_go_there_too(monkeypatch, tmp_path, capsys):

@@ -13,8 +13,9 @@ on 4 CPUs is free on GitHub's runner; one on 8 is billed by the minute, and Tico
 spend. A 4-CPU run that GitHub has not started after two minutes moves to an 8-CPU machine of Tico's CI pool, while the
 repository variable TICO_CI_POOL is `true`. A run the pool has not started after five minutes (it stopped, or its daily
 limit is reached) goes to GitHub's 4-CPU runner and stays there, unless TICO_CI_HOSTED is `false`: 4-CPU runs go to the
-pool too then, so the run keeps its place. A run moves only once GitHub reports it cancelled. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
-dispatched but ended without the command's result).
+pool too then, so the run keeps its place. A run moves only once GitHub reports it cancelled with its command never
+begun, so a command starts once at most. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched,
+76 when it was dispatched but ended without the command's result).
 
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
 (backend/ci_runs.py): when its ticket has used its build-time minutes, or today's CI share is used up, the run is not
@@ -55,6 +56,7 @@ def _now():
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = 'remote-run.yml'
+COMMAND_STEP = 'Run the command'  # its step there
 TAIL = 200
 CAP = 8  # remote runs of this repository at once; TICO_REMOTE_MAX overrides it
 WAIT_LIMIT = 20 * 60  # seconds a dispatch waits for a free slot
@@ -228,10 +230,20 @@ def leave_queue(run, cpus):
     return subprocess.run(cancel, cwd=ROOT, capture_output=True, text=True, check=False).returncode == 0
 
 
+def command_never_began(run):
+    """Whether a run that GitHub ended as cancelled stopped before its command. A job no machine took has no steps, and
+    one stopped during setup has its command step skipped. Any other answer counts as begun."""
+    jobs = json.loads(gh('run', 'view', str(run['databaseId']), '--json', 'jobs', poll=True))['jobs']
+    return all(
+        not job['steps'] or [step['conclusion'] for step in job['steps'] if step['name'] == COMMAND_STEP] == ['skipped']
+        for job in jobs
+    )
+
+
 def wait(run, start_limit=None, cpus='4'):
     """The run's conclusion. None when no machine started it in `start_limit` seconds and GitHub has since ended it as
-    cancelled, so nothing of it can still run. A job that starts while the cancellation is on its way may finish first:
-    then the run has a result of its own, and that is the answer."""
+    cancelled before its command began, so sending the command again cannot run it twice. A job that starts while the
+    cancellation is on its way may finish, or be stopped part-way: then what the run did is the answer."""
     last, leaving = None, False
     started = _monotonic()
     deadline = started + RUN_LIMIT
@@ -241,7 +253,9 @@ def wait(run, start_limit=None, cpus='4'):
             print(f'remote: {view["status"]}', file=sys.stderr, flush=True)
             last = view['status']
         if view['status'] == 'completed':
-            return None if leaving and view['conclusion'] == 'cancelled' else view['conclusion']
+            if leaving and view['conclusion'] == 'cancelled' and command_never_began(run):
+                return None
+            return view['conclusion']
         if start_limit and view['status'] != 'in_progress' and _monotonic() - started >= start_limit:
             leaving = leave_queue(run, cpus)
             start_limit = None
