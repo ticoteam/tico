@@ -336,7 +336,6 @@ def candidate(
     demand: Demand | None = None,
     company_paid: bool = False,
     open_slot: bool = False,
-    preview: bool = False,
 ) -> Row | None:
     """Inspect one eligible offer per home. Discovery prefers homes that need help.
     A claim checks the full wait at that home (base_busy) before moving the bot."""
@@ -367,7 +366,6 @@ def candidate(
             demand=demand is not None,
             company_paid=company_paid,
             open_slot=open_slot,
-            preview=preview,
         )
         if not found:
             continue
@@ -393,7 +391,6 @@ def _candidate_on(
     demand: bool,
     company_paid: bool,
     open_slot: bool,
-    preview: bool = False,
 ) -> Row | None:
     from . import relationship_runs
     from .models import Claim
@@ -478,7 +475,6 @@ def _candidate_on(
         accept=accept,
         preparing=prepare,
         prepare_after=prepare_after,
-        preview=preview,
     )
 
 
