@@ -772,6 +772,33 @@ def _deferred(c, v, root_id):
     return out
 
 
+def left_running(c, v, root):
+    """What finished turns of this root left running on their computer (backend/kept_sessions.py), for viewer `v`: only
+    to a person who may stop the bot and reads the run, as the row is there to offer its Stop."""
+    from . import kept_sessions, threads
+    from .names import lookup
+
+    root_id = _root(c, root)
+    rows = kept_sessions.in_root(c, root_id) if root_id else []
+    if not rows:
+        return []
+    v = threads.viewer(None, v)
+    rows = [r for r in rows if _manages(c, v, H.actor_id(r["recipient"]))]
+    shown = _runs_shown(c, v, rows)
+    names = lookup(c, [r["recipient"] for r in rows])
+    return [
+        {
+            "actor": r["recipient"],
+            "name": names.get(r["recipient"]) or H.actor_name(c, r["recipient"]),
+            "run_id": r["run"],
+            "since": r["since"],
+            "stopping": r["stopping"],
+        }
+        for r in rows
+        if r["run"] in shown
+    ]
+
+
 def status(c, v, root):
     """The bot status rows of this root for viewer `v`, who reads it (the caller checked). Nothing for one who reads
     only a migrated Home's old history: what its bots do now is not theirs to see."""

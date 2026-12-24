@@ -7339,6 +7339,28 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn a_command_left_after_its_turn_ends_with_its_process_when_that_turn_is_to_end() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let pool = Arc::new(Keeper::new(rig.dir.join("ended"), 4));
+        let (host, mut rx) = rig.host_on(pool.clone());
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        host.release(true, None).await;
+        assert!(pool.ran(&thread, "a1"), "its command still runs");
+        assert_eq!(pool.working(), ["a1"]);
+        let pid = rig.pid();
+        assert_eq!(pool.end_ran(&["another".into()]), 0);
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        assert_eq!(pool.end_ran(&["a1".into()]), 1);
+        assert!(gone(pid).await);
+        assert!(pool.working().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_stop_while_the_turn_waits_on_a_command_ends_it_and_cancels_in_agy() {
         let rig = Rig::new();
         let s = rig.settings(&[]);

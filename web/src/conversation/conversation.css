@@ -283,6 +283,7 @@ button.head-name:focus-visible{outline-offset:var(--focus-gap-in)}
 .live-status{font-size:var(--t-sm)}
 .live-clock{font-variant-numeric:tabular-nums;color:var(--muted)}
 .live-queued{margin:var(--s-1) 0 0;color:var(--muted);font-size:var(--t-sm)}
+.left-running{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-3);margin:0 0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 .live-acts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-3);margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
 .live-acts .line-act{color:var(--muted);font-weight:inherit}
 .live-acts .line-act:hover{color:var(--ink)}

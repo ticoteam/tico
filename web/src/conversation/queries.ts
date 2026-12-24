@@ -12,7 +12,7 @@ import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
 import type { FromPage } from '@/shell/pageOwner';
 import { keepUnsentWords } from './drafts';
-import type { BotWait, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
+import type { BotWait, LeftRunning, ChatMessage, LiveRun, ReplyQuote, RuleBreak, TimelinePage, Variant } from './types';
 
 const PAGE = 50;
 const enc = encodeURIComponent;
@@ -85,7 +85,7 @@ export const timelineQuery = (id: string, view?: TimelineView | null) =>
       // the root's (a sub-thread's included), kept under the root as the stream's `bot_status` names it
       const root = page.thread?.root_id || id;
       setRoot(id, root);
-      if (page.bot_status) setWaits(root, page.bot_status, page.bot_status_version);
+      if (page.bot_status) setWaits(root, page.bot_status, page.bot_status_version, page.left_running);
       return page;
     },
     initialPageParam: null as string | number | null,
@@ -165,6 +165,8 @@ const WAITS_BACKSTOP_MS = 5 * 60_000;
 export interface Waits {
   bots: BotWait[];
   version?: number;
+  /** Finished runs that left a command running on their computer; none from an older server. */
+  left?: LeftRunning[];
 }
 
 /** A read's version as a number: 0 (or "") is a read made before the thread's first status change, the oldest there is;
@@ -186,15 +188,16 @@ export const waitsQuery = (id: string) =>
   queryOptions({
     queryKey: waitsKey(id),
     queryFn: async ({ signal }): Promise<Waits> => {
-      const read = await api.get<Partial<Waits>>(`/api/v2/threads/${enc(id)}/bot-status`, { signal });
+      const read = await api.get<Partial<Waits> & { left_running?: LeftRunning[] }>(`/api/v2/threads/${enc(id)}/bot-status`, { signal });
       const was = queryClient.getQueryData<Waits>(waitsKey(id));
-      return was && older(was.version, read.version) ? was : { bots: read.bots ?? [], version: versionOf(read.version) };
+      return was && older(was.version, read.version) ? was : { bots: read.bots ?? [], version: versionOf(read.version), left: read.left_running };
     },
     initialData: { bots: [] } as Waits,
     staleTime: Infinity,
     // a `replied` row ends nothing the stream could miss (its reply is in the chat), and a `stopped` one stays until a
     // Retry, a newer message or its task's end, each of which sends its own `bot_status` change
-    refetchInterval: (q) => (q.state.data?.bots.some((b) => b.state !== 'replied' && b.state !== 'stopped') ? WAITS_BACKSTOP_MS : false),
+    refetchInterval: (q) =>
+      q.state.data?.left?.length || q.state.data?.bots.some((b) => b.state !== 'replied' && b.state !== 'stopped') ? WAITS_BACKSTOP_MS : false,
     enabled: !!id,
   });
 
@@ -771,6 +774,7 @@ interface ThreadEvent {
   kind?: string;
   thread_id?: string;
   bots?: BotWait[];
+  left_running?: LeftRunning[];
   version?: number;
 }
 interface MessageEvent {
@@ -898,8 +902,8 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
 
 /** The bots the thread waits on, as the server lists them now (what the chat draws, replying.ts), unless a newer read
     already landed. */
-export function setWaits(cid: string, bots: BotWait[], version?: number): void {
-  queryClient.setQueryData<Waits>(waitsKey(cid), (was) => (was && older(was.version, version) ? was : { bots, version: versionOf(version) }));
+export function setWaits(cid: string, bots: BotWait[], version?: number, left?: LeftRunning[]): void {
+  queryClient.setQueryData<Waits>(waitsKey(cid), (was) => (was && older(was.version, version) ? was : { bots, version: versionOf(version), left }));
 }
 
 /** What the live row says: its pieces and what is being typed, a blank line between. */
@@ -982,7 +986,7 @@ export const runActivityQuery = (run: string) =>
     retry: false,
   });
 
-/** Ask an agent's running turn to stop (POST /api/v2/bots/{bot}/stop), naming the run the person saw so a newer one is
+/** Ask an agent's running turn, or what a finished one left running, to stop (POST /api/v2/bots/{bot}/stop), naming the run the person saw so a newer one is
     not stopped by mistake. Rejects with the server's refusal (only a person who manages the agent may). */
 export async function stopRun(bot: string, run: string): Promise<void> {
   await api.post(`/api/v2/bots/${enc(bot.replace(/^bot:/, ''))}/stop`, { run_id: run }, { idempotencyKey: newId() });
@@ -1033,7 +1037,7 @@ export function installConversationLive(): void {
     for (const e of batch) {
       if (e.kind !== 'bot_status' || !e.thread_id) continue;
       // a stream that follows the conversation, not the thread, is told only that they moved: an open chat reads them
-      if (e.bots) setWaits(e.thread_id, e.bots, e.version);
+      if (e.bots) setWaits(e.thread_id, e.bots, e.version, e.left_running);
       else {
         const key = waitsKey(e.thread_id);
         if (queryClient.getQueryCache().find({ queryKey: key, exact: true })) refetchSoon(key, true, true);

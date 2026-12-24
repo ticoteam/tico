@@ -1878,6 +1878,12 @@ impl Runner {
                 Host::Claude(claude) => claude.release(kept, hold).await,
                 _ => {}
             }
+            // What this turn left running shows in the app, where a person can stop it, from the next heartbeat.
+            if let Some(thread) = thread.as_deref().filter(|_| kept) {
+                if self.keeper.ran(thread, &aid) {
+                    self.events.ask(&["heartbeat"]);
+                }
+            }
             if let Host::Pi(pi) = h {
                 // A primary pi on a leased user is kept with that user and its relay; a fallback's never is.
                 let held = if fallback.is_none() && !relationship {

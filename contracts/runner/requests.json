@@ -1110,6 +1110,24 @@
      "default": null,
      "title": "Entry"
     },
+    "kept_sessions": {
+     "anyOf": [
+      {
+       "items": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 256,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Kept Sessions"
+    },
     "kind": {
      "anyOf": [
       {

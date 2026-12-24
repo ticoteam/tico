@@ -81,7 +81,7 @@ least 8). The hub still claims, starts and completes each message; only the proc
 say `warm: true`. The thread's next turn goes straight to `session/prompt` there, setting the model and thinking level
 on the live session first when they changed. The runner releases a kept process after 2 minutes unused (checked every 15 seconds, so a plan removed meanwhile
 can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. Its background work keeps it
-longer: a command, schedule or child agent still running, below, up to the keeper's 4 hours (checked every 2 minutes),
+longer: a command, schedule or child agent still running, below, up to the keeper's 4 hours (checked every 2 minutes) unless a person stops it or its task closes (below),
 and a late reply, from its first words or a permission it asks, through its wake, to the turn that wake starts, up to
 30 minutes), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
 differently (another home, environment, folder or MCP servers, or another plan or a sign-in the plan was handed again:
@@ -106,7 +106,12 @@ goes on in the same conversation. A permission `agy` asks for then is held unans
 when the hub wakes no one (the task is done or closed), it is refused. What `agy` says once its wake went starts the
 next turn's reply. Anything else it asks is
 refused and the rest of what it says is dropped. A plan turn's `agy` keeps its own home and sign-in while it is kept; the next turn on the plan,
-though handed a home of its own, goes on there. Stopping a turn sends
+though handed a home of its own, goes on there. While a command, schedule or child agent a finished turn left still runs, the agent's DM says "Still running in the
+background" to people who manage the agent, with a Stop, and `POST /api/v2/bots/{bot}/stop` takes that run. Stop, or
+closing the task whose own session it is, ends the kept process and its process group within seconds, for Codex too
+(`backend/kept_sessions.py`, the heartbeat's `kept_sessions` and `end_kept`); the next message resumes the conversation
+in a new one. Closing a task leaves alone a session the bot's other work shares. A program that detached itself (a
+daemon) is not counted as running, so it shows no Stop and goes at the idle release. Stopping a turn sends
 `session/cancel`: when `agy` ends the prompt as cancelled within 15 seconds, its process stays; otherwise it is stopped.
 The runner keeps each thread's conversation ID locally (`state/agy/<bot>/`, readable by
 the runner only) and a new process resumes it with `session/resume`, so a kept process that exited is replaced by one

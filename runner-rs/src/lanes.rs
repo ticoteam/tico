@@ -186,6 +186,7 @@ const ROOT_FIELDS: &[&str] = &[
     "repositories",
     "restart",
     "device_id",
+    "kept_sessions",
 ];
 
 fn rows<'a>(body: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {

@@ -136,6 +136,19 @@ export interface TimelinePage {
   /** First page only: the bots the thread waits on, and the version of that read (a later read is never older). */
   bot_status?: BotWait[];
   bot_status_version?: number;
+  /** First page only: what finished runs left running, as the bot status gives it. */
+  left_running?: LeftRunning[];
+}
+
+/** A finished run that left a command, schedule or child agent running on its computer (backend/kept_sessions.py), sent
+    only to a reader who may stop it. */
+export interface LeftRunning {
+  actor: string;
+  name: string;
+  run_id: string;
+  since: string;
+  /** A Stop was asked for; its computer has not ended it yet. */
+  stopping: boolean;
 }
 
 /** A reply being written, from the `runs` topic (compact output). */

@@ -1031,6 +1031,10 @@ impl Runner {
         if !self.accounts.load(Ordering::SeqCst) {
             strip_accounts(&mut body);
         }
+        let working = self.keeper.working();
+        if !working.is_empty() {
+            body["kept_sessions"] = json!(working);
+        }
         add_restart(&mut body, self.restart_since.lock().unwrap().as_deref());
         // The repositories report rides only on full passes, which are always sent.
         let printed = steady(&body).to_string();
@@ -1117,6 +1121,11 @@ impl Runner {
             }
             if let Some(listed) = beat.compute_jobs {
                 self.jobs.take(&self.client, &self.state.directory, listed);
+            }
+            // The next heartbeat, asked for at once, no longer names them.
+            if self.keeper.end_ran(&beat.end_kept.unwrap_or_default()) > 0 {
+                log("Tico runner: ended what a finished turn left running (stopped, or its task closed)");
+                self.events.ask(&["heartbeat"]);
             }
             if beat.restart == Some(true) && self.restart.lock().unwrap().is_none() {
                 // Only a supervisor that starts the runner again may let it exit to restart; take main first if safe.

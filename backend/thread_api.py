@@ -1069,7 +1069,11 @@ def bot_status(request: Request, deps: Injected, thread_id: str):
         if root["id"] != row["id"]:
             root = threads.require(c, v, root["id"])
         version = thread_bot_status.version(c, root)
-        return {"bots": thread_bot_status.status(c, v, root), "version": version}
+        return {
+            "bots": thread_bot_status.status(c, v, root),
+            "left_running": thread_bot_status.left_running(c, v, root),
+            "version": version,
+        }
 
 
 @router.get(

@@ -27,6 +27,7 @@
     "heartbeat.request.readiness.runtimes.*.listed_models[].legacy": "runner-rs/src/readiness.rs document: a list with a legacy model is sent only once /api/v2/config also says readiness_listed_legacy (fallback.rs server_takes_listed_legacy)",
     "heartbeat.request.readiness.bots.*.burst_preparation": "Sent for a candidate offered by runners/assignments?burst=true, gated by features.burst_preparation on runners/desired.",
     "x-note": "Request fields, values and endpoints a runner sends only after the server says it takes them (or drops on a 422 that names them). The check allows them in the new-runner/old-server direction. Key: '<endpoint>.request<path>' as the check prints it; value: how the runner gates it.",
+    "heartbeat.request.kept_sessions": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 for ten minutes; sent only while a finished turn's kept process still runs something it left, and without it that ends by itself as before (runner-rs/src/keeper.rs)",
     "heartbeat.request.device_id": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 for ten minutes; computers without a device identity are never auto-retired",
     "heartbeat.request.capabilities[]=\"private_lanes_v1\"": "runner-rs lanes::refused_field drops it on the 422 that refuses it and sends it again ten minutes later",
     "heartbeat.request.capabilities[]=\"model_subscriptions_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
@@ -138,6 +139,7 @@
         "browser_exit_bots": {"type": "array", "items": {"type": "string"}, "x-note": "The bots on this computer with a browser exit set (backend/browser_exit.py bots_on): the runner stops every other bot's proxy. Absent from older servers: the runner then keeps its proxies."},
         "turns_at_once": {"type": ["integer", "null"], "minimum": 1},
         "compute_jobs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "stop"], "properties": {"id": {"type": "string"}, "stop": {"type": "boolean"}}}, "x-note": "Every command of the Pool this computer should be running (backend/compute_jobs.py): the runner starts what it does not run yet and stops the rest. Sent only to a runner advertising compute_jobs_v1."},
+        "end_kept": {"type": "array", "minItems": 1, "items": {"type": "string"}, "x-note": "The finished turns whose kept harness process this computer ends now, with every command it left running: a person stopped it or its task closed (backend/kept_sessions.py). Sent only for turns this heartbeat named in kept_sessions."},
         "restart": {"const": true}
       }
     },
