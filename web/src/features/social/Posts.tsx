@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { OutboundAction } from '@/api/schema';
 import { useActorIdentity } from '@/data';
@@ -11,7 +11,7 @@ import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
 import { fmtWhen } from '@/lib';
 import { Section } from '@/pagekinds';
-import { Confirm, DateTimeField, OutsideLink, ReadBody } from './parts';
+import { Confirm, DateTimeField, More, OutsideLink, ReadBody } from './parts';
 import { actionQuery, actionsQuery, cancelAction, deletePost, postsQuery, refreshDelivery, reschedulePost } from './queries';
 import { decodeHtmlEntities, displayState, errorMessage, futureDate, inputDate, platformName, rows, text, timezone } from './values';
 
@@ -106,7 +106,9 @@ function ActionRow({ action, canCancel, onCancel }: { action: OutboundAction; ca
 }
 
 export function Posts({ admin, actor }: { admin: boolean; actor?: string }) {
-  const posts = useQuery(postsQuery);
+  const posts = useInfiniteQuery(postsQuery);
+  // A post moved to an earlier time while paging comes back on a later page: show it once, as last read.
+  const listed = [...new Map(posts.data?.pages.flatMap((page) => page.posts).map(postOf).map((post) => [post.id, post])).values()];
   const actions = useQuery(actionsQuery);
   const client = useQueryClient();
   const [remove, setRemove] = useState<Post | null>(null);
@@ -138,10 +140,11 @@ export function Posts({ admin, actor }: { admin: boolean; actor?: string }) {
   return <>
     <Section name="Recent and scheduled posts">
       <ReadBody read={posts} name="posts">
-        {posts.data?.posts.length
-          ? posts.data.posts.map(postOf).map((post) => <PostRow key={post.id} post={post} admin={admin}
+        {listed.length
+          ? listed.map((post) => <PostRow key={post.id} post={post} admin={admin}
               onDelete={() => { removePost.reset(); setRemove(post); }} onReschedule={() => setReschedule(post)} />)
-          : <Empty title="No posts yet" />}
+          : !posts.hasNextPage && <Empty title="No posts yet" />}
+        <More read={posts} />
       </ReadBody>
     </Section>
     <Section name="Outbound queue">

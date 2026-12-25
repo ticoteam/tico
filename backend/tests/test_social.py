@@ -473,16 +473,23 @@ def test_authenticated_routes_pass_through_records_and_bounded_filters(api, netw
     posts = {"profile_id": "profile-1", "posts": [PUBLISHED["post"]]}
     analytics = {"views": 124}
     upload = {"upload_url": "https://upload.acme.example", "public_url": "https://media.acme.example", "expires_in": 30}
-    answers.extend([status, accounts, posts, PUBLISHED, analytics, upload, error(429, "rate_limited")])
+    page = {**posts, "next_cursor": "page+2"}
+    answers.extend([status, accounts, posts, page, PUBLISHED, analytics, upload, error(429, "rate_limited")])
     paths = (
         ("status", {**status, "gateway_connected": True}),
         ("accounts", accounts),
         ("posts?status=scheduled&limit=50", posts),
+        (
+            "posts?limit=2&status=scheduled&from_date=2026-01-02T00%3A00%3A00-08%3A00&to_date=2026-01-03"
+            "&sort=scheduled-asc&cursor=page%2B1",
+            page,
+        ),
         ("posts/post-1", PUBLISHED),
         ("analytics?platform=twitter&from_date=2026-01-02&to_date=2026-01-03&limit=100", analytics),
     )
     assert api.get("/api/v2/social/accounts").status_code == 401
     assert api.get("/api/v2/social/posts?limit=51", headers=headers(bot_token)).status_code == 422
+    assert api.get("/api/v2/social/posts?sort=platform", headers=headers(bot_token)).status_code == 422
     assert api.get("/api/v2/social/analytics?limit=101", headers=headers(bot_token)).status_code == 422
     for path, expected in paths:
         token = "priya-test" if path == "accounts" else bot_token
@@ -490,12 +497,20 @@ def test_authenticated_routes_pass_through_records_and_bounded_filters(api, netw
     assert api.post("/api/v2/social/posts", json={"content": "Ready"}, headers=headers(bot_token)).status_code == 405
     payload = {"filename": "card.png", "content_type": "image/png", "size": 200}
     assert post(api, "social/media/presign", payload, bot_token) == upload
-    assert json.loads(seen[5].data) == payload
+    assert json.loads(seen[6].data) == payload
     assert get(api, "social/analytics", bot_token, expected=429)["error"]["code"] == "rate_limited"
     assert all(request.get_header("Authorization") == "Bearer " + KEY for request in seen)
-    assert timeouts == [30] * 7
+    assert timeouts == [30] * 8
     assert parse_qs(urlsplit(seen[2].full_url).query) == {"status": ["scheduled"], "limit": ["50"]}
-    assert parse_qs(urlsplit(seen[4].full_url).query) == {
+    assert parse_qs(urlsplit(seen[3].full_url).query) == {
+        "status": ["scheduled"],
+        "from_date": ["2026-01-02T00:00:00-08:00"],
+        "to_date": ["2026-01-03"],
+        "sort": ["scheduled-asc"],
+        "cursor": ["page+1"],
+        "limit": ["2"],
+    }
+    assert parse_qs(urlsplit(seen[5].full_url).query) == {
         "platform": ["twitter"],
         "from_date": ["2026-01-02"],
         "to_date": ["2026-01-03"],
@@ -882,6 +897,12 @@ def test_cli_and_mcp_manage_posts_and_the_schedule():
         return command.call(Calls(), args)
 
     assert run("post-get", "post-1") == ("GET", "social/posts/post-1", {})
+    upcoming = {"status": "scheduled", "sort": "scheduled-asc", "cursor": "page-2"}
+    assert run("posts", "--status", "scheduled", "--sort", "scheduled-asc", "--cursor", "page-2") == (
+        "GET",
+        "social/posts",
+        upcoming,
+    )
     assert run("post-delete", "post-1") == ("DELETE", "social/posts/post-1", None)
     media = [{"type": "image", "url": "https://media.acme.example/card.png"}]
     assert run("post-update", "post-1", "--content", "Edited", "--media-items", json.dumps(media)) == (

@@ -8,7 +8,7 @@ import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { fmtWhen } from '@/lib';
 import { Section } from '@/pagekinds';
-import { DeliveryFeedback, ReadBody, useSocialSend } from './parts';
+import { DeliveryFeedback, More, ReadBody, useSocialSend } from './parts';
 import { inboxQuery, type InboxKind } from './queries';
 import { decodeHtmlEntities, deliveryProblem, displayState, httpUrl, obj, platformName, rows, text } from './values';
 
@@ -100,10 +100,6 @@ function InboxRow({ item, fallback, children }: { item: Record<string, unknown>;
     </div>}
     {children}
   </div>;
-}
-
-function More({ read }: { read: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => unknown } }) {
-  return read.hasNextPage ? <Button busy={read.isFetchingNextPage} onClick={() => { void read.fetchNextPage(); }}>Load more</Button> : null;
 }
 
 type ThreadProps = { kind: 'comments' | 'conversations'; id: string; accountId: string; platform: string; canSend: boolean };

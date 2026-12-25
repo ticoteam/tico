@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { meQuery } from '@/data';
@@ -67,7 +67,7 @@ export function SocialSettings() {
   // The page's sections stand one over the other: drawn as each is read, one would push the next down.
   const accounts = useQuery({ ...accountsQuery, enabled: on });
   const policy = useQuery({ ...policyQuery, enabled: on });
-  const posts = useQuery({ ...postsQuery, enabled: on });
+  const posts = useInfiniteQuery({ ...postsQuery, enabled: on });
   const held = useHeld(status.isPending || (on && ([accounts, policy, posts].some((r) => r.isPending) || access.isLoading)), 2500);
   const canSend = me?.role === 'owner' || me?.role === 'person';
   const admin = me?.role === 'owner' || (canSend && access.data?.you === 'admin');

@@ -161,8 +161,10 @@ Use `tico social reply-comment`, `reply-review` or `reply-dm` with the account I
 `tico_social_reply_dm`. Each queues a reply through the outbound gate.
 
 `GET /api/v2/social/comments/{post_id}` and `GET /api/v2/social/conversations/{conversation_id}/messages` require
-`account_id`. Inbox reads accept a page size and cursor. `PUT /api/v2/social/posts/{post_id}` changes the fields
-it is given. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
+`account_id`. Inbox reads accept a page size and cursor. `GET /api/v2/social/posts` (`tico social posts`) lists up to 50
+posts a page, the latest scheduled time first: `status=scheduled&sort=scheduled-asc` gives what goes out next, `from_date`
+and `to_date` bound the time, and `next_cursor`, sent back as `cursor`, reads the next page.
+`PUT /api/v2/social/posts/{post_id}` changes the fields it is given. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
 
 The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
 key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
