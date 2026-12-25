@@ -503,7 +503,9 @@ jobs:
         with:
           ref: ${{ needs.candidate.outputs.sha }}
           path: candidate
+          # The whole history, without old versions of files: git fetches one if a test asks for it.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Runtime and disposable capacity preflight
         run: python3 validation-control/scripts/hosted_release_check.py prepare
