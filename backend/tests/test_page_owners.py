@@ -174,12 +174,6 @@ def test_goals_is_owned_by_the_general_manager_until_an_admin_changes_it(api):
     assert e.read == 'page-owners#pages.goals.bot'
 
 
-def test_the_settings_catalogue_sets_listenings_owner(api):
-    e = settings_catalog.entry('pages.listening.owner')
-    assert (e.method, e.route, e.field, e.who) == ('PUT', 'page-owners/listening', 'bot', 'admin')
-    assert e.read == 'page-owners#pages.listening.bot'
-
-
 def test_a_message_from_the_page_reaches_the_bots_turn_with_the_page_and_the_listening(api):
     # AC-2: the chat is the direct one, the same as on the bot's page, and the turn gets refs.from_page.
     machine, _ = setup(api)

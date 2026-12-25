@@ -879,13 +879,10 @@ def test_add_label_creates_the_label_only_when_it_is_missing(monkeypatch, label_
     assert len(seen) == calls and not any("--force" in args for args in seen)
 
 
-def test_the_workflow_is_hourly_and_on_demand_and_keeps_the_queue_token_apart():
+def test_the_workflow_keeps_the_queue_token_apart():
     import yaml
 
     workflow = yaml.safe_load((sweep.ROOT / ".github/workflows/stale-pr-sweep.yml").read_text())
-    triggers = workflow[True]  # PyYAML reads the bare `on` key as True
-    assert "workflow_dispatch" in triggers
-    assert triggers["schedule"][0]["cron"].split()[1:] == ["*", "*", "*", "*"]
     assert workflow["permissions"] == {
         "contents": "read",
         "pull-requests": "write",

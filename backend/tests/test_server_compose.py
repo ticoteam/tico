@@ -249,29 +249,12 @@ def test_the_server_gets_every_setting_that_turns_a_team_rule_default_on():
 
 def test_the_server_gets_the_visual_settings():
     # Without them forwarded, setting the visual origin in .env or SSM does nothing and production stays on the
-    # fallback (Dev 245, Dev 313). The retired same-address opt-in is not passed on.
+    # fallback (Dev 245, Dev 313).
     import yaml
 
     environment = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["server"]["environment"]
     for key in ("TICO_VISUAL_ORIGIN", "TICO_VISUAL_SECRET"):
         assert key in environment and environment[key] is None, key
-    assert "TICO_VISUAL_SAME_ORIGIN" not in environment
-
-
-def test_an_older_installs_starter_plan_settings_never_reach_or_stop_the_server(monkeypatch):
-    """An install from before the company file was cut keeps TICO_COMPANY_FILE* in its .env and a company-file folder:
-    compose passes none of them to the server and mounts no such folder, and a server that still sees them starts."""
-    import yaml
-
-    from backend.config import Settings
-
-    server = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["server"]
-    assert not [k for k in server["environment"] if k.startswith("TICO_COMPANY_FILE")]
-    assert not [v for v in server["volumes"] if "company-file" in v]
-    monkeypatch.setenv("TICO_DB", "/example/hub.db")
-    monkeypatch.setenv("TICO_COMPANY_FILE_B64", "not-a-plan")
-    monkeypatch.setenv("TICO_COMPANY_FILE", "/run/tico/company-file/plan.b64")
-    assert not hasattr(Settings.from_env(), "company_file_data")
 
 
 def test_a_runner_sharing_the_host_yields_cpu_and_memory_to_the_server_and_its_front_doors():

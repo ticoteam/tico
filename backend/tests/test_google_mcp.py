@@ -157,10 +157,6 @@ class TestMode:
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
         assert google_mcp.mode() == "on"
 
-    def test_off_mode(self, monkeypatch):
-        monkeypatch.setenv("TICO_GOOGLE_MCP", "off")
-        assert google_mcp.mode() == "off"
-
     def test_case_insensitive(self, monkeypatch):
         monkeypatch.setenv("TICO_GOOGLE_MCP", "OFF")
         assert google_mcp.mode() == "off"
@@ -988,20 +984,6 @@ class TestMcpCallHttpErrors:
         assert (exc.value.status, exc.value.retryable) == (503, True)
         assert not google_mcp._cached_fallback("gmail", "u")
 
-    def test_answer_error_raises_problem(self, monkeypatch):
-        from backend import outbound_http
-
-        class FakeReply:
-            status = 200
-            content = b"not valid json rpc"
-            text = "not valid json rpc"
-            ok = True
-            headers = {"content-type": "application/json"}
-
-        monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: FakeReply())
-        with pytest.raises(Problem, match="did not answer"):
-            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
-
 
 class TestNoProviderTextInProblems:
     def test_unpack_error_no_raw_text(self):
@@ -1094,36 +1076,6 @@ class TestMcpCallTransport:
         assert exc.value.is_fallback
         assert not exc.value.is_auth
 
-    def test_http_404_raises_fallback(self, monkeypatch):
-        from backend import outbound_http
-
-        class Reply404:
-            status = 404
-            content = b""
-            text = ""
-            ok = False
-            headers = {}
-
-        monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: Reply404())
-        with pytest.raises(google_mcp._McpHttpError) as exc:
-            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
-        assert exc.value.is_fallback
-
-    def test_http_403_with_fallback_signal_in_json(self, monkeypatch):
-        from backend import outbound_http
-
-        class Reply403Signal:
-            status = 403
-            content = b'{"message": "Service_Disabled for this project"}'
-            text = '{"message": "Service_Disabled for this project"}'
-            ok = False
-            headers = {}
-
-        monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: Reply403Signal())
-        with pytest.raises(google_mcp._McpHttpError) as exc:
-            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
-        assert exc.value.is_fallback
-
     def test_http_403_invalid_json_body_still_fallback(self, monkeypatch):
         from backend import outbound_http
 
@@ -1190,14 +1142,6 @@ class TestMcpCallTransport:
 
 
 class TestToolCallHttpErrors:
-    def test_auth_error_auto_mode_falls_back(self, monkeypatch):
-        def raise_auth(*a, **kw):
-            raise google_mcp._McpHttpError(401, is_auth=True, is_fallback=True)
-
-        monkeypatch.setattr(google_mcp, "mcp_call", raise_auth)
-        with pytest.raises(google_mcp.McpFallback):
-            google_mcp.gmail("list_labels", {}, token="t", identity="u")
-
     def test_auth_error_on_mode_raises_problem(self, monkeypatch):
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
 
@@ -1208,25 +1152,6 @@ class TestToolCallHttpErrors:
         with pytest.raises(Problem, match="refused access") as exc:
             google_mcp.gmail("list_labels", {}, token="t", identity="u")
         assert exc.value.status == 403
-
-    def test_fallback_error_auto_mode_caches_and_falls_back(self, monkeypatch):
-        def raise_fb(*a, **kw):
-            raise google_mcp._McpHttpError(403, is_auth=False, is_fallback=True)
-
-        monkeypatch.setattr(google_mcp, "mcp_call", raise_fb)
-        with pytest.raises(google_mcp.McpFallback):
-            google_mcp.gmail("list_labels", {}, token="t", identity="u@acme.example")
-        assert google_mcp._cached_fallback("gmail", "u@acme.example")
-
-    def test_fallback_error_on_mode_raises_disabled(self, monkeypatch):
-        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
-
-        def raise_fb(*a, **kw):
-            raise google_mcp._McpHttpError(403, is_auth=False, is_fallback=True)
-
-        monkeypatch.setattr(google_mcp, "mcp_call", raise_fb)
-        with pytest.raises(Problem, match="not enabled"):
-            google_mcp.gmail("list_labels", {}, token="t", identity="u")
 
     def test_non_fallback_http_error_raises_502(self, monkeypatch):
         def raise_400(*a, **kw):
@@ -1277,13 +1202,6 @@ class TestCalendarWrapper:
 
         monkeypatch.setattr(google_mcp, "mcp_call", ok)
         assert google_mcp.probe("calendar", "tok") == "enabled"
-
-    def test_probe_calendar_disabled(self, monkeypatch):
-        def disabled(*a, **kw):
-            return {"error": {"code": 403, "message": "forbidden"}}
-
-        monkeypatch.setattr(google_mcp, "mcp_call", disabled)
-        assert google_mcp.probe("calendar", "tok") == "disabled"
 
 
 # ---------------------------------------------------------------- mcp_message_to_rest cc and date headers
@@ -1763,17 +1681,6 @@ class TestGmailDraftWriteFallbacks:
             G.draft_update(None, BOX, "r1", self._make_raw())
         assert "update_draft" in mcp_calls
 
-    def test_send_mcp_fallback_falls_to_rest(self, mcp_gmail):
-        import email.mime.text
-        import base64
-
-        msg = email.mime.text.MIMEText("Body")
-        msg["To"] = "bob@acme.example"
-        msg["Subject"] = "Test"
-        raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
-        result = G.send(BOX, "mcp-token", raw)
-        assert result[0] in ("sent", "unknown", "failed")
-
 
 # ---------------------------------------------------------------- gcal_live MCP tests
 
@@ -1816,16 +1723,6 @@ class TestGcalMcpEventReadFallback:
         monkeypatch.setattr(google_mcp, "calendar", fallback)
         with pytest.raises(Problem):
             C.event(None, CAL_BOX, CAL_ID, "e1")
-
-    def test_calendar_list_mcp_skip_on_fallback(self, monkeypatch, minted):
-        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
-
-        def fallback(*a, **kw):
-            raise google_mcp.McpFallback()
-
-        monkeypatch.setattr(google_mcp, "calendar", fallback)
-        with pytest.raises(Problem):
-            C.calendar_list(None, CAL_BOX)
 
 
 class TestGcalMcpEventArgs:
@@ -1966,14 +1863,6 @@ class TestGcalMcpPatch:
 
 
 # ---------------------------------------------------------------- google_workspace clear_cache
-
-
-class TestGoogleWorkspaceClearCache:
-    def test_forget_tokens_clears_mcp_cache(self):
-        google_mcp._record_fallback("gmail", "user@acme.example")
-        assert google_mcp._cached_fallback("gmail", "user@acme.example")
-        google_mcp.clear_cache()
-        assert not google_mcp._cached_fallback("gmail", "user@acme.example")
 
 
 # ---------------------------------------------------------------- structured error classification

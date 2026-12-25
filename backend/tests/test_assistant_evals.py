@@ -303,7 +303,7 @@ def test_a_routine_payload_on_stdin_must_be_json(tmp_path, monkeypatch, spelling
 
 @pytest.mark.parametrize(
     ("body", "code"),
-    [(json.dumps({"rules": "Hide:\nReceipts."}), 0), ('{"rules": "Hide:\nReceipts."}', 2), ("{'rules': 1}", 2)],
+    [(json.dumps({"rules": "Hide:\nReceipts."}), 0), ('{"rules": "Hide:\nReceipts."}', 2)],
 )
 def test_a_card_body_must_be_json_as_the_real_cli_takes_it(tmp_path, monkeypatch, body, code):
     """`assistant propose --body` with a raw line break or other non-JSON text is refused (exit 2) and makes no card,

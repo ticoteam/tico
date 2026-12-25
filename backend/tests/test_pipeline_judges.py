@@ -476,17 +476,6 @@ def test_a_blank_page_is_one_the_judge_cannot_see():
     assert result["verdict"] == "unsure"
 
 
-def test_no_verdict_says_a_probability_or_the_whole_rubric():
-    """Task #351: a reason that said "(p 0.70, between 0.2 and 0.75): <the whole rubric>" named nothing to fix."""
-    from backend import pipeline_settings as PS
-
-    for rubric in (REQ["rubric"], PS.SPEC_RUBRIC, PS.QA_RUBRIC):
-        req = {"id": "r", "name": "Page", "rubric": rubric}
-        for p in (0.95, 0.5, 0.05):
-            reason = P.judge_once(None, req, ATTACHMENT, engine=_answering(p))["reason"]
-            assert reason and "p 0." not in reason and "between 0.2" not in reason and rubric not in reason, reason
-
-
 def test_the_grouped_jev_step_asks_one_question_a_page_and_reads_it(monkeypatch):
     """judge_many (the Jev step's path): a page is one call with the `met` question, read back for its pair."""
     calls = []

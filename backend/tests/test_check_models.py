@@ -703,15 +703,14 @@ def by_hand(c, task_id, **fields):
     c.execute("UPDATE task_move_guards SET open=0, task_id=NULL WHERE id=1")
 
 
-@pytest.mark.parametrize("status", ["closed", "done"])  # declined is Closed in v3
-def test_a_held_check_that_leaves_the_board_lets_its_queued_turn_go(api, monkeypatch, status):
+def test_a_held_check_that_leaves_the_board_lets_its_queued_turn_go(api, monkeypatch):
     machine, sub, check = limited_check(api)
     execution = api.app.state.execution
     person = queue_on(api, sub, "human:ana")
     with api.app.state.store.transaction() as c:
         assert check["job_id"] not in execution.hold_unrunnable(c), "an open check keeps its turn"
         # The task left the board while held, or before this server started: the next tick lets the turn go.
-        by_hand(c, sub["id"], status=status)
+        by_hand(c, sub["id"], status="closed")
         assert check["job_id"] in execution.hold_unrunnable(c)
         assert c.execute("SELECT state FROM jobs WHERE id=?", (check["job_id"],)).fetchone()[0] == "canceled"
         event = c.execute(

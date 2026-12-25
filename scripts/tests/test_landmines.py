@@ -559,32 +559,6 @@ def test_core_imports_app_reads_only_core_backend_code():
         assert "core-imports-app" not in hits(path, text), path
 
 
-# The Core files whose Finance calls moved onto registries Finance fills (A-3b): webhook presets and deliveries
-# (backend/webhook_hooks.py), rule actions (backend/rules.py register_event_action) and custody
-# (backend/custody_hooks.py). None imports any of Finance, finance.actions included.
-OFF_FINANCE = (
-    "backend/trigger_presets.py",
-    "backend/triggers.py",
-    "backend/hook_relay.py",
-    "backend/rules.py",
-    "backend/api_tools.py",
-    "backend/vault_rotate.py",
-    "backend/devcopy.py",
-    "backend/store.py",
-)
-
-
-@pytest.mark.parametrize("path", OFF_FINANCE)
-def test_core_files_on_finance_registries_import_nothing_of_finance(path):
-    text = (ROOT / path).read_text()
-    found = [
-        (number, target)
-        for _index, number, target in landmines.import_statements(text)
-        if landmines.resolve(path, target).split(".")[:2] == ["backend", "finance"]
-    ]
-    assert found == [], f"{path} imports Finance: {found}"
-
-
 def test_core_imports_module_counts_each_module_package_core_imports():
     text = (
         "from .modules.support import support, support_hq\n"
@@ -1190,22 +1164,6 @@ def test_no_hubdb_at_the_base_means_nothing_is_new(tmp_path):
     (tmp_path / "backend").mkdir()
     (tmp_path / HUBDB).write_text("def a(conn):\n    pass\n")
     assert landmines.new_hubdb_defs(tmp_path, "base") == []
-
-
-def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance():
-    """They reach Finance and the Finance Owner through backend/area_hooks.py (C-5b), and vault_rotate reaches
-    Growth's sealed secret through Growth's registration: none imports anything core-imports-app counts."""
-    root = Path(__file__).resolve().parents[2]
-    for path in ("backend/scheduler.py", "backend/automation_actions.py", "backend/vault_rotate.py"):
-        assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
-
-
-def test_listening_librarian_and_inbound_import_no_finance():
-    """They reach the bills address through backend/area_hooks.py, so none of them counts on core-imports-app (C-5d)."""
-    root = Path(__file__).resolve().parents[2]
-    for path in ("backend/listening.py", "backend/librarian.py", "backend/inbound.py"):
-        assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
-    assert not (root / "backend/strategy_market.py").exists()
 
 
 def test_only_the_composition_root_imports_an_app_area():

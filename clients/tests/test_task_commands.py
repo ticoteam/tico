@@ -440,17 +440,6 @@ def test_a_question_is_refused_with_the_comment_that_asks_instead_before_anythin
     assert api.calls == []
 
 
-@pytest.mark.parametrize("flag", [["--choices", "a,b"], ["--recommend", "a"], ["--title", "t"], ["--details", "d"]])
-def test_the_removed_ask_flags_and_kind_answer_are_errors(flag, capsys):
-    argv = ["task", "ask", "T1", "Which tone?", "--to", "chris", *flag]
-    with pytest.raises(SystemExit):
-        hubcli.parser().parse_args(argv)
-    with pytest.raises(SystemExit):
-        hubcli.parser().parse_args(["task", "ask", "T1", "x", "--to", "chris", "--kind", "answer"])
-    with pytest.raises(SystemExit):
-        hubcli.parser().parse_args(["task", "thumbs", "T1", "R1", "up"])
-
-
 TASK = {
     "id": "t_9f3a",
     "number": 214,

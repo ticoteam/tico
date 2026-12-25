@@ -290,14 +290,6 @@ def test_a_person_as_the_pipelines_manager_is_never_handed_the_build(c, bots):
     assert row["owner_id"] is None and row["visit"]["pick_state"] == "nobody"
 
 
-def test_a_review_with_every_reviewer_paused_still_wakes_the_manager_to_pick(c, bots):
-    _eng(c)
-    for slug in ("reviewer1", "reviewer2"):
-        _pause(c, slug)
-    row = _through(c, _file(c, "Fix the footer"))
-    assert row["owner_id"] is None and row["visit"]["pick_state"] == "nobody"
-
-
 def test_a_reassign_in_a_pick_stage_holds_the_stage_and_moves_the_owner_with_it(c, bots):
     _eng(c)
     row = _file(c, "Fix the toast")

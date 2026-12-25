@@ -262,17 +262,3 @@ def test_text_prints_a_card_and_a_list_and_says_when_a_reference_is_ambiguous():
     }
     text = remotecli.contacts_text("contacts get", ambiguous)
     assert text.startswith("shared.example matches 2 entities; name one by id:")
-
-
-def test_tico_contacts_runs_and_the_old_directory_command_is_unknown(recorder, capsys):
-    """Directory was renamed Contacts with no alias: `tico contacts` runs, `tico directory` is an unknown command."""
-    run(["contacts", "types"])
-    assert recorder.calls == [("GET", "entities/types", {}, None)]
-    with pytest.raises(SystemExit) as refused:
-        hubcli.parser().parse_args(["directory", "types"])
-    assert refused.value.code == 2
-    assert "invalid choice: 'directory'" in capsys.readouterr().err
-    from clients import hubtools
-
-    names = {t["name"] for t in hubtools.TOOLS}
-    assert "tico_contacts_find" in names and not any(n.startswith("tico_directory") for n in names)

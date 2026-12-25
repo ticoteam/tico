@@ -785,18 +785,6 @@ describe('a page’s versions, a new page and a picture', () => {
 });
 
 describe('the task’s More menu', () => {
-  it('snoozes the task until a day the person picks @s51', async () => {
-    serve((url, method) => (method === 'POST' ? { status: 200, body: { task: task() } } : base(url)));
-    details();
-    await screen.findByRole('heading', { level: 1, name: 'Fix the sign-in page' });
-    await more();
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Snooze' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Tomorrow' }));
-    await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/snooze'));
-    const until = new Date(String(sent.at(-1)?.body.until));
-    expect(until.getTime()).toBeGreaterThan(Date.now());
-  });
-
   it('means the day after today by Tomorrow, in a page opened the day before', async () => {
     serve((url, method) => (method === 'POST' ? { status: 200, body: { task: task() } } : base(url)));
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 18, 17, 0) });

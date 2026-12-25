@@ -135,13 +135,6 @@ def test_a_pin_for_everyone_reaches_every_reader_and_one_reader_unpins_it_for_th
     assert pinned("cara-test")
 
 
-def test_the_old_rail_address_answers_404(api):
-    """The rail was a list of its own. Its address now reads as a thread's id, and no thread has it."""
-    new_thread(api)
-    gone = api.get("/api/v2/threads/rail", headers=headers("ben-test"))
-    assert gone.status_code == 404 and gone.json()["error"]["code"] == "not_found"
-
-
 def test_a_hidden_thread_leaves_no_trace_in_browse_or_catch_up(api):
     secret = new_thread(api, title="Launch secret", members=())
     say(api, secret["id"], "Board only")

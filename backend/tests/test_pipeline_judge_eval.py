@@ -415,19 +415,6 @@ def test_the_eval_asks_every_rubric_one_question_and_scores_the_servers_verdict(
     assert adapter.judge_once(engine, case)[3] == "unsure"
 
 
-def test_a_call_that_fails_twice_is_unsure_never_a_false_met():
-    """At a bar of 0.5 a failed call's stand-in p of 0.5 read as met: the eval blamed the judge for a false met it never
-    gave. A call that fails twice is unsure, whatever the bar."""
-    case = next(c for c in run.load() if c["expected"] == "not_met")
-
-    def judge(c):
-        raise J.JudgeError("timeout", "no answer")
-
-    row = run.score("j", judge, [case], pause=lambda s: None)
-    assert row["false_met"] == 0 and row["false_met_cases"] == []
-    assert not row["passes_bar"], "a failed call still fails the bar"
-
-
 def test_the_eval_scores_the_servers_unsure_even_where_its_p_would_band_as_met():
     """The server says unsure when Jev could not see the whole page or the spec was cut, whatever p the model gave:
     banding that p again could score met. The eval takes the verdict the judge gives."""

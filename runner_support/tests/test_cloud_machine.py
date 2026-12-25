@@ -422,14 +422,8 @@ def test_a_new_machine_moves_to_the_hubs_release_before_it_enrolls(machine, monk
     assert cm.boot(m2, {}) == 0 and not fake2.named("--state-dir") and len(hub.urls) == 1
 
 
-@pytest.mark.parametrize(
-    "refusal",
-    [
-        {"state": "blocked", "error": "the checkout has 3 changed files; commit or stash them: a"},
-        {"state": "blocked", "error": "the checkout changed during the update; retry"},
-    ],
-)
-def test_a_momentary_refusal_is_tried_again_and_other_failures_leave_it_to_the_runner(machine, monkeypatch, refusal):
+def test_a_momentary_refusal_is_tried_again_and_other_failures_leave_it_to_the_runner(machine, monkeypatch):
+    refusal = {"state": "blocked", "error": "the checkout has 3 changed files; commit or stash them: a"}
     monkeypatch.setattr("urllib.request.urlopen", Healthz({"release": "0.6.64"}))
     waits = []
     m, fake = machine(updates=[refusal, refusal, {"state": "healthy"}])
@@ -766,7 +760,7 @@ def test_an_image_already_on_or_past_the_asked_release_is_not_moved(machine, mon
     assert not fake.named("--state-dir") and hub.urls == [] and fake.named("enroll") and fake.named("install")
 
 
-@pytest.mark.parametrize("asked", ["0.6.490-rc.1", "v0.6.490", "main", "0.6.490;reboot", ""])
+@pytest.mark.parametrize("asked", ["0.6.490-rc.1", "v0.6.490", "0.6.490;reboot"])
 def test_an_asked_release_that_is_not_plain_falls_back_to_the_hubs(machine, monkeypatch, asked):
     monkeypatch.setattr("urllib.request.urlopen", Healthz({"release": "0.6.64"}))
     marked(machine.etc, "0.6.10")

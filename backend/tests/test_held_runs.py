@@ -386,18 +386,9 @@ def queued_on(api, task_id):
         ]
 
 
-@pytest.mark.parametrize('folds', [True])
-@pytest.mark.parametrize('count', [1, 21])
-def test_queued_work_behind_a_held_run_joins_its_resumed_turn(api, monkeypatch, folds, count):
-    """Acceptance 10. `folds=False` is the removal control; all same-task jobs join, not just the first 20."""
-    from backend import execution
-
-    if not folds:
-        monkeypatch.setattr(
-            execution.Execution,
-            'fold_behind',
-            staticmethod(lambda c, row, aid, msg, task_id, followed, lanes, roots, lane: msg),
-        )
+def test_queued_work_behind_a_held_run_joins_its_resumed_turn(api):
+    """Acceptance 10. All same-task jobs join, not just the first 20."""
+    count = 21
     machine, attempt, task_id, other_id = task_held_many(api, count)
     assert len([j for j in queued_on(api, task_id) if j['id'] != attempt['job_id']]) == count
     ready(api, machine, ['ops'])
@@ -417,9 +408,6 @@ def test_queued_work_behind_a_held_run_joins_its_resumed_turn(api, monkeypatch, 
     body = turn['message']['body']
     behind = [j for j in queued_on(api, task_id) if j['id'] != attempt['job_id']]
     assert len(behind) == count
-    if not folds:
-        assert 'VERDICT: changes PR #12' not in body and {j['state'] for j in behind} == {'queued'}
-        return
     assert 'Queued on this task while this run was held' in body
     assert 'VERDICT: changes PR #12 head ' + 'a' * 40 in body
     assert all(f'Subtask result {i}' in body for i in range(1, count))

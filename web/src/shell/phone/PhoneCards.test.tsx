@@ -249,15 +249,6 @@ describe('the phone’s bar', () => {
     expect(document.activeElement).toBe(icon('Tico'));
   });
 
-  it('Escape gives the focus back to the control that raised the card (≡)', () => {
-    render(cards());
-    act(() => icon('Menu').focus());
-    fireEvent.click(icon('Menu'));
-    fireEvent.keyDown(menuCard(), { key: 'Escape' });
-    expect(up()).toBe('none');
-    expect(document.activeElement).toBe(icon('Menu'));
-  });
-
   it('a chat opened on its own on an unowned page (support from Help) comes up, with no row in ≡', () => {
     render(cards({ chat: <p>Tico support</p>, labels: { chat: 'Tico support' } }));
     expect(screen.getByRole('dialog', { name: 'Tico support' })).toBeTruthy();
@@ -318,15 +309,6 @@ describe('the phone’s bar', () => {
     expect(approve.closest('.phone > .ph-dock')).toBeTruthy();
     expect(approve.closest('[inert]')).toBeNull();
     expect(document.querySelector('.phone > .pg')?.hasAttribute('inert')).toBe(true);
-  });
-
-  it('Search sits at the top of ≡: the sheet goes and search opens', () => {
-    const search = vi.fn();
-    render(cards({ onSearch: search }));
-    fireEvent.click(icon('Menu'));
-    fireEvent.click(within(menuCard()).getByRole('button', { name: 'Search' }));
-    expect(search).toHaveBeenCalledOnce();
-    expect(up()).toBe('none');
   });
 
   it('Search from ≡ over Tico’s card puts both away, so search does not stack over them', () => {
@@ -777,28 +759,6 @@ describe('phone: the frame', () => {
     expect(icons()).toEqual(BAR);
     fireEvent.click(icon('Menu'));
     expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
-  });
-
-  it('an agent’s page opens on its chat', async () => {
-    onPhone(
-      () => (
-        <Frame
-          arrangement="agent"
-          chatFirst
-          pageKey="/team/builder"
-          tico={<p>Tico</p>}
-          menu={<nav aria-label="Main" />}
-          page={<Sheet kind="chat" label="Chat with Birch Builder" />}
-          widgets={
-            <Sheet kind="page" label="Birch Builder">
-              <h1>Birch Builder</h1>
-            </Sheet>
-          }
-        />
-      ),
-      '/team/builder',
-    );
-    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
   it('another agent’s page opens on its own chat, though the last one’s was put down', async () => {

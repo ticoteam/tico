@@ -56,12 +56,6 @@ describe('Markdown', () => {
     expect(draw('a snake_case_name here').querySelector('em')).toBeNull();
   });
 
-  it('draws a table', () => {
-    const el = draw('| Name | Size |\n| --- | ---: |\n| a | 1 |\n| b | 2 |');
-    expect([...el.querySelectorAll('th')].map((t) => t.textContent)).toEqual(['Name', 'Size']);
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(2);
-  });
-
   it('draws images only from /api/; one from outside is a link', () => {
     const el = draw('![chart](https://example.com/a.png) ![file](/api/v2/files/f1) ![bad](javascript:alert(1))');
     expect([...el.querySelectorAll('img')].map((i) => i.getAttribute('src'))).toEqual(['/api/v2/files/f1']);

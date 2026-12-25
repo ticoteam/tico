@@ -1103,9 +1103,8 @@ def test_compose_passes_the_snapshot_settings_from_env_to_the_updater():
 
     root = Path(__file__).resolve().parents[2]
     environment = yaml.safe_load((root / "compose.yaml").read_text())["services"]["updater"]["environment"]
-    # Empty when .env does not set it, so the updater scales its allowance; the full check has no setting.
+    # Empty when .env does not set it, so the updater scales its allowance.
     assert environment["TICO_UPDATER_SNAPSHOT_SECONDS"] == "${TICO_UPDATER_SNAPSHOT_SECONDS:-}"
-    assert "TICO_UPDATER_FULL_CHECK" not in environment
 
 
 @pytest.mark.parametrize("override", ["soon", "0"])

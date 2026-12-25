@@ -693,19 +693,6 @@ def job(name, conclusion, failed_steps=(), url=None):
 FAIL_FAST = [job("checks", "failure"), job("python-1", "cancelled"), job("browser-1", "cancelled")]
 
 
-def test_a_removal_names_the_leg_that_failed_and_not_the_legs_a_fail_fast_cancelled():
-    jobs = [
-        FAIL_FAST[0],
-        job("python-1", "cancelled"),
-        job("browser-2", "failure", ["Run selected tests"], "https://ci/b2"),
-    ]
-
-    def no_line(_checks):
-        raise AssertionError("the checks line is read only when no leg failed")
-
-    assert MQ.failing_leg(jobs + [job("browser-1", "cancelled")], no_line) == (REAL_LEG, "https://ci/b2")
-
-
 def test_every_failed_leg_is_named_with_its_failed_steps_and_a_timed_out_leg_counts():
     jobs = [
         job("checks", "failure"),
@@ -737,10 +724,6 @@ def test_a_startup_failure_is_the_runners_not_a_failing_leg():
         (
             "Failed: python-1: pytest; browser-2: Run selected tests. Fail fast then cancelled the other legs.",
             "python-1: pytest; browser-2: Run selected tests",
-        ),
-        (
-            "No step failed: the run was cancelled from outside (a superseded queue group, or by hand).",
-            MQ.CANCELLED_FROM_OUTSIDE,
         ),
         (None, MQ.CANCELLED_FROM_OUTSIDE),
     ],

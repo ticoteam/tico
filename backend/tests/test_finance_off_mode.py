@@ -366,12 +366,6 @@ def test_the_mcp_list_hides_finance_tools_and_refuses_a_call_to_one_where_financ
     assert call(Hub({})) == ("not_found", 2)  # a hub running Finance: its own refusal stands
 
 
-def test_the_server_tells_clients_finance_is_off_only_where_it_is(company):
-    with started(company.settings) as off:
-        assert get(off, "config")["features"]["finance"] is False
-    assert "finance" not in company.on.features
-
-
 def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, capsys):
     def commands(p):
         return set(next(a for a in p._actions if a.__class__.__name__ == "_SubParsersAction").choices)

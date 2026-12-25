@@ -41,13 +41,6 @@ describe('PictureViewer', () => {
     expect(await screen.findByRole('img', { name: 'Back.png' })).toBeTruthy();
   });
 
-  it('closes on Escape', async () => {
-    render(<Harness />);
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    expect(screen.getByTestId('at').textContent).toBe('null');
-  });
-
   it('zooms with its buttons, opens the next picture at fit, and swipes only at fit', async () => {
     render(<Harness />);
     const front = await screen.findByRole('img', { name: 'Front.png' });

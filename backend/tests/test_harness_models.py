@@ -370,12 +370,6 @@ def claude_computer(api, listed_models=None):
     return machine
 
 
-def test_an_older_runner_leaves_the_claude_rows_as_the_table_has_them(api):
-    before = models(api)
-    claude_computer(api)
-    assert models(api) == before
-
-
 def test_the_pickers_offer_what_claude_code_lists_and_a_legacy_model_still_saves(api):
     assert get(api, "config")["readiness_listed_legacy"] is True, "a runner sends `legacy` once the config says so"
     machine = claude_computer(

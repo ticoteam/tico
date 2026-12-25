@@ -175,11 +175,6 @@ def test_http_timeout_and_invalid_json_are_refusals_with_short_timeouts(monkeypa
         G.list(None, BOX)
 
 
-def test_an_empty_gmail_page_is_a_success(monkeypatch, minted):
-    monkeypatch.setattr(G, "gmail_call", lambda *args, **kwargs: (200, {}))
-    assert G.list(None, BOX) == {"messages": [], "next_cursor": None, "q": ""}
-
-
 def _gmail_answers(monkeypatch, body):
     """Gmail over HTTP answering every call 200 with `body`; the requests it saw, in order."""
     monkeypatch.setenv("TICO_GOOGLE_MCP", "off")

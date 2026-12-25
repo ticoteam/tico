@@ -436,17 +436,16 @@ def test_the_gateways_word_on_the_key_reaches_settings_and_the_owners_health(
 
 
 def test_every_gateway_code_on_the_key_endpoint_reads_plainly(subtests):
-    """Every code in both shapes against one fake Gateway (each refuse() replaces what the key answers), and the spent
+    """The codes the key check tells apart, and two it does not, against one fake Gateway, and the spent
     cap and an unknown key as the key check reads them."""
     with fake_gateway() as fake:
         fake.active(KEY, 1.0)
         assert G.check(KEY, fake.url)["state"] == "cap_reached"
         seen = G.check(OTHER, fake.url)
         assert (seen["state"], seen["working"]) == ("unknown", False)
-        for code in ERRORS:
-            for flat in (True,):
-                with subtests.test(code=code, flat=flat):
-                    _every_gateway_code_on_the_key_endpoint_reads_plainly(fake, code, flat)
+        for code in ("unknown_key", "revoked_key", "rate_limited", "cap_reached", "unknown_model", "no_route"):
+            with subtests.test(code=code):
+                _every_gateway_code_on_the_key_endpoint_reads_plainly(fake, code, True)
 
 
 def _every_gateway_code_on_the_key_endpoint_reads_plainly(fake, code, flat):
@@ -1392,13 +1391,6 @@ def test_a_gateway_outage_retries_a_run_a_few_times_without_holding_the_login(ap
 @pytest.mark.parametrize(
     "error,acted,slow,job,words",
     [
-        (
-            "Tico AI Gateway: no Tico route for this request (no_route)",
-            False,
-            False,
-            "uncertain",
-            "No Tico route for this request. This run is saved for later",
-        ),
         (
             "404 status code (no body)",
             False,

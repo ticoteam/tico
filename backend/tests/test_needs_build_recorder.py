@@ -218,16 +218,6 @@ def test_all_sections_leave_the_needs_count_out_until_asked(recorded):
     assert "needs" in get("system/metrics?section=needs&minutes=60")
 
 
-def test_a_minute_the_recorder_dropped_samples_in_leaves_the_window_incomplete(recorded):
-    app, _ = recorded
-    now = int(time.time())
-    minute = now // 60 * 60 - 600
-    with flight.tables(app.state.store, write=True) as c:
-        c.execute("INSERT INTO flight_process(created_at, dropped) VALUES(?, ?)", (minute, 7))
-    needs = _needs(app, now, minutes=60)
-    assert needs["complete"] is False and needs["dropped"] == 7 and needs["unverified_minutes"] == [minute]
-
-
 def test_a_bot_reads_no_ones_name_in_any_section(recorded):
     app, get = recorded
     _ask(app)

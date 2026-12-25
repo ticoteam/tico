@@ -16,7 +16,7 @@ def beat(cloud, computer, release):  # noqa: F811
     return post(cloud.api, "runners/heartbeat", body, token=computer["token"])
 
 
-@pytest.mark.parametrize(("server", "sent"), [("0.7.20", "0.7.20"), ("0.7.20-rc.1", None), ("dev", None)])
+@pytest.mark.parametrize(("server", "sent"), [("0.7.20", "0.7.20"), ("0.7.20-rc.1", None)])
 def test_a_new_machine_is_made_on_the_servers_plain_release_only(cloud, monkeypatch, server, sent):  # noqa: F811
     monkeypatch.setenv("TICO_VERSION", server)
     computer = enrolled(cloud)

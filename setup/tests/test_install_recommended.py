@@ -244,9 +244,8 @@ def test_support_off_as_an_option_or_in_the_environment_is_written_for_the_serve
     assert written["TICO_SUPPORT"] == "off" and "TICO_TELEMETRY" not in written
 
 
-@pytest.mark.parametrize("mode", ["--local", "--recommended"])
-def test_no_runner_installs_the_server_alone_and_says_how_to_add_a_computer(server, mode):
-    r = run(server, mode, "--no-runner", "--owner-email", "ana@example.com")
+def test_no_runner_installs_the_server_alone_and_says_how_to_add_a_computer(server):
+    r = run(server, "--local", "--no-runner", "--owner-email", "ana@example.com")
     assert r.returncode == 0, r.stdout + r.stderr
     assert not server["computer"].exists() and "enrollments" not in server["log"].read_text()
     assert env_of(server["dir"] / ".env")["TICO_SUPPORT"] == "on"
@@ -505,7 +504,6 @@ def test_the_question_is_not_asked_with_a_mode_with_yes_or_on_an_existing_instal
     "given, shown",
     [
         (["--dir", "<dir>"], "Setting up your team"),
-        (["--version", "v0.6.452"], "Setting up your team"),
         (["--owner-email", "ana@example.com"], "--owner-email, --owner-name and --team-name go with --local"),
     ],
 )

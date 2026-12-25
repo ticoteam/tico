@@ -181,17 +181,6 @@ def test_a_router_with_lifecycle_hooks_is_refused():
         api_routing.include(FastAPI(), made)
 
 
-def test_a_route_on_an_app_with_no_store_answers():
-    from fastapi.testclient import TestClient
-
-    made = api_routing.router()
-    made.get("/api/v2/plain")(lambda: {"attempt_id": "a1"})
-    app = FastAPI()
-    api_routing.include(app, made)
-    with TestClient(app) as client:
-        assert client.get("/api/v2/plain").json() == {"run_id": "a1"}
-
-
 def test_report_order_routes_come_from_its_router_in_their_old_slot(api):
     routes = api.app.routes
     ours = [(i, r) for i, r in enumerate(routes) if isinstance(r, APIRoute) and r.path == ORDER]

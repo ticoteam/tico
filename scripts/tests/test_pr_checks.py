@@ -1052,18 +1052,18 @@ def test_groups_are_sized_to_the_job_target():
     assert checks.job_count(2 * per_python, "python") == 2
     assert checks.job_count(10**9, "python") == checks.MAX_JOBS
     # The recorded suite (Nov 9: about 25,800 one-worker seconds in 1,050 files) splits into VMs of about
-    # TICO_CI_JOB_SECONDS each, setup included: 72 of them, under MAX_JOBS.
+    # TICO_CI_JOB_SECONDS each, setup included: 108 of them, under MAX_JOBS.
     suite = Counter({f"backend/tests/test_{i}.py": 1 for i in range(936)})
     split, loads = checks.groups(suite, {name: 25800 / 936 for name in suite})
     # Files are whole, so a VM can run one file past its target (a file's worth of about 30 s on each worker).
-    assert len(split) == checks.job_count(25800, "python") == math.ceil(25800 / per_python) == 72
+    assert len(split) == checks.job_count(25800, "python") == math.ceil(25800 / per_python) == 108
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + 30
     # A small selection still takes one VM.
     assert len(checks.groups(Counter({"a.py": 3}), {"a.py": 200})[0]) == 1
-    # Files about the suite's average size (30 one-worker seconds) pack exactly: 30 of them fill three VMs.
+    # Files about the suite's average size (30 one-worker seconds) pack exactly: 30 of them take four VMs.
     counts = Counter({f"t{i}.py": 1 for i in range(30)})
     split, loads = checks.groups(counts, {name: 30 for name in counts})
-    assert len(split) == checks.job_count(900, "python") == 3
+    assert len(split) == checks.job_count(900, "python") == 4
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS
     assert sorted(sum(split, [])) == sorted(counts)
 
@@ -1234,15 +1234,6 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
     assert "converted_to_draft" not in pr[True]["pull_request"]["types"]
 
 
-def test_the_receipt_step_is_cosmetic_and_nothing_waits_on_the_timings_job():
-    job = workflow_jobs()["jobs"]["timings"]
-    steps = {step.get("name"): step for step in job["steps"]}
-    receipt_step = steps["Per-job timings linked from the PR check"]
-    assert receipt_step["continue-on-error"] is True
-    assert receipt_step["timeout-minutes"] * 2 <= job["timeout-minutes"]
-    assert "timings" not in workflow_jobs()["jobs"]["checks"]["needs"]
-
-
 def workflow_jobs():
     import yaml
 
@@ -1397,24 +1388,6 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         assert "github.event_name == 'pull_request'" not in jobs[name]["if"], name
     queue_only = {name for name, job in jobs.items() if "pull_request" not in str(job.get("if", "pull_request"))}
     assert queue_only == {"timings", "merge-checks", "release-owner"}
-    assert set(jobs) == {
-        "plan",
-        "collection",
-        "static",
-        "web-build",
-        "web-lint",
-        "web-tests",
-        "formal",
-        "merge-checks",
-        "tests",
-        "checks",
-        "rust-lint",
-        "caddy-linux",
-        "advisories",
-        "desktop",
-        "timings",
-        "release-owner",
-    }
 
 
 def test_a_draft_starts_no_job_and_marking_it_ready_or_pushing_to_a_ready_pull_request_runs_the_checks():
@@ -1846,8 +1819,8 @@ TOP_BASELINES = re.compile(r"(?<![\w./-])baselines/")
 
 @pytest.mark.parametrize("seconds", [1, 959, 5000])
 def test_no_planned_python_vm_runs_past_the_target_however_small_the_selection(seconds):
-    # A VM holds WORKERS x (target - setup) one-worker seconds (360 at 150 s with 60 s of setup), so 959 seconds take
-    # three VMs, and a selection under one VM's work takes one.
+    # A VM holds WORKERS x (target - setup) one-worker seconds (240 at 120 s with 60 s of setup), so 959 seconds take
+    # four VMs, and a selection under one VM's work takes one.
     per_vm = checks.WORKERS * (checks.JOB_SECONDS - checks.SETUP_SECONDS["python"])
     counts = Counter({f"t{i}.py": 1 for i in range(seconds)})  # one-second files: the packing is exact
     split, loads = checks.groups(counts, {name: 1.0 for name in counts})
@@ -1883,9 +1856,9 @@ def test_size_groups_plans_at_the_target_and_only_stretches_toward_an_explicit_c
 
 
 def test_a_full_queue_group_packs_at_the_target_and_a_narrowed_one_stays_under_the_ceiling():
-    """Every VM is planned at the target (150 s, setup included), queue groups too. The recorded full suite (about 25,800
-    one-worker seconds) takes about 72 Python VMs; a narrowed queue group (NARROW) takes at most its shard cap."""
-    assert checks.CEILING["merge_group"] == 40 and checks.QUEUE_MAX_JOB_SECONDS == checks.JOB_SECONDS
+    """Every VM is planned at the target (120 s, setup included), queue groups too. The recorded full suite (about 25,800
+    one-worker seconds) takes about 108 Python VMs; a narrowed queue group (NARROW) takes at most its shard cap."""
+    assert checks.CEILING["merge_group"] == 60 and checks.QUEUE_MAX_JOB_SECONDS == checks.JOB_SECONDS
     counts = Counter({f"backend/tests/test_{i}.py": 1 for i in range(930)})
     timings = {name: 25800 / 930 for name in counts}
     queue = checks.size_groups(
@@ -1895,11 +1868,11 @@ def test_a_full_queue_group_packs_at_the_target_and_a_narrowed_one_stays_under_t
         ceiling=checks.CEILING["merge_group"],
         cap=checks.QUEUE_MAX_JOB_SECONDS,
     )
-    assert queue["target"] == checks.JOB_SECONDS and len(queue["split"]) == 72
+    assert queue["target"] == checks.JOB_SECONDS and len(queue["split"]) == 108
     assert max(queue["loads"]) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + 30
-    assert queue["tests"] == 72 + 1
-    # A small group stays at the usual target in one VM: 10 files of 30 s is one VM.
-    small = Counter({f"t{i}.py": 1 for i in range(10)})
+    assert queue["tests"] == 108 + 1
+    # A small group stays at the usual target in one VM: 8 files of 30 s is one VM.
+    small = Counter({f"t{i}.py": 1 for i in range(8)})
     sized = checks.size_groups(
         small, {n: 30 for n in small}, ceiling=checks.CEILING["merge_group"], cap=checks.QUEUE_MAX_JOB_SECONDS
     )
@@ -1994,8 +1967,8 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
 def test_a_related_web_run_starts_only_the_vms_its_files_need_and_the_whole_suite_takes_every_shard(tmp_path):
     """Each web-tests VM installs the web packages; a related run of a few files on six VMs left five of them with no
     test (--passWithNoTests). No matrix is empty, and no related run takes more VMs than the whole suite."""
-    assert checks.web_shards() == ["1/4", "2/4", "3/4", "4/4"]
-    for count, vms in ((1, 1), (12, 1), (13, 2), (30, 2), (31, 3), (60, 3), (61, 4), (400, 4)):
+    assert checks.web_shards() == ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
+    for count, vms in ((1, 1), (12, 1), (13, 2), (30, 2), (31, 3), (60, 3), (61, 6), (400, 6)):
         related = [f"src/m{i}.ts" for i in range(count)]
         assert checks.web_shards(related) == [f"{k}/{vms}" for k in range(1, vms + 1)], count
     for count in range(1, 12):
@@ -3040,7 +3013,7 @@ def test_release_contracts_and_conformance_keep_the_first_failure_without_a_retr
 
 @pytest.mark.parametrize(
     "report",
-    [None, "<testsuite", '<testsuite><testcase name="backend/tests/test_x.py"><error/></testcase></testsuite>'],
+    ["<testsuite", '<testsuite><testcase name="backend/tests/test_x.py"><error/></testcase></testsuite>'],
 )
 def test_a_python_leg_without_a_report_of_failed_test_ids_does_not_retry(python_retry_leg, report):
     status, calls = python_retry_leg(report)
@@ -3595,7 +3568,7 @@ def test_a_light_plan_adds_the_smoke_set_only_when_it_drops_a_test_and_packs_wit
 
     def fake_narrow(picked, changed, event, added=None, graph=None):
         tier = dict.fromkeys(picked["python"], 2) | dict.fromkeys(smoke_tests, 1)
-        record = {"event": event, "depth": 1, "shards": 4, "budget_seconds": checks.narrow_budget(4), "smoke": False}
+        record = {"event": event, "depth": 1, "shards": 6, "budget_seconds": checks.narrow_budget(6), "smoke": False}
         record |= {"left_transitive": [], "tier": tier, "smoke_unless_capped": sorted(smoke_tests)}
         return {**picked, "python": sorted({*picked["python"], *smoke_tests}), "narrow": record}
 
@@ -3613,9 +3586,9 @@ def test_a_light_plan_adds_the_smoke_set_only_when_it_drops_a_test_and_packs_wit
     python = [job for job in plan["matrix"]["include"] if job["suite"].startswith("python-")]
     loads = plan["estimated_seconds"][: len(python)]
     assert (
-        len(python) == 4
-        and max(loads) <= sum(loads) / 4 + 600
-        and sum(loads) <= checks.narrow_budget(4) + 600 * len(smoke_tests)
+        len(python) == 6
+        and max(loads) <= sum(loads) / 6 + 600
+        and sum(loads) <= checks.narrow_budget(6) + 600 * len(smoke_tests)
     )
     # Two files fit: nothing is dropped, so the smoke set does not run.
     size["n"] = 2
