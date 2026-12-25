@@ -45,6 +45,7 @@ from .. import health_monitor as HM
 from .. import maintenance_health as MH
 from .. import run_triggers as RT
 from .. import sources as SRC
+from ..plain_time import counted, day_time
 from ..store import H
 
 log = logging.getLogger("tico.maintenance.check_health")
@@ -54,6 +55,7 @@ REGISTRY_PREFIX = HM.TASK_PREFIX  # registry_metadata key per signature: {task, 
 BUSY_FRESH_HOURS = 2  # a busy process not posted this long clears: its computer stopped sampling
 REREPORT_HOURS = 24  # a Tico bug already reported is reported again (a comment) at most this often
 WAKE_KEY = HM.WAKE_KEY  # registry_metadata: task ids whose Agent Ops wake waits (owned by health_monitor)
+PLACE_CHARS = 160  # one place's line, where places share a title
 WAKE_LIST = 20  # the wake comment names this many tasks; the rest are counted
 TAGS = HM.TAGS
 tag_of = HM.tag_of
@@ -295,7 +297,8 @@ def _page_findings(c, ctx, notes, stuck=frozenset()):
             continue
         if check.get("status") not in ("warn", "bad") or base in PAGE_LEFT_OUT:
             continue
-        summary = str(check.get("summary", ""))
+        # A check whose list says it all (Waiting for Paid by) has no summary: its lines are the detail.
+        summary = str(check.get("summary") or "") or health._diagnostic_summary("", check.get("items") or []).strip()
         if base == "models" and not providers.configured(providers.load(c, ctx["settings"])):
             continue  # no AI provider chosen: setup asks the owner, and Agent Ops itself cannot run until there is one
         if base == "never_stuck":
@@ -623,7 +626,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         if not resting and _comment(
             c,
             task["id"],
-            f"Back: {rows[0]['title']} (seen {total} times, last at {now[:16]} UTC). "
+            f"Back: {rows[0]['title']} (seen {counted(total, 'time')}, last on {day_time(now)}). "
             f"The task was marked cleared; this is the same problem again.\n\nFix:\n{rows[0]['fix']}\n\n{where}",
             wake=False,
         ):
@@ -635,7 +638,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
             wakes.append(task["id"])
     elif severity == MH.BAD and reg.get("severity") == MH.WARN and not resting:
         if _comment(
-            c, task["id"], f"Worse: {row['title']} is bad now (last seen {now[:16]} UTC).\n\n{where}", wake=False
+            c, task["id"], f"Worse: {row['title']} is bad now (last seen {day_time(now)}).\n\n{where}", wake=False
         ):
             reg["severity"] = severity
             shown = True
@@ -644,11 +647,10 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         # More places, or the places, severity or fix the task shows changed (one place swapped for another): said on
         # the task, quietly, before a person's close can acknowledge it.
         said = "Also on" if places > int(reg.get("keys") or 1) else "Now on"
-        noun = "place" if places == 1 else "places"
         if _comment(
             c,
             task["id"],
-            f"{said} {places} {noun} now (last seen {now[:16]} UTC): {rows[0]['title']}.\n\n{where}\n\nFix:\n"
+            f"{said} {counted(places, 'place')} (last seen {day_time(now)}): {rows[0]['title']}.\n\n{where}\n\nFix:\n"
             f"{rows[0]['fix']}",
             wake=False,
         ):
@@ -663,9 +665,13 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
 
 
 def _places(rows):
-    """The places a signature's task shows now: every filed finding's own title, so a close never acknowledges an
-    unnamed place."""
-    return "Places now: " + "; ".join(str(r["title"]) for r in rows) + "."
+    """The places a signature's task shows now, so a close never acknowledges an unnamed place: every filed finding's own
+    title, or, where places share one (a Health page check has one title on every computer), what its detail opens with."""
+    titles = [str(r["title"]) for r in rows]
+    if len(set(titles)) == len(titles):
+        return "Places now: " + "; ".join(titles) + "."
+    said = (str(r["detail"]).split(". ", 1)[0][:PLACE_CHARS].rstrip(".") or str(r["title"]) for r in rows)
+    return "Places now:\n" + "\n".join(f"- {line}" for line in said)
 
 
 def _severity(rows):
@@ -727,7 +733,7 @@ def _cleared_comment(c, sig, now, wakes):
         HM.cleared(reg)
         HM.save_registry(c, sig, reg)
         return
-    said = f"Cleared at {now[:16]} UTC: the check passes now. {str(task['title']).removeprefix('Health: ')}"
+    said = f"Cleared on {day_time(now)}: the check passes now. {str(task['title']).removeprefix('Health: ')}"
     if not _person_wrote(c, task["id"]):
         if _close(c, task["id"], said):
             HM.cleared(reg)
@@ -773,8 +779,8 @@ def _filed_rows(c, sig):
 def _task_body(sig, rows, total, now):
     lines = [f"{r['title']}\n{r['detail']}\n\nFix:\n{r['fix']}" for r in rows]
     return (
-        f"{rows[0]['title']}\n\nSignature: {sig}\nSeen: {total} time(s) on {len(rows)} place(s), first at "
-        f"{min(r['first_seen_at'] for r in rows)[:16]} UTC (opened {now[:16]} UTC).\n\n"
+        f"{rows[0]['title']}\n\nSignature: {sig}\nSeen: {counted(total, 'time')} on {counted(len(rows), 'place')}, first at "
+        f"{day_time(min(r['first_seen_at'] for r in rows))} (opened {day_time(now)}).\n\n"
         + "\n\n".join(lines)
         + "\n\nGreen: the check no longer finds this, and Health shows it passing. This task stays open while the check "
         "finds it and closes itself when the check passes, unless a person wrote here: then it gets a cleared comment and "

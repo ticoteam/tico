@@ -1,5 +1,6 @@
 """Short computer reservations, separate from a worker's renewable delivery lease."""
 
+import json
 from types import MappingProxyType
 from typing import Any
 
@@ -12,8 +13,9 @@ START_SECONDS = 180
 
 def restore_waits(c):
     """An upgrade gives every leased attempt without one a start place, waiting on nothing."""
+    # It runs before the app answers, from a cold disk: both states, so it reads attempts_live_lease and not every run.
     for row in c.execute(
-        "SELECT a.id FROM attempts a WHERE a.state='leased' "
+        "SELECT a.id FROM attempts a WHERE a.state IN ('leased','running') AND a.state='leased' "
         "AND NOT EXISTS(SELECT 1 FROM start_places p WHERE p.attempt_id=a.id)"
     ).fetchall():
         c.execute(
@@ -114,6 +116,48 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
     if hold_state & 2:
         return MEMORY_HOLD, f'{MEMORY_HOLD} pressure'
     return None
+
+
+def disk_busy(row):
+    """Whether this computer's work mostly waits for its disk (`memory_hold` bit 4, set by performance.ingest). It holds
+    no start, since waiting would not be faster; new agents and jobs go elsewhere while another computer has room."""
+    return row["performance"] == "on" and bool((row["memory_hold"] or 0) & 4)
+
+
+def full_disks(c, runner_ids):
+    """The computers among these that take no new turn because their disk is almost full (cloud_machines.
+    disk_holds_claims). The claim says so to the computer, not of a bot's job: whatever tells a person why work waits
+    asks here. The same few reads however many computers: only one whose own reading is under the floor is asked for
+    its whole claim state."""
+    from . import performance
+    from .cloud_machines import DISK_HELD, claim_status, out_of_disk
+
+    reports = {
+        row['id']: readiness_document(row['readiness']).get('disk')
+        for row in c.execute(
+            "SELECT k.value AS id,s.readiness FROM json_each(?) k LEFT JOIN runner_states s ON s.runner_id=k.value "
+            "WHERE k.value IN (SELECT runner_id FROM compute_pool_members) "
+            "OR k.value IN (SELECT runner_id FROM cloud_machines)",
+            (json.dumps(sorted(runner_ids)),),
+        )
+    }
+    if not reports:
+        return set()
+    samples = performance.latest_disks(c, reports)
+
+    def low(disk):
+        return isinstance(disk, dict) and isinstance(disk.get('free_bytes'), int) and out_of_disk(disk)
+
+    return {
+        rid
+        for rid, reported in reports.items()
+        if (low(samples.get(rid)) or low(reported)) and claim_status(c, rid)[0] == DISK_HELD
+    }
+
+
+def disk_full(c, runner_id):
+    """`full_disks` for one computer, or none."""
+    return bool(runner_id) and bool(full_disks(c, (runner_id,)))
 
 
 def memory_holds(mem, was_held):
@@ -427,8 +471,11 @@ def admit(c, aid, runner, settings=None):
     return reserve(c, attempt, settings)
 
 
-def waiting(c, aid, reason):
-    """Only a pre-start wait releases a place; a model already executing keeps its place."""
+def waiting(c, aid, reason, *, place=None):
+    """Only a pre-start wait releases a place; a model already executing keeps its place. A waiting turn asks again
+    every few seconds, so a wait already on record writes nothing; `place` is its row when the caller has read it."""
+    if place and place['start_until'] is None and place['wait_reason'] == reason and place['waiting_since']:
+        return
     if not c.execute(
         "SELECT 1 FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
         "WHERE a.id=? AND a.state='leased' AND (p.start_until IS NULL OR p.start_until>?)",
@@ -439,7 +486,9 @@ def waiting(c, aid, reason):
         "INSERT INTO start_places(attempt_id,wait_reason,waiting_since) VALUES(?,?,?) "
         "ON CONFLICT(attempt_id) DO UPDATE SET start_until=NULL,wait_reason=excluded.wait_reason,"
         "waiting_since=CASE WHEN start_places.wait_reason=excluded.wait_reason THEN "
-        "coalesce(start_places.waiting_since,excluded.waiting_since) ELSE excluded.waiting_since END",
+        "coalesce(start_places.waiting_since,excluded.waiting_since) ELSE excluded.waiting_since END "
+        "WHERE start_places.start_until IS NOT NULL OR start_places.wait_reason<>excluded.wait_reason "
+        "OR start_places.waiting_since IS NULL",
         (aid, reason, H.now()),
     )
 
@@ -526,14 +575,14 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
 
     if hold:
         if stopped(c, aid, settings):
-            waiting(c, aid, org_turns.REASON)
+            waiting(c, aid, org_turns.REASON, place=place)
             return {'reserved': False, 'waiting': org_turns.REASON}
-        waiting(c, aid, hold[0])
+        waiting(c, aid, hold[0], place=place)
         return {"reserved": False, "waiting": hold[1]}
     if place and place['start_until']:
         return {"reserved": place['start_until'] > H.now(), "start_until": place['start_until']}
     if stopped(c, aid, settings):
-        waiting(c, aid, org_turns.REASON)
+        waiting(c, aid, org_turns.REASON, place=place)
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
@@ -543,29 +592,32 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     if bot_cap is not None and bot_full(
         c, attempt['bot_id'], bot_cap, bot_held(c, attempt['bot_id'], exclude=aid), person=person, exclude=aid
     ):
-        waiting(c, aid, BOT_WAIT)
+        waiting(c, aid, BOT_WAIT, place=place)
         return {'reserved': False, 'waiting': BOT_WAIT}
     # A build turn waits for a build slot on its computer; a turn with no repo work is not counted and is not held here.
     if is_build(c, aid) and builds_held(c, rid, exclude=aid) >= build_limit(runner):
-        waiting(c, aid, BUILD_WAIT)
+        waiting(c, aid, BUILD_WAIT, place=place)
         return {'reserved': False, 'waiting': BUILD_WAIT}
     # A parked turn bound to an owned plan checks max_live_turns before taking a start place, so waking parked turns
     # cannot burst past the plan's limit while parked turns themselves do not hold slots.
     from . import agent_subscriptions
 
     if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
-        waiting(c, aid, PLAN_WAIT)
+        waiting(c, aid, PLAN_WAIT, place=place)
         return {'reserved': False, 'waiting': PLAN_WAIT}
     capacity = turn_limit(runner)
-    # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet.
-    ahead = c.execute(
-        "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
-        "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
-        "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND (a.created_at,a.id)<(?,?) LIMIT 1",
-        (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
-    ).fetchone()
-    if sum(held(c, rid).values()) >= capacity or (ahead and not person):
-        waiting(c, aid, 'computer busy')
+    # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet. The order
+    # decides nothing on a full computer or for a person's turn, so it is read only when it can.
+    if sum(held(c, rid).values()) >= capacity or (
+        not person
+        and c.execute(
+            "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
+            "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
+            "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND (a.created_at,a.id)<(?,?) LIMIT 1",
+            (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
+        ).fetchone()
+    ):
+        waiting(c, aid, 'computer busy', place=place)
         return {"reserved": False, "waiting": "computer busy"}
     until = H.shift(H.now(), seconds=START_SECONDS)
     c.execute(
@@ -684,7 +736,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         else:
             out[rid]['queued'] += 1
     from . import read_cache
-    from . import runner_versions, wait_reasons
+    from . import roster_clock, runner_versions, wait_reasons
     from .execution import claim_refusal, continuation_run, people_only, prime_samples, queued_reasons
 
     runners = {
@@ -692,7 +744,8 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     }
     statuses = performance.load_statuses(c, runner_ids)
     asleep = resting(c)
-    holds = {}  # a computer's hold, asked once and only for a computer with queued work
+    holds = {}  # a computer's hold and its code, asked once and only for a computer with queued work
+    full = None  # the computers whose disk is almost full, read once and only when work waits with no other reason
     labels = {}  # a computer's label, read once
 
     def asleep_words(bot):
@@ -732,14 +785,19 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         bots = [row['bot_id'] for row in queued if row['oldest'] < late]
         return {bot: seen for bot, seen in states(c, bots).items() if seen.get('observed_at', '') >= fresh}
 
+    # Each bot's declaration comes from the roster's shared map; a connection that cannot share it builds them here.
+    configs = roster_clock.configs(c)
+    declared, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
     queued_rows = c.execute(
-        f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{BS.CONFIG} AS config,"
+        f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{declared} AS config,"
         "b.state bot_state,EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) has_payer "
         "FROM jobs j JOIN assignments a ON a.bot=j.bot_id JOIN bots b ON b.id=j.bot_id "
-        f"JOIN bot_config bc ON bc.bot=j.bot_id {BS.JOIN} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
+        f"JOIN bot_config bc ON bc.bot=j.bot_id {join} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
         "GROUP BY a.runner_id,j.bot_id,j.held",
         runner_ids,
     ).fetchall()
+    if configs is not None:
+        queued_rows = [{**dict(r), "config": configs[r["bot_id"]]} for r in queued_rows if r["bot_id"] in configs]
     asked = {
         (row['runner_id'], row['bot_id'])
         for row in queued_rows
@@ -875,8 +933,14 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             continue
         if not why:
             if rid not in holds:
-                holds[rid] = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
-            why = holds[rid][0] if holds[rid] else ''
+                hold = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
+                holds[rid] = (hold[0] if hold else '', '')
+                if not hold:
+                    if full is None:
+                        full = full_disks(c, runner_ids)
+                    if rid in full:
+                        holds[rid] = (phrase('disk_full'), 'disk_full')
+            why, code = holds[rid]
         if why:
             add(rid, why, count, oldest, code, home)
         else:

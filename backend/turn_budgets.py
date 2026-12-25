@@ -13,10 +13,10 @@ At the limit automatic work is held until both rolling windows have room. Queued
     then release it or raise its budget.
 
 (`in the last day` for the day's). A person's own message is never refused by the budget, and still counts. The bot's
-operator gets one Needs-you item and Health a finding. One release clears the hold (`bot_stops.release`, POST
-/api/v2/bots/{bot}/release); the count starts over from the release, so a bot released while still over the limit
-is not held again by the runs that held it. Raising the budget above the count releases it too. Automatic expiry
-keeps counting the runs still inside each window.
+operator gets one Needs-you item and Health a finding, once for a whole spell at the limit (`_goes_on`). One release
+clears the hold (`bot_stops.release`, POST /api/v2/bots/{bot}/release); the count starts over from the release, so a bot
+released while still over the limit is not held again by the runs that held it. Raising the budget above the count
+releases it too. Automatic expiry keeps counting the runs still inside each window.
 
 Below the hour and the day, `bot.run` also paces a bot's starts per minute (limits.CEILINGS): a run over it is
 deferred, not held (`charge`), and starts when the minute has room. The claim charges that and the task's own
@@ -228,18 +228,39 @@ def _json_dict(raw):
     return value if isinstance(value, dict) else {}
 
 
+def _goes_on(c, bot, window, now):
+    """Whether a stop now is the last one going on. A bot working at its limit is let go as each run ages out of the
+    window and stopped again by the next one, minutes later: one spell, told once, until it has stayed under for a whole
+    window or somebody released it."""
+    last = c.execute(
+        "SELECT details, released_at, released_how FROM holds WHERE kind=? AND holdable_type='bot' AND holdable_id=? "
+        "AND released_at IS NOT NULL ORDER BY released_at DESC LIMIT 1",
+        (holds.RUNAWAY, bot),
+    ).fetchone()
+    seconds = next(seconds for name, _, seconds, _ in WINDOWS if name == window)
+    return bool(
+        last
+        and last["released_how"] == "expired"
+        and _json_dict(last["details"]).get("window") == window
+        and last["released_at"] > H.shift(now, seconds=-seconds)
+    )
+
+
 def _hold(c, settings, bot, window, runs, budget, now):
     from . import bot_stops
 
     name = bot_stops.name_of(c, bot)
-    task_id = bot_stops.raise_item(
-        c,
-        settings,
-        bot,
-        f"{name} stopped: {runs} runs in the last {window}",
-        f"{_sentence(name, runs, window)}\n\nIts runaway guard is {budget} runs per {window}. If those runs were needed, "
-        "press Release here, or raise its limit in Limits. Queued work resumes when the rolling budget has room.",
-    )
+    told = _goes_on(c, bot, window, now)
+    task_id = None
+    if not told:
+        task_id = bot_stops.raise_item(
+            c,
+            settings,
+            bot,
+            f"{name} stopped: {runs} runs in the last {window}",
+            f"{_sentence(name, runs, window)}\n\nIts limit is {budget} runs per {window}. If those runs were needed, press "
+            "Release here, or raise the limit in Limits. Otherwise it starts again by itself once it is under the limit.",
+        )
     holds.put(
         c,
         holds.RUNAWAY,
@@ -261,10 +282,12 @@ def _hold(c, settings, bot, window, runs, budget, now):
         H.TICO_ACTOR,
         revision=now,
     )
+    if told:
+        return
     # One notice each to Agent Ops and Health when the guard trips (CONTRACT §1 run guard); the hold itself is the same.
     words = (
-        f"{name} is held: {runs} runs in the last {window} against a budget of {budget}. It waits "
-        "for automatic work until its rolling budget has room again."
+        f"{name} is stopped: {runs} runs in the last {window}, and its limit is {budget}. Its automatic work waits until "
+        "it is under the limit."
     )
     for slug in ("botops", "health-monitor"):
         if H.bot(c, slug):
@@ -304,7 +327,7 @@ def release(c, actor, bot, how=None, *, hold_id=None):
     state = _shape(ended)
     from . import bot_stops
 
-    note = "The rolling run budget has room again." if how == "expired" else "Released."
+    note = "It is under its run limit again." if how == "expired" else "Released."
     bot_stops.close_item(c, state.get("task_id"), note)
     H.event(c, actor, "bot.budget_released", bot, {"window": state.get("window"), "runs": state.get("runs")})
     H.hook(

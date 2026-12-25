@@ -1,8 +1,9 @@
 /* Optional, locally hosted palettes. All selectors are scoped so the base theme is recoverable. */
 html[data-skin] {
  --ink-2:color-mix(in srgb,var(--ink) 85%,var(--sheet));
- --muted:color-mix(in srgb,var(--ink) 70%,var(--sheet));
- --faint:color-mix(in srgb,var(--ink) 58%,var(--sheet));
+ /* Words in --muted stay 4.5:1 and marks in --faint 3:1 on every surface, the two light looks included. */
+ --muted:color-mix(in srgb,var(--ink) 78%,var(--sheet));
+ --faint:color-mix(in srgb,var(--ink) 62%,var(--sheet));
  --line:color-mix(in srgb,var(--ink) 15%,var(--sheet));
  --line-strong:color-mix(in srgb,var(--ink) 30%,var(--sheet));
  --sheet-mid:var(--sheet);--sheet-menu:var(--sheet);--sheet-low:var(--sheet);
@@ -10,6 +11,7 @@ html[data-skin] {
  --well-2:color-mix(in srgb,var(--ink) 12%,var(--sheet));
  --hover:color-mix(in srgb,var(--accent) 8%,var(--sheet));
  --selected:color-mix(in srgb,var(--accent) 15%,var(--sheet));--seg-on:var(--sheet);
+ --well-low:var(--well);--hover-low:var(--hover);
  --fill:var(--accent);--fill-hover:color-mix(in srgb,var(--accent) 86%,var(--ink));--focus:var(--accent);
  --bubble:var(--selected);--btn-raised:var(--well);--raised:var(--well);--desk:var(--ground);
  --dock-field:var(--well);--field:var(--sheet);--track-on:var(--accent);

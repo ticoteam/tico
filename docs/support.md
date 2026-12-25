@@ -111,7 +111,7 @@ Background refresh preserves your draft, focus and scroll position.
 ### Reach us from anywhere
 
 - **The Tico support chat** opens from the **?** and from any link to `#/support` (an Assistant reply's "Message Tico
-  support", an old `#/help` link); a `#/support/manage` link opens it with a message asking for full management in the box.
+  support", an old `#/help` link). `#/support/manage` and `#/support?manage` open it too.
   The Assistant's DM never goes to Tico support ([The Assistant](assistant.md)).
 - **Report this** appears on every error message (toast), on a failed run (a task's Runs section and Settings → Status → History → Runs), on a red
   Health line and on a stuck bot. It opens the chat with what failed named in the box and attached as

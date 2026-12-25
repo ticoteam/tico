@@ -683,7 +683,7 @@ def fingerprint(c: sqlite3.Connection, context: str, value: str) -> str:
 
 
 def seal_credential(c: sqlite3.Connection, name: str, value: str, preview: str, by: str, at: str) -> str:
-    """`value` sealed into a new vault row (Tools > Credentials, source finance); its id."""
+    """`value` sealed into a new vault row (source finance); its id."""
     cipher = _cipher(c)
     cid = new_id()
     ciphertext, nonce = cipher.encrypt(c, cid, value)

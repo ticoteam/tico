@@ -1,14 +1,14 @@
 import { useLocation } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { useActorIdentity, useWorking, type Directory } from '@/data/directory';
+import { useActorIdentity, useFace, useWorking, type Directory } from '@/data/directory';
 import { Avatar } from '@/kit/Avatar';
 import { Button, usePress, type PressHandler } from '@/kit/Button';
 import { SettledSearch } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { OwnerButton as KitOwnerButton } from '@/kit/OwnerButton';
 import { toast } from '@/kit/Toast';
-import { chatAddress } from '@/lib';
+import { chatAddress, fmtStamp } from '@/lib';
 
 /** Each id form the directory answers (`bot:<slug>`, a bare id...) to its actor's id and name only, for `useDirectory`:
     an agent's status line does not draw the page again. */
@@ -22,13 +22,11 @@ const hueOf = (s: string) => {
 
 /** A teammate's face from the directory. `bot:<slug>`, `human:<id>`, a bare slug or id all resolve. */
 export function Face({ actor, name, size = 22 }: { actor: string | null | undefined; name?: string | null; size?: 22 | 28 }) {
-  const who = useActorIdentity(actor);
+  const face = useFace(actor, name);
   const working = useWorking(actor ?? '');
   if (!actor && !name) return null;
-  const kind = who?.kind ?? (actor?.startsWith('bot:') ? 'agent' : 'person');
-  const shown = who?.name ?? name ?? (kind === 'agent' ? 'Agent' : 'Person');
   // Someone outside the directory (a contact) gets a steady hue from their name, so a list of them is not one colour.
-  return <Avatar kind={kind} name={shown} hue={who?.hue ?? hueOf(actor ?? shown)} live={working} size={size} />;
+  return <Avatar {...face} hue={face.hue ?? hueOf(actor ?? face.name)} live={working} size={size} />;
 }
 
 /** A face and the name beside it (`.doc-owner`, a fact's value). */
@@ -275,8 +273,7 @@ export function More({ onClick, children }: { onClick: PressHandler<HTMLButtonEl
 export const validAt = (at: string | null | undefined) => (at && !Number.isNaN(Date.parse(at)) ? at : undefined);
 
 /** "Tue, Nov 17, 4:20 PM" */
-export const when = (at: string | null | undefined) =>
-  validAt(at) ? new Date(at!).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+export const when = (at: string | null | undefined) => fmtStamp(at);
 
 /** The text as it reads under the page's title: a first "# heading" that only repeats the title (or its start, as
     "Docs sweep findings" under "Docs sweep findings, 2026-11-16") is left out, as the mock's docs start with their

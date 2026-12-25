@@ -359,7 +359,7 @@ def test_an_administrator_marks_an_unhinted_read_only_reads_and_a_read_bot_calls
     r = mcp_call(api, servers[0], token, "tools/call", {"name": "resolve_error", "arguments": {}})
     assert r.status_code == 403 and r.json()["error"]["detail"].endswith(
         "is Read, and the MCP tool resolve_error is not marked read-only by its server. If it only reads, an "
-        "administrator can mark it Only reads in Tools > Acme Errors; otherwise set Read and write."
+        "administrator can mark it Only reads in Library > Apps > Acme Errors; otherwise set Read and write."
     )
     count = lambda: mcp_call(api, servers[0], token, "tools/call", {"name": "count_errors", "arguments": {}})  # noqa: E731
     shown = lambda: [  # noqa: E731

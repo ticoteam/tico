@@ -123,7 +123,7 @@ def _sqlite_is_the_ci_pin():
 
 
 def pytest_configure(config):
-    """A bot's own run first takes one of the box's heavy-job slots (scripts/heavy_slot.py), before collection.
+    """A bot's run, or a coding agent's large one, first takes a heavy-job slot (scripts/heavy_slot.py).
     A test path that does not exist is an error. Under -n (on by default here) xdist drops it without a word,
     and the run ends as "no tests ran", which a reader piping the output can take for a pass."""
     import importlib.util
@@ -131,7 +131,7 @@ def pytest_configure(config):
     spec = importlib.util.spec_from_file_location("tico_heavy_slot", Path(__file__).parent / "scripts/heavy_slot.py")
     heavy_slot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(heavy_slot)
-    heavy_slot.reexec()
+    heavy_slot.reexec(config.args)
     _sqlite_is_the_ci_pin()
     _unix_socket_bind_outside_tmp_path(config)
     import stamina
@@ -147,6 +147,14 @@ def pytest_configure(config):
 
 
 PYTEST_WORKERS_MAX = 8
+FEW_FILES = 3  # a run naming this many test files or fewer gets FEW_FILES_WORKERS
+FEW_FILES_WORKERS = 2
+
+
+def names_few_files(args):
+    """Whether a run names one to FEW_FILES test files (or node ids in them), and no directory."""
+    files = {str(arg).split("::")[0] for arg in args}
+    return 0 < len(files) <= FEW_FILES and all(name.endswith(".py") for name in files)
 
 
 def pytest_xdist_auto_num_workers(config):
@@ -155,14 +163,20 @@ def pytest_xdist_auto_num_workers(config):
     against the cores this process may use; macOS's load average stays high when idle, so a Mac takes its cores.
     A CI VM (CI is set: a remote run, a PR or release job) runs this suite alone: one worker per vCPU, uncapped. The
     cap and the load left a 16-vCPU remote run 8 workers and half its CPU idle (49 minutes for the suite); more workers
-    than vCPUs measured slower. PYTEST_XDIST_AUTO_NUM_WORKERS still sets the number, and an explicit -n N still wins."""
+    than vCPUs measured slower.
+    A run of a few named files gets two: every worker imports the app and collects for itself, so on a 12-core Mac
+    eight workers took 5.4 s and 32 s of CPU for a 12-test file that two ran in 4.8 s and 9 s.
+    The slowest files pay for it: on 8 vCPUs test_gateway_connection.py took 31 s with two and 17 s with eight, for
+    40 s and 93 s of CPU.
+    PYTEST_XDIST_AUTO_NUM_WORKERS still sets the number, and an explicit -n N still wins."""
     if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
         return int(os.environ["PYTEST_XDIST_AUTO_NUM_WORKERS"])
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     if os.environ.get("CI"):
         return cores
     free = cores - os.getloadavg()[0] if sys.platform.startswith("linux") else cores
-    return max(1, min(PYTEST_WORKERS_MAX, int(free)))
+    most = FEW_FILES_WORKERS if names_few_files(config.args) else PYTEST_WORKERS_MAX
+    return max(1, min(most, int(free)))
 
 
 def pytest_xdist_make_scheduler(config, log):

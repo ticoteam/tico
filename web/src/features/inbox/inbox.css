@@ -62,6 +62,8 @@
   }
 }
 .ibx-pager-btn {
+  /* "10 of 10": Next keeps its place from the quick read's few to the whole count */
+  min-width: calc(8ch + 2 * var(--s-1h));
   padding: var(--s-0) var(--s-1h);
   border: 0;
   border-radius: var(--r-ctl);
@@ -108,6 +110,8 @@
   font-size: var(--t-xs);
   cursor: pointer;
 }
+.ibx-q-chip span { display: inline-grid; justify-items: center; }   /* holds the bold width, as Segmented does, so a choice moves no other */
+.ibx-q-chip span::after { content: attr(data-t); height: 0; overflow: hidden; visibility: hidden; font-weight: var(--w-strong); }
 .ibx-q-chip:hover {
   background: var(--hover);
   color: var(--ink);
@@ -148,20 +152,6 @@
   flex-direction: column;
   gap: var(--s-2);
 }
-.ibx-q-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-}
-.ibx-q-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 var(--s-1h);
-  color: var(--muted);
-  font-size: var(--t-xs);
-  font-weight: var(--w-strong);
-}
 .ibx-q-list {
   list-style: none;
   margin: 0;
@@ -193,14 +183,18 @@
   background: color-mix(in srgb, var(--accent) 12%, var(--well));
   box-shadow: inset 2px 0 0 var(--accent);
 }
-.ibx-q-row.is-pick {
-  flex-direction: row;
-  align-items: flex-start;
-  gap: var(--s-2);
+.ibx-q-row.is-current :is(.ibx-q-row-top, .pill, time) {
+  color: var(--ink-2);
 }
-.ibx-q-row.is-disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+/* picking several: the row is one checkbox */
+.ibx-q-item > .check {
+  display: flex;
+  align-items: flex-start;
+  padding: var(--s-1h) var(--s-2);
+  border-radius: var(--r-ctl);
+}
+.ibx-q-item > .check:hover {
+  background: var(--hover);
 }
 .ibx-q-row-body {
   display: flex;
@@ -232,12 +226,14 @@
   white-space: nowrap;
 }
 .ibx-q-title {
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   font-size: var(--t-sm);
   font-weight: var(--w-strong);
   line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .ibx-q-meta {
   display: flex;
@@ -349,6 +345,37 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-1);
+  margin-top: var(--s-2h);
+}
+/* someone picked, as a chat's own chips have it (threads.css .to-chip) */
+.ibx-pass-on {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1h);
+  height: 28px;
+  padding: 0 var(--s-0) 0 var(--s-1h);
+  border-radius: var(--r-chip);
+  background: var(--well-2);
+  white-space: nowrap;
+}
+.ibx-pass-on button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--muted);
+}
+.ibx-pass-on button:hover {
+  color: var(--ink);
+}
+.ibx-pass-on button .ico {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
 }
 .ibx-pass-share {
   display: flex;
@@ -387,6 +414,10 @@
   gap: var(--s-1h);
 }
 /* where the person is in the feed, beside the title: ‹ 1 of N › */
+.ibx-pager.is-waiting,
+.ibx-notes.is-waiting {
+  visibility: hidden;
+}
 .ibx-pager {
   display: inline-flex;
   flex: none;
@@ -434,6 +465,11 @@
 }
 .ibx-act .ibx-foot {
   padding: 0;
+}
+/* Until what a card asks has loaded, its buttons are not drawn: they would slide out from under the pointer. */
+.ibx-deck:has(.ibx-ask-bone, .ibx-req-bone) .ibx-act {
+  opacity: 0;
+  pointer-events: none;
 }
 /* the quiet top line: the kind's chip and where it stands, who, the date at its end */
 .ibx-head {
@@ -643,6 +679,10 @@
 }
 .ibx-chat > .chat-body {
   padding: var(--s-1) 0;
+}
+/* its loading bars take the room its messages will, so the buttons under them stay where they are */
+.ibx-chat > .chat-body:is([aria-busy], [aria-hidden]) {
+  height: min(52dvh, 460px);
 }
 .ibx-chat > .chat-body > :first-child {
   margin-top: 0;
@@ -925,13 +965,8 @@
   color: var(--ink-2);
 }
 .ibx-guide-pop {
-  --surface: var(--raised);
   width: 300px;
   max-width: calc(100vw - var(--s-4));
-  padding: var(--s-3);
-  border-radius: var(--r-card);
-  background: var(--raised);
-  box-shadow: var(--lift-3);
   color: var(--ink-2);
   font-size: var(--t-sm);
   line-height: var(--lh);
@@ -1213,6 +1248,14 @@
   .ibx-pass-chip {
     min-height: var(--ctl-sm);
   }
+  .ibx-pass-on {
+    height: 32px;
+  }
+  .ibx-pass-on button::before {
+    content: "";
+    position: absolute;
+    inset: -11px;
+  }
   .ibx-chat .chat-body {
     overscroll-behavior: auto;
   }
@@ -1293,28 +1336,35 @@
 .phone[data-typing="page"] :is(.ibx-act, .ibx-mob-thread-acts){display:none}
 
 /* bundled outbound email approval card */
-.ibx-batch { display: flex; width: 100%; min-width: 0; overflow-wrap: anywhere; flex-direction: column; gap: var(--s-4); padding: var(--s-5); max-width: 720px; margin: 0 auto; }
-.ibx-batch-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3); }
-.ibx-batch-kicker { display: inline-flex; align-items: center; gap: var(--s-1h); margin: 0 0 var(--s-1); font-size: var(--t-xs); color: var(--muted); }
-.ibx-batch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
+/* on the edges the Inbox's other cards have */
+.ibx-batch { width: 100%; min-width: 0; max-width: 720px; overflow-wrap: anywhere; }
+.ibx-batch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-3); }
+/* the buttons take the next line before the title breaks */
+.ibx-batch-head > .ibx-title { flex: 1 0 auto; max-width: 100%; }
+/* the words, not the buttons' boxes, on the card's edges */
+.ibx-batch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); margin-inline: calc(-1 * var(--s-3)); }
 .ibx-batch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-1h); max-height: 52vh; overflow-y: auto; }
-.ibx-batch-row { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2h) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); }
-.ibx-batch-row.is-dim { opacity: 0.72; }
-.ibx-batch-row-top { display: flex; align-items: flex-start; gap: var(--s-2); }
-.ibx-batch-row-top input[type='checkbox'] { margin-top: var(--s-1); flex-shrink: 0; }
+.ibx-batch-row { position: relative; display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2h) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); }
+.ibx-batch-row-top { display: flex; align-items: center; gap: var(--s-2); }
+/* the box is pressed anywhere in the row's left edge */
+.ibx-batch-row-top > .check { flex: none; align-self: stretch; min-height: 0; gap: 0; margin: 0 calc(-1 * var(--s-2)) 0 calc(-1 * var(--s-3)); padding: 0 var(--s-2) 0 var(--s-3); }
 .ibx-batch-toggle { display: flex; flex-direction: column; gap: var(--s-0); flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; }
 .ibx-batch-subj { font-size: var(--t-sm); font-weight: var(--w-strong); color: var(--ink); word-break: break-word; }
 .ibx-batch-meta { display: flex; flex-wrap: wrap; gap: var(--s-2); font-size: var(--t-xs); color: var(--muted); }
-.ibx-batch-state { color: var(--st-ask); }
 .ibx-batch-err { margin: 0; font-size: var(--t-xs); color: var(--st-ask); }
 .ibx-batch-body { margin: 0; padding: var(--s-2h) var(--s-3); border-top: 1px solid var(--line); font: inherit; font-size: var(--t-xs); color: var(--ink-2); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; }
-.ibx-batch-open { color: var(--muted); text-decoration: none; padding: var(--s-1); flex-shrink: 0; }
-.ibx-batch-open:hover { color: var(--ink); }
+.ibx-batch-open .ico { rotate: -45deg; }
 .ibx-batch-foot { display: flex; align-items: center; gap: var(--s-2); padding-top: var(--s-2); border-top: 1px solid var(--line); }
 
-@container page (width <= 390px) {
+:where(html[data-layout="cards"]) {
+  .ibx-batch { padding-inline: var(--s-1); }
+  .ibx-batch-tools { margin-inline: calc(-1 * var(--s-3h)); }
+  .ibx-batch-row-top > .btn { margin-inline: calc(-1 * var(--s-2)); }
+}
+
+@container page (width <= 350px) {
   .ibx-batch-row-top { display: grid; grid-template-columns: auto 1fr auto; }
-  .ibx-batch-row-top .btn { grid-area: 2 / 2; justify-self: start; }
+  .ibx-batch-row-top > .btn { grid-area: 2 / 2; justify-self: start; margin-left: calc(-1 * var(--s-3h)); }
 }
 
 /* The deck as one place a person touches (InboxPage `touch`): no box of its own. */
@@ -1322,11 +1372,54 @@
   display: contents;
 }
 
+.ibx-matching {
+  width: 100%;
+  max-width: 720px;
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+  margin: 0 0 var(--s-2);
+  padding-inline: var(--s-2);
+}
+
+.ibx-matching summary {
+  cursor: pointer;
+}
+
+.ibx-matching-to {
+  color: var(--ink-2);
+  margin-inline-start: var(--s-2);
+}
+
+.ibx-matching ul {
+  margin: var(--s-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ibx-matching button {
+  min-height: 44px;
+  padding: 0 var(--s-2);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ibx-matching button[aria-current="true"] {
+  font-weight: var(--w-strong);
+}
+
 /* mobile-only simplified Inbox item view (320-430px, light & dark, desktop untouched) */
 :where(html[data-layout="cards"]) {
   .ibx .pk-head {
     gap: var(--s-1);
     padding-inline: var(--s-4) var(--s-2);
+  }
+  /* in a row of their own the notes start on the title's edge */
+  .ibx-rail .ibx-notes > .btn {
+    padding-inline: 0;
   }
   .ibx .ibx-pager {
     gap: 0;
@@ -1491,7 +1584,6 @@
   background: var(--hover);
 }
 .ibx-mob-env-toggle:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 .ibx-mob-env-chev {
@@ -1623,7 +1715,6 @@
   color: var(--muted);
 }
 .ibx-mob-feedback:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 .ibx-mob-dock-stack {

@@ -127,7 +127,6 @@ impl Runner {
         let mut voice_scope = None;
         let mut capture: Option<Arc<crate::capture::Capture>> = None;
         let mut started_at = String::new();
-        let mut memory_before = String::new();
         let mut segments: Vec<Segment> = vec![];
         let mut carried: BTreeMap<String, Value> = BTreeMap::new();
         // Steers their host has not recorded yet, kept here so no way a drive ends loses them (`settle_steers`).
@@ -213,9 +212,8 @@ impl Runner {
             execution_path = p.main_path.clone();
             // Lanes taken within PRE_START_GRACE kept the place; a longer wait gave it back and asks again.
             self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
-            // A turn that will run Claude or Codex reads its company skills while it is placed (company_skills::early);
-            // dropped unused if it runs on anything else.
-            let mut early_skills = (held.is_none() && matches!(runtime.as_str(), "claude" | "codex"))
+            // The turn's company skills are read while it is placed (company_skills::early).
+            let mut early_skills = held.is_none()
                 .then(|| crate::company_skills::early(&self.client, &self.state.directory, &aid, &bot));
             segments.push(Segment {
                 meter: Meter::default(),
@@ -463,13 +461,10 @@ impl Runner {
                 Ok(false) => {}
                 Err(e) => log(&format!("Tico runner: {bot}: could not bring its instruction file up to date: {e}")),
             }
-            // git off the async threads: it can take a moment on a large checkout.
-            memory_before = {
-                let path = execution_path.clone();
-                tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default()
-            };
             if redactor.is_some() {
-                started_at = memory_before.clone();
+                // git off the async threads: it can take a moment on a large checkout.
+                let path = execution_path.clone();
+                started_at = tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default();
             }
             let mut cleared = false;
             self.state.fence_session(&bot, &conv, session_fence)?;
@@ -622,14 +617,10 @@ impl Runner {
                 h.start().await?;
                 mark("harness_started", &aid);
             }
-            // The bot's company skills, in a folder of this turn's own that Claude is given with --add-dir and Codex as
-            // its extra skill root. A failure runs the turn without them.
-            let company_skills = if matches!(h, Host::Claude(_) | Host::Codex(_)) {
-                crate::company_skills::prepare_with(&self.client, &self.state.directory, &aid, &bot, early_skills.take()).await
-            } else {
-                None
-            };
-            drop(early_skills.take());
+            // The bot's company skills, whichever harness runs the turn: one that is told to use a skill it was not
+            // given searches the whole computer for it. A failure runs the turn without them.
+            let company_skills =
+                crate::company_skills::prepare_with(&self.client, &self.state.directory, &aid, &bot, early_skills.take()).await;
             mark("skills_ready", &aid);
             let settings = Settings {
                 identity: turn_identity,
@@ -1391,11 +1382,7 @@ impl Runner {
                 }
                 let (limit, limit_name) = self.run_deadline(&aid, &config, vault.relay.as_ref())?;
                 h.start().await?;
-                let company_skills = if matches!(h, Host::Claude(_) | Host::Codex(_)) {
-                    crate::company_skills::prepare(&self.client, &self.state.directory, &aid, &bot).await
-                } else {
-                    None
-                };
+                let company_skills = crate::company_skills::prepare(&self.client, &self.state.directory, &aid, &bot).await;
                 let settings = Settings {
                     identity: turn_identity,
                     cwd: execution_path.display().to_string(),
@@ -2307,9 +2294,8 @@ impl Runner {
                             .iter()
                             .map(|f| Path::new(f).strip_prefix(&execution_path).map_or_else(|_| f.clone(), |r| r.display().to_string()))
                             .collect();
-                        // A task lane's commits carry their run's trailer; other lanes' commits sit beside them.
-                        let own = !crate::sessions::is_shared(&config) && p.session_path.is_none();
-                        self.after_completed(&attempt, &execution_path, pushed, &relative, &memory_before, own).await;
+                        // Its reports and artifacts as Tico files.
+                        crate::files_publish::after_turn(&self.state, &self.client, &attempt, &execution_path, pushed, &relative).await;
                         if closed {
                             self.drop_place(p, &env).await;
                         }

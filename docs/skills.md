@@ -184,8 +184,8 @@ version's files by sha (`GET skills/bundles/{sha256}`). The Skills page reads th
 `GET skills/installed` lists the caller's own installs with those of the bots they can write.
 Route words such as `usage`, `installed`, `install-targets`, `suggestions`, `proposals` and
 `installs` can't be skill names. The contract is in
-`GET /api/v2/openapi.json` under the Skills tag. How a runner stages installed skills on a Claude Code or Codex turn and reports them:
-[Harnesses](harnesses.md#company-skills-on-a-claude-code-or-codex-turn).
+`GET /api/v2/openapi.json` under the Skills tag. How a runner stages installed skills on a turn and reports them:
+[Harnesses](harnesses.md#company-skills-on-a-turn).
 
 ## Privacy
 

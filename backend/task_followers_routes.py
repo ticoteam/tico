@@ -92,7 +92,7 @@ def get_task_followers(request: Request, tid: str, deps: Injected):
     with store.read() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         return _followers_answer(c, row, who.actor)
 
 
@@ -113,7 +113,7 @@ def put_task_followers(request: Request, tid: str, body: M.TaskFollower, deps: I
     def work(c):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         target = H.resolve_actor(c, body.actor) if body.actor else who.actor
         if body.actor and not target:
             raise Problem("not_found", f"Unknown actor: {body.actor}", 404)
@@ -140,7 +140,7 @@ def delete_task_link(request: Request, tid: str, link_id: M.ID, deps: Injected):
     def work(c):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if delegated_unconfirmed(who):
             # Agent Ops acting for a person unlinks only on that person's own tap (a Confirm card).
             return request.app.state.agent_ops_propose(
@@ -149,7 +149,7 @@ def delete_task_link(request: Request, tid: str, link_id: M.ID, deps: Injected):
                 "DELETE",
                 f"/api/v2/tasks/{tid}/links/{link_id}",
                 {},
-                "Remove a link from “" + H.task(c, task_id)["title"] + "”",
+                "Remove a link from “" + row["title"] + "”",
             )
         H.task_unlink(c, who.actor, task_id, link_id, mover=mover(c, who))
         return {"links": H.task_links(c, task_id)}
@@ -160,7 +160,7 @@ def delete_task_link(request: Request, tid: str, link_id: M.ID, deps: Injected):
 def _own_comment(auth, c, who, tid, mid, allow_deleted=False):
     """The task that comment `mid` is on, when the caller wrote the comment; a refusal otherwise."""
     task_id = auth.resolve_task(c, who, tid)
-    row = auth.task(c, who, task_id)
+    row = auth.task(c, who, task_id, tags=False)
     msg = H.comment_on(c, row, mid)
     if not msg or msg.get("deleted_at") and not allow_deleted:
         raise Problem("not_found", "No such comment on this task", 404)
@@ -203,7 +203,9 @@ def task_comment_edit(request: Request, tid: str, mid: str, body: M.TaskComment,
         who,
         "comment_edit",
         body.text,
-        lambda c: rule_task_audience(c, auth.task(c, who, auth.resolve_task(c, who, tid)), who.actor, body.text),
+        lambda c: rule_task_audience(
+            c, auth.task(c, who, auth.resolve_task(c, who, tid), tags=False), who.actor, body.text
+        ),
         obj=mid,
         place=task_place(who, tid),
     )
@@ -289,7 +291,7 @@ def task_comment_withdraw(request: Request, tid: str, mid: str, body: M.Empty, d
     who = request.state.identity
 
     def own(c):
-        row = auth.task(c, who, auth.resolve_task(c, who, tid))
+        row = auth.task(c, who, auth.resolve_task(c, who, tid), tags=False)
         msg = H.comment_on(c, row, mid)
         if not msg or msg.get("deleted_at"):
             raise Problem("not_found", "No such comment on this task", 404)

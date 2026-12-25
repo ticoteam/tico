@@ -147,6 +147,12 @@ it('draws the head it will have while a board’s tasks are read, so its name do
   expect(await screen.findByRole('heading', { name: 'Engineering' })).toBeTruthy();
 });
 
+it('waits with a column for each stage of the pipeline', async () => {
+  seed([]);
+  show(<TasksPending />, '/tasks/eng');
+  await waitFor(() => expect(document.querySelectorAll('.board.is-loading .col')).toHaveLength(PIPE.stages.length));
+});
+
 it('waits for All tasks as the list it is, never a board', async () => {
   seed([]);
   show(<TasksPending />, '/tasks/all');
@@ -680,6 +686,21 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
   });
 
+  it('a bulk close a company rule holds says why, and the tasks come back', async () => {
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/tasks/move')
+        return { status: 200, body: { batch_id: 'b', moved: [], moved_unseen: 0, skipped: [], held: { text: 'Ask Legal first' } } };
+      if (url.startsWith('/api/v2/tasks?')) return { status: 200, body: { tasks: rows(), cursor: 'c2' } };
+      return { status: 200, body: {} };
+    });
+    seed(rows());
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
+    expect(await screen.findByText('Ask Legal first')).toBeTruthy();
+    expect(screen.getByTitle('Fix the export')).toBeTruthy();
+  });
+
   it('undoes only the tasks the bulk close actually moved', async () => {
     serve((url, method) => {
       if (method === 'POST' && url === '/api/v2/tasks/move')
@@ -696,7 +717,22 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(posts).toHaveLength(2));
-    expect(posts[1]?.body).toEqual({ ids: ['a1'], to: 'reopen' });
+    expect(posts[1]?.body).toEqual({ ids: ['a1'], to: 'reopen', why: 'Undid the close', undo: true });
+  });
+
+  it('says why a bulk close could not be undone', async () => {
+    serve((url, method) => {
+      if (method !== 'POST' || url !== '/api/v2/tasks/move') return { status: 200, body: {} };
+      const undo = posts.length > 1;
+      const skipped = [{ code: 'not_found', id: 'a1', reason: 'Its stage is gone' }];
+      return { status: 200, body: { batch_id: 'b', moved: undo ? [] : ['a1'], moved_unseen: 0, skipped: undo ? skipped : [] } };
+    });
+    seed([task('a1', 7, 'Fix the export', 's1')]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More, Inbox' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close all' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Its stage is gone')).toBeTruthy();
   });
 
   it("search's New task lands with the box up; closing it takes new=1 out of the address", async () => {
@@ -892,12 +928,12 @@ describe('Task lists run on, with no "more" @3535', () => {
   // "21 more", "21+ more", "More tasks", "Show more": not the stage's or a row's own "More" menu
   const noMore = () => expect(screen.queryByRole('button', { name: /^\d+\+? more$|^More tasks$|^Show more$/ })).toBeNull();
 
-  it('a List-view stage of 31 tasks shows all 31 rows, with no "more" under it', async () => {
+  it('a List-view stage of 30 tasks shows all 30 rows, with no "more" under it', async () => {
     serve(() => ({ status: 200, body: {} }));
-    seed(many(31));
+    seed(many(30));
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
-    await screen.findByTitle('Task 31');
-    expect(titles()).toHaveLength(31);
+    await screen.findByTitle('Task 30');
+    expect(titles()).toHaveLength(30);
     noMore();
   });
 
@@ -944,9 +980,9 @@ describe('Task lists run on, with no "more" @3535', () => {
       return { status: 200, body: { tasks: [task('b1', 90, 'Review the export', 's2')], cursor: 'c2' } };
     });
     seed([]);
-    queryClient.setQueryData(listKey, { tasks: many(31), cursor: 'c1', next_after: 'next', counts: { total: 32, stage: { s1: 31, s2: 1 } }, counted: { s1: 31 } });
+    queryClient.setQueryData(listKey, { tasks: many(20), cursor: 'c1', next_after: 'next', counts: { total: 21, stage: { s1: 20, s2: 1 } }, counted: { s1: 20 } });
     show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
-    await screen.findByTitle('Task 31');
+    await screen.findByTitle('Task 20');
     noMore();
     expect(reads).toEqual([]); // nothing read until the end comes near
     // watched against the page's own scroller, a little before the end shows
@@ -955,7 +991,7 @@ describe('Task lists run on, with no "more" @3535', () => {
     await nearEnd();
     expect(await screen.findByTitle('Review the export')).toBeTruthy();
     expect(reads).toHaveLength(1);
-    expect(within(screen.getByRole('heading', { name: /Inbox/ })).getByText('31')).toBeTruthy();
+    expect(within(screen.getByRole('heading', { name: /Inbox/ })).getByText('20')).toBeTruthy();
     expect(within(screen.getByRole('heading', { name: /Doing/ })).getByText('1')).toBeTruthy();
     // the server has no more: nothing left to watch
     await waitFor(() => expect(near.watched()).toHaveLength(0));
@@ -968,19 +1004,19 @@ describe('Task lists run on, with no "more" @3535', () => {
       serve((url) => {
         if (!url.includes('stage=s1')) return { status: 200, body: {} };
         reads.push(url);
-        return { status: 200, body: { tasks: many(10, 's1', 50), cursor: 'c2', next_after: null } };
+        return { status: 200, body: { tasks: many(10, 's1', 20), cursor: 'c2', next_after: null } };
       });
       seed([]);
-      // fifty a stage on the first read; the server counts sixty in Inbox
-      queryClient.setQueryData(listKey, { tasks: [...many(50), task('d1', 200, 'Write the notes', 's2')], cursor: 'c1', counts: { total: 61, stage: { s1: 60, s2: 1 } }, counted: { s1: 50, s2: 1 } });
+      // twenty a stage on the first read; the server counts thirty in Inbox
+      queryClient.setQueryData(listKey, { tasks: [...many(20), task('d1', 200, 'Write the notes', 's2')], cursor: 'c1', counts: { total: 31, stage: { s1: 30, s2: 1 } }, counted: { s1: 20, s2: 1 } });
       show(<TasksPage pipeline="eng" search={{ view }} />, `/tasks/eng?view=${view}`);
-      await screen.findByTitle('Task 50');
+      await screen.findByTitle('Task 20');
       noMore();
       expect(reads).toEqual([]);
       // only the stage that holds more is watched
       expect(near.watched()).toHaveLength(1);
       await nearEnd();
-      expect(await screen.findByTitle('Task 60')).toBeTruthy();
+      expect(await screen.findByTitle('Task 30')).toBeTruthy();
       expect(reads).toHaveLength(1);
       expect(new URL(reads[0]!, 'http://localhost').searchParams.get('stage')).toBe('s1');
       await waitFor(() => expect(near.watched()).toHaveLength(0));

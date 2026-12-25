@@ -40,9 +40,8 @@ LOG = logging.getLogger("tico.task_rule_gate")
 COVERS = "task_rule"
 # The write a `kind:ask` rule meets, when a bot makes it to a person: a question on a task.
 ASKS = "task_ask"
-FAILED = "The rule check could not run, so nothing was written. Try again."
 
-# What each write is, in the words the judge reads and the bot is told ("Your a task marked done was held...").
+# What each write is, in the words the judge reads and the bot is told ("Your task marked done was held...").
 org_rule_check.OPERATIONS.setdefault("task_done", "a task marked done")
 org_rule_check.OPERATIONS.setdefault("task_move", "a task move")
 org_rule_check.OPERATIONS.setdefault("task_snooze", "a task set aside")
@@ -169,7 +168,7 @@ def note_first(
     line goes before the task's note, which stays whole. Returns the version to send the write itself with."""
     if not (gate and gate.get("warn")):
         return version
-    row: Row = H.task(c, task_id) or {}
+    row: Row = H.task_untagged(c, task_id) or {}
     H.task_update(
         c,
         who.actor,
@@ -178,7 +177,7 @@ def note_first(
         mover=mover,
         seen_version=version,
     )
-    after: Row = H.task(c, task_id) or {}
+    after: Row = H.task_untagged(c, task_id) or {}
     return after.get("version") if version is not None else None
 
 
@@ -268,7 +267,7 @@ class TaskRules:
                     # (`apply`): a rule that came into force since is a new check, never skipped.
                     return {"outcome": "no_rules", "none_in_force": True, "asking": ask}
                 try:
-                    row: Row = self.auth.task(c, who, self.auth.resolve_task(c, who, tid))
+                    row: Row = self.auth.task(c, who, self.auth.resolve_task(c, who, tid), tags=False)
                 except Problem as exc:
                     return org_rule_check.refused(exc)
                 words = str(H.task_words(c, row["id"])) if hands_over else ""
@@ -294,7 +293,7 @@ class TaskRules:
             )
         except Exception:  # fail closed: the write is refused, never sent unchecked
             LOG.exception("Task rule check failed")
-            return org_rule_check.refused(Problem("rule_check", FAILED, 503, retryable=True))
+            return org_rule_check.refused(Problem("rule_check", org_rule_check.CHECK_FAILED, 503, retryable=True))
 
     def apply(
         self,
@@ -323,7 +322,7 @@ class TaskRules:
             return None
         if "refused" in verdict:
             raise verdict["refused"]
-        row: Row | None = H.task(c, task_id)
+        row: Row | None = H.task_untagged(c, task_id)
         if "applied" not in verdict:
             obj_now = org_rule_check.current_obj(c, verdict.get("obj")) if verdict.get("obj") else None
             audience_now = self.audience(c, who, row, to, also)
@@ -392,7 +391,7 @@ class TaskRules:
             )
         except Exception:
             LOG.exception("Task rule check failed")
-            return org_rule_check.refused(Problem("rule_check", FAILED, 503, retryable=True))
+            return org_rule_check.refused(Problem("rule_check", org_rule_check.CHECK_FAILED, 503, retryable=True))
 
     def apply_words(
         self,

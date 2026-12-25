@@ -38,6 +38,8 @@ type Controls = {
     message: (a: Person, peers: string[]) => void;
     goal: (a: Person) => void;
     allowed: Set<string>;
+    /** Who I am is not read yet, so neither is whose goals I may add to. */
+    waits?: boolean;
   };
   detail: (g: Objective, close: () => void) => ReactNode;
   notice?: ReactNode;
@@ -57,10 +59,11 @@ function owner(n: Branch) {
   return n.objectives[0]?.owner === 'company' ? 'Company' : n.objectives[0]?.ownerName || 'Owner unavailable';
 }
 
-function Match({ item, active, click, children }: { item: string; active: boolean; click: () => void; children: ReactNode }) {
+function Match({ item, active, click, icon }: { item: string; active: boolean; click: () => void; icon: 'org' | 'target' | 'list' | 'graph' }) {
   return (
     <button aria-label={item} aria-pressed={active} onClick={click}>
-      {children}
+      <Icon name={icon} />
+      <span data-t={item}>{item}</span>
     </button>
   );
 }
@@ -205,7 +208,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
     if (!mobile) return null;
     const file = plan(a);
     const canAdd = mobile.allowed.has(a.id);
-    const canChat = !!viewer && a.id !== viewer;
+    const canChat = a.id !== viewer;
     if (!file && !canAdd && !canChat) return null;
     return (
       <div className="mc-shortcuts">
@@ -231,7 +234,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           <span>{g.title}</span>
         </button>
       ))
-    ) : n.person && mobile?.allowed.has(n.person.id) ? null : (
+    ) : n.person && mobile && (mobile.waits || mobile.allowed.has(n.person.id)) ? null : (
       <span className="mc-no">No goals</span>
     );
   }
@@ -368,24 +371,12 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
         </div>
         <div className="mc-controls mc-filters">
           <div className="mc-seg" role="group" aria-label="Group by">
-            <Match item="Org" active={!byGoal} click={() => group(false)}>
-              <Icon name="org" />
-              Org
-            </Match>
-            <Match item="Goals" active={byGoal} click={() => group(true)}>
-              <Icon name="target" />
-              Goals
-            </Match>
+            <Match item="Org" active={!byGoal} click={() => group(false)} icon="org" />
+            <Match item="Goals" active={byGoal} click={() => group(true)} icon="target" />
           </div>
           <div className="mc-seg" role="group" aria-label="Layout">
-            <Match item="Table" active={!graph} click={() => setGraph(false)}>
-              <Icon name="list" />
-              Table
-            </Match>
-            <Match item="Graph" active={graph} click={() => setGraph(true)}>
-              <Icon name="graph" />
-              Graph
-            </Match>
+            <Match item="Table" active={!graph} click={() => setGraph(false)} icon="list" />
+            <Match item="Graph" active={graph} click={() => setGraph(true)} icon="graph" />
           </div>
           <div className="mc-space" />
           <button className="mc-warn" aria-label="At risk" aria-pressed={attention} onClick={() => setAttention(!attention)}>
@@ -398,7 +389,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
             <input
               type="search"
               aria-label="Search"
-              placeholder={byGoal ? 'Find goals or owners' : 'Find people or agents'}
+              placeholder="Search"
               value={q}
               onChange={(e) => search(e.target.value)}
             />

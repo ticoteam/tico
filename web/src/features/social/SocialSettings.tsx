@@ -8,12 +8,14 @@ import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
+import { useHeld } from '@/kit/Skeleton';
+import { SkRows } from '@/pagekinds';
 import { Accounts, PostingPolicy } from './Accounts';
 import { Analytics } from './Analytics';
 import { Inbox } from './Inbox';
 import { ReadBody } from './parts';
 import { Posts } from './Posts';
-import { refreshAccounts, statusQuery } from './queries';
+import { accountsQuery, policyQuery, postsQuery, refreshAccounts, statusQuery } from './queries';
 import { handle, platformName } from './values';
 import './social.css';
 
@@ -60,15 +62,21 @@ export function SocialSettings() {
   const [tab, setTab] = useState<Tab>('posts');
   const status = useQuery(statusQuery);
   const me = useQuery(meQuery).data;
-  const access = useQuery({ ...accessQuery, enabled: me?.role === 'person' && status.data?.configured === true, retry: false });
+  const on = status.data?.gateway_connected === true && status.data.configured;
+  const access = useQuery({ ...accessQuery, enabled: me?.role === 'person' && on, retry: false });
+  // The page's sections stand one over the other: drawn as each is read, one would push the next down.
+  const accounts = useQuery({ ...accountsQuery, enabled: on });
+  const policy = useQuery({ ...policyQuery, enabled: on });
+  const posts = useQuery({ ...postsQuery, enabled: on });
+  const held = useHeld(status.isPending || (on && ([accounts, policy, posts].some((r) => r.isPending) || access.isLoading)), 2500);
   const canSend = me?.role === 'owner' || me?.role === 'person';
   const admin = me?.role === 'owner' || (canSend && access.data?.you === 'admin');
 
   return <div className="social">
     {notice && <div className="social-notice" role={notice.error ? 'alert' : 'status'}>{notice.message}</div>}
-    <ReadBody read={status} name="Social status">
+    {held ? <SkRows rows={6} /> : <ReadBody read={status} name="Social status">
       {!status.data?.gateway_connected ? <Empty title="Connect the Tico Gateway to use Social" icon="link">
-        <Link href="/settings/providers">Open Providers</Link>
+        <Link className="btn" href="/settings/providers">Open Providers</Link>
       </Empty> : !status.data.configured ? <Empty title="Social is not enabled on Tico Gateway yet" icon="link" /> : <>
         <Row className="social-row" title="Tico Gateway">
           <span className="row-title social-grow">{status.data.profile?.name ?? 'Tico Gateway'}</span>
@@ -81,6 +89,6 @@ export function SocialSettings() {
         {tab === 'inbox' && <Inbox canSend={canSend} />}
         {tab === 'analytics' && <Analytics admin={admin} />}
       </>}
-    </ReadBody>
+    </ReadBody>}
   </div>;
 }

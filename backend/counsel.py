@@ -45,6 +45,7 @@ from .entities import store as ES
 from . import groups as G
 from . import files as F
 from . import hubdb as H
+from .hubdb_history import forget_task_history
 from . import org_rules as O
 from . import people as P
 from . import read_cache, row_clock
@@ -636,6 +637,7 @@ def revoke_page_copies(c, auth, fid=None):
 def scrub_page_task(c, tid):
     """A read task's prose is derived from its document, including edits, replies and run output."""
     from .execution import bump_bot_session_epoch
+    from .turns import forget_step_counts
 
     task = H.task(c, tid)
     messages = list(
@@ -668,6 +670,7 @@ def scrub_page_task(c, tid):
         "THEN ? ELSE new END,note=?,data=NULL WHERE subject_type='task' AND subject_id=?",
         (REMOVED_PAGE, REMOVED_PAGE, REMOVED_PAGE, tid),
     )
+    forget_task_history(c)
     for (mid,) in messages:
         c.execute("UPDATE messages SET body=?,revision=revision+1 WHERE id=?", (REMOVED_PAGE, mid))
         H._withdraw_queued_comment_copies(c, mid)
@@ -691,6 +694,7 @@ def scrub_page_task(c, tid):
         )
         c.execute("INSERT OR IGNORE INTO attempt_capture_drops(attempt_id,created_at) VALUES(?,?)", (aid, H.now()))
     if attempts:
+        forget_step_counts(c)
         c.execute(
             "INSERT INTO session_epochs VALUES(?,1,?) ON CONFLICT(conversation_id) DO UPDATE SET "
             "epoch=epoch+1,updated_at=excluded.updated_at",

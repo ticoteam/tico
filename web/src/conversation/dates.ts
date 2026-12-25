@@ -1,15 +1,9 @@
 // The words a chat puts on time: "10:02 AM" beside a message, "Today", "Yesterday" or "Tue, Nov 17" on a day break.
+import { dayOffset } from '@/lib';
 
 const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 const dayYear = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-const full = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-
-/** "Wed, Nov 18, 9:21 AM": when a letter or an update was written. */
-export const stamp = (at: Date | string | undefined) => {
-  const d = at instanceof Date ? at : parse(at);
-  return d && Number.isFinite(d.getTime()) ? full.format(d) : '';
-};
 
 const parse = (iso: string | undefined) => {
   const t = iso ? Date.parse(iso) : NaN;
@@ -30,10 +24,9 @@ export const dayKey = (iso: string | undefined) => {
 export function dayLabel(iso: string | undefined, now = new Date()): string {
   const d = parse(iso);
   if (!d) return '';
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((start(now) - start(d)) / 86_400_000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
+  const off = dayOffset(d, now);
+  if (off === 0) return 'Today';
+  if (off === -1) return 'Yesterday';
   return (d.getFullYear() === now.getFullYear() ? day : dayYear).format(d);
 }
 

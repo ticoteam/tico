@@ -581,7 +581,7 @@ class SettingsAdmin:
         if not choice:
             raise Problem(
                 "model",
-                "Choose a Team default in Settings > Computers"
+                "Choose a company default in Settings > Agents > Defaults"
                 if not body.model
                 else "Choose one of the supported models",
                 422,
@@ -714,9 +714,9 @@ class SettingsAdmin:
             ),
         )
         BS.write(c, bot_id, config, now)
-        from .agent_subscriptions import seed_owner_pool
+        from .first_payer import seed_new
 
-        seed_owner_pool(c, bot_id, operator, who.actor, now)
+        seed_new(c, self.settings, self.auth, bot_id, operator, who.actor, now)
         if body.moved_from.strip():
             from .repositories import note_chosen
 
@@ -2185,7 +2185,7 @@ class SettingsAdmin:
         the effort or harness it names; a null `model` clears the task's choice, so its runs use the bot's task model
         again. A model the bot's computer cannot run is saved all the same: its runs fall back until it can, and
         `readiness` says so."""
-        row = H.task(c, task_id)
+        row = H.task_untagged(c, task_id)
         if not row:
             raise Problem("not_found", "Task not found", 404)
         if not H.is_bot(row["owner_id"]):

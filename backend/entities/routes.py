@@ -6,6 +6,7 @@ with the same Idempotency-Key lands once.
 
 Every path is under /api/v2/entities, not /api/v2/directory, which is the people directory's (SSO and SCIM)."""
 
+import json
 import sqlite3
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
@@ -193,14 +194,19 @@ def _with_document_files(c: sqlite3.Connection, request: Request, auth: "Auth", 
     links = cast("list[dict[str, Any]]", body.get("links") or [])
     documents = [str(link["other_id"]) for link in links if link.get("other_type") in ES.NOT_CONTACTS]
     found = ES.document_files(c, documents)
+    rows: dict[str, sqlite3.Row] = {}
+    if found:
+        for row in c.execute(
+            "SELECT f.*, p.file_id AS page_id FROM bot_files f LEFT JOIN pages p ON p.file_id = f.id "
+            "WHERE f.id IN (SELECT value FROM json_each(?)) AND f.state <> 'deleted'",
+            (json.dumps(list(found.values())),),
+        ):
+            rows[row["id"]] = row
+        F.prime_visible(c, list(rows.values()))  # pyright: ignore[reportUnknownMemberType]
     cache: dict[Any, Any] = {}
     shown: dict[str, dict[str, Any] | None] = {}
     for entity_id, file_id in found.items():
-        row = c.execute(
-            "SELECT f.*, p.file_id AS page_id FROM bot_files f LEFT JOIN pages p ON p.file_id = f.id "
-            "WHERE f.id = ? AND f.state <> 'deleted'",
-            (file_id,),
-        ).fetchone()
+        row = rows.get(file_id)
         visible = bool(row) and F.file_visible(c, auth, request.state.identity, row, cache)  # pyright: ignore[reportUnknownMemberType]
         shown[entity_id] = (
             {"id": row["id"], "title": row["title"], "page": row["page_id"] is not None} if row and visible else None
@@ -285,20 +291,20 @@ def _still_seen(request: Request, store: "Store", auth: "Auth", result: dict[str
 
 def _seen_owners(c: sqlite3.Connection, request: Request, auth: "Auth", items: list[dict[str, Any]]) -> None:
     """A bot or person owner shows only to a reader who may see them; to anyone else the owner is hidden (None)."""
-    who, answers = _viewer(c, request, auth), cast("dict[str, bool]", {})
+    from backend import teammate_access as TA
+
+    who = _viewer(c, request, auth)
+    owners = {o for item in items if (o := str(item.get("owner") or "")).startswith(("bot:", "human:"))}
+    hidden = owners
+    if who is not None:
+        # Every owner at once: the page's bots in one access check, and the people hidden from this reader.
+        bots = sorted(owner[4:] for owner in owners if owner.startswith("bot:"))
+        levels = cast("dict[str, dict[str, Any]]", auth.bot_accesses(c, who, bots) if bots else {})  # pyright: ignore[reportUnknownMemberType]
+        people = cast("set[str]", TA.hidden(c, who, "see", ("human",), auth))  # pyright: ignore[reportUnknownMemberType]
+        hidden = {f"bot:{slug}" for slug, level in levels.items() if not level["see"]} | people - {str(who.actor)}
     for item in items:
-        owner = str(item.get("owner") or "")
-        if owner.startswith(("bot:", "human:")):
-            if owner not in answers:
-                if who is None:
-                    answers[owner] = False
-                elif owner.startswith("bot:"):
-                    access = cast("dict[str, Any]", auth.bot_access(c, who, owner[4:]))  # pyright: ignore[reportUnknownMemberType]
-                    answers[owner] = bool(access["see"])
-                else:
-                    answers[owner] = owner == str(who.actor) or _person_seen(c, auth, who, owner)
-            if not answers[owner]:
-                item["owner"] = None
+        if item.get("owner") in hidden:
+            item["owner"] = None
 
 
 def _page_error(error: ValueError) -> Problem:

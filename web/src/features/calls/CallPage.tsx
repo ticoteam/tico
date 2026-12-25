@@ -362,7 +362,7 @@ function AddPeople({ room, row }: { room: string; row: boolean }) {
   );
   return (
     <Popover
-      className="pop call-pick"
+      className="call-pick"
       label="Add people or agents"
       open={open}
       onOpenChange={(o) => {

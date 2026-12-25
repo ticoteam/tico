@@ -121,7 +121,7 @@ def always_wakes(conn, actor, target, kind, refs, body, cause=None, in_reply_to=
     if refs.get("comment") and str(actor).startswith("bot:") and str(target).startswith("bot:"):
         from . import hubdb as H
 
-        row = H.task(conn, H._task_ref(refs.get("task")) or "")
+        row = H.task_untagged(conn, H._task_ref(refs.get("task")) or "")
         if row and actor not in (row["owner_id"], row["requester_id"]) and H.task_participant(conn, actor, row):
             return "manager"
     if kind in ALWAYS_KINDS:
@@ -242,7 +242,7 @@ def state_of(conn, task_row):
 
     try:
         tid = task_row["id"]
-        row = H.task(conn, tid)
+        row = H.task_untagged(conn, tid)
         if not row:
             return None
         parts = {
@@ -293,9 +293,10 @@ def settled_state(conn, task_row, bot, started, attempt_id):
         me = "bot:" + bot
         # Actor identity alone cannot attribute a write to this turn: task lanes run in parallel.
         # Include siblings that finished during this turn, not only those still running now.
+        # One index search each: an OR of the two reads every run the bot ever had, under the write lock.
         if conn.execute(
-            "SELECT 1 FROM attempts WHERE bot_id=? AND id<>? "
-            "AND (state IN ('leased','running') OR finished_at>=?) LIMIT 1",
+            "SELECT 1 FROM attempts WHERE bot_id=?1 AND id<>?2 AND state IN ('leased','running') "
+            "UNION ALL SELECT 1 FROM attempts WHERE bot_id=?1 AND id<>?2 AND finished_at>=?3 LIMIT 1",
             (bot, attempt_id, started),
         ).fetchone():
             return None
@@ -307,13 +308,20 @@ def settled_state(conn, task_row, bot, started, attempt_id):
             return None
         # The hash includes related tasks' states too. Their events live on those tasks, not this one;
         # a change during the turn must not be saved as if the bot had already seen it.
-        if conn.execute(
-            "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id IN ("
-            "SELECT CASE WHEN from_task=? THEN to_task ELSE from_task END FROM task_relations "
-            "WHERE ? IN (from_task,to_task)) AND created_at>? AND actor_id<>? LIMIT 1",
-            (task_row["id"], task_row["id"], started, me),
-        ).fetchone():
-            return None
+        # One index search per side: `? IN (from_task,to_task)` reads every relation.
+        related = conn.execute(
+            "SELECT to_task FROM task_relations WHERE from_task=? "
+            "UNION SELECT from_task FROM task_relations WHERE to_task=?",
+            (task_row["id"], task_row["id"]),
+        )
+        for chunk in H.chunks(r[0] for r in related):
+            # Named, or the planner may take history_events_type_created and read every task's events since `started`.
+            if conn.execute(
+                "SELECT 1 FROM history_events INDEXED BY history_events_subject WHERE subject_type='task' "
+                f"AND subject_id IN ({','.join('?' * len(chunk))}) AND created_at>? AND actor_id<>? LIMIT 1",
+                (*chunk, started, me),
+            ).fetchone():
+                return None
         if conn.execute(
             "SELECT 1 FROM messages WHERE conversation_id=? AND created_at>? AND sender_id NOT IN (?,?) LIMIT 1",
             (task_row["conversation_id"], started, me, H.TICO_ACTOR),
@@ -392,9 +400,12 @@ def gate(conn, actor, target, kind, refs, body, conv, in_reply_to=None):
         if not _would_queue(conn, actor, target, refs):
             return None
         task_id = H.message_task_id({"refs": refs}, conv)
-        task_row = H.task(conn, task_id) if task_id else None
-        if _news(conn, actor, target, kind, refs, body, cause, in_reply_to):
-            return rule_for(conn, actor, target, kind, refs, body, task_row, cause, in_reply_to)
+        news = _news(conn, actor, target, kind, refs, body, cause, in_reply_to)
+        # The bot's own write is held whatever its task says, and same_state holds nothing but a stall check.
+        reads_task = cause != target if news else refs.get("trigger") == "stall_check"
+        task_row = H.task_untagged(conn, task_id) if task_id and reads_task else None
+        if news:
+            return hold_rule(conn, target, task_row, cause)
         return same_state(conn, actor, target, kind, refs, body, task_row, cause, in_reply_to)
     except Exception:  # noqa: BLE001 - fail open: a wake this cannot read starts its run as before
         return None
@@ -439,7 +450,6 @@ def hold(conn, msg, rule, rule_id=None):
     from . import hubdb as H
 
     task_id = H.message_task_id(msg, H.conversation(conn, msg["conversation_id"]))
-    task_row = H.task(conn, task_id) if task_id else None
     if rule in SILENT:
         # Nothing to carry: the check only asked whether anything moved and nothing did, or a rule said to ignore it.
         from . import run_triggers
@@ -461,6 +471,7 @@ def hold(conn, msg, rule, rule_id=None):
                 "note": None,
             },
         )
+    task_row = H.task_untagged(conn, task_id) if task_id else None
     where = f"on task {task_row['title']} ({task_row['id']})" if task_row else "in a direct message"
     why = (
         "a wake rule holds it"

@@ -41,7 +41,6 @@ _DONE = (
     "WHERE v.task_id=? AND r.kind='owner_done' AND a.answer='done' AND a.undone_at IS NULL "
     "ORDER BY v.entered_at, a.created_at, a.id"
 )
-_STAGE_PAGES = "SELECT * FROM requirements WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL"
 _FILER = "SELECT from_task_id, created_at FROM links WHERE to_task_id=?"
 # The tasks this one filed that link a PR, in one statement however many it filed (a read of a task with 30 sub-tasks
 # reads no more than one with 3: test_task_privacy_reads).
@@ -239,9 +238,10 @@ def _missing(conn: "sqlite3.Connection", task: Row, attached: set[str]) -> list[
     work = task_engine.main_work(task_engine.stages(conn, task["pipeline_id"]))
     at = next((i for i, s in enumerate(work) if s["id"] == task.get("stage_id")), 0)
     out: list[Row] = []
+    R.prime_stages(conn, [str(stage["id"]) for stage in work[:at]])
     for stage in work[:at]:
-        for requirement in _rows(conn, _STAGE_PAGES, (stage["id"],)):
-            if requirement["id"] in attached:
+        for requirement in R.on_stage(conn, str(stage["id"])):
+            if requirement["kind"] != "page" or requirement["id"] in attached:
                 continue
             out.append(
                 {
@@ -259,13 +259,19 @@ def of(
     task: Row,
     shown: Callable[[str], bool] = lambda _task_id: True,
     readable: Callable[[Row], bool] = lambda _task: True,
+    *,
+    has_filer: bool | None = None,
+    has_filed: bool | None = None,
 ) -> list[Row]:
     """What earlier stages handed on to `task` (task_engine.task()'s shape), oldest first. `shown(task_id)`: whether
-    a task this one filed may be named (task_wakes.told, task_calls.hidden_filed); `readable(task)`: whether the
-    task that filed this one may be read, else its pages are left out."""
+    a task this one filed may be named (task_wakes.told, task_calls.task_view); `readable(task)`: whether the
+    task that filed this one may be read, else its pages are left out. `has_filer` and `has_filed`: False from a caller
+    that already knows no task the reader may read filed this one, or that this one filed none, so neither is looked
+    for; None when it does not know."""
     visit: Row = task.get("visit") or {}
     visit_id = visit.get("id")
-    out: list[Row] = [*_filer_pages(conn, task["id"], readable), *_prs(conn, task["id"], filed=False)]
+    out: list[Row] = [] if has_filer is False else _filer_pages(conn, task["id"], readable)
+    out += _prs(conn, task["id"], filed=False)
     pages = _rows(conn, _PAGES, (task["id"],))
     attached = {str(r["requirement_id"]) for r in pages}
     earlier: list[tuple[tuple[str, str], Row]] = []
@@ -279,9 +285,13 @@ def of(
         stage = _stage_name(conn, str(found["stage_id"]))
         line = f"{stage} was said done: {note}" if note else f"{stage} was said done, with no note"
         at = (str(found["entered_at"]), str(found["created_at"]))
-        earlier.append((at, {"kind": "done", "stage": stage, "by": found["by_id"], "line": line}))
+        entry: Row = {"kind": "done", "stage": stage, "by": found["by_id"], "line": line}
+        # A task that comes back round after round says the same each time: only the newest is handed on.
+        earlier = [pair for pair in earlier if pair[1] != entry] + [(at, entry)]
     out += [entry for _at, entry in sorted(earlier, key=lambda pair: pair[0])]
     out += _missing(conn, task, attached)
+    if has_filed is False:
+        return out
     # The work this task filed: its PRs, then what a person said when they signed it off, per filed task.
     signed = _signoffs(conn, task["id"], shown)
     for (filed_id,) in conn.execute(_FILED, (task["id"],)).fetchall():

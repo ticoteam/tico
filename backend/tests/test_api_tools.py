@@ -78,7 +78,7 @@ def test_a_level_picks_its_key_and_setting_one_takes_the_others_away(api):
         assert api_tools.subject_level(c, tid, "bot:ops") is None
         with pytest.raises(Problem) as refused:
             api_tools.key_for(c, tid, "bot:ops")
-    assert refused.value.status == 403 and "Who can use it" in refused.value.detail
+    assert refused.value.status == 403 and "Who may use it" in refused.value.detail
     level(api, tid, "bot:ops", "read_write", "cara-test", expected=403)
 
 

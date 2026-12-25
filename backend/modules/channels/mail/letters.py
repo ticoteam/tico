@@ -1263,7 +1263,7 @@ class Letters:
         )
 
     def one_pass(self):
-        from backend import system_routines as SR  # each pass is one run of Letters sync (Settings > Routines)
+        from backend import system_routines as SR  # each pass is one run of Letters sync (Automations > Routines)
 
         SR.pass_of(self.store, "letters", self.drain)
 

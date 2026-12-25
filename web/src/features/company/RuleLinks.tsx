@@ -19,7 +19,7 @@ export function RuleLinks() {
       className="co"
       sections={
         // On a phone the counts scroll sideways inside the table; the page itself never does.
-        <div className="rl-scroll">
+        <div className="rl-scroll" role="group" aria-label="Links, last 30 days" tabIndex={0}>
           <Table label="Links, last 30 days">
             <thead>
               <tr>

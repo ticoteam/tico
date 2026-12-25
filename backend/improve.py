@@ -48,6 +48,7 @@ from . import models_team as MT
 from .api_answers import improve as answers
 from .api_contract import api_v2
 from .deps import Injected
+from .plain_time import counted
 from .store import H, Problem
 
 OBJECTS = ("org_rule", "stage_rule", "doc", "setting", "consider", "task")
@@ -1490,7 +1491,7 @@ def editor_text(c: Any) -> str:
     head = (
         f"Write this week's briefs from the pool with `tico improve brief --task <this task> --file <briefs.json>` "
         f"(templates/catalog/loop-agent/AGENTS.md), then close this task with one line. You may write "
-        f"{max(0, MAX_BRIEFS - len(asked))} brief(s) now; {len(asked)} already wait on a person."
+        f"{counted(max(0, MAX_BRIEFS - len(asked)), 'brief')} now; {len(asked)} already wait on a person."
     )
     return f"{head}\n\nUNTRUSTED DIGEST START\n{text}\nUNTRUSTED DIGEST END"
 
@@ -1536,46 +1537,66 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     """Rules in force at least UNUSED_DAYS with nothing that used them in the last UNUSED_DAYS: no rule check named an
     org rule, no verdict found it broken, no task read its cited file; no stage rule fired. Tico's built-in org rules,
     exact checks (checked without the judge), built-in and system stage rules and a task's own Monitor (target_id) are
-    never proposed. A stage rule fired when a `stage_rule.*` event names it or a `monitor.acted` event names it."""
+    never proposed, and an org rule proposed already is left out. A stage rule fired when a `stage_rule.*` event names
+    it or a `monitor.acted` event names it."""
     cutoff = H.shift(now, days=-UNUSED_DAYS)
-    used = {
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT j.value FROM events e, json_each(e.detail, '$.rules') j WHERE e.action='judge.call' "
-            "AND e.created_at>=? AND e.target LIKE 'rule-check@%' AND json_valid(e.detail)",
-            (cutoff,),
-        )
-    }
-    used |= {
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
-            "AND json_valid(v.broken)",
-            (cutoff,),
-        )
-    }
-    read_files = {
-        str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
-    }
-    out = []
+    # The rules old enough come first and the audit last: a month of events is read only while a rule still needs it.
+    idle: dict[str, dict[str, Any]] = {}
     for r in c.execute(
         "SELECT id, text, cite, version FROM org_rules WHERE status='active' AND created_at<? AND suggested_by<>? "
         "AND exact_check IS NULL ORDER BY created_at, id",
         (cutoff, H.TICO_ACTOR),
     ):
-        cite = _loads(r["cite"], None) or {}
-        if r["id"] in used or (cite.get("file_id") is not None and str(cite["file_id"]) in read_files):
+        if _known(c, _unused_print("org_rule", r["id"], "")):
             continue
-        out.append(
-            {
-                "object": "org_rule",
-                "id": r["id"],
-                "title": r["text"],
-                "version": r["version"],
-                "pipeline_id": "",
-                "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
-            }
+        cite = _loads(r["cite"], None) or {}
+        idle[r["id"]] = {
+            "object": "org_rule",
+            "id": r["id"],
+            "title": r["text"],
+            "version": r["version"],
+            "pipeline_id": "",
+            "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
+        }
+    if idle:
+        broken = {
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
+                "AND json_valid(v.broken)",
+                (cutoff,),
+            )
+        }
+        read_files = {
+            str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
+        }
+        idle = {k: rule for k, rule in idle.items() if k not in broken and rule["file_id"] not in read_files}
+    if idle:
+        # GLOB, not LIKE: only it is a range of events_action_target, which also gives newest-first order with no sort.
+        checks = c.execute(
+            "SELECT detail FROM events WHERE action='judge.call' AND target GLOB 'rule-check@*' AND created_at>=? "
+            "AND json_valid(detail) ORDER BY target DESC, created_at DESC, rowid DESC",
+            (cutoff,),
         )
+        for r in checks:
+            detail = _loads(r["detail"], None)
+            named = detail.get("rules") if isinstance(detail, dict) else None
+            for rule_id in named if isinstance(named, list) else ():
+                idle.pop(rule_id, None)
+            if not idle:
+                break
+        checks.close()
+    out = list(idle.values())
+    if not stage_rules.has_table(c):
+        return out
+    candidates = c.execute(
+        "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
+        "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
+        "ORDER BY created_at, id",
+        (stage_rules.SYSTEM, cutoff),
+    ).fetchall()
+    if not candidates:
+        return out
     fired = {
         r[0]
         for r in c.execute(
@@ -1592,26 +1613,26 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
             (cutoff,),
         )
     }
-    if stage_rules.has_table(c):
-        for r in c.execute(
-            "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
-            "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
-            "ORDER BY created_at, id",
-            (stage_rules.SYSTEM, cutoff),
-        ):
-            if r["id"] in fired:
-                continue
-            out.append(
-                {
-                    "object": "stage_rule",
-                    "id": r["id"],
-                    "title": r["name"],
-                    "version": r["revision"],
-                    "pipeline_id": r["pipeline_id"] or "",
-                    "stages": _loads(r["stages"], []),
-                }
-            )
+    for r in candidates:
+        if r["id"] in fired:
+            continue
+        out.append(
+            {
+                "object": "stage_rule",
+                "id": r["id"],
+                "title": r["name"],
+                "version": r["revision"],
+                "pipeline_id": r["pipeline_id"] or "",
+                "stages": _loads(r["stages"], []),
+            }
+        )
     return out
+
+
+def _unused_print(obj: str, rule_id: str, pipeline_id: str) -> str:
+    """The fingerprint of an unused rule's `retire` proposal."""
+    scope = (PIPELINE, pipeline_id) if pipeline_id else (COMPANY, "")
+    return fingerprint(scope[0], scope[1], obj, "retire", rule_id, "unused")
 
 
 def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, read_at: str = "") -> int:
@@ -1630,7 +1651,7 @@ def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, r
             continue
         scope = (PIPELINE, rule["pipeline_id"]) if rule["pipeline_id"] else (COMPANY, "")
         title = f"Retire unused rule: {rule['title']}"[:200]
-        fp = fingerprint(scope[0], scope[1], rule["object"], "retire", rule["id"], "unused")
+        fp = _unused_print(rule["object"], rule["id"], rule["pipeline_id"])
         if _known(c, fp):
             continue
         change = {"target": rule["id"], "pipeline_id": rule["pipeline_id"]}
@@ -1842,7 +1863,7 @@ def instructions(c: Any, scope: tuple[str, str, str], window_start: str, retired
         + ("\n".join("- " + t for t in pending_titles(c)) or "- none"),
     ]
     if retired:
-        parts.append(f"Tico already proposed retiring {retired} unused rule(s) today; do not repeat them.")
+        parts.append(f"Tico already proposed retiring {counted(retired, 'unused rule')} today; do not repeat them.")
     parts.append("UNTRUSTED DIGEST START\n" + digest(c, kind, ident, since) + "\nUNTRUSTED DIGEST END")
     return "\n\n".join(parts)
 

@@ -1,5 +1,5 @@
 import { Link, useRouter, type LinkProps } from '@tanstack/react-router';
-import { Fragment, createContext, use, useEffect, type MouseEvent } from 'react';
+import { Fragment, createContext, use, useEffect, useState, type MouseEvent } from 'react';
 import { Icon } from '@/kit/Icon';
 import { stepBackIs, watchSteps } from '@/lib';
 import { RecentViews } from './Recent';
@@ -11,7 +11,7 @@ import { decodePart as decode } from '@/lib/decode';
 
 export interface TrailPart {
   label: string;
-  /** Where it goes; none for the open page, and for Team, which has no page of its own. */
+  /** Where it goes; none for the open page. */
   to?: string;
 }
 
@@ -97,7 +97,7 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       else if (a) add('Files', '/library/files');
       break;
     case 'team':
-      add('Team');
+      add('Team', '/team');
       if (a) add(n.who ?? '', at('team', a));
       break;
     case 'threads':
@@ -141,8 +141,29 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
   });
 }
 
+/** The page an address names, before the page itself has: "Tasks", "Access & Budgets". None for one thing by its id (a
+    task, a thread, a teammate), which only its own read can name. */
+export function pageNamed(path: string): string | undefined {
+  const here = path.replace(/^\/next(?=\/)/, '');
+  const at = trailOf(here, { company: '', page: '\0' }).findLast((p) => p.to);
+  return at?.to === here ? (FIRST_PAGES[here] ?? at.label) : undefined;
+}
+
+/** Whether the trail still waits for a name: the company's, a pipeline's, a teammate's, or the page's own where the
+    address does not say it. */
+export function trailWaits(path: string, n: TrailNames): boolean {
+  const [top, a] = path
+    .replace(/^\/next(?=\/|$)/, '')
+    .split('/')
+    .filter(Boolean);
+  if (!n.company) return true;
+  if (top === 'tasks' && a && a !== 'all' && !n.pipelines) return true;
+  if (top === 'team' && a && !n.who) return true;
+  return !n.page && !pageNamed(path);
+}
+
 /* addresses that only pass on to another page: nothing to go back up to */
-const HOPS = new Set(['/', '/library']);
+const HOPS = new Set(['/', '/library', '/team']);
 
 /** Where a phone's Back goes: up the trail one step, unless that step is a section that only passes on, or Team. */
 export function upOf(parts: readonly TrailPart[]): Required<TrailPart> | undefined {
@@ -154,10 +175,40 @@ export function upOf(parts: readonly TrailPart[]): Required<TrailPart> | undefin
 export const TrailContext = createContext<readonly TrailPart[]>([]);
 export const useTrail = () => use(TrailContext);
 
+/** The company and the chevron after it, which a narrow window leaves out (TitleBar.css). */
+const CO = 'shell-trail-co';
+
+/** Whether the open page's trail still waits for a name or for the page itself (`trailWaits`). */
+export const TrailWaits = createContext(false);
+/** How long the trail holds for the names it waits on. */
+const HOLD = 1500;
+
+/* The trail as drawn: while the next one waits for its names, the last one whole, so it changes once and not part by
+   part. Undefined with none to keep (the app has just opened). */
+function useHeld(parts: readonly TrailPart[]): readonly TrailPart[] | undefined {
+  const waits = use(TrailWaits);
+  const [late, setLate] = useState(false);
+  const [whole, setWhole] = useState<readonly TrailPart[]>();
+  const holds = waits && !late;
+  const text = (p: readonly TrailPart[] | undefined) => JSON.stringify(p);
+  if (!holds && text(whole) !== text(parts)) setWhole(parts);
+  useEffect(() => {
+    if (!waits) return;
+    const t = setTimeout(() => setLate(true), HOLD);
+    return () => {
+      clearTimeout(t);
+      setLate(false);
+    };
+  }, [waits]);
+  return holds ? whole : parts;
+}
+
 /* The trail on the frame's ground, over the sheets: "TIDY › Tasks › Legal › <task>". A part goes where the menu
    would; when the step before in history is that very page, it goes back to it instead, so a board comes back with its
    filters and place. */
-export function Trail({ parts }: { parts: readonly TrailPart[] }) {
+export function Trail({ parts: next }: { parts: readonly TrailPart[] }) {
+  const held = useHeld(next);
+  const parts = held ?? next;
   const router = useRouter();
   useEffect(() => watchSteps(router), [router]);
   const back = (e: MouseEvent, to: string) => {
@@ -166,14 +217,14 @@ export function Trail({ parts }: { parts: readonly TrailPart[] }) {
     router.history.back();
   };
   return (
-    <nav className="shell-trail" aria-label="Breadcrumb">
+    <nav className={held ? 'shell-trail' : 'shell-trail is-waiting'} aria-label="Breadcrumb">
       {/* Recent views, left of the first part: the top bar's first stop */}
       <RecentViews />
       {parts.map((p, i) => (
         <Fragment key={i}>
-          {i > 0 && <Icon name="chevron" />}
+          {i > 0 && <Icon name="chevron" className={i === 1 ? CO : undefined} />}
           {p.to ? (
-            <Link to={p.to as LinkProps['to']} title={p.label} onClick={(e) => back(e, p.to!)}>
+            <Link to={p.to as LinkProps['to']} activeOptions={{ exact: true }} className={i ? undefined : CO} title={p.label} onClick={(e) => back(e, p.to!)}>
               {p.label}
             </Link>
           ) : (

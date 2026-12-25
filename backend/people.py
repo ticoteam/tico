@@ -239,7 +239,8 @@ def is_developer(pid, roster):
 
 
 def person(pid, roster):
-    return next((p for p in (roster or {}).get("people") or [] if p["id"] == _clean(pid)), None)
+    wanted = _clean(pid)
+    return next((p for p in (roster or {}).get("people") or [] if p["id"] == wanted), None)
 
 
 def person_by_email(email, roster):

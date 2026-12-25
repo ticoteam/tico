@@ -4,47 +4,28 @@ Only task parties lend their rights; bot access, asks and credentials keep their
 own checks. Inputs and results last no longer than the connection's read snapshot.
 """
 
-from . import people as P, read_cache
+from . import org_chain, read_cache
 
 
 def subjects(c, actor):
     """The caller and everyone below them, using the same parents as people.manages."""
-    from . import hubdb as H, views
+    from . import hubdb as H
 
     def build():
         # The table check is inside the cached build: a SQL request asks once per private task, and each
         # ask was a sqlite_master read (184 per member request on a 6k-task test hub).
         if not (H.is_bot(actor) or H.is_human(actor)) or not H._has_table(c, "bot_config"):
             return {actor}
-        # Read only below (people.org_parent never changes them), so the snapshot's own copies are shared, not copied.
-        roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
-        archived = H.archived_bots(c)
-        nodes = {
-            **{'b:' + slug: ('bot', slug) for slug in entries if slug not in archived},
-            **{'p:' + p['id']: ('person', p['id']) for p in roster.get('people', [])},
-        }
+        chart, step = org_chain.members(c), org_chain.chart(c)
         me = ('b:' if H.is_bot(actor) else 'p:') + H.actor_id(actor)
         out = {actor}
-        if me not in nodes:
+        if me not in chart:
             return out
-        bare = True  # a bot's bare person id in reports_to is that person (people.py)
-        parents = {
-            node: P.org_parent(kind, ident, roster, entries, archived, bare) for node, (kind, ident) in nodes.items()
-        }
-        parents.update(
-            {
-                'g:' + gid: 'p:' + group['reports_to'] if group.get('reports_to') else ''
-                for gid, group in (roster.get('org_groups') or {}).items()
-            }
-        )
-        for node, (kind, ident) in nodes.items():
-            at, seen = parents[node], {node}
-            while at and at not in seen:
-                seen.add(at)
-                at = parents.get(at, '')
+        for key, one in chart.items():
+            above = org_chain.walk(key, step)
             # Malformed cycles cannot confer authority on their members.
-            if not at and me in seen and node != me:
-                out.add(('bot:' if kind == 'bot' else 'human:') + ident)
+            if me in above and not step(above[-1]):
+                out.add(one)
         return out
 
     # Read only: represents, private_subjects and task_sql take membership and sort copies. A copy per call cost more

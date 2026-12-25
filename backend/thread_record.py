@@ -464,14 +464,17 @@ def mentions(c: Any, thread: Any, body: Any, *, author: Any = None, refused: Any
 def mention_names(c: Any, bots: Any = None, people: Any = None) -> list[tuple[str, list[str]]]:
     """[(actor, [name, ...])]: every name `mentions` reads as each one, agents first. An agent that is not archived by
     slug, name or display name; a person by id, the part of their email before the @, their full name, or a first name
-    no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already."""
+    no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already; read here,
+    they are only the columns a name comes from, and the agents are shared until one changes, which a finished turn
+    does not (H.bot_roster)."""
     out: list[tuple[str, list[str]]] = []
     b: dict[str, Any]
-    for b in H.bots(c) if bots is None else bots:
+    for b in H.bot_roster(c) if bots is None else bots:
         if b.get("state") != "archived":
             names = [b.get("slug"), b.get("name"), b.get("display_name")]
             out.append(("bot:" + b["id"], list(dict.fromkeys(n for n in names if n))))
-    people = H.humans(c) if people is None else people
+    if people is None:
+        people = [dict(r) for r in cast(Any, read_cache).rows(c, "SELECT id,name,email FROM humans ORDER BY id")]
     p: dict[str, Any]
     firsts: dict[str, int] = {}
     for p in people:
@@ -1473,14 +1476,18 @@ def wake_note_threads(c: Any, bot: Any, notes: Any) -> list[Any]:
     """One run in each thread whose notes a run of `bot` had to leave, in that thread's own session, where they fit. A bot's
     plain mention still waits for the bot's next run: this is called only at one, per thread and not per message, and a
     thread with such a run waiting gets no other. The run it starts carries them, so it writes no further one for them.
+    A thread whose task lets no such run start (it ended, or it is not the bot's turn: task_wakes.may_carry) gets none:
+    its claim would cancel it, and the bot's next run would only write it again. Its notes wait for a run there.
     Returns the notices written."""
+    from . import task_wakes
+
     T = _T()
     written: list[Any]
     seen: set[Any]
     written, seen = [], set()
     for item in notes:
         source, thread, root = T._note_source(c, item)  # pyright: ignore[reportPrivateUsage]
-        if source is None or got(root)["id"] in seen:
+        if source is None or got(root)["id"] in seen or not task_wakes.may_carry(c, got(thread), source, str(bot)):
             continue
         seen.add(got(root)["id"])
         if len(seen) > T.NOTE_WAKE_THREADS:

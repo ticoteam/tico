@@ -47,8 +47,8 @@
 //! on a plan. `agy usage` reads it there too, so a plan's usage is read on a copy of its sign-in in a HOME of its own
 //! (crate::agy_usage). GEMINI_HOME is the home too, for the turn's tools. The bot's own `~/.gemini` rules, skills and
 //! conversations are linked in (`TurnHome::links`), never its settings or the folder of the computer's own sign-in, so
-//! a move between plans resumes the same conversation. Its conversation summaries (`conversation_summaries.db`) are not: a SQLite
-//! file cannot be shared through a link, so they do not carry across plans.
+//! a move between plans resumes the same conversation. So is agy's list of them (`INDEX`): a turn that starts without
+//! an entry there reads that conversation's whole file.
 //!
 //! One computer is one trust group (SECURITY.md): every bot on it runs as the same OS user, so another bot's turn here
 //! could read a subscription's home while a turn runs on it, or a running turn's environment.
@@ -67,6 +67,9 @@ use crate::env::Env;
 use crate::util::text_of;
 
 const MAX_VALUE: usize = 64 * 1024;
+/// agy's list of the conversations in its home (SQLite, whose log and locks stay beside the real file, so every agy on
+/// the computer shares one). Linked before it exists: the first agy makes it through the link.
+const INDEX: &str = "antigravity-cli/conversation_summaries.db";
 /// The sign-in files a home subscription may hold; nothing else in its home is removed.
 const FILES: &[&str] = &["auth.json", CREDENTIALS];
 /// Where `agy` keeps a legacy Google sign-in in its home under file token storage.
@@ -142,6 +145,7 @@ pub const TURN_HOMES: &[TurnHome] = &[TurnHome {
         "config/skills",
         "antigravity-cli/skills",
         "antigravity-cli/conversations",
+        INDEX,
         "antigravity-cli/brain",
         "antigravity-cli/annotations",
         "antigravity-cli/implicit",
@@ -243,7 +247,8 @@ impl TurnHome {
             let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
                 continue;
             };
-            if std::fs::symlink_metadata(&target).is_err() {
+            let makes = *rel == INDEX && target.parent().is_some_and(Path::is_dir);
+            if !makes && std::fs::symlink_metadata(&target).is_err() {
                 continue;
             }
             if let (Ok(dir), Ok(name)) = (Folder::open(root, parent, true), c_name(name)) {
@@ -2192,6 +2197,21 @@ mod tests {
                 std::fs::read_link(home.join("antigravity-cli/conversations")).unwrap(),
                 own.join("antigravity-cli/conversations")
             );
+            // The list is every turn's, linked even before the bot's first agy made it: SQLite follows the link.
+            rusqlite::Connection::open(home.join(INDEX))
+                .unwrap()
+                .execute_batch(
+                    "PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS conversation_summaries (id TEXT);
+                     INSERT INTO conversation_summaries VALUES ('one');",
+                )
+                .unwrap();
+            let listed: i64 = rusqlite::Connection::open(own.join(INDEX))
+                .unwrap()
+                .query_row("SELECT count(*) FROM conversation_summaries", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(listed, turns.len() as i64 + 1);
             assert_eq!(
                 std::fs::read_link(home.join("GEMINI.md")).unwrap(),
                 own.join("GEMINI.md")

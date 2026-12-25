@@ -597,6 +597,27 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     expect(saved.companies[0]!.lastUrl).toBe(at);
   });
 
+  it("shows a company's own page colour behind it, now and at the next start", () => {
+    const shell = started(makeShell(two()));
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    const wc = wcOf(shell, 'cbeta');
+    win.setBackgroundColor.mockClear();
+    wc.emit('did-change-theme-color', {}, '#0B0B0B');
+    expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#0B0B0B');
+    // a page with no colour of its own, one that is no colour, and a sign-in provider's change nothing
+    wc.emit('did-change-theme-color', {}, null);
+    wc.emit('did-change-theme-color', {}, 'red');
+    wc.setURL('https://accounts.example/sign-in');
+    wc.emit('did-change-theme-color', {}, '#FFFFFF');
+    expect(shell.company('cbeta')?.ground).toBe('#0B0B0B');
+    // the other company has none: the computer's
+    shell.switchTo('cacme');
+    expect(win.setBackgroundColor).toHaveBeenLastCalledWith('#E9E9E9');
+    shell.setQuitting();
+    const saved = C.parseCompanies(JSON.parse(fs.readFileSync(path.join(dataDir, 'companies.json'), 'utf8')));
+    expect(saved.companies.map((c) => c.ground)).toEqual([undefined, '#0B0B0B']);
+  });
+
   it('skips a destroyed page or window on full screen, dom-ready and a theme change', () => {
     const shell = started(makeShell(two()));
     const gone = wcOf(shell, 'cacme');

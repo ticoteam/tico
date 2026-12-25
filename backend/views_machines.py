@@ -112,7 +112,14 @@ def prime_machines(c: Any, slugs: Any):
             CONFIG_SQL,
             {(s,): BS.OneRow((all_configs[s]["config"],)) if s in all_configs else None for s in part},
         )
-        read_cache.prime(c, OPERATOR_SQL, {(s,): all_configs.get(s) for s in part})
+        read_cache.prime(
+            c,
+            OPERATOR_SQL,
+            {
+                (s,): read_cache.one_col("owner_id", all_configs[s]["owner_id"]) if s in all_configs else None
+                for s in part
+            },
+        )
         for statement, query in (
             (ROW_SQL, f"SELECT * FROM agents WHERE bot IN ({marks})"),
             ("SELECT * FROM bot_status WHERE bot=?", f"SELECT * FROM bot_status WHERE bot IN ({marks})"),
@@ -181,14 +188,15 @@ def machine(c: Any, bot: Any) -> dict[str, Any]:
     # Online is contact; awake is contact that has lasted. A machine waking for a few seconds
     # is online and takes no work, so say which of the two a queued request is waiting for.
     awake = online and Execution.awake(row["awake_since"], now, row["platform"])
-    # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py). A missing
+    # The declared access has its own route, behind the bot's visibility (backend/bot_tools.py), and its slash
+    # commands are the chat's (backend/chat_goals.py). A missing
     # subscription sign-in the Gateway covers meanwhile is no problem (backend/models_preset.py as_served).
     from .models_preset import as_served  # pyright: ignore[reportUnknownVariableType] - models_preset is partly untyped: as_served
 
     # /api/employees and Health check each bot against the same report for its computer.
     document = read_cache.readiness(c, row["runner_id"], row["readiness"])
     detail: dict[str, Any] = {
-        k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k != "tools"
+        k: v for k, v in cast("dict[str, Any]", bot_readiness(document, bot)).items() if k not in ("tools", "commands")
     }
     detail = cast("dict[str, Any]", as_served(c, bot, document, V._lapsed_plan(c, bot, row, document, detail)))  # pyright: ignore[reportPrivateUsage] - views' own _lapsed_plan, read through V so a patch of views reaches it
     return {
@@ -1012,6 +1020,9 @@ def queued_label(
     ):
         # On Linux, a person's priority cannot make memory available for another process.
         label = "Saved — waiting: " + hold[1]
+    elif start_places.disk_full(c, cast("dict[str, Any]", location["machine"] or {}).get("runner_id")):  # pyright: ignore[reportUnknownMemberType] - untyped start_places.disk_full
+        computer = cast("dict[str, Any]", location["machine"] or {}).get("label") or ""
+        label = "Saved — " + wait_reasons.say("disk_full", computer=computer)[0]
     elif not location["ready"]:
         problems: list[Any] = cast("dict[str, Any]", location.get("readiness") or {}).get("problems") or []
         if any(str(p).startswith("No AI provider is chosen") for p in problems):

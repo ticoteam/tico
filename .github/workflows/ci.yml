@@ -1,6 +1,7 @@
 # One release check for one candidate, split across isolated native VMs that run side by side.
-# The VMs are RunsOn instances in Tico's own AWS account (dispatched runs only, never fork code).
-# TICO_CI_HOSTED=true runs them on GitHub-hosted runners instead (docs/releasing.md#tests-on-a-pr).
+# The VMs are GitHub-hosted runners, free for this public repository. When GitHub is slow to start the first job, or with
+# TICO_CI_HOSTED=false, they are machines in Tico's own AWS account (dispatched runs only, never fork code;
+# docs/releasing.md#tests-on-a-pr).
 # No PR/push tests, schedule or publication: the release train (train.yml), a hotfix (hotfix.yml) or a person dispatches
 # it for an exact commit and version, and release.yml and the release train find the run by its title.
 # It builds the release once: the Linux runner and relay binaries and the three images for both architectures, pushed by
@@ -65,7 +66,19 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+    outputs:
+      github_full: ${{ steps.wait.outputs.github_full }}
     steps:
+      # This job waited for a GitHub runner like every job after it will. More than two minutes sends those to our own.
+      - name: Time this job's wait for a GitHub runner
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          waited=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name == "ceiling") | (.started_at | fromdate) - (.created_at | fromdate)') || waited=
+          echo "waited ${waited:-an unknown number of} seconds"
+          if [[ "$waited" =~ ^[0-9]+$ ]] && [ "$waited" -gt 120 ]; then echo "github_full=true" >> "$GITHUB_OUTPUT"; fi
       # `shell: bash` adds pipefail: under the default `bash -e`, a failed lookup counted 0 runs and the run went ahead.
       # A count that cannot be read fails this job without the ceiling's message: an error, not a hold.
       - name: Count today's full validations
@@ -86,10 +99,9 @@ jobs:
   # What to validate: the requested candidate against the requested published release.
   candidate:
     needs: ceiling
-    # Every validation's critical path (this job, the Linux binaries, the images) runs on RunsOn: no disk clean-up, and the
-    # x86_64 binaries build in about 2 minutes there against about 5 on a hosted runner.
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.ceiling.outputs.github_full != 'true' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-2cpu-x64' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     outputs:
+      github_full: ${{ needs.ceiling.outputs.github_full }}
       sha: ${{ steps.pick.outputs.sha }}
       previous: ${{ steps.pick.outputs.previous }}
       version: ${{ steps.pick.outputs.version }}
@@ -166,7 +178,7 @@ jobs:
   # main writes. Linux builds are static (musl): the images, Linux checkouts and
   # the gate all run these same files. Spot VMs: an interrupted build is rerun automatically and pushes by digest again.
   # The x86_64 build is on the validation's critical path (its images, then the product part, wait for it) and took
-  # 117 s on 4 vCPUs (v0.6.457) where arm64 took 67 s: it builds on 8.
+  # 117 s on 4 vCPUs (v0.6.457) where arm64 took 67 s: on RunsOn it builds on 8.
   native-linux:
     needs: candidate
     strategy:
@@ -174,12 +186,15 @@ jobs:
         include:
           - {arch: x64, name: linux-x86_64, target: x86_64-unknown-linux-musl}
           - {arch: arm64, name: linux-arm64, target: aarch64-unknown-linux-musl}
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.candidate.outputs.github_full != 'true' && (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-{0}cpu-{1}', matrix.arch == 'x64' && '8' || '4', matrix.arch) || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner={1}cpu-linux-{2}{3}', github.run_id, matrix.arch == 'x64' && '8' || '4', matrix.arch, matrix.arch == 'x64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 20
     steps:
-      - name: Free disk on a GitHub-hosted runner (about 14 GB free there; RunsOn's volume is 30 GB)
-        if: vars.TICO_CI_HOSTED == 'true'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Free disk on a GitHub-hosted runner that has less than 30 GB
+        if: runner.environment == 'github-hosted'
+        run: |
+          free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          echo "$free GB free"
+          [ "$free" -ge 30 ] || sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.candidate.outputs.sha }}
@@ -198,7 +213,7 @@ jobs:
           exit "$status"
       # Every gate part waits for this build (about 3 min uncached). Cache compiled dependencies as on macOS: keyed on
       # Cargo.lock, toolchain and target; only Release validation runs on main write it.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             runner-rs -> target
@@ -252,26 +267,31 @@ jobs:
         image: [tico, tico-runner, tico-updater]
         platform: [amd64, arm64]
     # Each architecture builds natively: emulating npm and pip installs is slow and flaky.
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && (matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}/extras=s3-cache', github.run_id, matrix.platform == 'arm64' && 'arm64' || 'x64', matrix.platform != 'arm64' && '/family=m8+m7+m6+r8+r7' || '') }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.candidate.outputs.github_full != 'true' && (matrix.platform == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && format('tico-public-4cpu-{0}', matrix.platform == 'arm64' && 'arm64' || 'x64') || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-{1}{2}/extras=s3-cache', github.run_id, matrix.platform == 'arm64' && 'arm64' || 'x64', matrix.platform != 'arm64' && '/family=m8+m7+m6+r8+r7' || '') }}
     timeout-minutes: 30
     permissions:
       actions: read   # watches this run's native-linux build
       contents: read
       packages: write
     steps:
-      - name: Free disk on a GitHub-hosted runner (about 14 GB free there; RunsOn's volume is 30 GB)
-        if: vars.TICO_CI_HOSTED == 'true'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Free disk on a GitHub-hosted runner that has less than 30 GB
+        if: runner.environment == 'github-hosted'
+        run: |
+          free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          echo "$free GB free"
+          [ "$free" -ge 30 ] || sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.candidate.outputs.sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Finished layers are kept in the registry. The repository's Actions cache holds 10 GB and is always full, and a
+      # server image whose Python has to be compiled again takes more than 12 minutes.
       # The image's stage without the binary (Dockerfile server-without-binary, runner-without-binary), built into this
       # builder's cache with the build arguments below, so the build after the binaries arrive only adds the binary and
       # the image's settings (the tico-runner build took 107 s after the binaries on v0.6.457). A candidate frozen before
@@ -312,7 +332,7 @@ jobs:
             TICO_REPOSITORY=${{ github.repository }}
             ${{ steps.page-assets-base.outputs.arg }}
           push: false
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
+          cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }}
       # The wait reads this run's jobs in 30-job pages within an elapsed-time bound (scripts/ci/wait_for_jobs.py): a
       # 100-job page answered HTTP 502 for a whole retry while 30-job pages answered (run 48444715106, attempt 2).
       - if: matrix.image != 'tico-updater'
@@ -361,8 +381,9 @@ jobs:
             TICO_REPOSITORY=${{ github.repository }}
             ${{ steps.page-assets-base.outputs.arg }}
           outputs: type=image,name=ghcr.io/ticoteam/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
-          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }},mode=max
+          cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }}
+          # Only main writes it: every branch's release check and every pull request reads the same one.
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/ticoteam/tico-build-cache:{0}-{1},mode=max,ignore-error=true', matrix.image, matrix.platform) || '' }}
       - if: matrix.image == 'tico'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,8 +430,8 @@ jobs:
     permissions:
       contents: read
       actions: read   # product watches this run's image builds; every part watches the Linux binary build
-    # The gate needs 35 GiB free (Docker images, browsers, Rust targets); the default RunsOn disk leaves about 10.
-    # Spot, like every RunsOn job: RunsOn reruns a part whose VM is reclaimed (twice at most), and AWS does not bill a
+    # The gate needs 35 GiB free (Docker images, browsers, Rust targets); the default RunsOn disk leaves about 10, so its
+    # label asks for 80 GB. Spot, like every RunsOn job: RunsOn reruns a part whose VM is reclaimed (twice at most), and AWS does not bill a
     # Spot VM reclaimed in its first hour. Disks use the free gp3 speed (125 MiB/s).
     # Every part runs on 4 vCPUs; more shards, not bigger VMs, for speed.
     timeout-minutes: 45
@@ -421,9 +442,9 @@ jobs:
       fail-fast: ${{ inputs.anchor != '' }}
       # The VMs: the full validation's (release_increment.full_matrix), or an incremental plan's (--plan).
       matrix: ${{ fromJSON(needs.candidate.outputs.matrix) }}
-    # An incremental validation's python and browser VMs run on hosted runners; its product VM needs the 35 GiB disk
-    # and the Docker images, so it stays on RunsOn.
-    runs-on: ${{ (vars.TICO_CI_HOSTED == 'true' || (inputs.anchor != '' && matrix.part != 'product')) && 'ubuntu-24.04' || format('runs-on={0}/runner={1}/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, matrix.runner) }}
+    # With TICO_CI_HOSTED=false an incremental validation's python and browser VMs still run on hosted runners. When
+    # GitHub is full they move with the rest.
+    runs-on: ${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' || (inputs.anchor != '' && matrix.part != 'product')) && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner={1}/family=m8+m7+m6+r8+r7/volume=80gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id, matrix.runner) }}
     env:
       CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
       PREVIOUS_RELEASE: ${{ needs.candidate.outputs.previous }}
@@ -459,13 +480,16 @@ jobs:
           import os, re
           assert re.fullmatch(r'[0-9a-f]{40}', os.environ['CANDIDATE_SHA']), 'A full lowercase commit SHA is required'
           assert re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', os.environ['PREVIOUS_RELEASE']), 'A stable previous release is required'
-          # A RunsOn VM is a self-hosted runner, but like a GitHub-hosted one it is launched for this job alone.
+          # A RunsOn or CI pool VM is a self-hosted runner, but like a GitHub-hosted one it is launched for this job alone.
           kind = os.environ['TICO_HOSTED_ENVIRONMENT']
           instance = os.environ.get('RUNS_ON_INSTANCE_ID', '')
           if kind == 'self-hosted' and re.fullmatch(r'i-[0-9a-f]{8,17}', instance) \
                   and os.environ.get('RUNNER_NAME', '').startswith(f'runs-on--{instance}--'):
               kind = 'runs-on'
-          assert kind in ('github-hosted', 'runs-on'), 'A GitHub-hosted or RunsOn VM is required'
+          elif kind == 'self-hosted' and os.environ.get('RUNNER_NAME', '').startswith('tico-public-') \
+                  and os.environ.get('ACTIONS_RUNNER_HOOK_JOB_STARTED') == '/opt/no-forks.sh':
+              kind = 'ci-pool'
+          assert kind in ('github-hosted', 'runs-on', 'ci-pool'), 'A GitHub-hosted, RunsOn or CI pool VM is required'
           with open(os.environ['GITHUB_ENV'], 'a') as stream:
               stream.write(f'TICO_HOSTED_ENVIRONMENT={kind}\n')
           PY
@@ -479,7 +503,9 @@ jobs:
         with:
           ref: ${{ needs.candidate.outputs.sha }}
           path: candidate
+          # The whole history, without old versions of files: git fetches one if a test asks for it.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Runtime and disposable capacity preflight
         run: python3 validation-control/scripts/hosted_release_check.py prepare
@@ -524,9 +550,9 @@ jobs:
           then needed=true; fi
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
       - if: steps.browsers.outputs.needed == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: candidate/package-lock.json
       - if: steps.browsers.outputs.needed == 'true'
@@ -549,8 +575,9 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium webkit
       # Tests that build other Rust code still find a toolchain. Installed before the waits below, so it overlaps them.
+      # A python VM that needs no release binaries runs no test that builds Rust, so it keeps the image's own.
       - name: Install Rust
-        if: matrix.part != 'browser'
+        if: matrix.part != 'browser' && matrix.binaries != 'no'
         run: |
           rustup toolchain install 1.99 --profile minimal
           rustup default 1.99
@@ -761,14 +788,14 @@ jobs:
         run: |
           if [ -x scripts/cli_contract.sh ]; then echo "check=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::this candidate predates scripts/cli_contract.sh; the real CLIs were not checked"; fi
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.has.outputs.check == 'true'
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Install Rust
         if: steps.has.outputs.check == 'true'
         run: rustup toolchain install 1.99 --profile minimal && rustup default 1.99
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.has.outputs.check == 'true'
         with:
           workspaces: runner-rs -> target
@@ -813,7 +840,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && 'ubuntu-24.04' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && needs.candidate.outputs.github_full != 'true' && 'ubuntu-24.04' || vars.TICO_CI_POOL == 'true' && github.ref == 'refs/heads/main' && 'tico-public-4cpu-x64' || format('runs-on={0}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=30gb:gp3:125mbs:3000iops/extras=s3-cache', github.run_id) }}
     timeout-minutes: 25
     env:
       TICO_BROWSER_CHANNEL: ''
@@ -840,9 +867,9 @@ jobs:
           persist-credentials: false
       - uses: ./validation-control/.github/actions/sqlite
       - run: rm -rf validation-control
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1021,7 +1048,7 @@ jobs:
       # the test the same day (scripts/ci/tell_release_owner.sh). main-red.yml still reviews the suspect pull requests.
       # The train's files: the hold step runs scripts/release_train.py, which loads these at import (train.yml's guard).
       - if: needs.release-check.result == 'failure'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
         with:
           persist-credentials: false

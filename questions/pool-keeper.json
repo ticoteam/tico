@@ -1,0 +1,32 @@
+{
+  "id": "pool-keeper",
+  "version": 2,
+  "owner": "ana",
+  "summary": "Would moving one agent to another computer of its Pool help, and to which one? Asked while a computer is full or the Pool has guidance in plain English; both choices are dynamic, over the agents and computers the server found it may use.",
+  "state": ["guidance", "now", "computers", "agents", "jobs"],
+  "questions": {
+    "agent": {
+      "type": "choice",
+      "dynamic": true,
+      "instructions": {
+        "question": "Which one agent, if any, should move to another of the `computers` now?",
+        "focus": "Follow `guidance` first when it has something to say about where agents or jobs run. Otherwise move an agent only off a computer that is `full`, and pick one that takes much of its time there while another computer has room; or, when `guidance` is not empty and does not speak against it, off a rented computer that can pause (`owned` and `always_on` both false) onto an owned one with plenty of room, since that saves money.",
+        "not_for": "An agent that already is where `guidance` wants it. An owned computer that is only busy, not `full`, when `guidance` says nothing about it."
+      },
+      "criteria": {"leave": "No agent needs to move now, or the facts do not settle it"}
+    },
+    "computer": {
+      "type": "choice",
+      "dynamic": true,
+      "instructions": {
+        "question": "Which computer should `moving` run on?",
+        "focus": "Follow `guidance` first. Otherwise prefer the computer with the most room, and one the company owns over a rented one when both have room."
+      },
+      "criteria": {"stay": "It should stay on the computer it is on now"}
+    }
+  },
+  "thresholds": {
+    "agent": 0.6,
+    "computer": 0.6
+  }
+}

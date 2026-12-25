@@ -1,0 +1,20 @@
+# The GitHub listener of one company, %i. It may restart at any time: its state is on disk, and running jobs go on.
+[Unit]
+Description=Tico CI listener for %i
+After=network-online.target tico-ci-compute@%i.service
+Wants=network-online.target tico-ci-compute@%i.service
+
+[Service]
+User=tico-ci-%i
+StateDirectory=tico-ci-%i
+StateDirectoryMode=0700
+ExecStart=/opt/tico-ci/now/ci-runner /etc/tico-ci/%i/listener.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

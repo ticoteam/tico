@@ -11,6 +11,7 @@ import { answered, answering } from './answered';
 import { pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
 import { loadTask } from './routing';
 import { TaskChat, TaskPage } from './TaskPage';
+import { asksRange, ranged } from '@/test/ranged';
 import { plainTaskUrl } from '@/test/taskReads';
 import { OPEN_THREAD_KEY, readPref } from '@/prefs';
 
@@ -36,6 +37,7 @@ function serve(reply: (url: string, method: string, body: Record<string, unknown
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     if (method !== 'GET') sent.push({ method, url, body });
     const r = (await reply(url, method, body, String(sentUrl))) ?? base(url);
+    if (asksRange(init) && typeof r.body === 'string') return ranged(r.body);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
@@ -526,7 +528,7 @@ describe('one open task', () => {
       if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [notes] } };
       if (url.endsWith('/api/v2/files/f6/info')) return { status: 200, body: { file: { id: 'f6', name: 'notes.txt', title: 'Launch notes', mime: 'text/plain', library_kind: 'document', version: 2 } } };
       if (url.endsWith('/api/v2/files/f6/versions')) return { status: 200, body: { versions: [{ version: 2, current: true, mime: 'text/plain', name: 'notes.txt' }] } };
-      if (url.endsWith('/api/v2/files/f6/versions/2')) return { status: 200, body: 'Ship on Friday after the review.' };
+      if (url.endsWith('/api/v2/files/f6?v=2')) return { status: 200, body: 'Ship on Friday after the review.' };
       return base(url);
     });
     show(<TaskPage task="12" tab="details" file="f6" />, '/tasks/p1/12/details?file=f6');
@@ -793,6 +795,22 @@ describe('the task’s More menu', () => {
     await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/snooze'));
     const until = new Date(String(sent.at(-1)?.body.until));
     expect(until.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('means the day after today by Tomorrow, in a page opened the day before', async () => {
+    serve((url, method) => (method === 'POST' ? { status: 200, body: { task: task() } } : base(url)));
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 18, 17, 0) });
+    try {
+      details();
+      await more();
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Snooze' }));
+      vi.setSystemTime(new Date(2026, 10, 19, 9, 0));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Tomorrow' }));
+      await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/snooze'));
+      expect(sent.at(-1)?.body.until).toBe(new Date(2026, 10, 20).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks before deleting, then deletes and goes to the pipeline @s58', async () => {
@@ -1311,7 +1329,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
       if (method === 'PATCH' && url.endsWith('/api/v2/files/f7')) return ok;
       if (url.endsWith('/api/v2/files/f7/info')) return { status: 200, body: { file: { id: 'f7', name: 'letter-v1.md', title: 'Letter draft', mime: 'text/markdown', library_kind: 'document', version: 1 } } };
       if (url.endsWith('/api/v2/files/f7/versions')) return { status: 200, body: { versions: [{ version: 1, current: true, mime: 'text/markdown', name: 'letter-v1.md' }] } };
-      if (url.endsWith('/api/v2/files/f7/versions/1')) return { status: 200, body: 'Dear Dana,' };
+      if (url.endsWith('/api/v2/files/f7?v=1')) return { status: 200, body: 'Dear Dana,' };
       return files(url);
     };
 
@@ -1337,7 +1355,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
 
     it('restore a page as a page for a writer of it, who need not move the task', async () => {
-      const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: true, links: [], writers: [] };
+      const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', versions: [{ ...draft.versions[0], mime: 'text/html' }], page_archived: true, links: [], writers: [] };
       serve((url, method) => {
         if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/pages/f5')) return { status: 200, body: { page: { file_id: 'f5', archived: false } } };
@@ -1351,7 +1369,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
 
     it('restore a page whose file was archived by clearing the file’s flag', async () => {
-      const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: false, links: [], writers: [] };
+      const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', versions: [{ ...draft.versions[0], mime: 'text/html' }], page_archived: false, links: [], writers: [] };
       serve((url, method) => {
         if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/files/f5')) return ok;
@@ -1365,7 +1383,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
 
     it('restore a page archived both as a page and as a file by clearing both', async () => {
-      const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: true, file_archived: true, links: [], writers: [] };
+      const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', versions: [{ ...draft.versions[0], mime: 'text/html' }], page_archived: true, file_archived: true, links: [], writers: [] };
       serve((url, method) => {
         if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/pages/f5')) return { status: 200, body: { page: { file_id: 'f5', archived: true } } };

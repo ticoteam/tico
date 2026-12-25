@@ -1,34 +1,12 @@
 import { useRef } from 'react';
 import { useAction, type Result } from '@/actions';
 import { useIdentities } from '@/data';
+import { SNOOZES } from '@/features/task/exports';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import type { Pipeline, Skipped } from './queries';
-
-const atMidnight = (d: Date) => {
-  d.setHours(0, 0, 0, 0);
-  return d.toISOString();
-};
-const inDays = (n: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + n);
-  return atMidnight(d);
-};
-const nextMonday = () => {
-  const d = new Date();
-  d.setDate(d.getDate() + (((8 - d.getDay()) % 7) || 7));
-  return atMidnight(d);
-};
-
-/** The old app's snooze choices (ui/app/stage-menu.ts): each wakes at local midnight. */
-export const snoozeChoices = () => [
-  { label: 'Tomorrow', until: inDays(1) },
-  { label: 'Next week', until: nextMonday() },
-  { label: 'In two weeks', until: inDays(14) },
-  { label: 'In a month', until: inDays(30) },
-];
 
 /** Move to ›, Assign to ›, Snooze ›, then Close: what both a stage's "⋯" and the Select bar do to a set of tasks. */
 function useMany(ids: readonly string[], after?: (remaining: string[]) => void) {
@@ -66,8 +44,8 @@ function Subs({ p, ids, except, label, after }: { p: Pipeline; ids: readonly str
         ))}
       </MenuSub>
       <MenuSub label={label('Snooze')}>
-        {snoozeChoices().map((c) => (
-          <MenuItem key={c.label} label={c.label} onSelect={() => many.snooze(c.until)} />
+        {SNOOZES.map((c) => (
+          <MenuItem key={c.label} label={c.label} onSelect={() => many.snooze(c.until())} />
         ))}
       </MenuSub>
     </>

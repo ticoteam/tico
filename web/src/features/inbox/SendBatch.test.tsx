@@ -64,13 +64,32 @@ describe('SendBatch', () => {
     expect(isSendAsk(other)).toBe(false);
 
     const single = collapseSendAsks([other, s1]);
-    expect(single.batch).toHaveLength(0);
+    expect(single.batches).toHaveLength(0);
     expect(single.items).toHaveLength(2);
 
     const grouped = collapseSendAsks([other, s1, s2, pinned]);
-    expect(grouped.batch.map((i) => i.item_ref)).toEqual([s1.item_ref, s2.item_ref]);
+    expect(grouped.batches[0]!.map((i) => i.item_ref)).toEqual([s1.item_ref, s2.item_ref]);
     expect(grouped.items.map((i) => i.item_ref)).toEqual([other.item_ref, s1.item_ref, pinned.item_ref]);
     expect(grouped.items[1]!.title).toBe('Send 2 emails?');
+  });
+
+  it('keeps approvals labeled as tests out of the regular batch, even when a second one arrives', () => {
+    const r1 = makeSend(1);
+    const t2 = makeSend(2, { title: 'Send: [TEST 1] Pitch 2 → a2@example.com' });
+    const r3 = makeSend(3);
+    const t4 = makeSend(4, { title: 'Send: [Test-2]: Pitch 4 → a4@example.com' });
+    expect(collapseSendAsks([r1, t2, r3]).batches).toEqual([[r1, r3]]);
+    const mixed = collapseSendAsks([r1, t2, r3, t4]);
+    expect(mixed.batches).toEqual([[r1, r3], [t2, t4]]);
+    expect(mixed.items.map((i) => i.item_ref)).toEqual([r1.item_ref, t2.item_ref]);
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <SendBatchCard batch={mixed.batches[1]!} onExpand={vi.fn()} onStep={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole('button', { name: 'Select previewed' })).toBeNull();
+    expect(opMock).not.toHaveBeenCalled();
   });
 
   it('fetches previews lazily on expand (oks + email/sends) and approves only explicitly selected complete emails', async () => {
@@ -112,7 +131,7 @@ describe('SendBatch', () => {
 
     // Zero preview fetches on mount (S1/S4), all unchecked (S2), Skip disabled when last (S7).
     expect(opMock).not.toHaveBeenCalled();
-    expect((screen.getByRole('button', { name: 'Approve 0' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Skip' }) as HTMLButtonElement).disabled).toBe(true);
 
     // Expand first row to fetch both /oks and /email/sends and render full body + separate To/Cc.
@@ -125,12 +144,18 @@ describe('SendBatch', () => {
     // Second row has detail.shown_hash === null (unbound): stays unselectable even after preview (N1).
     fireEvent.click(previewBtns[1]!);
     await screen.findByText('Hello body for e2');
-    const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
-    expect(boxes[0]!.checked).toBe(false);
-    expect(boxes[0]!.disabled).toBe(false);
-    expect(boxes[1]!.disabled).toBe(true);
+    const box = (n: number) => screen.getByRole('checkbox', { name: `Select Subject e${n}` });
+    expect(box(1).getAttribute('aria-checked')).toBe('false');
+    expect(box(1).getAttribute('aria-disabled')).not.toBe('true');
+    expect(box(2).getAttribute('aria-disabled')).toBe('true');
 
-    fireEvent.click(boxes[0]!);
+    fireEvent.click(box(1));
+    expect(box(1).getAttribute('aria-checked')).toBe('true');
+    // one button picks every previewed email, then none
+    fireEvent.click(screen.getByRole('button', { name: 'Select none' }));
+    expect(box(1).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Select previewed' }));
+    expect(box(2).getAttribute('aria-checked')).toBe('false');
     const approveBtn = screen.getByRole('button', { name: 'Approve 1' }) as HTMLButtonElement;
     expect(approveBtn.disabled).toBe(false);
     fireEvent.click(approveBtn);

@@ -1,7 +1,7 @@
 // What the routes and the shell use before a page's code loads: the reads, the address checks and the menu's
 // pipelines. No components here: the first load imports this file, and a page comes through exports.ts with its route.
-export { allTasksQuery, featuresPipeline, requestersQuery, inOrder, isFiltered, loadMore, pausedOf, pipelinesQuery, pipelineTasksQuery, shelfQuery, stageCount, stagePriorityQuery, taskHitsQuery, useStageSort, flowCountQuery, flowQuery, snoozeForYou, useFlowCountRefresh, useFlowListLive, tagsQuery, tagQuery, useThreadTasks } from './queries';
-export { forYouRows, isNeedsYouRead, leaveNeedsYou, needsYouIds, needsYouLeft, needsYouRows, needsYouTasks, needsYouWithout, settleNeedsYou, useNeedsYou, useNeedsYouDrawn, useNeedsYouRead, waitsOnMe, yoursFirst } from './needs';
+export { allTasksQuery, featuresPipeline, requestersQuery, inOrder, isFiltered, loadMore, pausedOf, pipelinesQuery, pipelineTasksQuery, shelfCountQuery, shelfQuery, stageCount, stagePriorityQuery, taskHitsQuery, useStageSort, flowCountQuery, flowCountStatusQuery, flowQuery, snoozeForYou, useFlowCountRefresh, useFlowListLive, tagsQuery, tagQuery, useThreadTasks } from './queries';
+export { forYouRows, isNeedsYouRead, leaveNeedsYou, needsReady, needsYouIds, needsYouLeft, needsYouRows, needsYouTasks, needsYouWithout, settleNeedsYou, useNeedsYou, useNeedsYouDrawn, useNeedsYouRead, waitsOnMe, yoursFirst } from './needs';
 export type { ForYouRow } from './needs';
 export type { ApprovalItem, FlowTaskless, Requester } from './queries';
 export type { Pipeline, Stage, TaskItem, Filters, Flow, FlowItem, FlowRequest, Sort } from './queries';

@@ -70,7 +70,7 @@ def switch(api, m, on, token="ana-test", expected=200):
 
 
 def listed(api, m):
-    return next(x for x in get(api, "operations")["machines"] if x["id"] == m["runner_id"])
+    return next(x for x in get(api, "operations")["computers"] if x["id"] == m["runner_id"])
 
 
 def turn(api, m, bot="ops"):

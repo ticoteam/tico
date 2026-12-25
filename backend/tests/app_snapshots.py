@@ -281,7 +281,8 @@ def migration_key(monkeypatch, own):
     the copy, by identity: a patched target need not be hashable."""
     from backend import sources
 
-    if getattr(sys.modules.get("time_machine"), "coordinates_stack", None):
+    clock = sys.modules.get("time_machine")
+    if clock is not None and clock.escape_hatch.is_travelling():
         return None
     parts = ["migrated", datetime.now(timezone.utc).date().isoformat(), f"scope {sources.scope()}"]
     parts += sorted(f"env {k}={v}" for k, v in os.environ.items() if k.startswith(("TICO_", "HUB_")))

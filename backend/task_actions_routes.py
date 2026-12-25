@@ -161,7 +161,7 @@ def task_run_model(request: Request, tid: str, body: M.TaskRunModel, deps: Injec
     def work(c):
         who = request.state.identity
         task_id = deps.auth.resolve_task(c, who, tid)
-        deps.auth.task(c, who, task_id)
+        deps.auth.task(c, who, task_id, tags=False)
         return settings_admin.set_task_run_model(c, who, task_id, body)
 
     return deps.mutate(request, body, work)
@@ -475,10 +475,10 @@ def core(
                 asked_agent_ops = assistant_instruction(c, who, request_id) if assistant_direct(who.actor) else None
             request_id = None
         # A subtask for a person under a private task with no person on it, filed by the bot that owns it, makes them
-        # its reader.
-        reach_to = privacy.reach_for(c, source, owner, H.task(c, parent_id) if parent_id else None)
-        if parent_id:
-            auth.task(c, who, parent_id)
+        # its reader. The parent is read once, untagged: nothing before the write changes it, and none of its uses below
+        # reads a tag.
+        parent = auth.task(c, who, parent_id, tags=False) if parent_id else None
+        reach_to = privacy.reach_for(c, source, owner, parent)
         check, unchecked = None, None
         if body.check_model is not None or body.check_role not in (None, "review"):
             check = check_choice(c, who, body, owner, parent_id)
@@ -502,8 +502,7 @@ def core(
                 )
                 run_model["compact_at"] = body.compact_at
         for other, _ in others:
-            auth.task(c, who, other)
-        parent = H.task(c, parent_id) if parent_id else None
+            auth.task(c, who, other, tags=False)
         # A copy of private words is private. A hand-off to Agent Ops quotes the person's cited message (below): private
         # when a task it belongs to is. The Assistant's to a helper quotes the person's own Assistant chat
         # (assistant.instruction), private by its audience.
@@ -639,7 +638,7 @@ def core(
             )
         if row.get("reused"):
             return {"task": task_view(row, c, visible_sql=auth.task_sql(c, who), who=who)}
-        if routed and not (H.task(c, row["id"]) or {}).get("owner_id"):
+        if routed and not (H.task_untagged(c, row["id"]) or {}).get("owner_id"):
             # A stage rule held its person out: routed work always has a named owner, so nothing is filed.
             raise Problem("route", "The stage's rules held it; routed work needs a named owner", 422)
         c.execute("UPDATE tasks SET acceptance=? WHERE id=?", (encode(body.acceptance_criteria), row["id"]))
@@ -775,7 +774,7 @@ def core(
             changed = TR.relate(c, who.actor, row["id"], other, kind, mover=mover(c, who) or None)
             readback += TR.readback(c, row["id"], other, kind, changed=changed)
         if body.live_meeting_id:
-            filed_task = H.task(c, row["id"])
+            filed_task = H.task_untagged(c, row["id"])
             assert filed_task is not None  # the task this call just filed
             calls().check_audience(
                 c,
@@ -850,8 +849,11 @@ def core(
     def saved_retry(request, who):
         """Whether this request's Idempotency-Key already has a saved answer: `mutate` replays it without the write, so
         the Task Creation Rule does not check it again (a retry makes no Decide call and charges no limit)."""
+        key = request.headers.get("idempotency-key")
+        if not key:
+            return False  # nothing is saved without a key, so no connection is taken to look
         with store.read() as c:
-            return store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
+            return store.saved(c, who, request.url.path, key)
 
     def prefetch_close(body):
         if body.entity or not body.primary_link or body.primary_status or body.private is True or body.live_meeting_id:
@@ -905,7 +907,7 @@ def core(
         (for_entity), and the tasks that reader may read (auth.task_sql). An unreadable parent is its normal 404 first,
         before any privacy refusal can say it exists."""
         if parent_id:
-            auth.task(c, who, parent_id)
+            auth.task(c, who, parent_id, tags=False)
         entity_id = entity_for_create(c, who, body, item, close_read)
         return entity_id, auth.task_sql(c, auth.run_viewer(c, who))
 
@@ -922,7 +924,7 @@ def core(
 
     def _readable_task(c, who, task_id):
         try:
-            auth.task(c, who, task_id)
+            auth.task(c, who, task_id, tags=False)
         except Problem:
             return False
         return True
@@ -1010,7 +1012,7 @@ def core(
         # A person's request to Agent Ops can change a task they own or asked for, as that person.
         who = delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
         task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if body.private is False and H.task_private(c, row) and (caller.role == "bot" or caller.task_actor):
             raise Problem(
                 "privacy",
@@ -1083,7 +1085,7 @@ def core(
         )
         warnings = after.get("warnings") if after else None
         return {
-            "task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who),
+            "task": task_view(after, c, visible_sql=auth.task_sql(c, who), who=who),
             **({"warnings": warnings} if warnings else {}),
             **org_rule_check.answer(rule_gate),
         }
@@ -1095,7 +1097,7 @@ def core(
             # Held before `human` was left out when not sent: every edit stored it as null, so null names nothing.
             del held["human"]
         body = M.TaskUpdate.model_validate(held)
-        row = H.task(c, replay["task"])
+        row = H.task_untagged(c, replay["task"])
         if row:
             # `send` refused it if the task changed since the hold (its version is the check's object), so this is
             # the version it was checked at; the route's guard ran there too, as the bot and its run.
@@ -1186,7 +1188,8 @@ router = api_routing.router()
 def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | None = None):
     """`view=detail`: the task page's read. It leaves out what that page reads elsewhere (its comments and messages
     come from the thread's timeline, its run from /execution) or never shows (its runs, who a comment reaches, what it
-    waits for), so a click on a task reads the task alone; the answer's shape is the same, those fields empty."""
+    waits for, the words of each past note), so a click on a task reads the task alone; the answer's shape is the
+    same, those fields empty."""
     from .github import refresh_task_prs
 
     auth, settings, store = deps.auth, deps.settings, deps.store
@@ -1203,6 +1206,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         who = request.state.identity
         # Each related task is read under the reader's own rule: reading this one grants no other.
         related_sql = auth.task_sql(c, who)
+        has_children = TR.has_children(c, tid)
         child_rows = (
             H._rows(
                 c.execute(
@@ -1216,7 +1220,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
                     (tid,),
                 )
             )
-            if TR.has_children(c, tid)
+            if has_children
             else []
         )
         child_refs = H.ticket_refs(c, [t["id"] for t in child_rows])
@@ -1231,24 +1235,13 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             }
             for t in child_rows
         ]
-        # The parent ticket, when there is one. Its title is given only when the reader may read it: auth.task
-        # refuses a task the reader cannot see, and then the parent is null.
-        parent = None
-        parent_id = TR.parent_of(c, tid)
-        if parent_id:
-            try:
-                parent_row = auth.task(c, who, parent_id)
-            except Problem:
-                parent_row = None
-            if parent_row:
-                parent = {"id": parent_id, "title": parent_row["title"], **H.ticket_refs(c, [parent_id])[parent_id]}
         from .chat_goals import may_direct
-        from .task_reads import comment_rights
+        from .task_reads import refuse_comment
         from .task_calls import can_work
         from .views import task_wait
 
         try:
-            comment_rights(c, auth, who, tid)
+            refuse_comment(c, auth, who, row)  # comment_rights, on the row auth.task already gave this reader
             can_comment = True
         except Problem:
             can_comment = False
@@ -1257,9 +1250,12 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         history = task_reads.readable_history(c, auth, who, H.task_history(c, tid, provenance=True), related_sql)
         history = task_reads.move_facts(c, history)
         lines = SRC.lookup(c, SRC.actors_of(history))
+        slim = view == "detail"
         for event in history:
             event["source"] = SRC.source_of(lines, event)  # reads `data`, which the answer leaves out
             event.pop("data", None)
+            if slim and event.get("field") == "note":
+                event["old"] = event["new"] = None
         # An ask's words come from the pages it showed (body_sources): a reader who may not open one reads none.
         from .files import readable_page_refs
 
@@ -1271,11 +1267,22 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # Whether the task's chat is its own thread (a task filed in its owner's main chat is not): the page opens
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
-        slim = view == "detail"
         parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
+        shown_task = s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts, has_children=has_children)
+        # The parent ticket, when there is one the reader's rule lists. Its title is given only when the reader may read
+        # it: auth.task, which also audits a read up the org chart, refuses the rest, and then the parent is null.
+        parent = None
+        if parent_id := shown_task["parent_id"]:
+            try:
+                parent_row = auth.task(c, who, parent_id, tags=False)
+            except Problem:
+                parent_row = None
+            if parent_row:
+                parent = {"id": parent_id, "title": parent_row["title"], **H.ticket_refs(c, [parent_id])[parent_id]}
+        can_move = s.mover(c, who)
         return {
             "task": {
-                **s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts),
+                **shown_task,
                 # Task comments have no followers; kept empty for older clients. `notify_done` holds the caller's opt-in.
                 "followers": [],
                 "notify_done": H.task_private_readable(c, who.actor, row)
@@ -1300,7 +1307,9 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             "comments": []
             if slim
             else s.visual_view(
-                c, who, turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)))
+                c,
+                who,
+                turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)), filtered=True),
             ),
             "execution": None if slim else task_execution(c, auth, settings, who, row),
             # Each agent on the task with its own session view (one row per agent, `session=` on the timeline).
@@ -1308,10 +1317,10 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             "comment_to": comment_to(c, who, row) if can_comment and not slim else None,
             "comment_delivery": delivery_choices(c, auth, who, row) if can_comment and not slim else None,
             "own_thread": own_thread,
-            "mover": s.mover(c, request.state.identity),
+            "mover": can_move,
             # Whether this reader may close it now: the check a close itself makes (task_calls.can_work), so the
             # approval card offers Close to whoever the server would let close it, a pipeline's manager included.
-            "can_close": row["status"] == "open" and can_work(c, who.actor, row, s.mover(c, who) or None),
+            "can_close": row["status"] == "open" and can_work(c, who.actor, row, can_move or None),
             "waiting_for": None if slim else task_wait(c, tid, settings),
             "runs": [] if slim else task_runs(c, who, tid),
             # The model a bot's check subtask runs on (backend/check_models.py), or null.
@@ -1341,7 +1350,7 @@ def task_execution_read(request: Request, tid: str, deps: Injected, agent: str |
     auth = deps.auth
     who = request.state.identity
     with deps.store.read_transaction() as c:
-        row = auth.task(c, who, auth.resolve_task(c, who, tid))
+        row = auth.task(c, who, auth.resolve_task(c, who, tid), tags=False)
         if not agent:
             return {"execution": task_execution(c, auth, deps.settings, who, row)}
         bot = H.resolve_actor(c, agent)
@@ -1561,8 +1570,10 @@ def create_task(request: Request, body: M.TaskFile):
 
     # A write the rule check holds, a saved retry, or a create whose item a task already holds (nothing is filed)
     # skips the Task Creation Rule's call.
-    with store.read() as c:
-        held = bool(body.primary_link) and s.held_item(c, who, body.primary_link) is not None
+    held = False
+    if body.primary_link:  # most creates name no item, and take no connection to look one up
+        with store.read() as c:
+            held = s.held_item(c, who, body.primary_link) is not None
     close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
     if body.route:
         rc = check_for(routed_to)
@@ -1712,7 +1723,7 @@ def task_delete(request: Request, tid: str, body: M.Empty, deps: Injected):
         from .task_delete import delete_tasks
 
         task_id = deps.auth.resolve_task(c, who, tid)
-        row = deps.auth.task(c, who, task_id)
+        row = deps.auth.task(c, who, task_id, tags=False)
         if row["requester_id"] != who.actor and not s.mover(c, who):
             raise Problem("forbidden", "Only the task's requester, or someone who may move any task, deletes it", 403)
         report = delete_tasks(c, [task_id], apply=True, actor=who.actor, keep_work=True)

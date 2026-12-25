@@ -70,7 +70,11 @@ export function PageTabs({ tabs, label, after }: PageTabsProps) {
   const [shown, setShown] = useState<number[] | null>(null);
   const sig = tabs.map((t) => `${t.label}${t.count ?? ''}`).join('|');
 
-  // desktop: fit as many tabs as cleanly fit, moving the rest into More
+  const over = !cards && shown ? tabs.filter((_, i) => !shown.includes(i)) : [];
+  const overCount = over.reduce((sum, t) => sum + (t.count ?? 0), 0);
+
+  // desktop: fit as many tabs as cleanly fit, moving the rest into More; again, before the paint, once More has the
+  // count of those (it is wider then)
   useLayoutEffect(() => {
     const el = row.current;
     if (!el || cards) {
@@ -99,7 +103,7 @@ export function PageTabs({ tabs, label, after }: PageTabsProps) {
       live = false;
       ro?.disconnect();
     };
-  }, [cards, onIdx, sig]);
+  }, [cards, onIdx, sig, overCount]);
 
   // phone: keep the open tab in view and fade where the strip runs off
   useLayoutEffect(() => {
@@ -137,8 +141,6 @@ export function PageTabs({ tabs, label, after }: PageTabsProps) {
     links[next]?.focus();
   };
 
-  const over = !cards && shown ? tabs.filter((_, i) => !shown.includes(i)) : [];
-  const overCount = over.reduce((sum, t) => sum + (t.count ?? 0), 0);
   const moreBtn = (hidden: boolean) => (
     <button
       type="button"

@@ -14,7 +14,7 @@ import { List, ReadFault, Section, SidePanel } from '@/pagekinds';
 import { Ask, useAsk, useMay } from './dialogs';
 import { FIN, useFinanceHead } from './head';
 import { addMonths, budgetDay, budgetGroups, cash, centsOf, monShort, monthName, monthSpan, paceOf, type BudgetLine, type Period } from './model';
-import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, usePhone, usePress, useViewAs } from './parts';
+import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, useNarrow, usePhone, usePress, useViewAs } from './parts';
 import { budgetHistoryQuery, budgetsQuery, pnlQuery, type Budget, type BudgetHistory } from './queries';
 import { panelOf, type FinanceSearch } from './search';
 
@@ -113,11 +113,11 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
       </ActLink>
     );
   const titled = (r: BudgetLine) => (
-    <>
-      {name(r)}
+    <span className={phone ? undefined : 'tx-name'}>
+      <span>{name(r)}</span>
       {r.booked && !phone && <span className="word-booked">booked</span>}
       {r.flag && <Pill flag>{r.flag}</Pill>}
-    </>
+    </span>
   );
 
   return (
@@ -224,10 +224,10 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
               </Table>
             </div>
           )}
-          {others && <SpendLimits phone={phone} narrow={!!id} />}
+          {others && <SpendLimits phone={phone} beside={!!id} />}
         </>
       }
-      panel={row && <BudgetPanel line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
+      panel={row && <BudgetPanel key={row.budget.id} line={row} per={per} pace={pace} kids={all.filter((r) => r.budget.parent_id === row.budget.id)} lines={lines} budgets={held} />}
     />
   );
 }
@@ -243,23 +243,26 @@ interface Brow {
 }
 
 /** A column between the name and the meter: a figure by default; `words` is text in a wider column that clips; a
-    `spare` one gives way while a budget is open beside, as the operating table's Left does. */
+    `spare` one gives way on a narrow page or while a budget is open beside, as the operating table's Left does. */
 interface Bcol {
   label: string;
   words?: 't-src' | 't-who';
+  /** A figure with its cents: a little wider. */
+  cents?: boolean;
   spare?: boolean;
 }
 
-function Brows({ label, name, cols, bar, rows, phone, narrow }: { label: string; name: string; cols: Bcol[]; bar: ReactNode; rows: Brow[]; phone: boolean; narrow: boolean }) {
+function Brows({ label, name, cols, bar, rows, phone, beside }: { label: string; name: string; cols: Bcol[]; bar: ReactNode; rows: Brow[]; phone: boolean; beside: boolean }) {
+  const { ref, narrow } = useNarrow();
   if (phone) return <PhoneRows label={label} groups={[{ rows: rows.map((r) => ({ key: r.key, title: r.name, sub: r.sub, fig: r.fig, bar: r.bar })) }]} />;
-  const shown = cols.map((c, i) => ({ ...c, i })).filter((c) => !(narrow && c.spare));
+  const shown = cols.map((c, i) => ({ ...c, i })).filter((c) => !((narrow || beside) && c.spare));
   return (
-    <div className="t-scroll">
+    <div className="t-scroll" ref={ref}>
       <Table label={label}>
         <colgroup>
           <col />
           {shown.map((c) => (
-            <col key={c.i} className={c.words ?? 't-col'} />
+            <col key={c.i} className={c.words ?? (c.cents ? 't-sum' : 't-col')} />
           ))}
           <col className="t-meter" />
         </colgroup>
@@ -295,7 +298,7 @@ function Brows({ label, name, cols, bar, rows, phone, narrow }: { label: string;
 const usd = (d: number | null | undefined) => (d == null ? '' : fmtMoney(d, { cents: true }));
 
 /** The spend limits the viewer may see (AI runs, letters, phone alerts), read only: Limits is where they change. */
-function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
+function SpendLimits({ phone, beside }: { phone: boolean; beside: boolean }) {
   const read = useQuery(limitsCatalogQuery());
   const state = readState(read);
   const change = (
@@ -329,11 +332,11 @@ function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
       <Brows
         label="Spend limits"
         name="Cap"
-        cols={[{ label: 'Limit', words: 't-who' }, { label: 'Spent' }, { label: 'Window', words: 't-src', spare: true }]}
+        cols={[{ label: 'Limit', words: 't-who' }, { label: 'Spent', cents: true }, { label: 'Window', words: 't-src', spare: true }]}
         bar="Used"
         rows={rows}
         phone={phone}
-        narrow={narrow}
+        beside={beside}
       />
     </Section>
   );

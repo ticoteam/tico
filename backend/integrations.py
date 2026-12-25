@@ -387,13 +387,15 @@ def database_audit(request: Request, body: DatabaseQuery, deps: Injected):
 
 
 @router.get("/api/v2/tools")
-def integrations(request: Request, deps: Injected):
+def integrations(request: Request, deps: Injected, service: str | None = None):
+    """Every tool, or the one named `service` alone, for its page."""
     store = deps.store
     auth = deps.auth
     catalog = _services(request).catalog
     # One snapshot: what every agent's row reads alike (the roster, a computer's report) is read once, not once an agent.
     with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         connected = inventory(c, store.settings, auth, request.state.identity, catalog.loaded[1])
+        pages = catalog.listing()
         # A page keeps its own title; the bots' entries add who uses it and how that is going.
         items = [
             _named(request, c, item)
@@ -404,10 +406,15 @@ def integrations(request: Request, deps: Injected):
                 ).items()
                 if key != "title"
             }
-            for item in catalog.listing()
+            for item in pages
+            if service in (None, item["service"])
         ]
-        known = {item["service"] for item in items}
-        items += [_named(request, c, custom_page(item)) for service, item in connected.items() if service not in known]
+        known = {page["service"] for page in pages}
+        items += [
+            _named(request, c, custom_page(item))
+            for name, item in connected.items()
+            if name not in known and service in (None, name)
+        ]
     for item in items:
         for connection in item["connections"]:
             connection["write"] = write_level(connection["can"], item["writes"])

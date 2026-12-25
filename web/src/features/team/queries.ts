@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { api, ApiError, operation, type OperationInput } from '@/api/client';
+import { api, ApiError, operation, saved, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
   BotToolGuideList,
@@ -468,6 +468,8 @@ export interface AccessPerson {
 }
 export interface Access {
   you: 'owner' | 'admin' | 'member';
+  /** Whether this server makes Tico accounts, so a password can be made for a person. */
+  account_password?: boolean;
   people: AccessPerson[];
 }
 
@@ -920,13 +922,14 @@ export async function setCompactAt(slug: string, compactAt: number | null) {
   return result;
 }
 
-/** Pause or resume: against the pause state's revision. */
+/** Pause or resume, on the roster (the agent's page) and the pause state a paused card reads. */
 export function controlAgent(slug: string, action: 'pause' | 'resume') {
-  const key = pauseQuery(slug).queryKey;
-  const revision = queryClient.getQueryData(key)?.revision ?? revisionOf(slug);
+  const pause = pauseQuery(slug).queryKey;
+  const state = action === 'pause' ? 'paused' : 'active';
+  const revision = queryClient.getQueryData(pause)?.revision ?? revisionOf(slug);
   return write({
-    key,
-    optimistic: (cur: PauseState | undefined) => (cur ? { ...cur, state: action === 'pause' ? 'paused' : 'active' } : cur),
+    key: [agentsQuery.queryKey, pause],
+    optimistic: (cur: AgentRow[] | PauseState | undefined) => (Array.isArray(cur) ? patchRows(slug, { state })(cur) : cur && { ...cur, state }),
     send: (idempotencyKey) => api.post(`/api/v2/bots/${at(slug)}/control`, { action, expected_revision: revision }, { idempotencyKey }),
   });
 }
@@ -1123,7 +1126,7 @@ export async function giveTask(actor: string, title: string, message?: string) {
   return write<{ task?: OwnTask }>({
     key: openTasksQuery(actor).queryKey,
     optimistic: (cur: OwnTasks | undefined) => (cur ? { ...cur, tasks: [row, ...cur.tasks] } : cur),
-    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey }),
+    send: async (idempotencyKey) => saved(await operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey })),
   });
 }
 

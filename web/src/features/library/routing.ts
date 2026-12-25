@@ -1,10 +1,13 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
+import { directoryQuery, firstRead, inTime, meQuery } from '@/data';
 import {
+  accessRoleQuery,
   apiToolQuery,
   archivedDocsQuery,
   cardQuery,
   contactsQuery,
+  countsQuery,
   docQuery,
   docsListQuery,
   docsScope,
@@ -98,7 +101,11 @@ export const loadSkills = (qc: QueryClient, s: Pick<SkillsSearch, 'skill' | 'pro
   void qc.prefetchQuery(skillUsageQuery);
   if (s.skill) return qc.ensureQueryData(skillQuery(s.skill));
   // Waiting changes decide the empty state, so they come in with the list (a failure leaves them out).
-  return Promise.all([qc.ensureQueryData(skillsQuery), qc.prefetchQuery(proposalsQuery)]);
+  // Each says who sent it and whether this reader decides it, so those are read with them.
+  const names = () =>
+    Promise.all([firstRead(qc, directoryQuery), firstRead(qc, meQuery).then(() => qc.getQueryData(meQuery.queryKey)?.role === 'person' && firstRead(qc, accessRoleQuery))]);
+  const asks = qc.prefetchQuery(proposalsQuery).then(() => (qc.getQueryData(proposalsQuery.queryKey)?.length ? inTime(names(), 1500) : undefined));
+  return Promise.all([qc.ensureQueryData(skillsQuery), asks]);
 };
 // An open API tool's page starts with the list, unless the list shows it by name alone (`requestable`): that page is
 // not the reader's, and reading it would only answer 404.
@@ -115,11 +122,14 @@ export const loadTools = (qc: QueryClient, s: Pick<ToolsSearch, 'tool'>) => {
   if (tool && cached && !cached.requestable) void qc.prefetchQuery(apiToolQuery(tool.slice(4)));
   return qc.ensureQueryData(toolsQuery);
 };
-// The tabs and an open card come in after the list.
+// The tabs come with the list, so it is not pushed down by them, and their counts with them, so no tab moves along as
+// they land; an open card comes in after.
 export const loadContacts = (qc: QueryClient, s: Pick<ContactsSearch, 'type' | 'q' | 'panel'> & { link?: string }) => {
-  void qc.prefetchQuery(typesQuery);
+  const types = qc.ensureQueryData(typesQuery).catch(() => undefined);
+  const counts = inTime(firstRead(qc, countsQuery), 1500);
   if (s.panel) void qc.prefetchQuery(cardQuery(s.panel));
-  return qc.ensureInfiniteQueryData(contactsQuery(s.type ?? 'person', s.q ?? '', s.link ?? ''));
+  const list = qc.ensureInfiniteQueryData(contactsQuery(s.type ?? 'person', s.q ?? '', s.link ?? ''));
+  return Promise.all([list, types, counts]).then(([rows]) => rows);
 };
 
 export { fileQuery, libraryPageQuery, pageKinds } from './queries';

@@ -32,6 +32,11 @@ first, then `burst_preparation_v1`, then `model_exit_codex_v1`, then `model_exit
 `attempt_credentials_v1` if needed. Only a runner with `antigravity_acp_v1` gets an Antigravity plan's Connect, install
 or turns: 0.6.250 to 0.6.253 report `antigravity_plan_v1` but run agy headless.
 
+A runner that advertises `compute_jobs_v1` gets `compute_jobs` on every heartbeat reply: each Pool command it should
+be running, and whether to stop it ([Pools](computers.md#run-a-command-on-a-pool)). It reads a job with
+`GET runners/compute/{id}` and reports the start, the log and the end with `POST` to the same path. HTTP 404 from
+either means the job is no longer that computer's.
+
 Managed Burst workers receive `burst_lease` on heartbeat and claim replies. The runner anchors `run_seconds`
 to the request's monotonic send time. It keeps the later deadline after renewal and retains it if a reply is lost. The hub reserves the
 final 60 seconds of confirmed HQ lease time for publishing and settlement. The `draining` flag closes new

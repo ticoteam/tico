@@ -120,6 +120,8 @@ def parse_hunks(patch, facts):
             hunk = Hunk(int(old_start), int(old_count or 1), int(new_start), int(new_count or 1))
             facts.hunks.append(hunk)
             old_line, new_line = hunk.old_start, hunk.new_start
+        elif line.startswith("diff --git "):
+            hunk = None  # A changed file type (link to file) is two patches; the next headers are not lines.
         elif hunk is not None:
             if line.startswith("+"):
                 hunk.added.append(new_line)

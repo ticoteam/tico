@@ -19,6 +19,7 @@ class PoolSummary(TypedDict):
     pause_minutes: int | None
     grow_storage: bool
     burst_enabled: bool
+    guidance: str
     created_at: str
     updated_at: str
     byo_count: int
@@ -43,9 +44,18 @@ class PoolComputer(TypedDict):
 
 
 @answer
+class PoolWeek(TypedDict):
+    waiting_minutes: int
+    overflow_minutes: int
+    overflow_busy_minutes: int
+    peak_turns: int
+
+
+@answer
 class PoolDetail(PoolSummary):
     members: list[PoolComputer]
     bots: list[str]
+    week: PoolWeek
 
 
 @answer

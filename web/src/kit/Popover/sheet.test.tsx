@@ -29,9 +29,27 @@ describe('A sheet with a field, over the keyboard', () => {
     await waitFor(() => expect(lift(dialog)).toBe('336px'));
     keys(336, 100);
     await waitFor(() => expect(lift(dialog)).toBe('236px'));
+    // what was panned past is taken off its height, so its title is not over the top of what is seen
+    expect(dialog.style.getPropertyValue('--vv-top')).toBe('100px');
     // the iPad's shortcut bar is no keyboard
     keys(55);
     await waitFor(() => expect(lift(dialog)).toBe('0px'));
+  });
+
+  it('brings the field typed in back into view as the keys come up, and not as a finger scrolls and iOS pans', async () => {
+    const keys = phoneKeyboard();
+    render(<Dialog open onOpenChange={() => {}} title="Add a person"><input aria-label="Email" /></Dialog>);
+    const dialog = await screen.findByRole('dialog');
+    const field = screen.getByLabelText('Email');
+    dialog.getBoundingClientRect = () => new DOMRect(0, 0, 390, 300);
+    field.getBoundingClientRect = () => new DOMRect(0, 600 - dialog.scrollTop, 390, 24);
+    field.focus();
+    keys(336);
+    await waitFor(() => expect(dialog.scrollTop).toBe(462));
+    dialog.scrollTop = 80;
+    keys(336, 100);
+    await waitFor(() => expect(lift(dialog)).toBe('236px'));
+    expect(dialog.scrollTop).toBe(80);
   });
 
   it("lifts a menu's and a select's list, whose search is typed in", async () => {

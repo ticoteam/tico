@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { meQuery, useActorIdentity, useDirectory, type Directory } from '@/data';
+import { meQuery, useActorIdentity, useDirectory, useFace, type Directory } from '@/data';
 import { Button } from '@/kit/Button';
 import { Avatar } from '@/kit/Avatar';
 import { DatePick } from '@/kit/DatePick';
@@ -10,6 +10,7 @@ import { Facts, LabelValue } from '@/kit/LabelValue';
 import { MenuItem } from '@/kit/Menu';
 import { Select } from '@/kit/Select';
 import { Table } from '@/kit/Table';
+import { idWords } from '@/lib/actors';
 import { List, PageMore, Section, SidePanel } from '@/pagekinds';
 import type { AccessList, Grant, Mate, Team } from './caps';
 import { Ask, DefaultsDialog, useAsk } from './dialogs';
@@ -101,7 +102,7 @@ export function AccessPage({ search }: { search: FinanceSearch }) {
           </>
         )
       }
-      panel={sel && acc ? <MatePanel mate={sel} acc={acc} viewing={viewing} onGive={() => setGiving(sel.teammate)} /> : undefined}
+      panel={sel && acc ? <MatePanel key={sel.teammate} mate={sel} acc={acc} viewing={viewing} onGive={() => setGiving(sel.teammate)} /> : undefined}
       sections={
         <>
           <Table label="Access" stick>
@@ -151,8 +152,7 @@ export function AccessPage({ search }: { search: FinanceSearch }) {
 
 /** A small face in the fold of those who see nothing. */
 function Face({ id }: { id: string }) {
-  const a = useActorIdentity(id);
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={a?.hue} size={16} decorative />;
+  return <Avatar {...useFace(id)} size={16} decorative />;
 }
 
 /** One teammate: where they sit, what they see by default and each view given, with Take back for whoever gave it
@@ -162,7 +162,7 @@ function MatePanel({ mate: t, acc, viewing, onGive }: { mate: Mate; acc: AccessL
   const me = useQuery(meQuery).data?.id;
   const who = useActorIdentity(t.teammate);
   const boss = useActorIdentity(t.reports_to ?? null);
-  const name = who?.name ?? t.teammate.slice(t.teammate.indexOf(':') + 1);
+  const name = who?.name ?? idWords(t.teammate);
   const path: string[] = [];
   for (let id = t.team, n = 0; id && n < 12; n++) {
     const team = acc.teams?.find((x) => x.id === id);
@@ -188,7 +188,7 @@ function MatePanel({ mate: t, acc, viewing, onGive }: { mate: Mate; acc: AccessL
         <Facts label="Teammate">
           {path.length > 0 && <LabelValue label="Team">{path.join(' › ')}</LabelValue>}
           <LabelValue label="Kind">{t.kind === 'bot' ? 'Agent' : 'Person'}</LabelValue>
-          {t.reports_to && <LabelValue label="Reports to">{boss?.name ?? t.reports_to.slice(t.reports_to.indexOf(':') + 1)}</LabelValue>}
+          {t.reports_to && <LabelValue label="Reports to">{boss?.name ?? idWords(t.reports_to)}</LabelValue>}
         </Facts>
         <Section name="Sees">
           <div className="row prow">
@@ -232,7 +232,7 @@ function GiveDialog({ acc, teammate, onOpenChange }: { acc: AccessList; teammate
   const sheet = useQuery({ ...balanceQuery(), enabled: what === 'bs_lines' });
   const people = acc.teammates
     .filter((t) => t.may_grant && t.teammate !== me)
-    .map((t) => ({ value: t.teammate, label: names?.[t.teammate] ?? t.teammate.slice(t.teammate.indexOf(':') + 1) }));
+    .map((t) => ({ value: t.teammate, label: names?.[t.teammate] ?? idWords(t.teammate) }));
   const whats = Object.entries(WHAT)
     .filter(([v]) => owner || MANAGER_WHAT.includes(v))
     .map(([value, label]) => ({ value, label }));
@@ -293,7 +293,7 @@ function ApproverDialog({ acc, onOpenChange }: { acc: AccessList; onOpenChange: 
   const names = useDirectory(namesOf);
   const people = acc.teammates.filter((t) => t.kind !== 'bot');
   const owner = people.find((t) => t.default === 'everything');
-  const label = (id: string) => names?.[id] ?? id.slice(id.indexOf(':') + 1);
+  const label = (id: string) => names?.[id] ?? idWords(id);
   const options = [
     { value: OWNER, label: owner ? label(owner.teammate) : 'Owner' },
     ...people.filter((t) => t !== owner).map((t) => ({ value: t.teammate, label: label(t.teammate) })),

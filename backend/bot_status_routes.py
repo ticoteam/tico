@@ -120,7 +120,9 @@ def status_set(request: Request, bot: str, body: M.StatusUpdate, deps: Injected)
             auth.task(c, who, body.task_id)
         if not body.task_id and privacy.private_execution(c, who):
             # A private run's focus names its private task, so only that task's readers see it (privacy.status).
-            sources = [tid for tid in privacy.attempt_tasks(c, who.attempt_id) if H.task_private(c, H.task(c, tid))]
+            sources = [
+                tid for tid in privacy.attempt_tasks(c, who.attempt_id) if H.task_private(c, H.task_untagged(c, tid))
+            ]
             body.task_id = sources[0] if sources else None
         return H.status_set(c, who.actor, bot, state=body.state, focus=body.focus, task_id=body.task_id)
 
@@ -272,10 +274,7 @@ def history(request: Request, bot: str, deps: Injected, since: str | None = None
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         auth.require_read(c, who, bot)
-        inputs = privacy.status_inputs(c, [bot])[bot]
-        return [
-            privacy.status(c, who, row, **inputs) for row in H.status_history(c, bot, since=views.since_time(since))
-        ]
+        return privacy.status_history(c, who, bot, since=views.since_time(since))
 
 
 @router.get("/api/v2/bots/{bot}/turns")

@@ -7,7 +7,7 @@ import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { SkeletonRows } from '@/kit/Skeleton';
+import { SkeletonRows, useHeld } from '@/kit/Skeleton';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { contactsOf, conversationsOf, isDm, isTaskThread, letterAt, letterRows, letterUnread, othersOf, rowsOf, senderName, teamOf, unreadOf, type Letter, type LetterRow, type Text, type Thread } from './model';
 import { Face, press, useMe, useTitle } from './people';
@@ -61,6 +61,11 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
     ...contactsOf((faultHides(texts) ? undefined : texts.data)?.pages.flatMap((p) => p.messages ?? []) ?? []).map((t): Item => ({ kind: 'text', key: `text:${t.from ?? t.message_id}`, at: when(t.received_at), t })),
   ].sort((a, b) => b.at - a.at);
   const gone = ((hideArchived ? undefined : archived.data)?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t) && !t.assistant);
+  // Archived takes its place once the rows over it are in: drawn sooner, each list that arrives would push it down.
+  // A read that failed once has had its turn: Archived stays while it is tried again.
+  const reading = [list, mailboxes, texts].some((r) => r.isLoading && !r.isFetched) || inboxes.some((x) => !x);
+  // Threads, mail and texts are one list by age: drawn as each arrives, the rows would slip in between one another.
+  const held = useHeld(reading) && !hideThreads;
   const swipe = (key: string) => (on: boolean) => setSwiped(on ? key : null);
 
   return (
@@ -69,13 +74,13 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
         <InboxRead key={b.address} box={b.address} />
       ))}
       <div className="ca-list">
-        {list.isPending ? <SkeletonRows rows={3} label="Loading threads" /> : null}
+        {held || (reading && !items.length && !hideThreads) ? <SkeletonRows rows={3} label="Loading threads" /> : null}
         {hideThreads ? (
           <div className="tree-row ca-more">
             <ReadFault what="Threads" reads={[list]} inline />
           </div>
         ) : null}
-        {items.map((it) =>
+        {(held ? [] : items).map((it) =>
           it.kind === 'thread' ? (
             <ThreadLine key={it.key} t={it.t} ask={asks.has(it.t.id) || !!it.t.mentioned} />
           ) : it.kind === 'mail' ? (
@@ -84,18 +89,35 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
             <TextLine key={it.key} t={it.t} />
           ),
         )}
-        {list.hasNextPage && !hideThreads ? (
+        {!reading && !items.length && !hideThreads && !list.hasNextPage ? (
+          <div className="tree-row ca-more">
+            <span className="tree-ic" />
+            <span className="tree-name">No threads yet</span>
+          </div>
+        ) : null}
+        {list.hasNextPage && !hideThreads && !held ? (
           <button type="button" className="tree-row ca-more" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
             <span className="tree-ic" />
             <span className="tree-name">{list.isFetchNextPageError ? 'Try again' : 'Older'}</span>
           </button>
         ) : null}
+        {/* one button, open or folded, so a press leaves it (and the focus) where it is. Drawn before Archived is read, so
+            nothing reads it until it is wanted; its faces once it has been */}
+        {reading && !archOpen ? null : (
+          <button type="button" className="grp ca-arch" aria-expanded={archOpen} onPointerEnter={wantArchived} onFocus={wantArchived} onClick={() => setArchOpen(!archOpen)}>
+            <span className="tree-name">Archived</span>
+            {archOpen ? null : (
+              <span className="faces">
+                {gone.slice(0, FACES).map((t) => (
+                  <ThreadFace key={t.id} t={t} size={16} />
+                ))}
+              </span>
+            )}
+            <Icon name={archOpen ? 'chevdown' : 'chevron'} />
+          </button>
+        )}
         {archOpen ? (
           <>
-            <button type="button" className="grp ca-arch" aria-expanded onClick={() => setArchOpen(false)}>
-              <span className="tree-name">Archived</span>
-              <Icon name="chevdown" />
-            </button>
             {archived.isPending ? <SkeletonRows rows={2} label="Loading archived threads" /> : null}
             {hideArchived ? (
               <div className="tree-row ca-more">
@@ -114,20 +136,6 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
           </>
         ) : null}
       </div>
-      {/* shown before Archived is read, so nothing reads it until it is wanted; its faces once it has been */}
-      {!archOpen ? (
-        <div className="ca-src">
-          <button type="button" className="grp" aria-expanded={false} onPointerEnter={wantArchived} onFocus={wantArchived} onClick={() => setArchOpen(true)}>
-            <span className="tree-name">Archived</span>
-            <span className="faces">
-              {gone.slice(0, FACES).map((t) => (
-                <ThreadFace key={t.id} t={t} size={16} />
-              ))}
-            </span>
-            <Icon name="chevron" />
-          </button>
-        </div>
-      ) : null}
     </>
   );
 }
@@ -141,7 +149,11 @@ function InboxRead({ box }: { box: string }) {
 
 type InboxPage = { messages: Letter[] } | undefined;
 
-/** The held first inbox page of each mailbox named (one per line), as a store: the same array until one changes. */
+/* a mailbox that did not answer: nothing to show, and nothing more to wait for */
+const NO_INBOX: InboxPage = { messages: [] };
+
+/** The held first inbox page of each mailbox named (one per line), as a store: the same array until one changes. One
+    still being read is undefined. */
 function inboxStore(named: string) {
   const boxes = named ? named.split('\n') : [];
   let held: { pages: InboxPage[]; inboxes: (Letter[] | undefined)[] } | undefined;
@@ -153,7 +165,9 @@ function inboxStore(named: string) {
     read: () => {
       const pages = boxes.map((box) => {
         const state = queryClient.getQueryState<{ pages: InboxPage[] }>(mailFindQuery(box).queryKey);
-        return state && !faultHides({ isError: state.status === 'error', error: state.error, data: state.data }) ? state.data?.pages[0] : undefined;
+        if (!state) return undefined;
+        const page = faultHides({ isError: state.status === 'error', error: state.error, data: state.data }) ? undefined : state.data?.pages[0];
+        return page ?? (state.errorUpdateCount > 0 || state.fetchStatus === 'paused' ? NO_INBOX : undefined);
       });
       const last = held;
       if (last && pages.every((p, i) => p === last.pages[i])) return last.inboxes;

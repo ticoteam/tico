@@ -18,7 +18,7 @@ import { DockSlot } from '@/kit/Dock';
 import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { onBack } from '@/kit/Popover';
-import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
+import { coldOf, keepPlace, openOf, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
 import './phone.css';
@@ -47,18 +47,18 @@ export interface PhoneCardsProps {
   tico: ReactNode;
   /** The menu's card. */
   menu: ReactNode;
-  /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
+  /** An open chat: the task's agent, a teammate's DM, or a side thread. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
   /** The Inbox count, the current chat, a full-page thread and the open Tico conversation. */
   faces?: { count?: ReactNode; chat?: ReactNode; thread?: ReactNode; tico?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
-  /** The chat belongs to the page (an agent's own, the page owner's): it waits behind its icon unless the address names
+  /** The chat belongs to the page (an agent's own): it waits behind its icon unless the address names
       a chat (`chat=`) or the person raises it. */
   tucked?: boolean;
-  /** Whose chat it is (the Agent bar's page key): when it changes, the chat card is set again from `tucked` and the
+  /** Whose chat it is (an agent's page address): when it changes, the chat card is set again from `tucked` and the
       address, even when they are the same as before. A card put down by hand stays down until then. Set only for the
-      page's own chat (its owner's, an agent's own page), so it is also what turns the Agent icon on: a chat opened on
+      page's own chat (an agent's own page), so it is also what turns the Agent icon on: a chat opened on
       its own (support, a DM by `chat=`) comes up as its card but leaves Agent dimmed, reached again by its own control. */
   chatKey?: string;
   /** Search, from the top of ≡. */
@@ -67,7 +67,6 @@ export interface PhoneCardsProps {
   inbox?: boolean;
   /** Close the chat the address names (`?chat=`): the × or a tap outside a chat lying over Tico's card. */
   onCloseChat?: () => void;
-  onCardChange?: (card: PhoneCard) => void;
   /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
       A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
   front?: string;
@@ -129,7 +128,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, onCardChange, front, split }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, front, split }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -208,7 +207,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     giveBack.current = false;
     if (prev === card) return;
     was.current = card;
-    onCardChange?.(card);
     const el = root.current;
     if (!el) return;
     const up = card === 'none' ? null : el.querySelector<HTMLElement>(`:scope > .ly-${card}`);
@@ -229,7 +227,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       delete el.dataset.typing;
       tab.focus({ preventScroll: true });
     }
-  }, [card, onCardChange]);
+  }, [card]);
 
   /* A face's chat (tico/ThreadFaces) as a sheet over Tico's card: at once when a chat is drawn already (the page
      owner's, one named before, this face's again; the address then names the face's), else as it arrives (a chat that
@@ -348,7 +346,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     let blur = 0;
     let frame = 0;
     let lastLayout = '';
-    const update = () => {
+    const update = (panned: boolean) => {
       const active = document.activeElement;
       const focused = active instanceof HTMLElement && el.contains(active) && typedIn(active);
       if (!focused) raisedFor = null;
@@ -368,31 +366,46 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       if (layoutKey === lastLayout) return;
       lastLayout = layoutKey;
       const holder = where === 'page' ? el.querySelector(':scope > .pg') : ly;
-      const stuck = stuckToBottom(holder);
+      const settle = keepPlace(holder, panned);
       if (where) el.dataset.typing = where;
       else delete el.dataset.typing;
       el.style.setProperty('--kb', `${nextKb}px`);
       el.style.setProperty('--vv-top', `${nextTop}px`);
       cancelAnimationFrame(frame);
-      if (stuck.length > 0) frame = requestAnimationFrame(() => stuck.forEach((s) => (s.scrollTop = s.scrollHeight)));
+      frame = requestAnimationFrame(settle);
     };
-    const stop = watchKeyboard((k) => {
+    const stop = watchKeyboard((k, panned) => {
       keys = k;
-      update();
+      update(panned);
     });
+    const focusMoved = () => update(false);
+    let held = false;
+    const settled = () => {
+      if (held) blur = window.setTimeout(settled, 50);
+      else focusMoved();
+    };
     const later = () => {
       raisedFor = null; // a field focused again starts a new session, whatever its last keyboard did
       clearTimeout(blur);
-      blur = window.setTimeout(update, 50);
+      blur = window.setTimeout(settled, 50);
     };
-    el.addEventListener('focusin', update);
+    const hold = (e: Event) => {
+      held = e.type === 'pointerdown';
+    };
+    // A button takes the focus as the finger or the mouse goes down on it: the bar and the keys' room come back once it
+    // is let go, or the button moves from under it and the press is lost.
+    const focusCame = (e: FocusEvent) => (typedIn(e.target as HTMLElement) ? focusMoved() : later());
+    el.addEventListener('focusin', focusCame);
     el.addEventListener('focusout', later);
+    const presses = ['pointerdown', 'pointerup', 'pointercancel'];
+    for (const type of presses) window.addEventListener(type, hold, true);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
-      el.removeEventListener('focusin', update);
+      el.removeEventListener('focusin', focusCame);
       el.removeEventListener('focusout', later);
+      for (const type of presses) window.removeEventListener(type, hold, true);
     };
   }, []);
 
@@ -449,7 +462,9 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
             <header className="ph-split" inert={threadsUp || card === 'tico' || card === 'menu' || undefined}>
               <div className="ph-split-who">
                 {split.face}
-                <b className="ph-split-name">{split.name}</b>
+                <b className="ph-split-name" title={split.name}>
+                  {split.name}
+                </b>
               </div>
               <div className="ph-split-seg" role="tablist" aria-label="Teammate view">
                 <button

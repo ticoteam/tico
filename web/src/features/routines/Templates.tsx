@@ -61,7 +61,7 @@ export function NewInbox({ onClose }: { onClose: () => void }) {
       title="New inbox"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => create()}>
@@ -137,7 +137,7 @@ export function ApplyTemplate({ routine, onClose }: { routine: Routine; onClose:
       description="Rules, questions and instructions stay. Destinations come from the template."
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!flow || busy} onClick={() => apply()}>

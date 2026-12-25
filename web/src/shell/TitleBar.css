@@ -12,10 +12,10 @@
 .shell-search>.ico{flex:none;width:14px;height:14px}
 .shell-search-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 .shell-search>kbd{flex:none;font:inherit;font-size:var(--t-xs);color:inherit}
-.shell-search:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 
 .shell-title-end{justify-self:end;display:flex;align-items:center;gap:var(--s-2);min-width:0;max-width:100%}
-.shell-title-end>.shell-trail{min-width:0;overflow:hidden}
+/* tall enough for its links' whole press and focus ring (Frame.css), which it would else cut to the words */
+.shell-title-end>.shell-trail{min-width:0;overflow:hidden;padding-block:var(--s-1h)}
 .shell-cos{display:flex;align-items:center;gap:var(--s-1h);min-width:0;overflow-x:auto;scrollbar-width:none;padding-block:var(--s-1)}
 .shell-cos::-webkit-scrollbar{display:none}
 .shell-cos>.co-mark{flex:none;width:22px;height:22px;font-size:var(--t-micro);border-radius:var(--r-chip)}
@@ -23,7 +23,6 @@
 /* another company: quiet until pressed; this one: ink, as the pick marks it */
 .shell-cos>.shell-co{position:relative;padding:0;border:0;background:var(--well-2);color:var(--ink);font:inherit;font-size:var(--t-micro);font-weight:var(--w-title);cursor:pointer;
   transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
-.shell-cos>.shell-co:focus-visible,.shell-co-add:focus-visible,.shell-me:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .shell-co>.shell-co-needs{position:absolute;top:calc(-1 * var(--s-1));right:calc(-1 * var(--s-1));box-shadow:0 0 0 2px var(--ground);border-radius:50%}
 .shell-co-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
 .shell-cos>.shell-co-gear{margin-left:calc(-1 * var(--s-1))}
@@ -48,4 +47,8 @@
 @media(max-width:1060px){
   .shell-logo>span:last-child{display:none}
   .shell-logo{gap:0;padding-right:var(--s-2);margin-right:0}
+}
+/* the company is named at the start of this bar, so a trail of three parts or more leaves it out when room is short */
+@media(max-width:1240px){
+  .shell-title .shell-trail:has(>.ico~.ico)>.shell-trail-co{display:none}
 }

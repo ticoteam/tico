@@ -141,10 +141,10 @@ def one(c, rid, iid):
 def listing(c, who, rid, auth):
     """Every item on this meeting, grouped by section, plus whether this person may push."""
     record = media.authorized(c, who, rid)
-    rows = [
-        view(r, c, who, auth)
-        for r in c.execute("SELECT * FROM meeting_items WHERE meeting_id=? ORDER BY created_at, id", (rid,))
-    ]
+    found = c.execute("SELECT * FROM meeting_items WHERE meeting_id=? ORDER BY created_at, id", (rid,)).fetchall()
+    # Redacting checks each task an item names (auth.task): their rows and tags are read together first.
+    H.prime_tasks(c, [r[field] for r in found for field in ("proposed_task_id", "result_ref")])
+    rows = [view(r, c, who, auth) for r in found]
     private = media.effective_audience(record['metadata']) != 'team'
     allowed = meeting_audience.audience(c, auth, record=record) if private and auth else None
     return {
@@ -466,7 +466,7 @@ def items(request: Request, rid: str, deps: Injected):
     auth: Any = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         return listing(c, who, rid, auth)
 
 

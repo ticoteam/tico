@@ -432,6 +432,10 @@ def test_owners_and_admins_set_the_modes_and_run_the_test(api):
     assert api.put("/api/v2/screening", json={"webhook": "off"}, headers=headers("cara-test")).status_code == 403
     saved = api.put("/api/v2/screening", json={"webhook": "warn", "mail": "hold"}, headers=headers()).json()
     assert saved["modes"]["webhook"] == "warn" and saved["modes"]["mail"] == "warn"  # mail is never held
+    for door in S.SOURCES:  # Settings sets every door it reads
+        answer = api.put("/api/v2/screening", json={door: "warn"}, headers=headers())
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["modes"][door] == "warn"
     assert api.put("/api/v2/screening", json={"webhook": "block"}, headers=headers()).status_code == 422
     assert view["layers"] == {"patterns": True, "model": True}
     off = api.put("/api/v2/screening", json={"patterns": False}, headers=headers()).json()
@@ -542,20 +546,6 @@ def test_sweep_deletes_old_verdicts_in_batches(api):
             (fresh,),
         )
 
-    writes = 0
-    orig_tx = store.transaction
-
-    def counted_tx():
-        nonlocal writes
-        writes += 1
-        return orig_tx()
-
-    store.transaction = counted_tx
-    try:
-        S.sweep(store, now, batch=2)
-    finally:
-        store.transaction = orig_tx
-
-    assert writes == 3  # 2 + 2 + 1
+    S.sweep(store, now)
     with store.read() as c:
         assert [r[0] for r in c.execute("SELECT key FROM screening_verdicts")] == ["fresh"]

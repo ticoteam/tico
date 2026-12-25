@@ -1,8 +1,7 @@
-import { usePref } from '@/prefs';
 import { decodePart as decode } from '@/lib/decode';
 
 /* Which page an address is (master plan P5): its key and name for `from_page` on every message written there
-   (backend/page_owners.py check_from), and who answers in the shell's Agent bar:
+   (backend/page_owners.py check_from), and whose page it is:
    - 'page': a company page, owned by backend/page_owners.py PAGES[page] (an item's own owner first, then the page's,
      then the General Manager);
    - 'tico': a personal page (Calendar, Mail, the Inbox, Learned, your threads): its chat is Tico itself;
@@ -135,23 +134,3 @@ export interface FromPage {
 export function fromPage(at: PageAt): FromPage {
   return { page: at.page, label: at.label, ...(at.item && { item: at.item }) };
 }
-
-/* The Agent bar's fold, per page per person, on this device: `{page: true}` folded by hand, `false` opened by hand.
-   A page with no hand choice is open on a wide window (C.BAR_OPEN_AT and up) and folded under it and on a phone. An
-   ask from the owner that waits on you opens it until you fold it again, on a computer of any width; a phone keeps the
-   page up and the ask behind the Agent icon. */
-const KEY = 'owner-bar.v1';
-type Folds = Record<string, Record<string, boolean>>;
-
-export function useBarFold(me: string | undefined, key: string): [boolean | undefined, (folded: boolean) => void] {
-  const [all, setAll] = usePref<Folds>(KEY, {});
-  const mine = (me && all && typeof all === 'object' ? all[me] : undefined) ?? {};
-  const set = (folded: boolean) => {
-    if (!me) return;
-    setAll({ ...all, [me]: { ...mine, [key]: folded } });
-  };
-  return [typeof mine[key] === 'boolean' ? mine[key] : undefined, set];
-}
-
-/** Folded or open now: an ask waiting opens it; else the person's choice for this page; else open on a wide window. */
-export const barFolded = (hand: boolean | undefined, ask: boolean, wide: boolean): boolean => (ask ? false : (hand ?? !wide));

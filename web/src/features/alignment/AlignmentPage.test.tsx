@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type * as Actions from '@/actions';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { queryClient, type Actor } from '@/data';
+import { meQuery, queryClient, type Actor } from '@/data';
 import { goalsTreeQuery } from '@/features/company/exports';
 import { latestUpdatesQuery } from '@/features/threads/exports';
 import { Toasts } from '@/kit/Toast';
@@ -491,7 +491,7 @@ describe('Alignment', () => {
     // While plans and directory are pending: never show "+ Company plan" or "No teammates yet".
     expect(within(coStrip).getByRole('status', { name: 'Loading company plan' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
-    expect(screen.getByText('Loading teammates')).toBeTruthy();
+    expect(await screen.findByRole('status', { name: 'Loading teammates' })).toBeTruthy();
     expect(screen.queryByText('No teammates yet')).toBeNull();
 
     // Once directory resolves while plans & updates are still pending: teammate rows show plan & update loading states, never "+".
@@ -611,6 +611,8 @@ describe('Alignment', () => {
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     await loadAlignment(queryClient);
+    // known before the page draws, so no row grows its Add line a moment later
+    expect(queryClient.getQueryData(meQuery.queryKey)).toBeTruthy();
     await waitFor(() => expect(requested.some((u) => u.includes('/api/v2/pages?role=plan'))).toBe(true));
     expect(requested.some((u) => u.includes('/api/v2/org'))).toBe(true);
     expect(requested.some((u) => u.includes('/api/v2/updates'))).toBe(true);

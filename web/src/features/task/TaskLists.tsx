@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
-import { directoryQuery, useActorIdentity, useWorking } from '@/data';
+import { directoryQuery, useActorIdentity, useFace, useWorking } from '@/data';
 import { filtersOf, flowQuery, inOrder, isFiltered, loadListTools, loadMore, needsYouRows, pipelinesQuery, pipelineTasksQuery, sortOf, stageCount, stagePriorityQuery, taskHitsQuery, useNeedsYou, useNeedsYouDrawn, useStageSort, validateTasksSearch, waitsOnMe, yoursFirst, type FlowItem, type TaskItem } from '@/features/tasks/routing';
 import { ownerListQuery, type OwnTask } from '@/features/team/routing';
 import { Ago } from '@/kit/Ago';
@@ -98,10 +98,10 @@ function ListBody({ at, children, ...rest }: { at: string | undefined; children:
 }
 
 /** A list's rows as an answer goes on down them. */
-function useNoteRows(list: string, open: string, rows: ListRow[] | undefined) {
+function useNoteRows(list: string, open: string, rows: ListRow[] | undefined, pending = false) {
   useEffect(() => {
-    if (rows) noteList({ pipeline: list, open, rows });
-  }, [list, open, rows]);
+    if (rows) noteList({ pipeline: list, open, rows, pending });
+  }, [list, open, rows, pending]);
   useEffect(() => () => noteList(null), []);
 }
 
@@ -159,9 +159,9 @@ function Head({ title, list, end, children, tools }: { title: ReactNode; list: s
 }
 
 function ListFace({ id }: { id: string | null | undefined }) {
-  const who = useActorIdentity(id ?? undefined);
+  const face = useFace(id);
   const working = useWorking(id ?? '');
-  return id ? <Avatar decorative kind={who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={working} size={22} /> : null;
+  return id ? <Avatar decorative {...face} live={working} size={22} /> : null;
 }
 
 /** How long the pointer (or focus) rests on a row before its task is read: a sweep across the list reads none. */
@@ -208,7 +208,7 @@ const taskTo = (pipeline: string | null | undefined, n: string) => (pipeline ? `
    in as it opened, or the one picked since; it changes only when another task opens or the person picks. */
 function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: string; stage?: string; end?: ReactNode }) {
   const needs = useNeedsYou();
-  const { data: pipes } = useQuery(pipelinesQuery);
+  const { data: pipes, isPending: naming } = useQuery(pipelinesQuery);
   const p = pipes?.find((x) => x.id === pipeline);
   // every task's change, as its board follows them: a move into the stage shown lands here too
   useFollow({ allTasks: true });
@@ -263,7 +263,8 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
     }
     return out;
   }, [stages, at, cut, failed]);
-  useNoteRows(pipeline, open, drawn);
+  // with no pipeline to read (none by that name, or their list failed) nothing more is coming
+  useNoteRows(pipeline, open, drawn, (naming || !!p) && !page && !ranked && !failed);
   const name = p?.name ?? 'Tasks';
   const more = !ranks && cut && !!shown && shown.items.length < countOf(shown);
   const using = finding || !!filters.q || isFiltered(filters) || !!filters.sort;

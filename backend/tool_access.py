@@ -218,17 +218,24 @@ def may_change_access(
     c: Any, who: Who, resource: Resource, subject: str = "", action: str = EDIT, *, admins: Any = (), auth: Any = None
 ) -> bool:
     """Whether `who` may make this change. `decide` says why not."""
-    return decide(c, who, resource, subject, action, admins=admins, auth=auth).ok
+    return _decide(c, who, resource, subject, action, admins, auth, need_why=False).ok
 
 
 def decide(
     c: Any, who: Who, resource: Resource, subject: str = "", action: str = EDIT, *, admins: Any = (), auth: Any = None
 ) -> Decision:
+    return _decide(c, who, resource, subject, action, admins, auth)
+
+
+def _decide(
+    c: Any, who: Who, resource: Resource, subject: str, action: str, admins: Any, auth: Any, need_why: bool = True
+) -> Decision:
+    """`need_why` False leaves out the words of a refusal that take a read (who to ask, a bot's name)."""
     role = str(getattr(who, "role", ""))
     if getattr(who, "support", None) or role not in ("owner", "human", "bot"):
-        return Decision(False, _ask(c, admins, "authorize this change"))
+        return Decision(False, _ask(c, admins, "authorize this change") if need_why else "")
     if resource.kind == BOT:
-        return _note(c, who, resource.id, admins, auth)
+        return _note(c, who, resource.id, admins, auth, need_why)
     if _hidden(c, who, resource, admins, auth):
         return Decision(False, "", hidden=True)
     # Rule P; an access change (a level given to or taken from someone) is no change of the tool's own keys.
@@ -243,12 +250,13 @@ def decide(
     via = str(getattr(who, "via", "") or "")
     acting = acting_agent(who, c)
     # An agent never gives itself access with someone's rights, and the Tools Owner never at all.
-    if subject and acting and subject == acting and (via or acting == _tools_owner(c)):
+    if subject and acting and subject == acting:
         if acting == _tools_owner(c):
             return Decision(
                 False, "The Tools Owner holds none of the keys it connects: give the level to the bot that needs it"
             )
-        return Decision(False, "An agent never gives itself access: a person adds it under Who can use it")
+        if via:
+            return Decision(False, "An agent never gives itself access: a person adds it under Who may use it")
     # A website login is shared only by a person's own act (`persons_own`): no unconfirmed agent shares one, with
     # anyone's rights or its own, on any route (every grant of a login reaches here: the vault's `grant` as a key, All
     # bots as an account).
@@ -262,9 +270,9 @@ def decide(
             f"Only the owner, or a credential administrator who can see it, changes who can see {name}",
         )
     if action == REVOKE:
-        return _revoke(c, who, resource, is_admin, admins, auth)
+        return _revoke(c, who, resource, is_admin, admins, auth, need_why)
     if action == STORE:
-        return _store(c, who, resource, subject, is_admin, admins, auth)
+        return _store(c, who, resource, subject, is_admin, admins, auth, need_why)
     if action == DELETE and resource.kind == ACCOUNT:
         creator = str(resource.row["created_by"] or "") if resource.row is not None else ""
         added = bool(creator) and role in ("owner", "human") and creator == str(getattr(who, "actor", ""))
@@ -282,12 +290,14 @@ def decide(
             named = "every agent" if subject == "bots" else subject
             return Decision(
                 False,
-                f"Giving {named} access is the person's own tap in Tools: open it and add them under Who can use it",
-                extra={"fix": "Add them under Who can use it", "link": "#/tools/keys?show=credentials"},
+                f"Giving {named} access is the person's own tap in Tools: open it and add them under Who may use it",
+                extra={"fix": "Add them under Who may use it", "link": "#/tools/keys?show=credentials"},
             )
     if action == GRANT and resource.kind in (KEY, ACCOUNT) and subject.startswith(("bot:", "human:")):
-        return _grant(c, who, resource, subject, is_admin, admins, auth)
-    return Decision(is_admin, _ask(c, admins, "authorize this change"))
+        return _grant(c, who, resource, subject, is_admin, admins, auth, need_why)
+    if is_admin:
+        return Decision(True)
+    return Decision(False, _ask(c, admins, "authorize this change") if need_why else "")
 
 
 def _itself(c: Any, who: Who, subject: str) -> bool:
@@ -304,7 +314,9 @@ def _itself(c: Any, who: Who, subject: str) -> bool:
     )
 
 
-def _grant(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, admins: Any, auth: Any) -> Decision:
+def _grant(
+    c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, admins: Any, auth: Any, need_why: bool
+) -> Decision:
     if is_admin:
         return Decision(True)
     cid = resource.id
@@ -313,6 +325,8 @@ def _grant(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, a
         # it stored to itself; anyone else's bot or a person stays an administrator's call.
         if manages(c, who, subject, auth) or _itself(c, who, subject):
             return Decision(True)
+        if not need_why:
+            return Decision(False)
         named: Any = H.bot(c, H.actor_id(subject)) or {}
         slug = str(named.get("slug") or H.actor_id(subject))
         return Decision(
@@ -320,22 +334,32 @@ def _grant(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, a
             "You can share a credential you added only with bots you own or manage. "
             + _ask(c, admins, f"give it to {slug}"),
         )
+    if not need_why:
+        return Decision(False)
     return Decision(
         False,
         _ask(c, admins, "give a bot a credential") + ", or give a bot you manage a credential you added",
     )
 
 
-def _revoke(c: Any, who: Who, resource: Resource, is_admin: bool, admins: Any, auth: Any) -> Decision:
+def _revoke(c: Any, who: Who, resource: Resource, is_admin: bool, admins: Any, auth: Any, need_why: bool) -> Decision:
+    if is_admin:
+        return Decision(True)
     grant: Any = resource.grant or {}
     mine = bool(grant) and (_creator(c, who, resource.id) or grant["granted_by"] == who.actor)
+    if mine and manages(c, who, str(grant["subject"]), auth):
+        return Decision(True)
+    if not need_why:
+        return Decision(False)
     return Decision(
-        is_admin or (mine and manages(c, who, str(grant["subject"]), auth)),
+        False,
         _ask(c, admins, "take this away") + ", or take a credential you added away from a bot you manage",
     )
 
 
-def _store(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, admins: Any, auth: Any) -> Decision:
+def _store(
+    c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, admins: Any, auth: Any, need_why: bool
+) -> Decision:
     team_rules: Any = importlib.import_module(".team_rules", __package__)
 
     if is_admin:
@@ -352,15 +376,17 @@ def _store(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, a
         and manages(c, who, subject, auth)
         and (not resource.id or _creator(c, who, resource.id))
     )
+    if member or not need_why:
+        return Decision(bool(member))
     names: list[str] = list(_credentials().admin_names(c, admins))
     return Decision(
-        bool(member),
+        False,
         "Only a credential admin, or someone who manages this bot, can store credentials for it"
         + (". Ask " + ", ".join(names[:3]) if names else ""),
     )
 
 
-def _note(c: Any, who: Who, bot_id: str, admins: Any, auth: Any) -> Decision:
+def _note(c: Any, who: Who, bot_id: str, admins: Any, auth: Any, need_why: bool) -> Decision:
     """A bot's `tools:` entries name a service and a variable, never a value, and grant nothing: everyone with a reason
     to keeps them. A built-in acting for someone has that someone's rights here, so a member never changes a bot that
     is not theirs through one."""
@@ -377,6 +403,8 @@ def _note(c: Any, who: Who, bot_id: str, admins: Any, auth: Any) -> Decision:
         return Decision(True)
     if auth is not None and auth.agent_ops_manages(c, who, bot_id):
         return Decision(True)
+    if not need_why:
+        return Decision(False)
     found: Any = H.bot(c, bot_id) or {}
     name = str(found.get("display_name") or bot_id)
     return Decision(

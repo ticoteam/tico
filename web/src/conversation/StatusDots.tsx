@@ -58,6 +58,13 @@ export function useDoneLines(who: string | undefined): ChatMessage[] {
   return lines;
 }
 
+/** Whether those lines are still being read: a chat that first loads waits a moment for them (useLanded). */
+export function useDoneReading(who: string | undefined): boolean {
+  const template = useActorIdentity(who)?.template;
+  const on = who && !isAssistant(who, template) ? who : null;
+  return useQueries({ queries: (on ? dotRoles(on) : []).map((r) => doneTasksQuery(r, on!)) }).some((r) => r.isLoading);
+}
+
 export function StatusDots({ who }: { who: string }) {
   const template = useActorIdentity(who)?.template;
   if (isAssistant(who, template)) return null;
@@ -176,7 +183,7 @@ function Dots({ who }: { who: string }) {
   if (!needs || !list.length) return <span className="sd-box" ref={box} />;
   const made = new Map((rows ?? []).map((t) => [t.id, t.created_at]));
   return (
-    <span className="sd-box" ref={box}>
+    <span className="sd-box" ref={box} data-one={list.length === 1 || undefined}>
       <button
         ref={button}
         type="button"

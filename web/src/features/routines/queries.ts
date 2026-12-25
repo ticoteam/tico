@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { api, operation } from '@/api/client';
+import { api, operation, saved } from '@/api/client';
 import type {
   Automation,
   AutomationHeld,
@@ -16,6 +16,7 @@ import type {
 import type { RuleBreak } from '@/conversation';
 import type { RuleActionFilter, RuleScope } from './addresses';
 import type { Dest } from './board';
+import { agentWords } from './words';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
 import type {
   DocFile,
@@ -73,7 +74,10 @@ const tmpId = () => `tmp:${Math.random().toString(36).slice(2, 10)}`;
 const now = () => new Date().toISOString();
 /* The contract declares an automation's trigger and steps as open objects (backend/api_schemas); this page reads them
    as its own Trigger and Step, so an answer is read as a Routine at this one boundary. */
-const routine = (a: Automation | AutomationHeld) => a as Routine;
+const routine = (a: Automation | AutomationHeld): Routine => {
+  const r = a as Routine;
+  return r.builtin && r.name ? { ...r, name: agentWords(r.name) } : r;
+};
 
 // ---------------------------------------------------------------- routines
 
@@ -586,7 +590,7 @@ export async function makeRule(text: string): Promise<{ task_id: string }> {
   const made = await write<{ task: { id: string } }>({
     key: [orgRulesQuery('suggested').queryKey],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body }, { idempotencyKey }),
+    send: async (idempotencyKey) => saved(await operation('POST /api/v2/tasks', { body }, { idempotencyKey })),
   });
   return { task_id: made.task.id };
 }

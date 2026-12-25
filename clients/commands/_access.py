@@ -66,6 +66,8 @@ for _spec in hubtools_org.TOOLS:
 # (backend/modules/channels/mail/mail.py), so they take the default audience (KINDS).
 AUDIENCE = {
     **{t["name"]: REQUESTER for t in TOOLS if t["name"].startswith("tico_pool_")},
+    **{t["name"]: ("owner", "admin", "bot", "botops") for t in TOOLS if t["name"].startswith("tico_compute_")},
+    "tico_compute_move": ("bot",),  # an agent moves itself; anyone else places one (tico_bot_place)
     "tico_settings_plan_exit_routing": ("owner", "admin"),
     "tico_settings_burst_rehome": ("owner", "admin"),
     "tico_settings_burst_autoscale": ("owner", "admin"),

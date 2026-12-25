@@ -6,7 +6,7 @@
 button.th-title{cursor:pointer}
 button.th-title.is-editable{cursor:text;border-radius:var(--r-ctl);padding:0 var(--s-1);margin:0 calc(-1 * var(--s-1))}
 button.th-title.is-editable:hover{background:var(--hover)}
-button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
+button.th-title:focus-visible{outline-offset:1px}
 .th-title-edit{min-width:140px;max-width:100%;height:28px;margin:0;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font:inherit;box-shadow:inset 0 0 0 1.5px var(--focus);outline:none}
 /* a thread's long name and Tico's visibility chip give way to the head's controls */
 .tico-head .head-who{overflow:hidden}
@@ -21,11 +21,10 @@ button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
 .th-dock{flex:none;display:flex;flex-direction:column;gap:var(--s-0)}
 .th-row{height:30px;display:flex;align-items:center;position:relative;flex:none;border-radius:var(--r-row)}
 .th-go{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:var(--s-2);border:0;border-radius:inherit;background:none;padding:0 var(--s-2);color:var(--ink-2);font:inherit;font-size:var(--t-sm);cursor:pointer;text-align:left}
-.th-go:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.th-go:focus-visible{outline-offset:var(--focus-gap-in)}
 .th-ic{width:16px;height:16px;flex:none;display:grid;place-items:center;position:relative;color:var(--muted)}
 .th-ic>.ico{width:16px;height:16px}
 .th-lb{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.th-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
 .th-row.is-on{background:var(--raised);box-shadow:var(--lift-1)}
 .th-row.is-on .th-go,.th-row.is-unseen .th-go{color:var(--ink)}
 .th-row.is-unseen .th-lb,.th-row.is-main .th-lb{font-weight:var(--w-strong)}
@@ -38,7 +37,6 @@ button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
 .th-act{flex:none;width:26px;height:26px;display:grid;place-items:center;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);cursor:pointer}
 .th-act>.ico{width:15px;height:15px}
 .th-act.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
-.th-act:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* the threads, indented under the Assistant: only they scroll */
 .th-scroll{flex:none;max-height:30vh;overflow-x:hidden;overflow-y:auto;display:flex;flex-direction:column;gap:var(--s-0);padding-left:var(--s-3);scrollbar-width:thin}
 /* an × at the row's end archives it: on hover, and on the keys' focus anywhere in the row (Tab reaches it) */
@@ -74,7 +72,7 @@ button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
 .th-inbox{width:28px;height:28px;border-radius:var(--r-bot);display:grid;place-items:center;flex:none;color:var(--st-ask);background:var(--well)}
 .th-line[aria-current]{background:var(--hover)}
 .th-line[aria-busy]{opacity:.5}
-.th-none{margin:auto;padding:var(--s-4);color:var(--faint);font-size:var(--t-sm)}
+.th-none{margin:auto;padding:var(--s-4);color:var(--muted);font-size:var(--t-sm)}
 .th-more{display:flex;justify-content:center;padding:var(--s-1h) 0;flex:none}
 .th-count{min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
 
@@ -89,5 +87,5 @@ button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
 .th-faces{flex:none;display:flex;flex-wrap:nowrap;gap:var(--s-1);padding:0 var(--s-3) var(--s-1h);overflow-x:auto;overscroll-behavior-x:contain;touch-action:pan-x;scrollbar-width:none;border-bottom:1px solid var(--line)}
 .th-faces:empty{display:none}
 .th-face{flex:none;position:relative;width:32px;height:32px;border:0;border-radius:50%;background:none;padding:0;display:grid;place-items:center;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.th-face:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
+.th-face:focus-visible{outline-offset:var(--focus-gap-in)}
 .th-face>.desk-ping{position:absolute;right:1px;bottom:1px}

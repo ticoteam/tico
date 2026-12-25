@@ -11,7 +11,7 @@ import weakref
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from .. import read_cache
+from .. import read_cache, row_clock
 from ..store import H
 from .viewer import Viewer, guest_email, is_direct_human, is_guest_actor, viewer_for
 
@@ -525,18 +525,11 @@ def _meeting_task_index(c: Any) -> tuple[dict[str, set[str]], dict[str, list[tup
 
 
 def _private_task_meta(c: Any) -> dict[str, dict[str, Any]]:
-    """Snapshot-cached projection of private tasks' chain columns so partial task rows avoid N+1 lookups."""
-    from .. import read_cache
-
-    def _build() -> dict[str, dict[str, Any]]:
-        return {
-            str(r["id"]): dict(r)
-            for r in c.execute(
-                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE private IS NOT 0"
-            )
-        }
-
-    return read_cache.value(c, ("visibility_private_task_meta",), _build, shared=True)
+    """Private tasks' chain columns by id, so partial task rows avoid N+1 lookups: row_clock's rows, shared between
+    requests until one changes, which the caller must not mutate."""
+    return read_cache.value(
+        c, ("visibility_private_task_meta",), lambda: {str(r["id"]): r for r in row_clock.parties(c)}, shared=True
+    )
 
 
 def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: Any = None) -> bool:
@@ -627,13 +620,68 @@ def _blocked_live_meetings_sql(c: Any, v: Viewer) -> str:
     )
 
 
+# Over `meetings m`: a private saved meeting.
+_SAVED_PRIVATE_SQL = (
+    "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
+    "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private'))"
+)
+
+
 def _saved_meeting_blocked_sql(v: Viewer) -> str:
     """Over `meetings m`: a private saved meeting `v` is not in the audience of."""
-    return (
-        "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
-        "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private')) "
-        f"AND NOT ({_saved_meeting_match_sql(v, table='m', allow_owner_bypass=False)})"
-    )
+    return f"{_SAVED_PRIVATE_SQL} AND NOT ({_saved_meeting_match_sql(v, table='m', allow_owner_bypass=False)})"
+
+
+def _linked_private_meetings(c: Any) -> tuple[tuple[str, str, dict[str, Any], tuple[str, ...]], ...]:
+    """The private saved meetings that made tasks, read once a snapshot for every viewer, as (id, lowercased owner,
+    what `_saved_meeting_match_sql` reads of the metadata, task ids). SQLite reads the metadata, so its rules for
+    letter case, spaces and odd JSON are the same as the predicate's. Metadata that is not JSON names no one."""
+
+    def emails(path: str, value: str = "value") -> str:
+        field = f"json_extract(m.metadata,'{path}')"
+        return f"SELECT lower(trim({value})) AS email FROM json_each(CASE WHEN json_valid({field}) THEN {field} END)"
+
+    named = emails("$.audience_emails")
+    person = "CASE WHEN type='object' THEN json_extract(value,'$.email') ELSE value END"
+    listed = f"{named} UNION ALL {emails('$.calendar.attendees')} UNION ALL {emails('$.participants', person)}"
+    only = "lower(coalesce(json_extract(m.metadata,'$.audience'),''))='participants'"
+
+    def _build() -> tuple[tuple[str, str, dict[str, Any], tuple[str, ...]], ...]:
+        tasks: dict[str, list[str]] = {}
+        for task, meetings in _meeting_task_index(c)[0].items():
+            for meeting in meetings:
+                tasks.setdefault(meeting, []).append(task)
+        if not tasks or not H._has_table(c, "meetings"):
+            return ()
+        # No kind at all is NULL in the predicate, which then blocks no one listed: it counts as a meeting. The emails
+        # come as bytes: half an emoji in a name is no valid text to sqlite3.
+        rows = c.execute(
+            f"SELECT m.id, m.owner, coalesce(json_extract(m.metadata,'$.kind')='meeting',1), {only}, "
+            f"CAST(CASE WHEN {only} THEN (SELECT json_group_array(email) FROM ({named})) "
+            f"ELSE (SELECT json_group_array(email) FROM ({listed})) END AS BLOB) "
+            "FROM (SELECT id, lower(owner) AS owner, CASE WHEN json_valid(metadata) THEN metadata END AS metadata "
+            "FROM meetings WHERE id IN (SELECT value FROM json_each(?))) m "
+            f"WHERE m.metadata IS NULL OR {_SAVED_PRIVATE_SQL}",
+            (json.dumps(sorted(tasks)),),
+        )
+        return tuple(
+            (r[0], r[1], {"meeting": r[2], "participants": r[3], "emails": set(json.loads(r[4]))}, tuple(tasks[r[0]]))
+            for r in rows
+        )
+
+    return read_cache.value(c, ("visibility_linked_private_meetings",), _build, shared=True)
+
+
+def _saved_meeting_matches_viewer(owner: str, meta: Mapping[str, Any], v: Viewer) -> bool:
+    """`_saved_meeting_match_sql(v, allow_owner_bypass=False)` for one of `_linked_private_meetings`, none of which is
+    a company meeting."""
+    email = guest_email(v.actor) if v.is_guest else "" if v.is_bot else v.email
+    if not email:
+        return False
+    listed = email in meta["emails"] or f"guest:{email}" in meta["emails"]
+    if v.is_guest:
+        return bool(listed and meta["meeting"])
+    return owner == email or bool(listed and (meta["meeting"] or meta["participants"]))
 
 
 def _blocked_linked_tasks_sql(c: Any, v: Viewer) -> str:
@@ -656,6 +704,13 @@ def _blocked_linked_tasks_sql(c: Any, v: Viewer) -> str:
             f"SELECT task_id FROM ({linked}) WHERE meeting_id IN (SELECT m.id FROM meetings m "
             f"WHERE m.id IN (SELECT meeting_id FROM ({linked})) AND {_saved_meeting_blocked_sql(v)})"
         )
+    if calls := _blocked_call_tasks_sql(c, v):
+        selects.append(calls)
+    return " UNION ".join(selects)
+
+
+def _blocked_call_tasks_sql(c: Any, v: Viewer) -> str:
+    """The part of `_blocked_linked_tasks_sql` a call's follow-ups make ("" when no call has one)."""
     if (
         H._has_table(c, "call_follow_ups")
         and H._has_table(c, "calls")
@@ -665,7 +720,7 @@ def _blocked_linked_tasks_sql(c: Any, v: Viewer) -> str:
 
         # What this person may read of every teammate goes into it, so it is built only once a call has a follow-up.
         direct_thread_sql = threads.readable_sql(c, Viewer(v.auth, _strip_direct_human(v.who)), alias="cf_r")
-        selects.append(
+        return (
             "SELECT cf_c.task_id FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
             "LEFT JOIN conversations cf_r ON cf_r.id=cl_c.thread_id "
             "LEFT JOIN live_meetings lm_cf ON lm_cf.id=cl_c.live_meeting_id "
@@ -674,7 +729,7 @@ def _blocked_linked_tasks_sql(c: Any, v: Viewer) -> str:
             "AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') "
             f"AND NOT ({live_meeting_sql(_q(v.actor), table='lm_cf')})))"
         )
-    return " UNION ".join(selects)
+    return ""
 
 
 def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
@@ -685,11 +740,18 @@ def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
     read every row whole."""
 
     def build() -> tuple[str, str]:
-        def listed(select: str) -> str:
-            found = sorted(str(r[0]) for r in c.execute(select)) if select else []
-            return (_qlist(found) if len(found) <= _ID_LIST_MAX else f"({select})") if found else ""
+        def ids(select: str) -> set[str]:
+            return {str(r[0]) for r in c.execute(select)} if select else set()
 
-        return listed(_blocked_live_meetings_sql(c, v)), listed(_blocked_linked_tasks_sql(c, v))
+        def listed(found: set[str], select: Callable[[Any, Viewer], str]) -> str:
+            return (_qlist(sorted(found)) if len(found) <= _ID_LIST_MAX else f"({select(c, v)})") if found else ""
+
+        tasks = ids(_blocked_call_tasks_sql(c, v))
+        for _, owner, meta, made in _linked_private_meetings(c):
+            if not _saved_meeting_matches_viewer(owner, meta, v):
+                tasks.update(made)
+        live = ids(_blocked_live_meetings_sql(c, v))
+        return listed(live, _blocked_live_meetings_sql), listed(tasks, _blocked_linked_tasks_sql)
 
     meetings, linked = read_cache.value(
         c,

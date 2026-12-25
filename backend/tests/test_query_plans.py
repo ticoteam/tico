@@ -13,7 +13,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import automations, bot_stops, claim_loads, company_pause, credentials, events, execution
 from backend import execution_claims, file_library, holds, inbox_threads, login_holds, model_subscriptions
-from backend import rule_links, run_diagnostics, run_failures, task_quarantine, task_reads, threads
+from backend import rule_links, run_diagnostics, run_failures, start_places, task_quarantine, task_reads, threads
 from backend import hubdb as H
 from backend import task_requirements as R
 from backend.auth import Identity
@@ -871,6 +871,11 @@ class TestSeekingReads:
             conn.execute("PRAGMA foreign_keys=OFF")  # bare rows: no bots, stages or pipelines behind them
             yield conn
 
+    def test_a_restart_finds_leased_runs_without_reading_every_run(self, c):
+        [found] = [q for q in statements(c, lambda: start_places.restore_waits(c)) if "FROM attempts" in q]
+        steps = seek_plan(c, found)
+        assert any("INDEX attempts_live_lease" in step for step in steps), steps
+
     def test_a_bots_status_change_finds_its_tasks_through_indexes_and_only_its_open_ones(self, c, monkeypatch):
         at = "2026-12-01T00:00:00Z"
         for tid, owner, status in (
@@ -913,6 +918,7 @@ class TestSeekingReads:
             )
         sent = []
         monkeypatch.setattr(task_reads, "_send", lambda _c, ids, kind: sent.append((sorted(ids), kind)))
+        monkeypatch.setattr(task_reads, "_tells", lambda _c, ids, _actors: ids)  # bare rows wait on nobody
         ran = statements(c, lambda: task_reads.status_moved(c, ["ops"]))
         assert sent == [(["on-stage", "on-visit", "owned"], "status")]
         found = [s for s in ran if "FROM requirements" in s]
@@ -1022,7 +1028,7 @@ def retention_plans(c, run):
 class TestRetentionIndexes:
     """Reads that run on every wake or every pass seek their own rows: a computer's stream reads only that computer's
     `runner` rows (changes_runner), the minute diagnostics sweep finds week-old failed-tool summaries on their index, and
-    the event retention sweep reads its candidates from events_action_ts alone, never the wide audit rows."""
+    the event retention sweep reads its candidates from events_action_created_id alone, never the wide audit rows."""
 
     @pytest.fixture
     def c(self, booted, tmp_path):
@@ -1045,7 +1051,7 @@ class TestRetentionIndexes:
 
     def test_the_runner_bell_reads_only_the_rows_past_its_last_look(self, c):
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + events.RUNNER_NEWS, (0,)))
-        assert plan.startswith("SEARCH changes USING INDEX changes_topic (topic=? AND seq>?)"), plan
+        assert plan.startswith("SEARCH changes USING COVERING INDEX changes_runner_seq (seq>?)"), plan
 
     def test_the_diagnostics_sweep_seeks_old_failed_tool_summaries(self, c):
         found = retention_plans(c, lambda: run_diagnostics.sweep(c, H.now(), H.now()))
@@ -1059,8 +1065,8 @@ class TestRetentionIndexes:
 
     def test_the_event_retention_scan_is_covered_by_the_action_index(self, c):
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + EVENT_TIER_SQL, ("sql.query", "", "z", 500)))
-        assert (
-            plan == "SEARCH events USING COVERING INDEX events_action_ts (action=? AND created_at>? AND created_at<?)"
+        assert plan == (
+            "SEARCH events USING COVERING INDEX events_action_created_id (action=? AND created_at>? AND created_at<?)"
         )
 
 
@@ -1068,7 +1074,6 @@ class TestRetentionIndexes:
 # own action's rows, so the planner rates the action and actor indexes above them unless a read names them.
 SPEND_STATS = [
     ("events", "events_action_created_id", "779695 63 1 1"),
-    ("events", "events_action_ts", "779695 63 1"),
     ("events", "events_action_target", "779695 63 1 1"),
     ("events", "events_task_origin", "779695 251 44 6 1"),
     ("events", "events_actor_action_created", "779695 251 44 1"),
@@ -1145,6 +1150,14 @@ class TestAuditPage:
         found = retention_plans(c, lambda: audit_log.rows(c, actor="human:ana", who=Identity("human:ana", "human")))
         page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
         assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_actor (actor=?)"), found
+
+    def test_a_persons_changes_to_one_object_are_found_by_the_object(self, c):
+        from backend import audit_log
+
+        who = Identity("human:ana", "human")
+        found = retention_plans(c, lambda: audit_log.rows(c, obj="goal:g1", actor="human:ana", who=who))
+        page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
+        assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_object (object=?)"), found
 
     @pytest.mark.parametrize(
         "actor, seek",
@@ -1319,7 +1332,7 @@ class TestHotAndSweepIndexes:
 ORIGIN_FLEET_STATS = [
     *HOT_SWEEP_STATS,
     ("attempts", None, "600000"),
-    ("attempts", "attempts_created", "600000 1"),
+    ("attempts", "attempts_created_id", "600000 1 1 1"),
     ("attempts", "attempts_live_lease", "40 1 1"),
 ]
 
@@ -1327,7 +1340,7 @@ ORIGIN_FLEET_STATS = [
 class TestOriginAndFleetSeeks:
     """ "Why is this here?" counts an automation's or a rule's tasks by seeking its refs index (a LIKE on refs read every
     message in the window), and the fleet snapshot's live attempts read attempts_live_lease even before ANALYZE (ordered
-    by attempts_created it walked every attempt ever made)."""
+    by attempts_created_id it walked every attempt ever made)."""
 
     @pytest.fixture(params=[None, ORIGIN_FLEET_STATS], ids=["no-stats", "large-stats"])
     def c(self, booted, tmp_path, request):
@@ -1495,6 +1508,27 @@ class TestFinanceReadsUnderTheWriteLock:
         assert ran
         for plan in ran.values():
             assert "INDEX fin_holds_untaken (id>?)" in plan and "TEMP B-TREE" not in plan, plan
+
+
+def test_a_search_of_the_bank_feed_compares_words_in_the_index(initialized, tmp_path):
+    """A feed row holds the bank's whole raw answer: a search that finds little must not read them all."""
+    from backend.modules.finance.finance.store import banking
+
+    path = tmp_path / "hub.sqlite"
+    copy_of(initialized, path)
+    with closing(sqlite3.connect(path)) as c:
+        c.row_factory = sqlite3.Row
+        asked: list[str] = []
+        c.set_trace_callback(asked.append)
+        banking.feed_page(c, before=None, most=50, money_account_ids=["bank"], q="coffee")
+        c.set_trace_callback(None)
+        [sql] = asked
+        steps = c.execute("EXPLAIN " + sql).fetchall()
+        root = c.execute("SELECT rootpage FROM sqlite_master WHERE name='fin_feed_txns_account_day'").fetchone()[0]
+    index = next(s["p1"] for s in steps if s["opcode"] == "OpenRead" and s["p2"] == root)
+    compared = [n for n, s in enumerate(steps) if s["opcode"] == "Function" and s["p4"].startswith("like")]
+    words = [s["p1"] for s in steps[: compared[1]] if s["opcode"] == "Column"]
+    assert len(compared) == 2 and set(words) == {index}, [tuple(s) for s in steps]
 
 
 def test_the_links_counts_seek_each_link_whatever_the_stats_say(initialized, tmp_path):

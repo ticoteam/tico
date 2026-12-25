@@ -2,6 +2,7 @@ import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanst
 import { useEffect } from 'react';
 import { api } from '@/api/client';
 import type { GetConfigResponse } from '@/api/schema';
+import { readPref, writePref } from '@/prefs';
 import { quietRoot } from './optimistic';
 
 export interface ReleaseOffer {
@@ -26,6 +27,18 @@ export const configQuery = queryOptions({
   staleTime: Infinity,
 });
 
+const NAME = 'company-name.v1';
+
+/** The company's name as the title bar, the menu and the trail say it. Until the config is read, the name this device
+    read here last, so they open at their full width and nothing beside them moves a moment later. */
+export function useCompanyName(): string {
+  const { data: name } = useQuery({ ...configQuery, select: (c) => c.company_name || c.app_name || '' });
+  useEffect(() => {
+    if (name && name !== readPref(NAME, '')) writePref(NAME, name);
+  }, [name]);
+  return name ?? readPref(NAME, '');
+}
+
 const MODULES = ['finance'];
 
 /** The optional modules this company runs off: GET /api/v2/config sends `features.<module>: false` only then
@@ -45,6 +58,18 @@ export function selfHosted(config: unknown): boolean {
 /** Whether this server lets messages to Tico support out: GET /api/v2/config says `support_on: false` with
     TICO_SUPPORT=off, in a demo and in a rehearsal. On until it says so. */
 export const supportOn = (config: unknown): boolean => (config as { support_on?: boolean } | undefined)?.support_on !== false;
+
+const SUPPORT = 'support-on.v1';
+
+/** Whether the menu shows Help. Until the config is read, as this device read it here last, else not (it is the menu's
+    last row, so it comes without moving another), unless the read failed. */
+export function useSupportOn(): boolean {
+  const { data: on, isError } = useQuery({ ...configQuery, select: supportOn });
+  useEffect(() => {
+    if (on !== undefined && on !== readPref(SUPPORT, false)) writePref(SUPPORT, on);
+  }, [on]);
+  return on ?? readPref(SUPPORT, isError);
+}
 
 /** Whether the menu, search and Recent views show a page ('company/finance', or one under it): every page, except a
     module's that is off. */

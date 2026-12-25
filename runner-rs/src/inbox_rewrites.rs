@@ -3239,6 +3239,7 @@ with open({capture:?}, "w") as f:
                         "antigravity-oauth-token-unified",
                         "antigravity-oauth-token-unified-session",
                         "brain",
+                        "conversation_summaries.db",
                         "conversations",
                         "settings.json",
                     ]
@@ -3249,6 +3250,7 @@ with open({capture:?}, "w") as f:
                     vec![
                         "antigravity-oauth-token",
                         "brain",
+                        "conversation_summaries.db",
                         "conversations",
                         "settings.json",
                     ]

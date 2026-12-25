@@ -1,6 +1,6 @@
 // Dates, ages and money, written one way everywhere. Ported from today's app (ui/app/format.ts, ui/app/finance.ts,
 // ui/app/strategy-budget.ts): month first, a 12-hour clock, Today and Tomorrow for the date, the year only when it is
-// not this year, always en-US whatever the browser's locale. Days are the viewer's own (local time).
+// not this year (an age in a row leaves it out for half a year either way), always en-US whatever the browser's locale. Days are the viewer's own (local time).
 
 export type When = Date | string;
 
@@ -31,14 +31,19 @@ function dateOf(value: When): Date | null {
 }
 
 /** Whole calendar days from `now`'s day to `d`'s: 0 today, 1 tomorrow. Counted on the calendar, so clock changes do not matter. */
-const dayOffset = (d: Date, now: Date) =>
+export const dayOffset = (d: Date, now: Date) =>
   Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86_400_000);
 
-function dayWords(d: Date, now: Date, weekday: boolean): string {
+/** Within half a year a month and day can only be one date: in January "Dec 23" is the one just gone. */
+const HALF_YEAR = 183;
+
+/** `short`: a row's narrow date, with the year only where the day alone could be read as another year's. */
+function dayWords(d: Date, now: Date, weekday: boolean, short = false): string {
   const off = dayOffset(d, now);
   if (off === 0) return 'Today';
   if (off === 1) return 'Tomorrow';
-  return dayFormat(weekday, d.getFullYear() !== now.getFullYear()).format(d);
+  const year = d.getFullYear() !== now.getFullYear() && !(short && Math.abs(off) < HALF_YEAR);
+  return dayFormat(weekday, year).format(d);
 }
 
 /** "Today", "Tomorrow", "Nov 6", "Nov 6, 2025"; '' for an unreadable value. */
@@ -48,8 +53,8 @@ export function fmtDate(value: When, now: Date = new Date()): string {
 }
 
 /** "Today, 10:15 AM", "Tue, Nov 11, 10:15 AM". */
-function timeWords(d: Date, now: Date): string {
-  return `${dayWords(d, now, true)}, ${clockFormat.format(d)}`;
+function timeWords(d: Date, now: Date, short = false): string {
+  return `${dayWords(d, now, true, short)}, ${clockFormat.format(d)}`;
 }
 
 /** A full date and time, as rules.md writes one: "Tue, Nov 11, 10:15 AM", "Today, 3:00 PM"; '' for an unreadable value. */
@@ -58,20 +63,26 @@ export function fmtWhen(value: When, now: Date = new Date()): string {
   return d ? timeWords(d, now) : '';
 }
 
+/** The exact time, never "Today": "Tue, Nov 17, 4:20 PM", with the year when it is not this year; '' for an unreadable value. */
+export function fmtStamp(value: When | null | undefined, now: Date = new Date()): string {
+  const d = value ? dateOf(value) : null;
+  return d ? `${dayFormat(true, d.getFullYear() !== now.getFullYear()).format(d)}, ${clockFormat.format(d)}` : '';
+}
+
 /**
- * How long ago, under a day ("now", "35m", "2h"); after that the date ("Nov 6"). More than a minute ahead says when
+ * How long ago, under a day ("now", "35m", "2h"); after that the date ("Nov 6", "Nov 6, 2025" once half a year away). More than a minute ahead says when
  * ("Today, 3:00 PM"); a little ahead (a clock running fast) is "now". A bare day has no time to count from: it is its day.
  */
 export function fmtAge(value: When, now: Date = new Date()): string {
   const d = dateOf(value);
   if (!d) return '';
-  if (typeof value === 'string' && BARE_DAY.test(value.trim())) return dayWords(d, now, false);
+  if (typeof value === 'string' && BARE_DAY.test(value.trim())) return dayWords(d, now, false, true);
   const s = (now.getTime() - d.getTime()) / 1000;
-  if (s < -60) return timeWords(d, now);
+  if (s < -60) return timeWords(d, now, true);
   if (s < 60) return 'now';
   if (s < 3600) return `${Math.min(59, Math.max(1, Math.round(s / 60)))}m`;
   if (s < 86_400) return `${Math.min(23, Math.max(1, Math.round(s / 3600)))}h`;
-  return dayWords(d, now, false);
+  return dayWords(d, now, false, true);
 }
 
 /** A count: "14,808". */

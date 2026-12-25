@@ -8,13 +8,21 @@
   narrow chat scrolls the table sideways instead of squeezing each column to a letter */
 .md-table .table td{color:var(--ink-2)}
 .md-table .table td:first-child{color:var(--ink)}
+.md-table .md-mid{text-align:center}
+.md-task{list-style:none}
+.md-box{display:inline-grid;place-items:center;width:14px;height:14px;margin:0 var(--s-1) 0 calc(-1 * var(--s-4) - var(--s-0));border-radius:var(--r-key);color:var(--on-fill);box-shadow:inset 0 0 0 1.5px var(--faint);vertical-align:-2px}
+.md-box.is-on{background:var(--fill);box-shadow:none}
+.md-box .ico{width:10px;height:10px;stroke-width:3.5}
 /* A chat's code and tables carry their one tool at the top corner, under the pointer (always there on a phone):
    Copy, or Expand to the full-screen layer (kit/Viewer). */
 .md-block{position:relative}
 .md-block>.md-tools{position:absolute;top:var(--s-1);right:var(--s-1);display:flex;border-radius:var(--r-ctl);background:var(--surface);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .md-block:hover>.md-tools,.md-tools:focus-within{opacity:1}
 .md-block>.md-table+.md-tools{top:var(--s-3)}
-@media (hover:none){.md-block>.md-tools{opacity:1}}
+@media (hover:none){
+  .md-block>.md-tools{opacity:1}
+  .md-block>.md-table+.md-tools{position:static;justify-content:flex-end;background:none} /* under the table, not over a heading */
+}
 .md-table.is-full{max-width:none;height:100%;margin:0;padding:var(--s-4) var(--s-6);overflow:auto;overscroll-behavior:contain;scrollbar-width:auto}
 .md-table.is-full .table th{white-space:nowrap}
 .md-table.is-full .table td{min-width:16ch}
@@ -24,7 +32,7 @@
 .md-code{min-width:0;max-width:100%;margin:var(--s-2) 0 0;border-radius:var(--r-block);background:var(--well);color:var(--ink-2)}
 .read .md-code{margin-top:var(--s-3)}
 .md-code-head{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-3)}
-.md-lang{flex:1;min-width:0;overflow:hidden;color:var(--faint);font-family:var(--font-code);font-size:var(--t-micro);white-space:nowrap;text-overflow:ellipsis}
+.md-lang{flex:1;min-width:0;overflow:hidden;color:var(--muted);font-family:var(--font-code);font-size:var(--t-micro);white-space:nowrap;text-overflow:ellipsis}
 .md-code-head .md-tools{display:flex;flex-wrap:wrap;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .md-code:hover .md-tools,.md-code-head .md-tools:focus-within{opacity:1}
 @media (hover:none){.md-code-head .md-tools{opacity:1}}
@@ -41,7 +49,7 @@
 .hl-function,.hl-constant{color:var(--ink)}
 .hl-parameter{color:var(--ink-2)}
 .hl-string,.hl-string-expression,.hl-punctuation{color:var(--muted)}
-.hl-comment{color:var(--faint);font-style:italic}
+.hl-comment{color:var(--muted);font-style:italic}
 .hl-link{text-decoration:underline}
 /* A diff: one line per row with its sign in a gutter; added rows in full ink on a band, removed rows dim and struck.
    No colour: the app's greys only. */
@@ -51,9 +59,9 @@
 .dl-sign{flex:none;width:2ch;color:var(--muted);user-select:none}
 .dl-text{min-width:0;white-space:inherit}
 .dl.is-add{background:var(--well-2);color:var(--ink);font-weight:var(--w-strong)}
-.dl.is-del{color:var(--faint)}
+.dl.is-del{color:var(--muted)}
 .dl.is-del .dl-text{text-decoration:line-through;text-decoration-color:var(--faint)}
-.dl.is-hunk,.dl.is-note{color:var(--faint)}
+.dl.is-hunk,.dl.is-note{color:var(--muted)}
 .dl.is-file{color:var(--muted);font-weight:var(--w-strong)}
 .md-code.is-full .dl{margin:0 calc(-1 * var(--s-6));padding:0 var(--s-6)}
 /* A formula (KaTeX) scrolls sideways when wider than the message; a diagram is a picture that opens to zoom. */

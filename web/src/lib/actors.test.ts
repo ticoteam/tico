@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentWords, isTico, unnamedWords } from './actors';
+import { agentWords, idWords, isTico, unnamedWords } from './actors';
 
 // Every web source but this helper and tests: none may know Tico's stored actor id, so none can show it.
 const sources = import.meta.glob<string>(['/src/**/*.{ts,tsx}', '!/src/**/*.test.{ts,tsx}', '!/src/**/*.d.ts', '!/src/lib/actors.ts'], {
@@ -21,6 +21,7 @@ describe('Tico as an actor', () => {
     expect(unnamedWords('keeper', 'Someone')).toBe('Tico');
     expect(unnamedWords('bot:qa-owner', 'Someone')).toBe('Qa owner');
     expect(unnamedWords('human:ana', 'Someone')).toBe('Someone');
+    expect(['keeper', 'bot:release-owner', 'human:ana', 'ana'].map(idWords)).toEqual(['Tico', 'Release owner', 'ana', 'ana']);
   });
 
   it('is named only in lib/actors.ts: no other source compares to or writes the stored id', () => {

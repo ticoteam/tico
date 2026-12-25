@@ -579,7 +579,7 @@ class PostalMail:
         )
 
     def one_pass(self):
-        # each drain is one run of Physical mail (Settings > Routines)
+        # each drain is one run of Physical mail (Automations > Routines)
         from backend import system_routines as SR
 
         SR.pass_of(

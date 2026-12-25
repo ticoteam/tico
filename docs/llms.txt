@@ -4,13 +4,17 @@
 > tasks, threads, docs and settings; computers run the bots with the team's own model subscriptions. These are the
 > canonical docs, one Markdown file each; links are relative to this directory.
 
-An agent setting Tico up for someone should start with the setup brief at https://tico.dev/agent.md. An agent working
-in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the MCP tools ([connect-an-agent.md](connect-an-agent.md)).
+An agent setting Tico up for someone picks one of two:
+- on the person's own computer or server, free and with no Tico account: [install-with-an-agent.md](install-with-an-agent.md);
+- hosted by Tico: the setup brief at https://tico.dev/agent.md.
+
+An agent working in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the MCP tools ([connect-an-agent.md](connect-an-agent.md)).
 [README.md](README.md) is the same index for people, by role.
 
 ## Getting started
 
 - [Install Tico](install.md): install the server locally or for a team, add computers, get a first result, operate and back it up.
+- [Install Tico with an agent](install-with-an-agent.md): the same install for an AI agent doing it from a shell, with checks.
 - [Try Tico in a minute](demo.md): demo mode with a made-up company, Acme Lights.
 - [First-run setup](onboarding.md): the setup chat, its steps, and what finishing creates.
 - [Setup guide: your first bots](onboarding-guide.md): getting real work out of the first bots.

@@ -99,6 +99,8 @@ const openRoutine = (over: Partial<Routine> = {}) => {
   show(`/company/routines?panel=routine:${over.id ?? 'r1'}`);
   return screen.findByRole('complementary', { name: over.name ?? 'Morning numbers' });
 };
+/** Its row in the list, beside the open panel of the same name. */
+const listRow = () => screen.getAllByTitle('Morning numbers').find((el) => el.matches('.row'))!;
 
 describe('words and the address', () => {
   it('links a run to the task or thread it made', () => {
@@ -150,10 +152,19 @@ describe('Routines', () => {
     expect(within(row).getByText('Every day at 7:00 AM')).toBeTruthy();
   });
 
+  it('says agents where a built-in of the server says bots; a person\'s own name stays as written', async () => {
+    const event = { trigger: { type: 'event' } } as Partial<Routine>;
+    const automations = [routine({ id: 'a1', name: 'What wakes bots', builtin: true, ...event }), routine({ id: 'a2', name: 'Count the bots', ...event })];
+    record((url) => (url.includes('/automations?') ? { status: 200, body: { automations } } : nothing()));
+    show('/company/routines');
+    expect(await screen.findByTitle('What wakes agents')).toBeTruthy();
+    expect(screen.getByTitle('Count the bots')).toBeTruthy();
+  });
+
   it('shows the fault and why; a server error is read again by itself, so no Try again', async () => {
     record((url) => (url.includes('/automations') ? failed() : nothing()));
     show('/company/routines');
-    expect(await screen.findByText("This page didn't load · server error")).toBeTruthy();
+    expect(await screen.findByText("Routines didn't load · server error")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
@@ -214,7 +225,7 @@ describe('Routines', () => {
     const panel = await openRoutine();
     fireEvent.click(within(panel).getByRole('switch', { name: 'On' }));
     await waitFor(() => expect(within(panel).getByRole('switch', { name: 'Paused' })).toBeTruthy());
-    expect(screen.getByTitle('Morning numbers').className).toContain('is-off');
+    expect(listRow().className).toContain('is-off');
     refuse({ status: 403, body: { detail: 'forbidden' } });
     await waitFor(() => expect(within(panel).getByRole('switch', { name: 'On' })).toBeTruthy());
   });
@@ -247,7 +258,7 @@ describe('One routine', () => {
   it('says it is on hold, releases its held runs, and keeps Drop from Tico @s510', async () => {
     const sent = record((url, method) => (method === 'POST' && url.endsWith('/automations/r1/held') ? ok(routine()) : nothing()));
     const p = await openRoutine({ hold: { held: 3, dropped: 0, rule: 'flood', since: '2026-11-01T00:00:00Z', task: null } } as unknown as Partial<Routine>);
-    expect(within(screen.getByTitle('Morning numbers')).getByText('On hold')).toBeTruthy();
+    expect(within(listRow()).getByText('On hold')).toBeTruthy();
     expect(within(p).getByText('3 held')).toBeTruthy();
     expect(await run('routines.endHold', { routine: 'r1', action: 'drop' }, { via: 'tico' })).toMatchObject({ ok: false });
     fireEvent.click(within(p).getByRole('button', { name: 'Release' }));
@@ -271,10 +282,17 @@ describe('One routine', () => {
     const release = within(p).queryByRole('button', { name: 'Release' });
     expect(Boolean(release)).toBe(canEndHold);
     expect(Boolean(within(p).queryByRole('button', { name: 'Drop' }))).toBe(canEndHold);
+    expect(within(p).queryByRole('button', { name: 'Run now' })).toBeNull(); // it only shows work Tico runs itself
     if (release) {
       fireEvent.click(release);
       await waitFor(() => expect(sent[0]).toMatchObject({ method: 'POST', body: { action: 'release' } }));
     }
+  });
+
+  it('says so when it has not run yet', async () => {
+    record(nothing);
+    queryClient.setQueryData(runsQuery('r1').queryKey, []);
+    expect(within(await openRoutine()).getByText('Not run yet')).toBeTruthy();
   });
 
   it('lists its last runs and runs it now @s528', async () => {
@@ -303,8 +321,8 @@ describe('One routine', () => {
     const sent = record((url, method) => (method === 'PATCH' && url.endsWith('/automations/r1') ? ok(routine({ ends_at: new Date(2026, 11, 1).toISOString() })) : nothing()));
     const p = await openRoutine({ ended: true, ends_at: new Date(2026, 10, 29).toISOString() });
     const ended = `Ended ${fmtDate(new Date(2026, 10, 28, 12))}`;
-    expect(screen.getByTitle('Morning numbers').className).toContain('is-off');
-    expect(within(screen.getByTitle('Morning numbers')).getByText(ended)).toBeTruthy();
+    expect(listRow().className).toContain('is-off');
+    expect(within(listRow()).getByText(ended)).toBeTruthy();
     fireEvent.click(within(p).getByRole('switch', { name: ended }));
     expect(sent).toHaveLength(0);
     fireEvent.click(within(p).getByRole('button', { name: /^Ends/ }));
@@ -418,6 +436,7 @@ describe('Built in', () => {
     queryClient.setQueryData(maintenanceQuery.queryKey, m);
     queryClient.setQueryData(maintenanceRunsQuery.queryKey, []);
     const p = await builtIn('maintenance', 'Maintenance');
+    expect(within(within(p).getByRole('heading', { name: /Last runs/ }).parentElement!).getByText('Not run yet')).toBeTruthy();
     const fixed = within(p).getByRole('switch', { name: 'Check records' }) as HTMLButtonElement;
     expect(fixed.hasAttribute('data-disabled') || fixed.getAttribute('aria-disabled') === 'true' || fixed.disabled).toBe(true);
     fireEvent.click(within(p).getByRole('switch', { name: 'Tidy memory' }));

@@ -8,21 +8,20 @@ import { ActionsRoot } from '@/actions';
 import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
 import { hold } from '@/data/held';
 import { Toasts } from '@/kit/Toast';
+import { readPref, writePref } from '@/prefs';
 import { Route as settingsRoute } from '@/routes/settings.$section';
 import { Providers } from './Providers';
 import { run } from '@/actions/run';
 import { Account, General, People, Security } from './Basics';
-import { loadSection } from './main';
+import { BILLING, firstMenu, loadSection } from './main';
 import { AddPersonButton } from './People';
 import {
   accessQuery,
-  computersQuery,
   contactTypeQuery,
   contactTypesQuery,
   historyQuery,
   humansQuery,
   screeningQuery,
-  settingsCatalogQuery,
   sleepQuery,
   subscriptionsQuery,
   type AccessFull,
@@ -183,13 +182,45 @@ describe('Settings', () => {
     // its address opens cleanly either way
     expect(await screen.findByText('Billing is not set up here')).toBeTruthy();
     const own = !('hosted' in config);
-    expect(screen.queryByRole('link', { name: 'Link company' })?.getAttribute('href')).toBe(own ? '/settings/general' : undefined);
+    expect(screen.queryByRole('link', { name: 'Link company' })?.getAttribute('href')).toBe(own ? '/settings/general?open=setting:tico-company' : undefined);
     // nothing flashes in the list while neither is known
     expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(!own);
     await act(async () => answer());
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(listed);
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
+  });
+
+  it('lists Billing at once where this device last knew it listed, and takes it out only once that is known to be over', async () => {
+    let answer = () => {};
+    const known = new Promise<void>((resolve) => (answer = resolve));
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return known.then(() => ok(ALONE));
+      if (url === '/api/v2/providers/gateway') return known.then(() => ok({ connected: false }));
+      return url.startsWith('/api/v2/billing') ? ok({ state: 'no_gateway' }) : undefined;
+    });
+    queryClient.setQueryData(['config'], CONFIG);
+    writePref(BILLING, true);
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    expect(await screen.findByRole('link', { name: 'Billing' })).toBeTruthy();
+    await act(async () => answer());
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Billing' })).toBeNull());
+    expect(readPref(BILLING, true)).toBe(false);
+  });
+
+  it('waits for what says so the first time on a device, and never after', async () => {
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return ok(LINKED);
+      if (url === '/api/v2/providers/gateway') return ok({ connected: false });
+      return url.startsWith('/api/v2/billing') ? ok({ state: 'no_gateway' }) : undefined;
+    });
+    queryClient.setQueryData(['config'], CONFIG);
+    await firstMenu(queryClient);
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    await screen.findByRole('link', { name: 'General' });
+    expect(screen.getByRole('link', { name: 'Billing' })).toBeTruthy();
+    expect(readPref(BILLING, false)).toBe(true);
+    expect(firstMenu(queryClient)).toBeUndefined();
   });
 
   it('asks nothing of the company link for a member, who may not read it', async () => {
@@ -201,22 +232,6 @@ describe('Settings', () => {
     expect(read).toContain('/api/v2/access');
     expect(read).not.toContain('/api/v2/company/server-connection');
     expect(screen.queryByRole('link', { name: 'Billing' })).toBeNull();
-  });
-
-  it('ignores results for the previous search while new words settle', async () => {
-    serve((url) => (url === '/api/v2/directory' ? undefined : ok(ACCESS)));
-    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
-    queryClient.setQueryData(settingsCatalogQuery('billing').queryKey, [
-      { key: 'plan', name: 'Billing plan', card: '#/settings/billing' },
-    ]);
-    const router = show(<SettingsPage section="people" />, '/settings/people');
-    const field = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(field, { target: { value: 'billing' } });
-    expect(await screen.findByRole('link', { name: 'Billing plan' })).toBeTruthy();
-    fireEvent.change(field, { target: { value: 'computers' } });
-    fireEvent.keyDown(field, { key: 'Enter' });
-    expect(screen.queryByRole('link', { name: 'Billing plan' })).toBeNull();
-    expect(router.state.location.pathname).toBe('/settings/people');
   });
 
   it('draws a person in the colour the rest of the app gives them', async () => {
@@ -245,6 +260,20 @@ describe('Settings', () => {
     expect(await screen.findByRole('region', { name: 'Tico company' })).toBeTruthy();
     expect(screen.queryByRole('switch', { name: 'Reports to Tico support' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('General keeps a place for Agents while its access is read', async () => {
+    let answer!: (r: Reply) => void;
+    serve((url) => (url.startsWith('/api/v2/access') ? new Promise<Reply>((r) => (answer = r)) : ok({ pages: {} })));
+    show(<SettingsPage section="general" />, '/settings/general');
+    await screen.findByRole('region', { name: 'Company' });
+    // Page owners is read by now: the place kept is the one for Agents
+    await act(async () => {});
+    await waitFor(() => expect(queryClient.isFetching({ predicate: (q) => q.queryKey[0] !== accessQuery.queryKey[0] })).toBe(0));
+    expect(document.querySelectorAll('.stage.is-skeleton')).toHaveLength(1);
+    answer(ok(ACCESS));
+    expect(await screen.findByRole('switch', { name: 'Reports to Tico support' })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.stage.is-skeleton')).toBeNull());
   });
 
   it('a switch shows at once and is taken back when the server refuses @s1072', async () => {
@@ -276,15 +305,38 @@ describe('Settings', () => {
       if (!url.startsWith('/api/v2/history')) return undefined;
       calls += 1;
       return calls <= 2
-        ? { status: 500, body: { error: { code: 'down', detail: 'down' } } }
+        ? { status: 422, body: { error: { code: 'timeout', detail: 'History stopped' } } }
         : ok({ items: [], names: {}, next: null });
     });
     show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history', () => loadSection(queryClient, 'status', 'history'));
-    expect(await screen.findByText('Status did not load')).toBeTruthy();
+    expect(await screen.findByText("Status didn't load · request refused")).toBeTruthy();
     // The section list stays beside the fault so the person can still switch sections or retry.
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Nothing yet')).toBeTruthy();
+  });
+
+  it('opens the task, rule or agent a History row is about, and draws no link on one about nothing', async () => {
+    const row = (id: string, kind: string, rest: object) => ({ id, at: '2026-09-01T10:00:00.000Z', actor: 'human:p1', kind, result: 'done', ...rest });
+    serve((url) =>
+      url.startsWith('/api/v2/history')
+        ? ok({
+            items: [
+              row('1', 'run', { subject: 'Count the boxes', link: '/api/runs/a1/log', task: { id: 't1', title: 'Count the boxes' } }),
+              row('2', 'run', { subject: 'No task', link: '/api/runs/a2/log' }),
+              row('3', 'change', { subject: 'Rule: Ask first', link: '#/rules' }),
+              row('4', 'permission.changed', { subject: 'Ops', link: '#/bot/ops' }),
+              row('5', 'change', { subject: 'Change', link: '' }),
+            ],
+            names: {},
+            next: null,
+          })
+        : undefined,
+    );
+    show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history', () => loadSection(queryClient, 'status', 'history'));
+    const list = await screen.findByRole('list', { name: 'History' });
+    expect(within(list).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/task/t1', '/rules', '/team/ops']);
+    expect(within(list).getAllByTitle(/^human:p1, /)).toHaveLength(5);
   });
 
   it('loads a slow section in place without blocking the Settings nav or fetching access until searching', async () => {
@@ -303,28 +355,25 @@ describe('Settings', () => {
     expect(await screen.findByText('Nothing yet')).toBeTruthy();
   });
 
-  it('waits on access before showing search results for a non-owner admin and hides head actions while loading', async () => {
+  it('does not say nothing is found before it knows whether an admin asks, and hides head actions while loading', async () => {
     let finishAccess!: (reply: Reply) => void;
     let finishHealth!: (reply: Reply) => void;
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human' });
     serve((url) => {
       if (url.startsWith('/api/v2/health')) return new Promise<Reply>((resolve) => (finishHealth = resolve));
       if (url.startsWith('/api/v2/access')) return new Promise<Reply>((resolve) => (finishAccess = resolve));
-      if (url.startsWith('/api/v2/settings/catalog')) {
-        return ok({ settings: [{ key: 'screening.mail', name: 'Mail screening', where: 'Security', card: '#/settings/security/set-screening-card', who: 'admin' }] });
-      }
       return undefined;
     });
     show(<SettingsPage section="status" statusView="health" />, '/settings/status');
     expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
-    // Head action does not flash before Health finishes loading.
-    expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
-    // Search waits for access rather than flashing "No settings found" for an admin.
-    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'mail' } });
+    // Head action keeps its place, unseen and out of reach, until Health finishes loading.
+    expect(document.querySelector('.set-act')?.className).toContain('is-waiting');
+    expect(document.querySelector('.set-act')?.hasAttribute('inert')).toBe(true);
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'prompt inj' } });
     await waitFor(() => expect(finishAccess).toBeTypeOf('function'));
     expect(screen.queryByText('No settings found')).toBeNull();
     await act(async () => finishAccess(ok({ ...ACCESS, you: 'admin' })));
-    expect(await screen.findByRole('link', { name: 'Mail screening' })).toBeTruthy();
+    expect((await screen.findByRole('link', { name: 'Screening' })).getAttribute('href')).toBe('/settings/security?open=setting:screening');
     await act(async () => finishHealth(ok({ checked: '2026-12-01T00:00:00Z', attention: 0, checks: [], stuck: [], computers: [] })));
   });
 });
@@ -343,7 +392,6 @@ describe('A model sign-in @s746', () => {
     );
     const kind = { connect: true, paste: true, help: '', kind: 'codex_login' as const, label: 'ChatGPT plan', owned: true, runtime: 'codex' as const, secret_label: 'auth.json' };
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
-    queryClient.setQueryData(computersQuery.queryKey, []);
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /ChatGPT plan/ }));
@@ -590,14 +638,13 @@ describe('Settings › Providers › a subscription', () => {
   it('Rename saves the name without changing ownership @s747', async () => {
     serve((url, method) => (method === 'POST' ? { status: 200, body: {} } : url.startsWith('/api/v2/access') ? { status: 200, body: ACCESS } : { status: 404, body: { detail: 'not_found' } }));
     const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
-    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample' });
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', preview: 'ben@acme.test', owner_id: 'human:p2', owner_name: 'Ben Sample' });
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
-    queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
-    fireEvent.click(await screen.findByRole('button', { name: 'More for Plan One' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More for ben@acme.test' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
-    const edit = await screen.findByRole('dialog', { name: 'Rename Plan One' });
+    const edit = await screen.findByRole('dialog', { name: 'Rename ben@acme.test' });
     expect(within(edit).queryByRole('combobox', { name: 'Held by' })).toBeNull();
     const field = within(edit).getByLabelText('Name');
     const save = within(edit).getByRole<HTMLButtonElement>('button', { name: 'Save' });
@@ -746,6 +793,30 @@ describe('Settings › History @s1080', () => {
   });
 });
 
+describe('Settings: a part drawn above others is read before they show', () => {
+  const PLANS = { kinds: [], subscriptions: [] };
+  const providers = (answer: () => Promise<Reply>) =>
+    serve((url) => (url === '/api/v2/model-subscriptions' ? ok(PLANS) : url === '/api/v2/providers' ? answer() : undefined));
+
+  it('Providers waits for what runs Decide', async () => {
+    let finish!: (reply: Reply) => void;
+    providers(() => new Promise<Reply>((resolve) => (finish = resolve)));
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    await waitFor(() => expect(finish).toBeTruthy());
+    await waitFor(() => expect(queryClient.getQueryData(subscriptionsQuery.queryKey)).toBeTruthy());
+    expect(screen.queryByRole('region', { name: 'Your pool' })).toBeNull();
+    await act(async () => finish(ok({ decide: { label: 'Tico AI Gateway' } })));
+    expect(await screen.findByRole('region', { name: 'Decide' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Your pool' })).toBeTruthy();
+  });
+
+  it('a read that fails holds nothing back', async () => {
+    providers(async () => ({ status: 500, body: {} }));
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    expect(await screen.findByRole('region', { name: 'Your pool' })).toBeTruthy();
+  });
+});
+
 describe('Settings › General @s1072', () => {
   const SETUP = {
     names: { company_name: '', app_name: 'Tico', assistant_name: 'Helper', owner_name: 'Ana Setup', team_domain: 'example.test', website: 'https://example.test' },
@@ -792,6 +863,24 @@ describe('Settings › General @s1072', () => {
     await act(async () => finish(ok({ company: null })));
     const company = await screen.findByRole('region', { name: 'Tico company' });
     expect(version.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('draws Privacy without waiting for the company link, which lands below it', async () => {
+    let finish!: (reply: Reply) => void;
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return new Promise<Reply>((resolve) => (finish = resolve));
+      if (url.startsWith('/api/v2/repositories')) return ok(REPOS);
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      if (url === '/api/v2/system/usage-count') return ok({ enabled: true, notice: true });
+      return undefined;
+    });
+    show(<General />, '/settings/general');
+    const privacy = await screen.findByRole('region', { name: 'Privacy' });
+    await waitFor(() => expect(finish).toBeTruthy());
+    expect(screen.queryByRole('region', { name: 'Tico company' })).toBeNull();
+    await act(async () => finish(ok({ company: null })));
+    const company = await screen.findByRole('region', { name: 'Tico company' });
+    expect(privacy.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('gives the page owner picker only to whoever the server lets change it @4857-S10', async () => {
@@ -918,7 +1007,7 @@ describe('Settings › General @s1072', () => {
     expect(within(github).getByText('Look')).toBeTruthy();
     // The kit's link is a plain anchor in tests (main.tsx hands it the router's): follow its address the same way.
     const href = within(github).getByRole('link', { name: 'Choose a repository' }).getAttribute('href') ?? '';
-    expect(href).toBe('/settings/general?open=set-repos');
+    expect(href).toBe('/settings/general?open=setting:repositories');
     await act(() => router.navigate({ href }));
     const off = (await screen.findByText('acme/api')).closest<HTMLElement>('section, [role="region"]') as HTMLElement;
     expect(router.state.location.pathname).toBe('/settings/general');
@@ -1170,40 +1259,35 @@ describe('Settings › Contacts @s1078', () => {
 });
 
 describe('Search settings @s1130', () => {
-  const HITS = {
-    settings: [
-      { key: 'a', name: 'Screening', who: 'admin', card: '#/settings/security/set-screening-card', where: 'Security' },
-      { key: 'b', name: 'Theme', who: 'person', card: '#/settings/general', where: 'General' },
-    ],
-  };
-
-  it('arrow keys move through the results', async () => {
-    serve((url) => (url.startsWith('/api/v2/settings/catalog') ? ok(HITS) : undefined));
+  it('arrow keys move through what the words find, sections and settings', async () => {
+    serve();
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<SettingsPage section="general" />, '/settings/general');
     const box = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(box, { target: { value: 'the' } });
-    const first = await screen.findByRole('link', { name: 'Screening' });
-    expect(first.getAttribute('href')).toBe('/settings/security');
+    fireEvent.change(box, { target: { value: 'computers' } });
+    const found = async () => within(await screen.findByRole('region', { name: 'Results' })).getAllByRole('link');
+    expect((await found()).map((l) => l.getAttribute('href'))).toEqual(['/settings/computers']);
+    fireEvent.change(box, { target: { value: 'mo' } });
+    const links = await found();
+    expect(links.map((l) => l.textContent)).toEqual(['Motion', 'Modules', 'Monitor', 'Default models', 'Providers', 'Appearance']);
     fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(first.getAttribute('aria-current')).toBe('true');
+    expect(links[0]!.getAttribute('aria-current')).toBe('true');
     fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(screen.getByRole('link', { name: 'Theme' }).getAttribute('aria-current')).toBe('true');
-    expect(first.getAttribute('aria-current')).toBeNull();
-    fireEvent.keyDown(box, { key: 'ArrowDown' });
-    expect(first.getAttribute('aria-current')).toBe('true');
+    expect(links[1]!.getAttribute('aria-current')).toBe('true');
+    expect(links[0]!.getAttribute('aria-current')).toBeNull();
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    expect(links.at(-1)!.getAttribute('aria-current')).toBe('true');
   });
 
-  it('a result opens the setting itself: its part of the section takes the focus', async () => {
-    serve((url) => (url.startsWith('/api/v2/settings/catalog') ? ok(HITS) : undefined));
+  it('an address that names a setting lands on it: lit, its control focused, and the address lets go of it', async () => {
+    serve();
     queryClient.setQueryData(accessQuery.queryKey, FULL);
     queryClient.setQueryData(screeningQuery.queryKey, { modes: { webhook: 'warn' }, layers: { patterns: true, model: true }, sources: [], recent: [] } as never);
-    show(<SettingsPage section="security" />, '/settings/security');
-    const box = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(box, { target: { value: 'scr' } });
-    await screen.findByRole('link', { name: 'Screening' });
-    fireEvent.keyDown(box, { key: 'Enter' });
+    const router = show(<SettingsPage section="security" open="setting:screening" />, '/settings/security?open=setting:screening');
     const part = await screen.findByRole('region', { name: 'Screening' });
     await waitFor(() => expect(part.contains(document.activeElement)).toBe(true));
+    expect(part.closest('.is-lit') ?? part.querySelector('.is-lit')).toBeTruthy();
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 });

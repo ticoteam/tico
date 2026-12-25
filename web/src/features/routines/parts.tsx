@@ -83,6 +83,9 @@ export function PanelRead({ q, what }: { q: FailedRead & { isPending: boolean; i
   return q.isPending ? <SkeletonRows rows={4} /> : null;
 }
 
+/** Last runs, before there is one. */
+export const NoRuns = () => <p className="row-sub">Not run yet</p>;
+
 /** A section's rows; past 100 only what is on screen is drawn, in a scroller of its own, brought to the row `at` names. */
 export function Rows<T>({ items, getKey, draw, label, at }: { items: readonly T[]; getKey: (x: T) => string; draw: (x: T) => ReactNode; label: string; at?: string }) {
   const long = useRef<VirtualListHandle>(null);
@@ -276,7 +279,7 @@ export function useConfirmRemove() {
       alert
       actions={
         <>
-          <Button variant="quiet" onClick={() => setAsk(null)}>
+          <Button onClick={() => setAsk(null)}>
             Cancel
           </Button>
           <Button

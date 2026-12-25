@@ -298,8 +298,8 @@ def computers(api, args):
 @tool(
     "tico_computer_performance",
     "A computer's CPU, memory, load, swap and free disk over the last hours (up to 336): a "
-    "summary of when it was overloaded and what ran then, `advice` (which bots to give their own "
-    "Large machine, when the same ones ran in every overload of a shared computer), its overloads, "
+    "summary of when it was overloaded and what ran then, `advice` (what to do about the bots that "
+    "ran in every overload of a shared computer), its overloads, "
     "the bots with the most turns there and the busiest processes, and up to 96 points (columns "
     "named in `columns`). Numbers and process names only.",
     {
@@ -347,11 +347,14 @@ def computer_performance(api, args):
     "What is wrong, most urgent first: bots with no computer, computers offline, failing runs, a "
     "credential a bot needs, setup never finished, paused or stopped bots, failing watchers or "
     "queued work, computers low on disk. Includes Health's checks, with their fixes. Fix what you "
-    "may, then report. The Assistant also gets the live snapshot of the team's bots.",
+    "may, then report. Computers are one short row each, as tico_computer_list gives them. The Assistant also gets the "
+    "live snapshot of the team's bots.",
     {},
 )
 def health_check(api, args):
-    return _as_person(api).get("health/issues")
+    seen = _as_person(api).get("health/issues")
+    # A computer's full row is tens of thousands of characters: with a few computers, most of the answer.
+    return {**seen, "computers": [computer_summary(r) for r in seen["computers"]]} if seen.get("computers") else seen
 
 
 @tool(

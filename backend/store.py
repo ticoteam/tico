@@ -113,6 +113,8 @@ IDEMPOTENCY_RETENTION_HOURS = 48
 # A running turn asks for steering input every few seconds, and almost every answer is empty; an answer that
 # took input stays replayable. Output events replay by their own sequence numbers (execution.events), so a
 # stored receipt for each batch only grew the table: together they were most of its writes.
+# A turn refused a start place asks again under a new key until it gets one, and asking again is safe; a grant stays
+# replayable so a lost reply returns the same start.
 def is_poll(operation, result):
     if operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance"):
         return True
@@ -122,6 +124,8 @@ def is_poll(operation, result):
         return False
     if operation.endswith("/inputs"):
         return isinstance(result, dict) and not result.get("messages")
+    if operation.endswith("/start-place"):
+        return isinstance(result, dict) and not result.get("reserved")
     if operation.endswith("/complete"):
         from .channel_hooks import CLOSED_COMPLETION
 
@@ -150,50 +154,53 @@ def retire_health_rows(c):
         )
 
 
-# Rows the idempotency, delta and token sweeps delete per write transaction, as EVENT_SWEEP_BATCH (below) does for
-# `events`: 5000 held the one writer for seconds on TIDY, and every request queued behind it. Each sweep still counts
-# and caps in its batches of 5000 (`batch`), so a pass deletes the same rows and leaves its mark in the same place, in
-# ten times as many short writes (`_delete_in_writes`).
-SWEEP_BATCH = 500
-# The idempotency sweep's: these rows are wide and cold, up to 5 ms each on TIDY, so 500 held the writer for 1-2 s.
-IDEMPOTENCY_SWEEP_WRITE = 100
+SWEEP_BATCH = 500  # rows a clean-up with its own loop takes per write transaction
+# A clean-up's write holds the one writer and every save queues behind it, so it is bounded by time, not by rows: a
+# deletion is 0.2 ms a row on warm pages and 9 ms on cold ones (six indexes on `events`), and no one row count fits both.
+SWEEP_HOLD = 0.03  # seconds after which a write commits and lets the saves already waiting go first
+SWEEP_STEP = 10  # rows deleted between two looks at the clock
+# Then it rests. Back to back, a clean-up's writes keep the backup (Litestream) from checkpointing until the last one is
+# done: about 27,000 pages were waiting by then on TIDY, and one checkpoint wrote them all while holding the writer for
+# 3-5 s, every hour. Resting in proportion keeps that backlog small on a slow disk too.
+SWEEP_REST = 3  # times as long as a write took, commit included
+SWEEP_REST_MAX = 1.0  # seconds
 
 
-def _delete_in_writes(store, sql, args, batch, write=None):
-    """`sql` (a DELETE ending in `LIMIT ?`, `args` without it) for up to `batch` rows, as one write of `batch` rows did,
-    in writes of at most `write` rows; returns how many it deleted. A short write ends it: nothing more matched."""
-    write = write or SWEEP_BATCH
-    removed = 0
-    while removed < batch:
-        step = min(write, batch - removed)
+def delete_rows(store, table, rowids, still="1", args=()):
+    """Delete these rows of `table`, found outside the write lock, where `still` holds, in writes of about SWEEP_HOLD
+    with a rest after each; returns the count."""
+    deleted = at = 0
+    while at < len(rowids):
         with store.transaction() as c:
-            took = c.execute(sql, (*args, step)).rowcount
-        removed += took
-        if took < step:
-            break
-    return removed
+            began = time.perf_counter()
+            until = began + SWEEP_HOLD
+            while True:
+                part = rowids[at : at + SWEEP_STEP]
+                at += len(part)
+                sql = f"DELETE FROM {table} WHERE rowid IN ({','.join('?' * len(part))}) AND {still}"
+                deleted += c.execute(sql, (*part, *args)).rowcount
+                if at >= len(rowids) or time.perf_counter() >= until:
+                    break
+        _sleep(min(SWEEP_REST * (time.perf_counter() - began), SWEEP_REST_MAX))
+    return deleted
 
 
-def sweep_idempotency(store, now=None, batch=5000):
-    """Delete idempotency rows past the retry window in short transactions; returns the count.
-
-    Each batch is its own write transaction so the API's writers only ever wait for a
-    few hundred deletions, never for the whole backlog.
-    """
-    cutoff = H.shift(now or H.now(), hours=-IDEMPOTENCY_RETENTION_HOURS)
+def delete_where(store, table, where, args, batch=5000):
+    """Delete the rows of `table` that `where` holds for, found `batch` at a time; returns the count."""
     deleted = 0
     while True:
-        removed = _delete_in_writes(
-            store,
-            "DELETE FROM idempotency WHERE rowid IN "
-            "(SELECT rowid FROM idempotency WHERE binding IS NULL AND created_at<? LIMIT ?)",
-            (cutoff,),
-            batch,
-            IDEMPOTENCY_SWEEP_WRITE,
-        )
-        deleted += removed
-        if removed < batch:
+        with store.read() as c:
+            sql = f"SELECT rowid FROM {table} WHERE {where} LIMIT ?"
+            found = [row[0] for row in c.execute(sql, (*args, batch))]
+        deleted += delete_rows(store, table, found, where, args)
+        if len(found) < batch:
             return deleted
+
+
+def sweep_idempotency(store, now=None):
+    """Delete idempotency rows past the retry window; returns the count."""
+    cutoff = H.shift(now or H.now(), hours=-IDEMPOTENCY_RETENTION_HOURS)
+    return delete_where(store, "idempotency", "binding IS NULL AND created_at<?", (cutoff,))
 
 
 DELTA_RETENTION_DAYS = 1
@@ -207,9 +214,9 @@ SWEEP_RUN_PAGE = 200  # runs read per read transaction
 _UNCERTAIN = "EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain')"
 
 
-def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, batch, most):
-    """Delete `delete`'s rows (attempt_events of the runs it names in `%s`, ending in `LIMIT ?`) of every run that
-    `ready` (SQL over `attempts a`, `:cutoff` bound) holds for, in short writes; returns the count.
+def _sweep_runs(store, key, ready, wait, pieces, created_before, cutoff, at, batch, most):
+    """Delete the attempt_events `pieces` (SQL over that table) holds for, of every run that `ready` (SQL over
+    `attempts a`, `:cutoff` bound) holds for; returns the count.
 
     Runs begun before `created_before` are walked in creation order from the mark kept under `key`, so a pass never
     rescans the table. A run passed while `wait` holds (it may still become ready) is kept under `<key>-waiting` and
@@ -232,9 +239,11 @@ def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, bat
         nonlocal deleted
         while ids and deleted < most:
             limit = min(batch, most - deleted)
-            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), limit)
-            deleted += removed
-            if removed < limit:
+            sql = f"SELECT id FROM attempt_events WHERE attempt_id IN ({','.join('?' * len(ids))}) AND {pieces} LIMIT ?"
+            with store.read() as c:
+                found = [row[0] for row in c.execute(sql, (*ids, limit))]
+            deleted += delete_rows(store, "attempt_events", found)
+            if len(found) < limit:
                 return True
         return not ids
 
@@ -303,9 +312,7 @@ def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
         "delta-sweep-mark",
         f"a.finished_at<:cutoff AND {whole} AND NOT {_UNCERTAIN}",
         f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR {_UNCERTAIN}",
-        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
-        "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
-        "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)",
+        "kind='delta' AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.delta_kind') END IS NOT 'thought'",
         H.shift(at, days=-DELTA_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
         H.shift(at, days=-DELTA_RETENTION_DAYS),
         at,
@@ -333,8 +340,7 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
         "a.finished_at<:cutoff AND a.settled_at IS NOT NULL "
         f"AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL) AND NOT {_UNCERTAIN}",
         f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR a.settled_at IS NULL OR {_UNCERTAIN}",
-        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
-        "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)",
+        "kind='tokens'",
         H.shift(at, days=-TOKEN_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
         H.shift(at, days=-TOKEN_RETENTION_DAYS),
         at,
@@ -384,19 +390,16 @@ EVENT_LATER_TIERS = (
     ("events-retired-mark", ("visibility.chain_read",), 0),
     ("events-judge-spend-mark", ("judge.spend",), 62),
 )
-# Rows per write transaction. A delete costs 2-4 ms a row on TIDY (six indexes on events, cold pages), so 500 held the
-# one writer for 1-2 s an hour and every request queued behind it. Between two writes the ones already waiting go first.
-EVENT_SWEEP_BATCH = 100
 EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlog drains over later passes
 
 
 EVENT_TIER_SQL = (
-    "SELECT rowid,created_at FROM events INDEXED BY events_action_ts WHERE action=? "
-    "AND created_at>=? AND created_at<? ORDER BY created_at,rowid LIMIT ?"
+    "SELECT rowid,id,created_at FROM events INDEXED BY events_action_created_id WHERE action=? "
+    "AND created_at>=? AND created_at<? ORDER BY created_at,id LIMIT ?"
 )
 
 
-def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX):
+def sweep_events(store, now=None, batch=1000, most=EVENT_SWEEP_MAX):
     """Delete the bookkeeping rows past their tier's days (EVENT_NOISE_ACTIONS after EVENT_NOISE_RETENTION_DAYS,
     EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS, then EVENT_LATER_TIERS); returns the count. The tiers share no
     action and keep separate marks, so each one's walk is its own. The tiers go in that order within the one `most`
@@ -417,11 +420,11 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
     under `key`; returns the count.
 
     The scan walks the index from the mark, so a pass reads only the time since the last one (and not the kept rows
-    before it again). Each action is read on `events_action_ts(action, created_at)`, which holds all the scan needs
-    (the rowid too), so it never reads the wide audit rows nor steps past the actions it keeps; the first `batch` of
-    each action, merged by (created_at, rowid), are the first `batch` of the tier. The scan runs outside the write lock; each batch's delete is its own short transaction, like
-    `sweep_idempotency`. Events are only ever written with the current time, so once a pass has reached the cutoff,
-    nothing older than it is left behind."""
+    before it again). Each action is read on `events_action_created_id(action, created_at, id)`, in its order, which
+    holds all the scan needs (the rowid too), so it never sorts, reads the wide audit rows nor steps past the actions it
+    keeps; the first `batch` of each action, merged by (created_at, id), are the first `batch` of the tier. Events are
+    only ever written with the current time, so once a pass has reached the cutoff, nothing older than it is left
+    behind."""
     if most <= 0:
         return 0
     with store.read() as c:
@@ -434,14 +437,11 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
             found = []
             for action in actions:
                 found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, size)).fetchall()
-        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:size]
+        rows = sorted(found, key=lambda row: (row["created_at"], row["id"]))[:size]
         if not rows:
             mark = cutoff
             break
-        with store.transaction() as c:
-            removed = c.execute(
-                f"DELETE FROM events WHERE rowid IN ({','.join('?' * len(rows))})", [row["rowid"] for row in rows]
-            ).rowcount
+        removed = delete_rows(store, "events", [row["rowid"] for row in rows])
         deleted += removed
         mark = rows[-1]["created_at"]
         if len(rows) < size:
@@ -941,8 +941,9 @@ SHOWN_ONCE_AT = {"/api/v2/me/tokens": ("token",)}
 
 
 class Store:
-    def __init__(self, settings, recorder=None):
+    def __init__(self, settings, recorder=None, *, background_checkpoints=True):
         self.settings = settings
+        self._background_checkpoints = background_checkpoints
         path = getattr(settings, "db_path", None)
         # The server's file reader, set by the app once it has one (backend/media.py); None until then.
         self.blobs = None
@@ -1039,13 +1040,14 @@ class Store:
         c.execute("PRAGMA mmap_size=268435456")
         # The WAL file is cut back to this size after a checkpoint; a large write (a migration) otherwise keeps its peak.
         c.execute(f"PRAGMA journal_size_limit={H.WAL_SIZE_LIMIT}")
-        # A commit that checkpoints does it inside the writer gate; `_checkpoint_soon` does it outside instead.
-        c.execute("PRAGMA wal_autocheckpoint=0")
+        # Live stores checkpoint outside the writer gate. A deterministic offline replay uses SQLite's default
+        # of 1000 pages to keep maintenance in the caller's commit.
+        c.execute(f"PRAGMA wal_autocheckpoint={0 if self._background_checkpoints else 1000}")
 
     def _checkpoint_soon(self, run):
         """After a write of the store's `run` has left the writer gate: start a checkpoint on its own thread when the
         WAL has grown enough and none is running. A run closed since starts none: close() has already waited for it."""
-        if time.monotonic() < self._checkpoint_due:
+        if not self._background_checkpoints or time.monotonic() < self._checkpoint_due:
             return
         with self._checkpoint_lock:
             if run != self.fence():
@@ -1871,7 +1873,7 @@ class Store:
                 # Cached results keep their retry semantics, but access is current on every retry.
                 task_ids = set()
                 for part in operation.split("/"):
-                    if H.task(c, part):
+                    if part not in ("", "api", "v2") and H.task_untagged(c, part):
                         task_ids.add(part)
 
                 def referenced(value):
@@ -1882,7 +1884,7 @@ class Store:
                             if (
                                 name in ("task", "task_id", "parent_id", "blocked_by")
                                 and isinstance(item, str)
-                                and H.task(c, item)
+                                and H.task_untagged(c, item)
                             ):
                                 task_ids.add(item)
                             referenced(item)
@@ -1895,7 +1897,7 @@ class Store:
                     for rows in result.get("tasks", {}).values():
                         task_ids.update(task["id"] for task in rows)
                 for task_id in task_ids:
-                    replay_auth.task(c, replay_principal, task_id)
+                    replay_auth.task(c, replay_principal, task_id, tags=False)
                 # A replayed claim is checked as the first answer was (task_privacy.require_payload): a person's own
                 # Assistant room turn as that person, its room history without what the run no longer reads.
                 reader = privacy.attempt_reader(c, replay_principal, aid)

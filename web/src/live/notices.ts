@@ -4,6 +4,7 @@ import type { CallRinging, NeedsYou, NeedsYouItem } from '@/api/schema';
 import { onConnectionStatus } from '@/data/held';
 import { needsWaits } from '@/data/needs';
 import { keys } from '@/data/keys';
+import { canPush, clearPushed, pushed, takePush } from '@/data/push';
 import { queryClient } from '@/data/query-client';
 import type { Directory } from '@/data/directory';
 import { mayNotify, notify } from '@/desktop/notify';
@@ -210,6 +211,7 @@ function onRinging(data: CallRinging | undefined): void {
     now.add(c.id);
     if (rung.has(c.id)) continue;
     rung.set(c.id, null);
+    if (pushed()) continue; // the push shows it, closed or open
     const g = noticeGen;
     // Asked again after the desktop lookup: a sign-out or a ring that stopped meanwhile shows nothing.
     const wanted = () => g === noticeGen && rung.has(c.id);
@@ -222,6 +224,7 @@ function onRinging(data: CallRinging | undefined): void {
   for (const [id, n] of rung)
     if (!now.has(id)) {
       n?.close();
+      void clearPushed(`call-${id}`).catch(() => undefined);
       rung.delete(id);
     }
 }
@@ -229,6 +232,14 @@ function onRinging(data: CallRinging | undefined): void {
 // ---------------------------------------------------------------- install
 
 let installed = false;
+/** This browser goes on taking push while the person's switch is on: looked at once a page load, after the page is up. */
+const PUSH_AFTER_MS = 5000;
+async function keepPush(): Promise<void> {
+  const who = myId();
+  const g = noticeGen;
+  if (who && (await turnedOn(who)) && g === noticeGen) await takePush();
+}
+
 /** Once, as the stream starts. */
 export function installNotices(): void {
   if (installed) return;
@@ -237,6 +248,7 @@ export function installNotices(): void {
     const g = noticeGen;
     queue = queue.then(() => onNeeds(batch, g)).catch(() => undefined);
   });
+  if (canPush()) setTimeout(() => void keepPush().catch(() => undefined), PUSH_AFTER_MS);
   queryClient.getQueryCache().subscribe((e) => {
     if (e.type === 'updated' && e.action.type === 'success' && e.query.queryHash === RINGING) onRinging(e.query.state.data as CallRinging | undefined);
   });

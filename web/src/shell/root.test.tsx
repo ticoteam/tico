@@ -23,13 +23,11 @@ import { useTabTitle } from './title';
    own, as Delete chat history is), the
    desktop app's small call window, and what the page tells the desktop app. */
 
-const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, asks, hops, needsRead, shellDraws } = vi.hoisted(() => ({
+const { gate, q, catchUpRead, lists, pages, ranked, rankFails, listFails, owners, hops, needsRead, shellDraws } = vi.hoisted(() => ({
   /** Needs you read as the app reads it (GET /needs-you), where a test serves it: else the stand-in below. */
   needsRead: { real: false },
   /** Where `/task/<n>` passes on to, as its route does once the task is read: none unless a test names one. */
   hops: {} as Record<string, string>,
-  /** The asks agents put to Maya that wait (`asks`, from Needs you's items). */
-  asks: [] as { id: string; kind?: 'ask'; by: string; pipeline: string | null; href: string | null; task?: string; wait?: string }[],
   gate: { screen: null as string | null, setup: false },
   /** Each page's owner, as GET /page-owners answers: none unless a test names one. */
   owners: {} as Record<string, { bot: string | null; own?: boolean }>,
@@ -179,7 +177,7 @@ vi.mock('@/features/tasks/routing', async () => {
   })),
   flowQuery: {
     queryKey: ['flow'],
-    queryFn: async (ctx: never) => (needsRead.real ? real.flowQuery.queryFn!(ctx) : { count: 4, items: [], asks: [...asks] }),
+    queryFn: async (ctx: never) => (needsRead.real ? real.flowQuery.queryFn!(ctx) : { count: 4, items: [], asks: [] }),
     staleTime: Infinity,
   },
   pipelinesQuery: q('pipelines', []),
@@ -206,7 +204,7 @@ vi.mock('@/features/team/routing', () => ({
   whoHref: (a: { id: string }) => `/team/${a.id.slice(a.id.indexOf(':') + 1)}`,
   groupsQuery: q('groups', []),
   teammateAccessQuery: () => q('team-access', null),
-  validateTeamSearch: (s: { add?: unknown }) => (s.add === 'pick' ? { add: 'pick' } : {}),
+  validateTeamSearch: (s: { add?: unknown; tab?: unknown }) => ({ ...(s.add === 'pick' && { add: 'pick' }), ...(s.tab === 'settings' && { tab: 'settings' }) }),
 }));
 vi.mock('@/features/threads/exports', () => ({
   ChatSheet: () => <p>a teammate chat</p>,
@@ -264,7 +262,7 @@ vi.mock('@/actions/run', async (orig) => {
 const MAYA = { id: 'human:maya', kind: 'person', name: 'Maya Okafor' };
 const QA = { id: 'bot:qa', kind: 'agent', name: 'QA Owner', slug: 'qa', team: 'Engineering' };
 // the directory knows each teammate by their full id and their bare one, as buildDirectory does
-const people = (...actors: { id: string }[]) =>
+const people = (...actors: { id: string; kind?: string; name?: string }[]) =>
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.id.slice(a.id.indexOf(':') + 1), a]])) });
 
 function show(at: string, browser = false, opened?: (p: { pipeline: string; task: string; tab?: string }) => ReactNode) {
@@ -386,7 +384,6 @@ beforeEach(() => {
   for (const k of Object.keys(owners)) delete owners[k];
   for (const k of Object.keys(hops)) delete hops[k];
   needsRead.real = false;
-  asks.length = 0;
   config.held = null;
   meRead.held = null;
   risk.fails = 0;
@@ -461,6 +458,150 @@ describe('the root', () => {
     expect(await screen.findByRole('navigation', { name: 'Alignment pages' })).toBeTruthy();
     expect(screen.queryByText('Accounts')).toBeNull();
     expect(document.querySelector('.pk-head')).toBeNull();
+  });
+
+  it('on a phone, a page on its way out keeps its own Back, or its lack of one, until the next page is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar', component: () => <List title="Calendar" path="/calendar" sections={<p>Friday</p>} /> });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', loader: () => loading, component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/calendar'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('Friday');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => void router.navigate({ href: '/tasks/eng/rules' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng/rules'));
+      expect(screen.getByText('Friday')).toBeTruthy();
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, an index page still loading has its own head, not the Back of the page it came from', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const board = createRoute({ getParentRoute: () => root, path: '/tasks/eng/rules', component: () => <List title="Rules" path="/tasks/eng/rules" sections={<p>First rule</p>} /> });
+      const page = (words: string) => () => <List title="Calendar" path="/calendar" sections={<p>{words}</p>} />;
+      const calendar = createRoute({ getParentRoute: () => root, path: '/calendar/', loader: () => loading, pendingComponent: page('Loading days'), component: page('Friday') });
+      const router = createRouter({
+        routeTree: root.addChildren([calendar, board]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/tasks/eng/rules'] }),
+        defaultPendingMs: 0,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await screen.findByText('First rule');
+      await waitFor(() => expect(document.querySelector('.pk-back')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/calendar' }));
+      await screen.findByText('Loading days');
+      expect(document.querySelector('.pk-back')).toBeNull();
+      await act(async () => open());
+      await screen.findByText('Friday');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until the page gone to is there, their own page never showing in between', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({ getParentRoute: () => root, path: '/team/$who', component: () => <main><h1>Their page</h1></main> });
+      const slow = createRoute({ getParentRoute: () => root, path: '/slow', loader: () => loading, component: () => <main><h1>Slow page</h1></main> });
+      const router = createRouter({
+        routeTree: root.addChildren([mate, slow]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeTruthy());
+      await act(async () => void router.navigate({ href: '/slow' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/slow'));
+      expect(document.querySelector('.phone[data-split]')).toBeTruthy();
+      await act(async () => open());
+      await screen.findByText('Slow page');
+      await waitFor(() => expect(document.querySelector('.phone[data-split]')).toBeNull());
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
+  it('on a phone, a teammate’s chat stays until another teammate’s view is there', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      people(MAYA, QA, { id: 'human:omar', kind: 'person', name: 'Omar Reyes' });
+      const over = () => document.querySelector('.ph-split-name')?.textContent;
+      const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+      let open!: () => void;
+      const loading = new Promise<void>((resolve) => { open = resolve; });
+      const mate = createRoute({
+        getParentRoute: () => root,
+        path: '/team/$who',
+        loader: ({ params }) => (params.who === 'human:omar' ? loading : undefined),
+        component: function View() {
+          return <main><h1>{mate.useParams().who}</h1></main>;
+        },
+      });
+      const router = createRouter({
+        routeTree: root.addChildren([mate]),
+        context: { queryClient },
+        history: createMemoryHistory({ initialEntries: ['/team/bot:qa'] }),
+        defaultPendingMs: 60_000,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(over()).toBe('QA Owner'));
+      await waitFor(() => expect(card()).toBe('chat'));
+      await act(async () => void router.navigate({ href: '/team/human:omar?tab=settings' }));
+      await waitFor(() => expect(decodeURIComponent(router.state.location.pathname)).toBe('/team/human:omar'));
+      expect(over()).toBe('QA Owner');
+      // the part of the page the next address asks for is not the last teammate's
+      expect(card()).toBe('chat');
+      await act(async () => open());
+      await screen.findByText('human:omar');
+      await waitFor(() => expect(over()).toBe('Omar Reyes'));
+      await waitFor(() => expect(card()).toBe('none'));
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
   });
 
   it('a page that loads waits under its strip as it will stand: its tab’s name, no head of its own', async () => {
@@ -641,14 +782,42 @@ describe('the root', () => {
     // Team's own page, visited directly, still draws the chart across the stage
     await act(() => router.navigate({ href: '/team' }));
     expect((await screen.findByRole('complementary', { name: 'Team' })).closest('.desk-ws')).toBeTruthy();
+    await waitFor(() => expect(document.title).toBe('Team - Tico'));
     expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
+  });
+
+  it('shows grey bars on Team’s page while everyone is first read', async () => {
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    try {
+      show('/team');
+      const page = await screen.findByRole('complementary', { name: 'Team' });
+      expect(await within(page).findByRole('status', { name: 'Loading your team' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says why Team is empty when nobody could be read, on its page and in the rail', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 }));
+    try {
+      show('/team');
+      const page = await screen.findByRole('complementary', { name: 'Team' });
+      expect(await within(page).findByRole('heading', { name: "Team didn't load · server error" })).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: 'Team' })).getByRole('alert').textContent).toBe("Team didn't load · server error");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a teammate opened from Team leaves its list where it was scrolled, behind their view', async () => {
     const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
     people(MAYA, em);
     const router = show('/team');
-    const list = (await screen.findByRole('complementary', { name: 'Team' })).querySelector('.desk-org')!;
+    const list = await vi.waitFor(() => {
+      const org = document.querySelector('.desk-ws .desk-org');
+      expect(org).toBeTruthy();
+      return org!;
+    });
     list.scrollTop = 900;
     fireEvent.scroll(list);
     await act(() => router.navigate({ href: '/team/em' }));
@@ -719,6 +888,10 @@ describe('the root', () => {
     expect(strip.getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
     expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Contacts', 'Usage']);
     expect(strip.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
+    // the trail's parts above the open page are ways up, not the page you are on
+    const trail = within(screen.getByRole('navigation', { name: 'Breadcrumb' }));
+    expect(trail.getByRole('link', { name: 'Company' }).hasAttribute('aria-current')).toBe(false);
+    expect(trail.getByText('Finance').getAttribute('aria-current')).toBe('page');
     // Routines are Automations': Company is not lit on them, Automations is, with its own strip
     expect(rail.getByRole('link', { name: 'Automations' }).hasAttribute('aria-current')).toBe(false);
     expect(screen.getByRole('navigation', { name: 'Company pages' }).closest('.desk-wspage')).toBe(page.closest('.desk-wspage'));
@@ -781,6 +954,24 @@ describe('the root', () => {
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false);
   });
 
+  it('your face in the title bar stays blank until everyone is read, so it never opens in another colour', async () => {
+    let answer = () => {};
+    const held = new Promise<void>((done) => (answer = done));
+    vi.stubGlobal('fetch', async () => {
+      await held;
+      return Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 });
+    });
+    try {
+      show('/');
+      const you = await screen.findByRole('button', { name: 'maya@example.com' });
+      expect(you.querySelector('.av')!.textContent).toBe('');
+      act(() => void people(MAYA, QA));
+      expect((await screen.findByRole('button', { name: 'Maya Okafor' })).querySelector('.av')!.textContent).toBe('MO');
+    } finally {
+      answer();
+      vi.unstubAllGlobals();
+    }
+  });
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
      "?" and its fold. Your face opens your rows; the wheel beside the company's name opens its settings. */
   it('the title bar holds the company and you: your face opens you with Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
@@ -790,7 +981,7 @@ describe('the root', () => {
     // the desk's rail: no company pick, no Settings; Help at its foot
     expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
-    expect(within(nav).getByRole('button', { name: /^Tico support/ })).toBeTruthy();
+    expect(await within(nav).findByRole('button', { name: /^Tico support/ })).toBeTruthy();
     // the title bar: the company with its wheel over the rail, search, then the trail and you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
     expect(within(title).getByRole('navigation', { name: 'Breadcrumb' }).closest('.shell-title-end')).toBeTruthy();
@@ -899,138 +1090,65 @@ describe('the offline bar', () => {
   });
 });
 
-describe('the Agent bar @4857', () => {
+describe('a narrow window', () => {
   const at = (w: number) =>
     act(() => {
       Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
       window.dispatchEvent(new Event('resize'));
     });
+  const card = () => document.querySelector('.phone')?.getAttribute('data-card');
   beforeEach(() => localStorage.clear());
   afterEach(() => at(1024));
 
-  it("on a phone keeps the page owner out of ≡ and keeps a put-down fold on Escape @4857-S3", async () => {
-    at(390);
+  // a page once had its owner's chat beside it, and a browser may still remember it open: it came up over the page
+  it('made from a wide one keeps the page up, and brings no chat over it', async () => {
+    at(1440);
     people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
-    show('/tasks/eng');
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'QA Owner' })).toBeNull();
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } }));
+    owners.finance = { bot: 'bot:qa', own: true };
+    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { finance: false } }));
+    show('/company/finance');
+    expect(await screen.findByRole('heading', { name: 'Finance' })).toBeTruthy();
+    at(390);
+    await waitFor(() => expect(card()).toBe('none'));
+    await act(async () => {});
+    expect(card()).toBe('none');
+    expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
+    expect(document.querySelector('.ly-chat')).toBeNull();
   });
 
-  it.each(['/tasks/eng', '/tasks/eng?chat=agent:qa'])('a phone pipeline pick from %s opens the board, including on Forward', async (start) => {
+  it('opens a pipeline picked from ≡ on its board, and Back returns to the chat the address names', async () => {
     at(390);
     people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    const saved = JSON.stringify({ 'human:maya': { tasks: false } });
-    localStorage.setItem('tico-next:owner-bar.v1', saved);
     queryClient.setQueryData(['pipelines'], [
       { id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa' },
       { id: 'growth', name: 'Growth', stages: [], manager: 'bot:qa' },
     ]);
-    const router = show(start);
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    const router = show('/tasks/eng?chat=agent:qa');
     await waitFor(() => expect(card()).toBe('chat'));
-    const bar = within(screen.getByRole('navigation', { name: 'Bar' }));
-    expect(bar.getByRole('button', { name: /^Conversations/ }).querySelector('.av')).toBeTruthy();
-    fireEvent.click(bar.getByRole('button', { name: 'Menu' }));
-    const menu = within(screen.getByRole('dialog', { name: 'Menu' }));
-    fireEvent.click(await menu.findByRole('link', { name: 'Growth' }));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    fireEvent.click(await within(screen.getByRole('dialog', { name: 'Menu' })).findByRole('link', { name: 'Growth' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/growth'));
-    expect(card()).toBe('none');
     expect(router.state.location.search).toEqual({ view: 'board' });
-    expect(localStorage.getItem('tico-next:owner-bar.v1')).toBe(saved);
+    await waitFor(() => expect(card()).toBe('none'));
     act(() => router.history.back());
     await waitFor(() => expect(card()).toBe('chat'));
     act(() => router.history.forward());
     await waitFor(() => expect(card()).toBe('none'));
-    expect(localStorage.getItem('tico-next:owner-bar.v1')).toBe(saved);
-    act(() => router.history.back());
-    await waitFor(() => expect(card()).toBe('chat'));
   });
 
-  it('keeps a late pipeline owner tucked, but honors an explicit shared chat with the same history flag', async () => {
+  it('brings up a shared chat the address names, with the faces of who is in it', async () => {
     at(390);
     const dev = { id: 'bot:dev', kind: 'agent', name: 'Developer', slug: 'dev' };
     const sam = { id: 'human:sam', kind: 'person', name: 'Sam' };
     people(MAYA, QA, dev, sam);
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
-    const pipeline = { id: 'eng', name: 'Engineering', stages: [] };
-    queryClient.setQueryData(['pipelines'], [pipeline]);
+    queryClient.setQueryData(['thread:t1'], { members: { members: [MAYA, QA, dev, sam].map(({ id }) => ({ actor: id })) } });
     const router = show('/tasks/eng');
     await screen.findByRole('heading', { name: 'Board' });
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
-    const menu = within(screen.getByRole('dialog', { name: 'Menu' }));
-    fireEvent.click(await menu.findByRole('link', { name: 'Engineering' }));
-    await waitFor(() => expect(router.state.location.state.phoneBoard).toBe(true));
-    act(() => { queryClient.setQueryData(['pipelines'], [{ ...pipeline, manager: QA.id }]); });
-    await waitFor(() => expect(document.querySelector('.ly-chat')?.getAttribute('aria-label')).toBe('QA Owner'));
-    expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    queryClient.setQueryData(['thread:t1'], { members: { members: [MAYA, QA, dev, sam].map(({ id }) => ({ actor: id })) } });
-    await act(() => router.navigate({ to: '.', search: { chat: 'thread:t1' } as never, state: { phoneBoard: true } }));
-    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('chat'));
+    expect(card()).toBe('none');
+    await act(() => router.navigate({ to: '.', search: { chat: 'thread:t1' } as never }));
+    await waitFor(() => expect(card()).toBe('chat'));
     const faces = within(screen.getByRole('navigation', { name: 'Bar' })).getAllByRole('img');
     expect(faces.map((face) => face.getAttribute('aria-label'))).toEqual(['QA Owner', 'Developer', 'Sam']);
-  });
-
-  // an OK on a task in Engineering, its pipeline's agent being QA: Needs you's items as the server gives them
-  const okOnTask = () => {
-    asks.push({ id: 'n5', kind: 'ask', by: 'bot:qa', pipeline: 'eng', href: '/task/t1', task: 't1', wait: 'r1' });
-    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa', owner: null }]);
-  };
-  const askRead = async () => {
-    await waitFor(() => expect(queryClient.getQueryData<{ asks: unknown[] }>(['flow'])?.asks).toHaveLength(1));
-    await act(async () => {});
-  };
-
-  it('on a phone keeps the board up when an OK from the owner waits on you without adding a stray owner row to ≡', async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    okOnTask();
-    show('/tasks/eng');
-    expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
-    await askRead();
-    expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    expect(screen.queryByRole('button', { name: 'QA Owner' })).toBeNull();
-  });
-
-  it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    owners.finance = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false, finance: true } }));
-    const router = show('/tasks/eng');
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
-    await waitFor(() => expect(card()).toBe('chat'));
-    act(() => void router.navigate({ to: '/company/finance' as never }));
-    await screen.findByRole('heading', { name: 'Finance' });
-    await waitFor(() => expect(card()).toBe('none'));
-    act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never }));
-    await screen.findByRole('heading', { name: 'Board' });
-    await waitFor(() => expect(card()).toBe('chat'));
-  });
-
-  it('on a phone sets the card again on every page change, when both pages keep the same fold @4857-S3', async () => {
-    at(390);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa' };
-    owners.finance = { bot: 'bot:qa' };
-    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false, finance: false } }));
-    const router = show('/tasks/eng');
-    const lip = (name: string) => document.querySelector(`.tabbar button[aria-label="${name}"]`)!;
-    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
-    await waitFor(() => expect(card()).toBe('chat'));
-    // ≡ up over Tico's card: the fold stays as it was
-    fireEvent.click(lip('Conversations with QA Owner'));
-    fireEvent.click(lip('Menu'));
-    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
-    act(() => void router.navigate({ to: '/company/finance' as never }));
-    await screen.findByRole('heading', { name: 'Finance' });
-    await waitFor(() => expect(card()).toBe('chat'));
   });
 });
 
@@ -1331,6 +1449,9 @@ describe('the browser tab’s title', () => {
     expect(document.title).toBe('Strategy - Tico');
     act(() => showPageName('Plan'));
     expect(document.title).toBe('Plan - Tico');
+    // a head whose name is not read yet holds a blank
+    act(() => showPageName('\u00a0'));
+    expect(document.title).toBe('Tico');
   });
 });
 

@@ -482,9 +482,27 @@ def check_proof(c, auth, who, kind, ref):
     raise Problem("validation", "Proof is a file, an email or a link", 422)
 
 
-def proof_view(c, auth, who, proof, memo):
+def proof_rows(c, marks):
+    """(files, emails) for a list's `proof_view` calls: the rows of every file and email these marks name as proof, by
+    id, in one read each, with what the files' read checks need. One that is gone is left out."""
+    from . import files as F
+
+    def read(kind, sql):
+        ids = sorted({p["ref"] for m in marks if (p := m.get("proof")) and p["kind"] == kind})
+        return {r["id"]: r for r in c.execute(sql + F.ANY_OF, (json.dumps(ids),))} if ids else {}
+
+    files = read(
+        "file",
+        "SELECT id, bot_id, scope, task_id, conversation_id, title FROM bot_files WHERE state<>'deleted' AND id IN ",
+    )
+    emails = read("email", "SELECT id, mailbox, actor, subject FROM outbound_email WHERE id IN ")
+    F.prime_visible(c, list(files.values()))
+    return files, emails
+
+
+def proof_view(c, auth, who, proof, memo, files=None, emails=None):
     """A mark's proof as `who` reads it: {kind, ref, name}. A file or email they cannot open keeps its kind and loses
-    its ref and name; a link is shown as it is."""
+    its ref and name; a link is shown as it is. A list passes the `files` and `emails` it read at once (`proof_rows`)."""
     if not proof:
         return None
     kind, ref = proof["kind"], proof["ref"]
@@ -492,13 +510,14 @@ def proof_view(c, auth, who, proof, memo):
     if key not in memo:
         name, shown = None, kind not in ("file", "email")
         if kind == "file":
-            from . import files
+            from .files import file_visible
 
-            row = _file_row(c, ref)
-            shown = bool(row) and files.file_visible(c, auth, who, row, memo.setdefault("files", {}))
+            row = _file_row(c, ref) if files is None else files.get(ref)
+            shown = bool(row) and file_visible(c, auth, who, row, memo.setdefault("files", {}))
             name = row["title"] if shown else None
         elif kind == "email":
-            row = c.execute("SELECT mailbox, actor, subject FROM outbound_email WHERE id=?", (ref,)).fetchone()
+            sql = "SELECT mailbox, actor, subject FROM outbound_email WHERE id=?"
+            row = c.execute(sql, (ref,)).fetchone() if emails is None else emails.get(ref)
             shown = bool(row) and _email_readable(c, who, row)
             name = row["subject"] if shown else None
         memo[key] = {"kind": kind, "ref": ref if shown else None, "name": name}

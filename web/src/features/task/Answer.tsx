@@ -17,7 +17,7 @@ import { AskCard, Docked, useAnswering, useFlat } from './AskCard';
 import { HeldDecision, isRuleReview } from './Held';
 import { StoppedDecision } from './Stopped';
 import { followSend } from './sending';
-import { snoozeChoices } from './Head';
+import { SNOOZES } from './snoozes';
 import { addressesOf, answerKey, decisionShownQuery, snoozeAsk, emailSendQuery, sendStateQuery, type AnswerKey, type BoundAction, type BoundRule, type ShownPage, type TaskData } from './queries';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { ReadFault } from '@/pagekinds';
@@ -180,7 +180,11 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   const fault = !!error || shown.isError || (preview?.complete === false && !shown.isPlaceholderData);
   // Close only on a stage's own OK, about the task itself: an OK bound to one thing (an email, a letter, a webhook, a rule,
   // an action) has a grant, and closing the task is not its answer. Shown to whoever the server would let close it.
-  const closable = t.can_close && t.status === 'open' && !send && ready && preview?.stage === true;
+  const mayClose = t.can_close && t.status === 'open' && !send;
+  const closable = mayClose && ready && preview?.stage === true;
+  // Until that is read, its place in the sheet's row is kept: come late, it would wrap the row and move what is under it.
+  // Not for an ask that names what it shows: that OK is bound to it, and Close never comes.
+  const closeKept = mayClose && !r.shows?.length && flat && !phone && !slim && shown.isPending;
 
   useEffect(() => {
     if (!open) return;
@@ -262,11 +266,11 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   };
 
   // Snooze: this one ask leaves the person's own Needs you until then. The task, its stage and its owner stay as they are.
-  const onSnooze = async (label: string, at: Date) => {
+  const onSnooze = async (label: string, until: string) => {
     start(t.id, r.requirement_id);
     setSnoozing(true);
     try {
-      await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', at.toISOString());
+      await snoozeAsk(t.id, r.requirement_id, t.visit_id ?? '', until);
     } catch (e) {
       setSnoozing(false);
       const failure = refusalFor(e, 'Couldn’t snooze it. Try again.');
@@ -320,10 +324,15 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
                   )
                 }
               >
-                {snoozeChoices().map(([label, at]) => (
-                  <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, at)} />
+                {SNOOZES.map(({ label, until }) => (
+                  <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, until())} />
                 ))}
               </Menu>
+            )}
+            {closeKept && (
+              <Button variant="quiet" disabled aria-hidden style={{ visibility: 'hidden' }}>
+                Close
+              </Button>
             )}
             {closable &&
               (slim || (flat && phone) ? (

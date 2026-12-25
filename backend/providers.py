@@ -877,7 +877,7 @@ class NoProvider(ProviderError):
         super().__init__(
             "no_provider",
             f"{what} has no runtime or model and the company has no default. Choose "
-            "which AI providers you use and a default model in Settings > Computers "
+            "which AI providers you use and a default model in Settings > Providers "
             "(or run `tico-computer env create ... --providers ...` / set TICO_ENABLED_PROVIDERS).",
             409,
         )
@@ -1541,14 +1541,24 @@ def default_runtime(record):
 def runtimes_run_on(c, settings):
     """{runner id: runtimes} the bots on each computer run on, including task models and fallbacks: what that computer
     installs for them (runner-rs/src/commands.rs harness_runtimes), so the owner cannot turn one off there."""
+    from . import read_cache, roster_clock
     from .shared_bots import follow
     from .task_models import of as task_model_of
 
     record, found = load(c, settings), {}
-    for row in c.execute(
-        f"SELECT a.runner_id, a.bot, {BS.CONFIG} AS config FROM assignments a "
-        f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
-    ):
+    configs = roster_clock.configs(c)
+    if configs is None:
+        rows = c.execute(
+            f"SELECT a.runner_id, a.bot, {BS.CONFIG} AS config FROM assignments a "
+            f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
+        )
+    else:
+        # A bot with no bot_config row reads as an empty declaration, as the LEFT JOIN answers.
+        rows = (
+            {"runner_id": row["runner_id"], "bot": row["bot"], "config": configs.get(row["bot"], "{}")}
+            for row in read_cache.rows(c, "SELECT a.runner_id, a.bot FROM assignments a")
+        )
+    for row in rows:
         try:
             config = follow(c, row["bot"], json.loads(row["config"] or "{}"))
         except ValueError:
@@ -1568,17 +1578,17 @@ def runtimes_run_on(c, settings):
 def runtimes_needed(c, settings):
     """{runner id: runtimes} each computer must have: the company's, plus those of the active bots
     assigned to it. What a computer has beyond this is not a problem, so a missing one is not red."""
+    from .health import active_configs
+
     record = load(c, settings)
     wanted = wanted_runtimes(record)
     need = {}
-    for row in c.execute(
-        f"SELECT a.runner_id, {BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
-        f"AND b.state='active' LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
-    ):
+    # Health's sign-in and Gateway checks read the same rows, so one snapshot reads them once for all three.
+    for row in active_configs(c):
         try:
             config = json.loads(row["config"] or "{}")
         except ValueError:
             config = {}
-        runtime = bot_choice(c, settings, config)[0]
+        runtime = bot_choice(c, settings, config, record=record)[0]
         need.setdefault(row["runner_id"], set()).update({runtime} if runtime else ())
     return wanted, need

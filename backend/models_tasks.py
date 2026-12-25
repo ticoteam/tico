@@ -348,6 +348,9 @@ class TaskMoveMany(TaskManyOf):
 
     to_pipeline: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    undo: bool | None = Field(
+        default=None, description="With to reopen, alone: takes back the closes this caller made a moment ago."
+    )
 
     @model_validator(mode="after")
     def somewhere(self):

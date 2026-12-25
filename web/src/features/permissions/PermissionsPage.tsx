@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useMemo, useState, type ReactNode } from 'react';
-import { useDirectory, useDirectoryShape, type Actor, type Directory } from '@/data';
+import { useDirectory, useDirectoryFault, useDirectoryShape, type Actor, type Directory } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -16,7 +16,7 @@ import { Segmented } from '@/kit/Segmented';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { LimitsBody, type LimitsSearch } from '@/features/limits/exports';
-import { List, Section } from '@/pagekinds';
+import { List, ReadFault, Section, type FailedRead } from '@/pagekinds';
 import {
   decidePermissionRequest,
   permissionsAuditQuery,
@@ -158,9 +158,19 @@ export function PermissionsPage({ search }: { search: PermissionsSearch }) {
   );
 }
 
+/** A card's own read that failed: its line at the card's top. */
+function CardFault({ what, read }: { what: string; read: FailedRead }) {
+  return (
+    <div role="alert" className="perm-card-top perm-alert">
+      <ReadFault what={what} reads={[read]} inline />
+    </div>
+  );
+}
+
 function PeopleCard({ query, onSelect }: { query: string; onSelect: (actor: string) => void }) {
   const me = useQuery(permissionsMeQuery);
   const shape = useDirectoryShape();
+  const directoryFault = useDirectoryFault();
 
   const inspectable = useMemo(() => {
     const view = me.isError ? undefined : me.data;
@@ -222,15 +232,10 @@ function PeopleCard({ query, onSelect }: { query: string; onSelect: (actor: stri
   return (
     <Section name="People & agents" count={shape && actors.length}>
       <div className="perm-card">
-        {me.isError && !isNotFound(me.error) && (
-          <div role="alert" className="perm-card-top perm-alert">
-            <p className="perm-note">{errorText(me.error, "Couldn't load your access summary")}</p>
-            <Button variant="quiet" onClick={() => void me.refetch()}>
-              Retry
-            </Button>
-          </div>
-        )}
-        {shape ? (
+        {me.isError && !isNotFound(me.error) && <CardFault what="Your access" read={me} />}
+        {directoryFault ? (
+          <CardFault what="People & agents" read={directoryFault} />
+        ) : shape ? (
           <>
             {group('People', people, 'No matching people')}
             {group('Agents', agents, 'No matching agents')}
@@ -303,7 +308,9 @@ function AccessDialog({
   const data = subject.isError ? undefined : subject.data;
   const resData = res.isError ? undefined : res.data;
   const shape = useDirectoryShape();
-  const face = data?.subject.actor ? shape?.actors.find((a) => a.id === data.subject.actor) : undefined;
+  // The directory already knows who this is, so the head is drawn at once and only their access waits.
+  const about = data?.subject.actor ?? (subject.isPending ? actor : undefined);
+  const face = about ? shape?.actors.find((a) => a.id === about) : undefined;
   const nameOf = useNameOf();
 
   let title: string;
@@ -316,17 +323,14 @@ function AccessDialog({
     title = name ? `Who can use ${name}` : 'Who can use this';
     description = resData?.summary;
     body = res.isPending ? (
-      <p className="perm-note">Loading who can use it...</p>
+      <div className="modal-wait">
+        <SkeletonRows label="Loading who can use it" />
+      </div>
     ) : res.isError ? (
       isNotFound(res.error) ? (
         <Empty title="Not found, or not yours to see" />
       ) : (
-        <div role="alert" className="perm-result">
-          <p className="perm-note">{errorText(res.error, "Couldn't load who can use it")}</p>
-          <Button variant="quiet" onClick={() => void res.refetch()}>
-            Retry
-          </Button>
-        </div>
+        <ReadFault what="Access" reads={[res]} />
       )
     ) : resData ? (
       <div className="perm-panel">
@@ -348,28 +352,28 @@ function AccessDialog({
       </div>
     ) : null;
   } else {
-    title = data ? `${data.subject.name}'s access` : 'Access';
-    if (data) {
-      const team = face?.team ?? (data.subject.group ? nameOf(`group:${data.subject.group}`) : undefined);
-      description = [...new Set([roleWords(data.subject.kind === 'bot' ? 'agent' : data.subject.role), face?.title, team])].filter(Boolean).join(', ');
+    const name = data?.subject.name ?? face?.name;
+    title = name ? `${name}'s access` : 'Access';
+    if (name) {
+      const agent = data ? data.subject.kind === 'bot' : face?.kind === 'agent';
+      const role = agent ? roleWords('agent') : data && roleWords(data.subject.role);
+      const team = face?.team ?? (data?.subject.group ? nameOf(`group:${data.subject.group}`) : undefined);
+      description = [...new Set([role, face?.title, team])].filter(Boolean).join(', ') || '\u00a0';
       lead = (
         <div className="perm-dialog-face">
-          <Avatar decorative kind={data.subject.kind === 'bot' ? 'agent' : 'person'} name={data.subject.name} hue={face?.hue} size={36} />
+          <Avatar decorative kind={agent ? 'agent' : 'person'} name={name} hue={face?.hue} size={36} />
         </div>
       );
     }
     body = subject.isPending ? (
-      <p className="perm-note">Loading access...</p>
+      <div className="modal-wait">
+        <SkeletonRows label="Loading access" />
+      </div>
     ) : subject.isError ? (
       isNotFound(subject.error) ? (
         <Empty title="Access details unavailable" />
       ) : (
-        <div role="alert" className="perm-result">
-          <p className="perm-note">{errorText(subject.error, "Couldn't load access details")}</p>
-          <Button variant="quiet" onClick={() => void subject.refetch()}>
-            Retry
-          </Button>
-        </div>
+        <ReadFault what="Access" reads={[subject]} />
       )
     ) : data ? (
       <SubjectAccess data={data} nameOf={nameOf} onOpen={open} onOpenActor={onOpenActor} />
@@ -537,18 +541,13 @@ function RequestsView() {
           {reqs.isPending ? (
             <SkeletonRows rows={2} label="Loading access requests" />
           ) : reqs.isError ? (
-            <div role="alert" className="perm-card-top perm-alert">
-              <p className="perm-note">{errorText(reqs.error, "Couldn't load access requests")}</p>
-              <Button variant="quiet" onClick={() => void reqs.refetch()}>
-                Retry
-              </Button>
-            </div>
+            <CardFault what="Access requests" read={reqs} />
           ) : reqs.data?.requests.length ? (
             reqs.data.requests.map((r) => (
               <div key={r.id} className="perm-line perm-req-row">
                 <div className="perm-row-main">
-                  <span className="perm-row-name is-wrap">{`${r.subject_name} asked for ${askedWords(r.level)} access to ${r.resource_name}`}</span>
-                  <span className="perm-row-sub is-wrap">{r.reason || `Asked for ${kindWords(r.resource_type)}`}</span>
+                  <span className="perm-row-name">{`${r.subject_name} asked for ${askedWords(r.level)} access to ${r.resource_name}`}</span>
+                  <span className="perm-row-sub">{r.reason || `Asked for ${kindWords(r.resource_type)}`}</span>
                 </div>
                 <div className="perm-req-actions">
                   <Pill flag={r.state === 'open'}>{stateWords(r.state)}</Pill>
@@ -601,17 +600,12 @@ function RequestsView() {
         </div>
       </Section>
 
-      <Section name="What changed" count={audit.isError ? undefined : permAuditRows.length} defaultOpen={false}>
+      <Section name="What changed" count={audit.isSuccess ? permAuditRows.length : undefined} defaultOpen={false}>
         <div className="perm-card">
           {audit.isPending ? (
-            <p className="perm-card-none">Loading what changed...</p>
+            <p className="perm-card-none">Loading what changed…</p>
           ) : audit.isError ? (
-            <div role="alert" className="perm-card-top perm-alert">
-              <p className="perm-note">{errorText(audit.error, "Couldn't load what changed")}</p>
-              <Button variant="quiet" onClick={() => void audit.refetch()}>
-                Retry
-              </Button>
-            </div>
+            <CardFault what="Access changes" read={audit} />
           ) : permAuditRows.length ? (
             permAuditRows.map((row) => {
               const by = whoWords(row.actor, nameOf);

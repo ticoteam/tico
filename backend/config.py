@@ -139,7 +139,7 @@ def slack_credentials(settings=None):
     (`{"bot_token","app_token","team_id","app_id"}`), read the way `_secret` reads the decisions keys.
 
     Only `python -m backend.slack_gateway` calls this: the API process never holds a Slack token. Unset, the
-    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/modules/channels/slack/slack_app.py`); they are
+    tokens are empty and the gateway uses the ones sealed by Library > Apps > Slack (`backend/modules/channels/slack/slack_app.py`); they are
     never read from the environment or a file. `team_id` and `app_id` from `SLACK_TEAM_ID`/`SLACK_APP_ID` win
     over the secret's, so the workspace the gateway will accept events from is fixed in the reviewed server
     configuration.
@@ -237,7 +237,7 @@ class Settings:
     oidc_client_id: str = ""
     oidc_client_secret: str = field(default="", repr=False)
     oidc_client_secret_file: Path | None = None
-    # Tico's own Google OAuth web client for Tools > Settings > Email > Connect Google (backend/google_connect.py).
+    # Tico's own Google OAuth web client for Library > Apps > More > Email settings > Connect Google (backend/google_connect.py).
     google_oauth_client_id: str = ""
     google_oauth_client_secret: str = field(default="", repr=False)
     oidc_allowed_domains: tuple[str, ...] = ()
@@ -333,16 +333,20 @@ class Settings:
     # minute, for one API token or service key, and for one bot or one person's Assistant. 0 turns that limit off.
     # The app itself reads a task once when it opens and once per change after that, a few a minute.
     fair_share_token_concurrent: int = 4
-    fair_share_token_per_minute: int = 240
+    fair_share_token_per_minute: int = 300
     fair_share_bot_concurrent: int = 8
     fair_share_bot_per_minute: int = 600
     # Safety ceiling for human frontend sessions on /api/ routes (excluding SSE, /api/v2/me, /api/v2/mcp) and
     # heavy full-task reads (GET /api/v2/tasks/{tid} without ?view=detail) so a polling client cannot starve workers.
     # 24 at once: several tabs opening together over HTTP/2 stay under it.
+    # Two full reads at once is what bounds their database time; the minute count only stops a loop.
     fair_share_session_concurrent: int = 24
     fair_share_session_per_minute: int = 600
     fair_share_full_task_concurrent: int = 2
-    fair_share_full_task_per_minute: int = 60
+    fair_share_full_task_per_minute: int = 300
+    # One client's social requests: each is a call to HQ on the company's key, which allows 300 a minute for all of the
+    # company's calls, rule checks included.
+    fair_share_social_per_minute: int = 120
     # First-boot seed for the owner's AI provider choice (backend/providers.py). Once the
     # database holds a choice, these are never read again.
     enabled_providers: tuple[str, ...] = ()
@@ -653,7 +657,7 @@ class Settings:
             ),
             rule_check_concurrency=max(1, int(os.environ.get("TICO_RULE_CHECK_CONCURRENCY", "") or 24)),
             fair_share_token_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_CONCURRENT", "") or 4)),
-            fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 240)),
+            fair_share_token_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_TOKEN_PER_MINUTE", "") or 300)),
             fair_share_bot_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_CONCURRENT", "") or 8)),
             fair_share_bot_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_BOT_PER_MINUTE", "") or 600)),
             fair_share_session_concurrent=max(0, int(os.environ.get("TICO_FAIR_SHARE_SESSION_CONCURRENT", "") or 24)),
@@ -662,8 +666,9 @@ class Settings:
                 0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_CONCURRENT", "") or 2)
             ),
             fair_share_full_task_per_minute=max(
-                0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_PER_MINUTE", "") or 60)
+                0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_PER_MINUTE", "") or 300)
             ),
+            fair_share_social_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_SOCIAL_PER_MINUTE", "") or 120)),
             enabled_providers=tuple(
                 part.strip().lower() for part in os.environ.get("TICO_ENABLED_PROVIDERS", "").split(",") if part.strip()
             ),

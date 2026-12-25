@@ -110,6 +110,7 @@ class _Facts:
             if email:
                 self.by_email.setdefault(email, person)
         self.admins = set(A.owner_and_admin_emails(c))
+        self.grants = None  # {(mailbox id, grantee type, grantee id): level}, set by a page that read every grant
         self._domains = None
         self._perms = None
 
@@ -220,10 +221,13 @@ def awaiting(row):
     return bool(row) and row["kind"] == "personal" and not row.get("person_id")
 
 
-def _granted(c, row, kind, ident):
+def _granted(facts, row, kind, ident):
     if not row or awaiting(row):
         return "none"
-    found = c.execute(
+    if facts.grants is not None:
+        level = facts.grants.get((row["id"], kind, ident))
+        return level if level in GRANT_LEVELS else "none"
+    found = facts.c.execute(
         "SELECT level FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type=? AND grantee_id=?",
         (row["id"], kind, ident),
     ).fetchone()
@@ -240,7 +244,7 @@ def _owns(row, address, pid, email):
 
 
 def _live_bot(c, bot_id):
-    found = c.execute("SELECT state FROM bots WHERE id=?", (bot_id,)).fetchone()
+    found = read_cache.one(c, "SELECT state FROM bots WHERE id=?", (bot_id,))  # asked for each of its mailboxes
     return bool(found) and found["state"] != "archived"
 
 
@@ -267,11 +271,11 @@ def _level(facts, p, address, row):
             return "none"  # a routine turn: no shared inbox and no grant counts
         elif row and row["kind"] == "shared" and email in facts.admins:
             level = "read_write"
-        level = _best(level, _granted(c, row, "person", p.id))
+        level = _best(level, _granted(facts, row, "person", p.id))
     elif p.kind == "bot":
         if not _live_bot(c, p.id):
             return "none"
-        level = _granted(c, row, "bot", p.id)
+        level = _granted(facts, row, "bot", p.id)
     else:
         return "none"
     if level == "read_write" and not inside(address, facts.domains):
@@ -337,12 +341,14 @@ def mailboxes_for(c, who, min_level="read"):
                     for row in c.execute("SELECT * FROM mailboxes WHERE kind='shared' ORDER BY address"):
                         add(row["address"], dict(row))
         if p.kind in ("person", "bot"):
-            for row in c.execute(
-                "SELECT m.* FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id "
+            granted = c.execute(
+                "SELECT a.level AS grant_level, m.* FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id "
                 "WHERE a.grantee_type=? AND a.grantee_id=? ORDER BY m.address",
                 (p.kind, p.id),
-            ):
-                add(row["address"], dict(row))
+            ).fetchall()
+            facts.grants = {(row["id"], p.kind, p.id): row["grant_level"] for row in granted}
+            for row in granted:
+                add(row["address"], {key: row[key] for key in row.keys() if key != "grant_level"})
     except sqlite3.OperationalError:
         pass  # a database without the tables yet: only a person's own email
     own = _addr((facts.person(p.id) or {}).get("email")) if p.kind == "person" else ""
@@ -450,8 +456,8 @@ def action_refusal(c, owner, mailbox, action, args=None, *, queued=False):
     words = {"organize": "organize", "draft": "write drafts in", "send": "send from"}
     address = str(mailbox or "").strip().lower()
     if level(c, owner, mailbox) == "read_write":
-        return f"Tico may not {words[need]} {address}: it is off in Tools > Settings > Email > What Tico may do"
-    return f"the automation's owner may not {words[need]} {address} (Tools > {address} > Who can use it)"
+        return f"Tico may not {words[need]} {address}: it is off in Library > Apps > More > Email settings"
+    return f"the automation's owner may not {words[need]} {address} (Library > Apps > {address} > Who may use it)"
 
 
 # ---------------------------------------------------------------------------------------------------- changes

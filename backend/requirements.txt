@@ -2,11 +2,11 @@
 #    uv pip compile requirements.in --python-version 3.15 --no-strip-extras --no-strip-markers -o requirements.txt
 aiofiles==25.1.0
     # via livekit
-annotated-doc==0.0.5
+annotated-doc==0.0.7
     # via fastapi
 annotated-types==0.8.0
     # via pydantic
-anyio==4.15.1
+anyio==4.16.0
     # via
     #   fastapi
     #   httpx
@@ -15,28 +15,28 @@ beautifulsoup4==4.15.0
     # via
     #   -r requirements.in
     #   markdownify
-boto3==1.44.5
+boto3==1.45.6
     # via -r requirements.in
-botocore==1.44.5
+botocore==1.45.6
     # via
     #   boto3
     #   s3transfer
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
     #   sentry-sdk
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via reportlab
-click==8.5.0
+click==8.5.1
     # via uvicorn
 cobble==0.1.4
     # via mammoth
 croniter==7.0.0
     # via -r requirements.in
-cryptography==50.0.2
+cryptography==51.0.1
     # via
     #   -r requirements.in
     #   pyjwt
@@ -47,9 +47,9 @@ dnspython==2.9.2
     #   -r requirements.in
     #   dkimpy
     #   pymongo
-fastapi==0.163.2
+fastapi==0.168.4
     # via -r requirements.in
-graphql-core==3.2.14
+graphql-core==3.3.2
     # via -r requirements.in
 h11==0.16.0
     # via
@@ -59,11 +59,11 @@ httpcore==1.0.9
     # via httpx
 httptools==0.9.0
     # via -r requirements.in
-httpx==0.28.1
+httpx==0.29.0
     # via -r requirements.in
-icalendar==7.3.0
+icalendar==7.3.3
     # via -r requirements.in
-idna==3.20
+idna==3.22
     # via
     #   anyio
     #   httpx
@@ -73,68 +73,66 @@ jmespath==1.1.0
     #   botocore
 livekit==1.1.21
     # via -r requirements.in
-mammoth==1.13.0
+mammoth==1.13.1
     # via -r requirements.in
 markdownify==1.2.4
     # via -r requirements.in
-numpy==2.5.4
+numpy==2.5.5
     # via livekit
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.2
     # via fastapi
 pillow==13.0.0
     # via
     #   -r requirements.in
     #   reportlab
-protobuf==7.36.2
+protobuf==7.37.1
     # via livekit
-psycopg[binary]==3.3.9
+psycopg[binary]==3.3.10
     # via -r requirements.in
-psycopg-binary==3.3.9 ; implementation_name != 'pypy'
+psycopg-binary==3.3.10 ; implementation_name != 'pypy'
     # via psycopg
-pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
-pydantic==2.14.3
+pydantic==2.14.4
     # via fastapi
-pydantic-core==2.50.4
+pydantic-core==2.50.5
     # via pydantic
 pyjwt[crypto]==2.15.1
     # via -r requirements.in
-pymongo==4.20.0
+pymongo==4.20.3
     # via -r requirements.in
 pymysql==1.2.4
     # via -r requirements.in
-pypdf==7.1.0
+pypdf==7.4.2
     # via -r requirements.in
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
     # via
     #   botocore
     #   croniter
     #   icalendar
-python-multipart==0.0.34
+python-multipart==0.0.37
     # via -r requirements.in
-pyyaml==6.0.3
+pyyaml==6.0.5
     # via -r requirements.in
-reportlab==5.1.0
+reportlab==5.2.0
     # via -r requirements.in
-s3transfer==0.19.2
+s3transfer==0.19.5
     # via boto3
 selectolax==1.0.2
     # via -r requirements.in
-sentry-sdk==2.75.0
+sentry-sdk==2.78.0
     # via -r requirements.in
-six==1.17.0
-    # via python-dateutil
-slack-sdk==3.47.0
+slack-sdk==3.53.0
     # via -r requirements.in
-soupsieve==4.1.2
+soupsieve==4.1.6
     # via beautifulsoup4
-stamina==26.1.0
+stamina==26.2.0
     # via -r requirements.in
-starlette==1.10.0
+starlette==1.11.2
     # via fastapi
 tenacity==9.2.1
     # via stamina
-types-protobuf==7.35.1.20260906
+types-protobuf==7.37.0.20261218
     # via livekit
 typing-extensions==4.16.0
     # via
@@ -144,18 +142,20 @@ typing-extensions==4.16.0
     #   pydantic
     #   pydantic-core
     #   typing-inspection
-typing-inspection==0.4.4
+typing-inspection==0.4.5
     # via
     #   fastapi
     #   pydantic
 tzdata==2026.6
-    # via icalendar
-urllib3==2.8.0
+    # via
+    #   icalendar
+    #   python-dateutil
+urllib3==2.8.1
     # via
     #   -r requirements.in
     #   botocore
     #   sentry-sdk
-uvicorn==0.54.0
+uvicorn==0.58.0
     # via -r requirements.in
-uvloop==0.23.0 ; sys_platform != 'win32'
+uvloop==0.24.0 ; sys_platform != 'win32'
     # via -r requirements.in

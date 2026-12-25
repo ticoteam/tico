@@ -36,6 +36,17 @@ describe('VirtualList', () => {
     expect(onReachStart).toHaveBeenCalled();
   });
 
+  it('draws every row while the browser prints, and asks for no more of them', () => {
+    const onReachEnd = vi.fn();
+    render(<VirtualList items={items} getKey={(t) => t.id} estimateSize={34} label="Tasks" onReachEnd={onReachEnd} renderItem={(t) => <span>{t.title}</span>} />);
+    const rows = () => within(screen.getByRole('list', { name: 'Tasks' })).getAllByRole('listitem').length;
+    act(() => void window.dispatchEvent(new Event('beforeprint')));
+    expect(rows()).toBe(1000);
+    act(() => void window.dispatchEvent(new Event('afterprint')));
+    expect(rows()).toBeLessThan(30);
+    expect(onReachEnd).not.toHaveBeenCalled();
+  });
+
   it('names its scroller, a timeline too: a chat left scrolled does not scroll the next page\'s list', () => {
     const list = (label: string, anchor: 'start' | 'end') => (
       <VirtualList items={items} getKey={(t) => t.id} estimateSize={34} anchor={anchor} label={label} renderItem={(t) => <span>{t.title}</span>} />
@@ -122,7 +133,10 @@ describe('a timeline', () => {
         }
       },
     );
-    render(<VirtualList items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+    // what its owner reads as it scrolls: Jump to latest, and the asks over the box
+    const ref = createRef<VirtualListHandle>();
+    let away = -1;
+    render(<VirtualList ref={ref} onScroll={() => (away = ref.current!.fromEnd())} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
     const log = screen.getByRole('log', { name: 'Chat' });
     const space = log.firstElementChild!;
     let end = 1700;
@@ -148,12 +162,14 @@ describe('a timeline', () => {
     // rows above grow and the browser tells the scroll before the resize: nobody left the end, so it still follows
     end += 600;
     act(() => void log.dispatchEvent(new Event('scroll')));
+    expect(away).toBe(0);
     grow(200);
     expect(top).toBe(end - 340);
 
     // scrolled up to read: what comes in leaves the place alone
     top = 900;
     act(() => void log.dispatchEvent(new Event('scroll')));
+    expect(away).toBe(end - 900 - 340);
     grow(300);
     expect(top).toBe(900);
 

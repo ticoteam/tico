@@ -14,6 +14,7 @@ import json
 from datetime import datetime
 from typing import Any, cast
 
+from . import read_cache
 from . import task_privacy as privacy
 from .store import H, Problem
 
@@ -95,6 +96,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
     # A bot's newest message that `who` may read dates it, so each bot's are checked newest first, 1, 4, 16, ... at a
     # time, until one passes: a week can hold thousands, and the first passes almost always.
     unproved: dict[str, list[dict[str, Any]]] = {}
+    newest_ids: dict[tuple[str, str], str] = {}  # {(bot, sender): the newest that way}, primed below
     for r in c.execute(
         "SELECT id, sender_id, recipient_id, created_at FROM messages WHERE created_at>=? AND "
         "deleted_at IS NULL AND "
@@ -104,6 +106,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
     ):
         slug = H.actor_id(r["recipient_id"] if r["sender_id"] == me else r["sender_id"])  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
         unproved.setdefault(slug, []).append(dict(r))
+        newest_ids.setdefault((slug, r["sender_id"]), r["id"])
     size = 1
     while unproved:
         batch = [r for rows in unproved.values() for r in rows[:size]]
@@ -131,20 +134,37 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
             waiting.setdefault(H.actor_id(actor), []).append(item.get("line") or "")  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
     out: list[dict[str, Any]] = []
     recent = sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-    status_inputs = cast(
-        "dict[str, dict[str, Any]]",
-        privacy.status_inputs(c, [slug for slug, _ in recent if access.get(slug, auth.FULL)["read"]]),  # pyright: ignore[reportUnknownMemberType] - untyped privacy.status_inputs
-    )
+    if not recent:
+        return out
+    # What every card reads, read together: a statement a kind, not a bot.
+    bots = {b["id"]: b for b in H.bot_roster(c)}
+    readable = [slug for slug, _ in recent if access.get(slug, auth.FULL)["read"]]
+    status_inputs = cast("dict[str, dict[str, Any]]", privacy.status_inputs(c, readable))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.status_inputs
+    marks = ",".join("?" * len(readable))
+    stored = {r["bot"]: r for r in c.execute(f"SELECT * FROM bot_status WHERE bot IN ({marks})", readable)}
+    # The bot's status is its activity: a person who may only write to it hears what it said
+    # to them, not what it is doing.
+    statuses = {
+        slug: cast("dict[str, Any]", privacy.status(c, who, stored.get(slug), **status_inputs[slug]) or {})  # pyright: ignore[reportUnknownMemberType] - untyped privacy.status
+        for slug in readable
+    }
+    H.prime_tasks(c, [status.get("task_id") for status in statuses.values()], with_tags=False)
+    actors = [H.bot_actor(slug) for slug, _ in recent]  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
+    marks = ",".join("?" * len(actors))
+    open_tasks: dict[str, list[Any]] = {}
+    for t in c.execute(
+        "SELECT id, title, status, owner_id, requester_id, updated_at FROM tasks WHERE status='open' "
+        f"AND ((owner_id IN ({marks}) AND requester_id=?) OR (owner_id=? AND requester_id IN ({marks}))) "
+        "ORDER BY updated_at DESC",
+        (*actors, me, me, *actors),
+    ):
+        open_tasks.setdefault(t["owner_id"] if t["requester_id"] == me else t["requester_id"], []).append(t)
+    shown = {slug for slug, _ in recent}
+    newest = H.prime_messages(c, [mid for (slug, _), mid in newest_ids.items() if slug in shown])
+    privacy.prime_messages(c, newest.values())  # pyright: ignore[reportUnknownMemberType] - untyped privacy.prime_messages
     for slug, last in recent:
-        bot: dict[str, Any] = H.bot(c, slug) or {}
-        # The bot's status is its activity: a person who may only write to it hears what it said
-        # to them, not what it is doing.
-        status = cast(
-            "dict[str, Any]",
-            (privacy.status(c, who, H.status(c, slug), **status_inputs[slug]) or {})  # pyright: ignore[reportUnknownMemberType] - untyped privacy.status, H.status
-            if access.get(slug, auth.FULL)["read"]
-            else {},
-        )
+        bot: dict[str, Any] = bots.get(slug) or {}
+        status = statuses.get(slug, {})
         actor = H.bot_actor(slug)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
         # Newest readable line each way. Lazy, not a fixed window: deleted or unreadable newest rows must not
         # hide an older readable one, and the first row is readable almost always.
@@ -179,13 +199,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
             ),
             None,
         )
-        tasks = c.execute(
-            "SELECT id, title, status, owner_id, updated_at FROM tasks WHERE status='open' "
-            "AND ((owner_id=? AND requester_id=?) OR (owner_id=? AND requester_id=?)) "
-            "ORDER BY updated_at DESC LIMIT 5",
-            (actor, me, me, actor),
-        ).fetchall()
-        current = H.task(c, status["task_id"]) if status.get("task_id") else None
+        current = H.task_untagged(c, status["task_id"]) if status.get("task_id") else None
         out.append(
             {
                 "bot": slug,
@@ -209,7 +223,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
                         "owner_id": t["owner_id"],
                         "updated_at": t["updated_at"],
                     }
-                    for t in tasks
+                    for t in open_tasks.get(actor, [])[:5]
                 ],
                 "needs_you": waiting.get(slug, []),
             }
@@ -249,16 +263,31 @@ BRIEF_FIELDS = (
 )
 
 
-def _briefs(c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any) -> dict[str | None, dict[str, Any]]:
+# What a brief reads of the stored task (_briefs and task_reads.brief): never its body, checkpoint or acceptance.
+_BRIEF_COLUMNS = (
+    "id,number,title,status,version,pipeline_id,stage_id,owner_id,assignee_id,requester_id,due_at,created_at,"
+    "routine,entity_id"
+)
+
+
+def _briefs(
+    c: Any, auth: Any, who: Any, ids: Any, visible: Any, viewer: Any, readable: bool = False
+) -> dict[str | None, dict[str, Any]]:
     """The brief task (docs/dev/pipelines-v3-cutover.md, "The task as JSON") of each id, read together, its turn as
     `viewer` sees it (task_reads.brief), with each task's Directory link (`entity_id`): needs_items takes out, for
-    each caller, the Help links that caller may not see (_hide_help_links)."""
+    each caller, the Help links that caller may not see (_hide_help_links). `readable`: the caller has checked every id
+    against `visible` in this snapshot (_readable_task_ids), so the rows are not checked again; `visible` still decides
+    which other tasks a turn's line may name."""
     V = _V()
     from . import task_reads
 
     if not ids:
         return {}
-    rows = H.tasks(c, ids=sorted(ids), limit=None, order="finished", visible=visible)
+    rule = "" if readable else f" AND ({visible})"
+    rows: list[dict[str, Any]] = []
+    for part in H.chunks(ids):
+        marks = ",".join("?" * len(part))
+        rows += map(dict, c.execute(f"SELECT {_BRIEF_COLUMNS} FROM tasks WHERE id IN ({marks}){rule}", part))
     task_reads.brief(c, rows, visible, viewer)  # pyright: ignore[reportUnknownMemberType] - untyped task_reads.brief
     briefs: dict[str | None, dict[str, Any]] = {row["id"]: {k: row.get(k) for k in V.BRIEF_FIELDS} for row in rows}
     for row in rows:
@@ -366,10 +395,11 @@ def needs_items(
                 for t_id in raw_tids:
                     seen_tids.append(str(t_id))
         unique_tids = list(dict.fromkeys(seen_tids))
-        H.prime_tasks(c, unique_tids, with_tags=False)
+        # Only the columns who may read a task depends on, never its body.
+        parties = cast(Any, privacy)._task_rows(c, unique_tids)
         chain_entries = []
         for tid in unique_tids:
-            trow = H.task_untagged(c, tid)
+            trow = dict(parties[tid]) if parties[tid] else None
             if trow and visibility.task_chain_only(c, auth, who, trow):
                 chain_entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
         if chain_entries:
@@ -447,7 +477,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
     wanted = {i["task_id"] for i in raw if i.get("task_id")} | {t for i in raw for t in i.get("tasks") or ()}
     readable = V._readable_task_ids(c, visible, wanted)  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids, read through V so a patch of views reaches it
     briefs: dict[str | None, dict[str, Any]] = (
-        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
+        {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who), readable=True)  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it
     )
     items: list[dict[str, Any]] = []
     for it in raw:
@@ -668,7 +698,7 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     from . import usage_limits, waiting_on
 
     me = H.actor_id(who.actor)  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
-    bots = [str(r[0]) for r in c.execute("SELECT bot FROM bot_config WHERE owner_id=?", (me,)).fetchall()]
+    bots = [str(r["bot"]) for r in cast("tuple[Any, ...]", read_cache.configs(c)) if r["owner_id"] == me]  # pyright: ignore[reportUnknownMemberType] - untyped read_cache.configs
     if not bots:
         return []
     own = cast("dict[str, dict[str, Any]]", usage_limits.own_many(c, bots))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.own_many
@@ -682,12 +712,13 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     at = cast("datetime", usage_limits.moment(None, default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.moment
     visible = auth.task_sql(c, who)
     V = _V()
+    roster = {b["id"]: b for b in H.bot_roster(c)}
     work: list[tuple[str, str, dict[str, Any], list[str]]] = []
     for bot in bots:
         if bot not in held:
             continue
         actor = H.bot_actor(bot)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
-        found: dict[str, Any] = H.bot(c, bot) or {}
+        found: dict[str, Any] = roster.get(bot) or {}
         if found.get("state") == "archived":
             continue
         tasks = [

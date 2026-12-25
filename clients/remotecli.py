@@ -944,6 +944,8 @@ def main(args, who=None, fields=None, after=None):
     from clients import cli_plumbing, hubtools
     from clients.commands import connections as hubtools_connections
 
+    if fields:
+        args.json = True  # picked from the whole answer: a command that reads less for its text reads it all
     try:
         result = run(args, who)
         if isinstance(result, dict) and result.get("private_readers"):

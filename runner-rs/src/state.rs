@@ -113,6 +113,39 @@ fn pending_rows(c: &Connection, aid: &str, acked: i64) -> rusqlite::Result<Vec<V
     rows.collect()
 }
 
+/// The server has every synced run, and nothing reads one here again: the newest KEEP_RUNS stay for a look by hand, and
+/// each finished run removes up to FORGET_AT_ONCE older ones, so a long history goes without holding the turns' writes.
+/// A run the server refused (`historical`) is kept: this computer has the only copy.
+const KEEP_RUNS: i64 = 200;
+const FORGET_AT_ONCE: i64 = 3;
+
+fn forget_old_runs(c: &mut Connection) -> rusqlite::Result<()> {
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let old: Vec<String> = tx
+        .prepare_cached(
+            "SELECT id FROM attempts WHERE phase='synced' \
+             AND rowid<=(SELECT max(rowid) FROM attempts)-? ORDER BY rowid LIMIT ?",
+        )?
+        .query_map([KEEP_RUNS, FORGET_AT_ONCE], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in old {
+        tx.execute("DELETE FROM events WHERE attempt_id=?", [&id])?;
+        tx.execute("DELETE FROM inputs WHERE attempt_id=?", [&id])?;
+        tx.execute("DELETE FROM attempts WHERE id=?", [&id])?;
+    }
+    tx.commit()
+}
+
+/// Gives the disk back what forgotten runs left empty, once that is most of the file. Only at start: it holds the file,
+/// for about as long as copying what is left takes.
+fn shrink(c: &Connection) -> rusqlite::Result<()> {
+    let pages = |name: &str| c.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+    if pages("freelist_count")? * 2 > pages("page_count")? {
+        c.execute_batch("VACUUM")?;
+    }
+    Ok(())
+}
+
 fn sql(e: rusqlite::Error) -> String {
     format!("runner.sqlite: {e}")
 }
@@ -138,6 +171,7 @@ impl State {
         conn.execute_batch(SCHEMA).map_err(sql)?;
         conn.execute_batch("PRAGMA synchronous=FULL;")
             .map_err(sql)?;
+        let _ = shrink(&conn);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         let reader = Connection::open(&path).map_err(sql)?;
@@ -182,7 +216,7 @@ impl State {
         self.off(move |s| s.input_phase(&aid, &mid, phase)).await
     }
 
-    /// One use of the shared connection (the files outbox and memory reports keep their own tables in it).
+    /// One use of the shared connection (the files outbox keeps its own tables in it).
     pub(crate) fn with<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
@@ -224,13 +258,18 @@ impl State {
         })
     }
 
+    /// A run the server has (`synced`) also lets a few old ones go (`forget_old_runs`).
     pub fn phase(&self, aid: &str, phase: &str) -> Result<(), String> {
         self.with(|c| {
             c.execute(
                 "UPDATE attempts SET phase=? WHERE id=?",
                 params![phase, aid],
-            )
-            .map(|_| ())
+            )?;
+            if phase == "synced" {
+                // Its row says synced either way: what stays is tried again after the next run.
+                let _ = forget_old_runs(c);
+            }
+            Ok(())
         })
     }
 
@@ -850,6 +889,53 @@ mod tests {
             "interrupted"
         );
         assert!(state.recovery("sent", why, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn finished_runs_are_forgotten_a_few_at_a_time_and_their_space_goes_back_at_the_next_start() {
+        let dir = temp();
+        let state = State::open(&dir).unwrap();
+        let text = "x".repeat(50_000);
+        let kept = KEEP_RUNS as usize;
+        for i in 0..kept * 3 {
+            let id = format!("run-{i}");
+            state.record(&json!({"id": id, "text": text})).unwrap();
+            state.append(&id, "delta", &json!({"text": "hi"})).unwrap();
+            state.input_phase(&id, "m-1", Some("done")).unwrap();
+        }
+        let phases = |sql: &str| state.with(|c| c.execute(sql, [])).unwrap();
+        phases("UPDATE attempts SET phase='synced'");
+        phases("UPDATE attempts SET phase='running' WHERE id='run-0'");
+        phases("UPDATE attempts SET phase='historical' WHERE id='run-1'");
+        let left = |state: &State| -> Vec<i64> {
+            let count = |sql: &str| state.with(|c| c.query_row(sql, [], |r| r.get(0))).unwrap();
+            vec![
+                count("SELECT count(*) FROM attempts"),
+                count("SELECT count(DISTINCT attempt_id) FROM events"),
+                count("SELECT count(*) FROM inputs"),
+            ]
+        };
+        let last = format!("run-{}", kept * 3 - 1);
+        state.phase(&last, "synced").unwrap();
+        assert_eq!(left(&state), vec![KEEP_RUNS * 3 - FORGET_AT_ONCE; 3]);
+        for _ in 0..kept {
+            state.phase(&last, "synced").unwrap();
+        }
+        // The newest stay, with the run still going and the one only this computer has.
+        assert_eq!(left(&state), vec![KEEP_RUNS + 2; 3]);
+        assert_eq!(state.unfinished().unwrap()[0].id, "run-0");
+        assert_eq!(state.append(&last, "delta", &json!({})).unwrap(), 2);
+
+        let file = dir.join("runner.sqlite");
+        drop(state);
+        let before = std::fs::metadata(&file).unwrap().len();
+        let state = State::open(&dir).unwrap();
+        assert_eq!(left(&state), vec![KEEP_RUNS + 2; 3]);
+        assert_eq!(state.unfinished().unwrap()[0].id, "run-0");
+        drop(state);
+        let after = std::fs::metadata(&file).unwrap().len();
+        assert!(after * 2 < before, "{before} -> {after}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

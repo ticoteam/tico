@@ -23,6 +23,8 @@ describe('pointerOf', () => {
     expect(at(`${HERE}/#/task/12`)).toMatchObject({ kind: 'app', to: '/task/12' });
     expect(at(`${HERE}/team/growth-manager`)).toMatchObject({ kind: 'app', what: 'teammate' });
     expect(at('/threads/t9')).toMatchObject({ kind: 'app', what: 'thread' });
+    expect(at('#/support')).toMatchObject({ kind: 'app', what: 'support' });
+    expect(at('#/support?manage')).toMatchObject({ kind: 'app', what: 'support' });
   });
 
   it('reads the app’s files as files, by any of their addresses', () => {

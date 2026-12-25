@@ -32,11 +32,13 @@ from . import agents
 from . import bot_settings_routes
 from .store import encode
 from . import external_sync
+from . import flight
 from . import go_live_routes
 from . import personal_tokens
 from . import task_privacy as privacy
 from . import rooms
 from .credential_cards import scrub_attempt
+from . import provenance_clock
 from . import start_places
 from . import teammate_access
 from .auth import validate_identity
@@ -1169,7 +1171,7 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
             if refused is not None:
                 if not fresh_claim:
                     raise refused
-                reason = "privacy: " + refused.detail
+                refusal, reason = refused.detail, "privacy: " + refused.detail
                 waiting = {"attempt": None, "waiting": reason}
                 key = request.headers.get("idempotency-key")
                 aid = attempt["id"]
@@ -1179,7 +1181,7 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
                     from . import bot_stops
 
                     returned = request.app.state.execution.return_payer_claim(
-                        write, runner_id, aid, cancel_stopped=True
+                        write, runner_id, aid, cancel_stopped=True, why=refusal
                     )
                     if job_id:
                         write.execute("UPDATE jobs SET attempt_id=NULL WHERE id=? AND attempt_id=?", (job_id, aid))
@@ -1338,8 +1340,12 @@ async def start_place(request: Request, aid: str, body: M.StartPlace, deps: Inje
 
 
 def _start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected):
+    # The answer is a grant, its time or what the start waits for: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.start_place(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.start_place(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1355,7 +1361,8 @@ def _started(request: Request, aid: str, body: M.Started, deps: Injected):
         with automations.for_attempt(c, aid):
             return request.app.state.execution.started(c, request.state.identity, aid, body)
 
-    out = deps.mutate(request, body, begin)
+    # The answer is a flag, or a refusal's code and why it waits: it names nothing to check after the commit.
+    out = deps.mutate(request, body, begin, checked=True)
     # A refused start is kept with the write (request.app.state.execution.refuse_start), then answered as the wait it is.
     if isinstance(out, dict) and out.get("refused"):
         raise Problem(out["refused"]["code"], out["refused"]["detail"], 409)
@@ -1370,8 +1377,12 @@ async def attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps
 
 
 def _attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps: Injected):
+    # The answer repeats the session id this runner sent: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.thread(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.thread(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1386,24 +1397,33 @@ async def events(request: Request, aid: str, body: M.EventBatch, deps: Injected)
 def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the record
     # Warm neutral provenance in a read snapshot. The transaction checks current
-    # permissions again, and only reuses this graph while its source clock matches.
+    # permissions again, and only reuses this graph while its source clock matches. A run
+    # whose graph is already shared at this clock has nothing to warm.
     with deps.store.read_transaction() as c:
-        if not deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key")):
+        kinds = ("meeting_attempt", "attempt_tasks", "attempt_pages")  # what privacy.attempt_readable shares
+        warm = all(provenance_clock.known(c, (kind, aid)) for kind in kinds)
+        if not warm and not deps.store.saved(
+            c, request.state.identity, request.url.path, request.headers.get("idempotency-key")
+        ):
             request.app.state.execution.attempt(
                 c, request.state.identity, aid, active=False, voice_control=True, reading=True
             )
     from . import skill_runtime
 
+    has_skill_calls = bool(skill_runtime.skill_calls(body.events))  # read before the write lock; most batches have none
+
     def ingest(c):
-        before = skill_runtime.last_seq(c, aid)  # events after it are new: a resent batch counts nothing
+        # Events after it are new: a resent batch counts nothing.
+        before = skill_runtime.last_seq(c, aid) if has_skill_calls else None
         acked = request.app.state.execution.events(c, request.state.identity, aid, body)
-        if not (acked["historical"] and calls().closed_attempt(c, aid)):
+        if has_skill_calls and not (acked["historical"] and calls().closed_attempt(c, aid)):
             skill_runtime.record_runner_usage(
                 c, aid, body.events, after_seq=before
             )  # a Skill call's name, scrubbed above
         return acked
 
-    return deps.mutate(request, body, ingest)
+    # The answer is a sequence number and a flag: it names nothing to check after the commit.
+    return deps.mutate(request, body, ingest, checked=True)
 
 
 @runner_router.post("/api/v2/attempts/{aid}/capture")
@@ -1467,6 +1487,21 @@ async def inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voic
     )
 
 
+def _empty_poll(c, idle: dict) -> bool:
+    """Whether an idle poll's answer has nothing left to check: it carries no words, and Execution.attempt read the
+    run's access in this snapshot. That read is as the bot, so a run of the shared Assistant is still checked as the
+    person it works for (privacy.require_payload), whose lost access ends the turn."""
+    if idle.get("messages") or idle.get("call_voice") not in (None, {"closed": True}):
+        return False
+    aid = idle.get("attempt_id")
+    if not aid:
+        return True
+    from .execution import Execution
+
+    row = Execution._attempt_row(c, aid, reading=True)
+    return row is None or "bot:" + row["bot_id"] != H.assistant_actor(c)
+
+
 def _inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: VoicePhase):
     key = request.headers.get("idempotency-key", "")
     phase = {"voice": voice} if voice != "ready" else {}
@@ -1479,7 +1514,8 @@ def _inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: Vo
             ).fetchone():
                 idle = request.app.state.execution.idle_inputs(c, request.state.identity, aid, **phase)
                 if idle is not None:
-                    privacy.require_payload(c, request.state.identity, idle)
+                    if not _empty_poll(c, idle):
+                        privacy.require_payload(c, request.state.identity, idle)
                     return idle
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.inputs(c, request.state.identity, aid, **phase)
@@ -1494,8 +1530,12 @@ async def input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: I
 
 
 def _input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: Injected):
+    # The answer is one flag: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.acknowledge_input(c, request.state.identity, aid, mid)
+        request,
+        body,
+        lambda c: request.app.state.execution.acknowledge_input(c, request.state.identity, aid, mid),
+        checked=True,
     )
 
 
@@ -1508,8 +1548,12 @@ async def background_done(request: Request, aid: str, body: M.BackgroundDone, de
 
 def _background_done(request: Request, aid: str, body: M.BackgroundDone, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
+    # The answer is whether the bot was woken, never the notice: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.background_done(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.background_done(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1522,8 +1566,12 @@ async def late_reply(request: Request, aid: str, body: M.LateReply, deps: Inject
 
 def _late_reply(request: Request, aid: str, body: M.LateReply, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
+    # The answer is whether the bot was woken, never the notice: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.late_reply(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.late_reply(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1620,7 +1668,7 @@ def completion_rule_check(request, deps, aid, body):
             return None
         conv = H.conversation(c, msg["conversation_id"])
         tid = work_task_id(msg, conv)
-        task = H.task(c, tid) if tid else None
+        task = H.task_untagged(c, tid) if tid else None
         assistant_follow_up = (
             msg["sender_id"] == H.TICO_ACTOR
             and (conv or {}).get("scope") == "personal"
@@ -1632,15 +1680,16 @@ def completion_rule_check(request, deps, aid, body):
         target = (conv or {}).get("owner_id") or H.TICO_ACTOR if assistant_follow_up else reply_target(msg, conv, task)
     bot = Identity("bot:" + row["bot_id"], "bot", attempt_id=aid)
     text, _ = split_runner_notices(body.text)
-    return org_rule_check.preflight(
-        deps.store,
-        request.app.state.judge,
-        bot,
-        "reply",
-        text,
-        [target],
-        context={"task": task["title"]} if task else None,
-    )
+    with flight.part("rule_check"):
+        return org_rule_check.preflight(
+            deps.store,
+            request.app.state.judge,
+            bot,
+            "reply",
+            text,
+            [target],
+            context={"task": task["title"]} if task else None,
+        )
 
 
 @completion_router.get("/api/v2/bots/{bot}/execution-review")

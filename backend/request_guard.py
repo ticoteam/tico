@@ -129,7 +129,7 @@ def _is_pure_static_route(route):
     return (
         _is_standard_route(route)
         and not route.param_convertors
-        and route.path_regex.pattern == f"^{re.escape(route.path)}$"
+        and route.path_regex.pattern in (f"^{re.escape(route.path)}$", rf"^{re.escape(route.path)}\Z")
     )
 
 
@@ -447,7 +447,7 @@ async def public_answer(request, settings, route):
         if method not in READS and not path.startswith(TOOL_PROXY_PATH):
             await _read_public_body(request, settings, route)
         return as_is
-    # Tools > Settings > Email's setup command (backend/google_workspace.py): the script, and the key upload and its
+    # Library > Apps > More > Email settings' setup command (backend/google_workspace.py): the script, and the key upload and its
     # keep check when they carry the command's code. Nothing else passes without a session. The body is read here,
     # bounded, the way the relay's is, and the route reads it again from the buffer.
     from . import google_workspace as workspace_setup

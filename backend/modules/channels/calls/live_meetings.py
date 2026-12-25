@@ -17,6 +17,7 @@ from clients import judge as J
 from backend.auth import Identity
 from backend import api_routing
 from backend import providers
+from backend import read_cache
 from backend import task_models
 from backend.judge import audit_detail, over_spend_cap, server_engine
 from backend.imports import MeetingImport
@@ -339,8 +340,15 @@ NOTICE_EVENTS = (
 )
 
 
-def _view(c, auth, who, rid):
-    row = _require_read(c, auth, who, rid)
+# The person row of a meeting table's `m.actor`, matched on H.actor_id's id.
+PERSON_JOIN = "LEFT JOIN humans h ON h.id=substr(m.actor,instr(m.actor,':')+1) "
+
+
+def _view(c, auth, who, rid, *, row=None):
+    """The meeting as `who` reads it. `row` is its live_meetings row when the caller has already checked, in this
+    snapshot, that they may read it."""
+    if row is None:
+        row = _require_read(c, auth, who, rid)
     chunks = [
         dict(r)
         for r in c.execute(
@@ -365,20 +373,20 @@ def _view(c, auth, who, rid):
             (rid,),
         )
     ]
-    humans = []
-    for r in c.execute(
-        "SELECT actor,joined_at FROM live_meeting_humans WHERE meeting_id=? ORDER BY joined_at,actor", (rid,)
-    ):
-        person = H.human(c, H.actor_id(r["actor"]))
-        email = (person or {}).get("email") or "" if who.role != "bot" else ""
-        humans.append(
-            {
-                "actor": r["actor"],
-                "name": (person or {}).get("name") or H.actor_id(r["actor"]),
-                "email": email,
-                "joined_at": r["joined_at"],
-            }
+    humans = [
+        {
+            "actor": r["actor"],
+            "name": r["name"] or H.actor_id(r["actor"]),
+            "email": r["email"] or "" if who.role != "bot" else "",
+            "joined_at": r["joined_at"],
+        }
+        for r in c.execute(
+            "SELECT m.actor,m.joined_at,h.name,h.email FROM live_meeting_humans m "
+            + PERSON_JOIN
+            + "WHERE m.meeting_id=? ORDER BY m.joined_at,m.actor",
+            (rid,),
         )
+    ]
     windows = [
         dict(r)
         for r in c.execute(
@@ -433,10 +441,15 @@ def _view(c, auth, who, rid):
             (rid, *NOTICE_EVENTS),
         )
     ]
-    access = []
-    for r in c.execute("SELECT actor FROM live_meeting_access WHERE meeting_id=? ORDER BY added_at,actor", (rid,)):
-        person = H.human(c, H.actor_id(r["actor"]))
-        access.append({"actor": r["actor"], "name": (person or {}).get("name") or H.actor_id(r["actor"])})
+    access = [
+        {"actor": r["actor"], "name": r["name"] or H.actor_id(r["actor"])}
+        for r in c.execute(
+            "SELECT m.actor,h.name FROM live_meeting_access m "
+            + PERSON_JOIN
+            + "WHERE m.meeting_id=? ORDER BY m.added_at,m.actor",
+            (rid,),
+        )
+    ]
     return {
         "id": row["id"],
         "title": row["title"],
@@ -2126,16 +2139,13 @@ def listing(request: Request, deps: Injected):
     who = request.state.identity
     human_only(who)
     auth.domain(who)
-    with store.read() as c:
-        from backend.task_privacy import snapshot
-
-        snapshot(c)
+    with store.read_transaction() as c:
         # A scheduled call's meeting waits paused for its first join (backend/modules/channels/calls/calls.py): it is not on yet.
         rows = c.execute(
             "SELECT * FROM live_meetings WHERE state!='ended' AND id NOT IN "
             "(SELECT live_meeting_id FROM calls WHERE state='scheduled') ORDER BY updated_at DESC,id"
         ).fetchall()
-        meetings = [_view(c, auth, who, row["id"]) for row in rows if _sees(c, who, row)]
+        meetings = [_view(c, auth, who, row["id"], row=row) for row in rows if _sees(c, who, row)]
         return {"meetings": meetings, "count": len(meetings)}
 
 
@@ -2146,15 +2156,18 @@ def bot_candidates(request: Request, deps: Injected):
     who = request.state.identity
     human_only(who)
     auth.domain(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         visible = auth.bot_accesses(c, who)
+        configs = {row["bot"]: row for row in read_cache.configs(c)}
         rows = []
-        for bot in H.bots(c, state="active"):
+        for bot in H.bot_roster(c):
+            if bot["state"] != "active":
+                continue
             slug = bot["slug"]
             access = visible.get(bot["id"], auth.FULL)
             if not access["see"] or not access["write"]:
                 continue
-            config = c.execute("SELECT team,description FROM bot_config WHERE bot=?", (bot["id"],)).fetchone()
+            config = configs.get(bot["id"])
             rows.append(
                 {
                     "id": bot["id"],
@@ -2171,7 +2184,7 @@ def bot_candidates(request: Request, deps: Injected):
 def detail(request: Request, rid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         return _view(c, auth, request.state.identity, rid)
 
 

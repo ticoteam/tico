@@ -76,7 +76,7 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, helpOpen = 
         >
           <Icon name="help" />
           <span className="desk-mode-l">Help</span>
-          {c.support ? <span className="desk-n is-quiet">{c.support}</span> : null}
+          {c.support ? <span className="nav-n is-quiet">{c.support}</span> : null}
         </button>
       )}
     </>

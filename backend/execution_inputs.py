@@ -34,6 +34,14 @@ def _E() -> Any:
     return cast(Any, execution)
 
 
+def job_message(c: Any, row: Any) -> Any:
+    """The id of the message an attempt's job answers: joined on the row `Execution.attempt` gives, else read here."""
+    if "job_message_id" in row.keys():
+        return row["job_message_id"]
+    job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+    return job[0] if job else None
+
+
 def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
     """The provider thread a running attempt is on: the run's, the bot's session under the model it ran, and the
     task's primary session. Returns the attempt's message id."""
@@ -43,7 +51,7 @@ def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
         if source['thread_id'] != thread_id:
             raise E.Problem('wrong_thread', 'This job must continue its saved provider session', 409)
         self.record_source_thread(c, row, source)
-        return c.execute('SELECT message_id FROM jobs WHERE id=?', (row['job_id'],)).fetchone()[0]
+        return job_message(c, row)
     c.execute("UPDATE attempts SET thread_id=? WHERE id=?", (thread_id, row["id"]))
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
@@ -62,7 +70,7 @@ def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
             "thread_id=excluded.thread_id,runner_id=excluded.runner_id,updated_at=excluded.updated_at",
             (row["bot_id"], runtime, model, thread_id, who.runner_id, E.H.now()),
         )
-    msg = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0]
+    msg = job_message(c, row)
     # The task's session names the harness that really runs the turn: one the claim moved to the Gateway while
     # the bot's subscription is not signed in (models_preset.main_config) runs on the Gateway's, not the bot's own.
     handed_model = (E.gateway_connection.handed(c, row["id"]) or cast("dict[Any, Any]", {})).get("model")
@@ -226,11 +234,11 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         return {"messages": cast("list[Any]", [])}
     # A comment its author took back mid-turn (H.task_comment_delete) still started the turn: read its row,
     # whose words are already gone, so the turn keeps polling. Its follow-ups are read the normal way below.
-    origin = E.H.message(
-        c,
-        c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0],
-        include_deleted=True,
-    )
+    if "job_message_id" in attempt.keys() and "job_slot" in attempt.keys():
+        job_row = {"message_id": attempt["job_message_id"], "slot": attempt["job_slot"]}
+    else:
+        job_row = c.execute("SELECT message_id,slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()
+    origin = E.H.message(c, job_row["message_id"], include_deleted=True)
     ref = ((origin or cast("dict[Any, Any]", {})).get("refs") or cast("dict[Any, Any]", {})).get(
         "live_meeting"
     ) or cast("dict[Any, Any]", {})
@@ -246,16 +254,20 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         and (origin.get("refs") or {}).get("wake") == "assistant_follow_up"
     ):
         return {"messages": cast("list[Any]", [])}
-    if E.card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()):
+    if E.card_slot.of(job_row):
         return {"messages": cast("list[Any]", [])}  # a card slot's run carries its own job alone (backend/card_slot.py)
+    # Most polls find nothing queued for the bot. Every condition here is one the candidates below must also meet, so
+    # no row here means none there, and the poll skips the room, the task and the bot's settings.
+    if not c.execute(
+        "SELECT 1 FROM jobs WHERE bot_id=? AND state='queued' AND held=0 AND redirect=0 AND slot IS NULL LIMIT 1",
+        (attempt["bot_id"],),
+    ).fetchone():
+        return self.input_reply(c, attempt)
     origin_task = E.work_task_id(origin, E.H.conversation(c, origin["conversation_id"]))
-    from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
-
-    followed = cast(Any, follow)(c, attempt["bot_id"], json.loads(E.BS.one(c, attempt["bot_id"])[0]))
     # A task turn whose message stayed in the chat the task moved out of (H.give_task_room) also takes
     # follow-ups from the task's own room; the lane and privacy checks below apply to both.
     task_room = (
-        (E.H.task(c, origin_task) or cast("dict[Any, Any]", {})).get("conversation_id")
+        (E.H.task_untagged(c, origin_task) or cast("dict[Any, Any]", {})).get("conversation_id")
         if origin_task and str(dict(attempt).get("lane") or "").startswith("task:")
         else None
     )
@@ -277,19 +289,20 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         f"AND {E.scoped_sql()} "
         f"AND {E.task_quarantine.free_sql(E.queued_task_sql())} "
         # A redirect replaces the turn being stopped, so it starts the next one instead.
-        "AND j.redirect=0 AND (m.conversation_id=("
-        "SELECT active_message.conversation_id FROM attempts active_attempt "
-        "JOIN jobs active_job ON active_job.id=active_attempt.job_id "
-        "JOIN messages active_message ON active_message.id=active_job.message_id "
-        "WHERE active_attempt.id=?) OR m.conversation_id=? OR ((m.kind='ask' "
+        "AND j.redirect=0 AND (m.conversation_id=? OR m.conversation_id=? OR ((m.kind='ask' "
         "OR json_extract(m.refs,'$.needs_action')=1) AND m.wait_s>0 "
         "AND m.sender_id LIKE 'bot:%')) ORDER BY m.rowid",
-        (attempt["bot_id"], E.H.now(), aid, task_room),
+        (attempt["bot_id"], E.H.now(), origin["conversation_id"], task_room),
     ).fetchall()
+    if not candidates:
+        return self.input_reply(c, attempt)
+    from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    followed = cast(Any, follow)(c, attempt["bot_id"], json.loads(E.BS.one(c, attempt["bot_id"])[0]))
     maintainer_origin: tuple[Any, Any, Any, Any, Any] | None = None
-    if candidates and attempt["bot_id"] == E.H.FLEET_MAINTAINER:
+    if attempt["bot_id"] == E.H.FLEET_MAINTAINER:
         maintainer_task_id = E.work_task_id(origin)
-        maintainer_task = E.H.task(c, maintainer_task_id) if maintainer_task_id else None
+        maintainer_task = E.H.task_untagged(c, maintainer_task_id) if maintainer_task_id else None
         maintainer_origin = (
             origin["id"],
             origin["conversation_id"],
@@ -473,16 +486,19 @@ def events(self: Any, c: Any, who: Any, aid: Any, body: Any):
 
     revoked = row["bot_id"] == E.H.RULES_OWNER and cast(Any, counsel).revoked_page_run(c, aid)
     seq = row["last_seq"]
-    # Fetch only the sequences in this bounded request, not the attempt's output history.
-    existing_events = {
-        r["seq"]: (r["kind"], r["payload"])
-        for r in c.execute(
-            "SELECT seq,kind,payload FROM attempt_events WHERE attempt_id=? AND seq IN ("
-            + ",".join("?" * len(body.events))
-            + ")",
-            (aid, *(event.seq for event in body.events)),
-        )
-    }
+    # Fetch only the sequences in this bounded request, not the attempt's output history. No stored event is past
+    # last_seq (both are written below, in one transaction), so a batch wholly past it has nothing to fetch.
+    existing_events: dict[Any, Any] = {}
+    if any(event.seq <= seq for event in body.events):
+        existing_events = {
+            r["seq"]: (r["kind"], r["payload"])
+            for r in c.execute(
+                "SELECT seq,kind,payload FROM attempt_events WHERE attempt_id=? AND seq IN ("
+                + ",".join("?" * len(body.events))
+                + ")",
+                (aid, *(event.seq for event in body.events)),
+            )
+        }
     inserts, goals, briefs, voice_events = (
         cast("list[Any]", []),
         cast("list[Any]", []),
@@ -522,9 +538,10 @@ def events(self: Any, c: Any, who: Any, aid: Any, body: Any):
         origin = E.H.message(c, row["message_id"], include_deleted=True)
         if origin and origin["sender_id"] == E.H.TICO_ACTOR:
             E.CH.calls().voice_output(c, row, origin, voice_events)
-    c.executemany("INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)", inserts)
-    # A big output's few fields the status line reads, so it never decodes the output (backend/step_briefs.py).
-    E.step_briefs.record(c, aid, briefs)
+    if inserts:
+        c.executemany("INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)", inserts)
+        # A big output's few fields the status line reads, so it never decodes the output (backend/step_briefs.py).
+        E.step_briefs.record(c, aid, briefs)
     # Managed workers report waits through start-place. Their delayed status stream cannot revoke a grant; a legacy
     # worker's event clears the wait it reported before.
     if row["state"] == "leased" and row["lease_until"] > now and not E.start_places.managed(c, aid):
@@ -537,5 +554,6 @@ def events(self: Any, c: Any, who: Any, aid: Any, body: Any):
         from .chat_goals import report  # pyright: ignore[reportUnknownVariableType] - untyped module
 
         cast(Any, report)(c, row, payload)
-    c.execute("UPDATE attempts SET last_seq=? WHERE id=?", (seq, aid))
+    if seq != row["last_seq"]:  # a batch sent again changes nothing, so it writes no page
+        c.execute("UPDATE attempts SET last_seq=? WHERE id=?", (seq, aid))
     return {"ack_seq": seq, "historical": row["lease_until"] <= E.H.now() or row["state"] == "expired"}

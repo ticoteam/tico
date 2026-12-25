@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CalendarOccurrence } from '@/api/schema';
 import { copyText } from '@/lib/clipboard';
 import { isComposing } from '@/lib/keyboard';
-import { useActorIdentity, useIdentities } from '@/data';
+import { useFace, useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -227,12 +227,11 @@ function Fact({ k, v }: { k: string; v: string }) {
 }
 
 function Guest({ actor }: { actor: string }) {
-  const a = useActorIdentity(actor);
-  const name = a?.name ?? actor.slice(actor.indexOf(':') + 1);
+  const face = useFace(actor);
   return (
     <span className="rail-row call-rail">
-      <Avatar kind={a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person')} name={name} hue={a?.hue} decorative />
-      <span>{name}</span>
+      <Avatar {...face} decorative />
+      <span>{face.name}</span>
     </span>
   );
 }

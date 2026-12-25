@@ -165,7 +165,7 @@ def test_a_worktree_refusal_says_who_can_give_the_access(api, agent_ops):
     tried = api.post(path, json={"repo": "acme/site"}, headers=headers(attempt["token"]))
     assert tried.status_code == 403
     error = tried.json()["error"]
-    assert "owner or admin" in error["fix"] and "Settings > General › Repositories" in error["fix"]
+    assert "owner or admin" in error["fix"] and "Settings > General > Repositories" in error["fix"]
     assert error["link"].endswith("#/settings/general/set-repos")
 
 

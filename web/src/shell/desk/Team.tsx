@@ -4,7 +4,9 @@ import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Tooltip } from '@/kit/Tooltip';
+import { ReadFault, type FailedRead } from '@/pagekinds';
 import { readPref, usePref, writePref } from '@/prefs';
 import { MateLive, MateRecent, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
 import { revealTeam } from '@/shell/orgTree';
@@ -18,32 +20,38 @@ import { flatOrg, recentMates, TEAM_SEEN_PREF as SEEN_PREF, TEAM_SHUT_PREF as SH
    marked. */
 
 export interface TeamProps {
-  org: readonly MenuNode[];
+  /** none while the directory is first read */
+  org?: readonly MenuNode[];
   onMessage?: () => void;
   onCall?: () => void;
   /** the team an old link names (`?team=`): its first row scrolled to and marked */
   reveal?: string;
   /** a team's Add teammate, Rules and Access: its More, and a right click of the row that heads it */
   teamMenu?: (team: MenuTeam) => ReactNode;
-  /** at the foot: the offline bar, or the newer desktop app */
-  note?: ReactNode;
+  /** the directory's read once it failed: said in place of the rows */
+  fault?: FailedRead;
 }
 
 const to = (path: string) => path as LinkProps['to'];
 
-export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, note }: TeamProps) {
+export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, fault }: TeamProps) {
   const { close } = useSheet();
   return (
     <aside className="desk-team pane" aria-label="Team">
       <header className="desk-team-head">
-        <b>Team</b>
+        <h1>Team</h1>
         <span className="grow" />
         {onMessage && <IconButton icon="plus" label="Message" size="sm" quiet onClick={onMessage} />}
         {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}
         {close && <IconButton icon="close" label="Close" size="sm" quiet onClick={close} />}
       </header>
-      <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
-      {note}
+      {fault ? (
+        <ReadFault what="Team" reads={[fault]} variant="primary" />
+      ) : org ? (
+        <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
+      ) : (
+        <SkeletonRows label="Loading your team" />
+      )}
     </aside>
   );
 }
@@ -61,9 +69,11 @@ export function noteTeammate(path: string): void {
   writePref(SEEN_PREF, Object.fromEntries(kept));
 }
 
+const NOBODY: readonly MenuNode[] = [];
+
 /** The rail's Team section: a header that folds it, with Message, Call and an Org/Recent flip icon; under it the org
     chart or every teammate with the ones you were last with on top. Its list scrolls in the rail's room above Help. */
-export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<TeamProps, 'note'>) {
+export function RailTeam({ org = NOBODY, onMessage, onCall, reveal, teamMenu, fault }: TeamProps) {
   const [open, setOpen] = usePref<boolean>(OPEN_PREF, true);
   const [sort, setSort] = usePref<Sort>(SORT_PREF, 'org');
   const [seen] = usePref<Record<string, number>>(SEEN_PREF, {});
@@ -93,7 +103,11 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<Team
         )}
       </div>
       {open &&
-        (sort === 'org' ? (
+        (fault ? (
+          <p className="desk-tm-fault" role="alert">
+            <ReadFault what="Team" reads={[fault]} inline />
+          </p>
+        ) : sort === 'org' ? (
           <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} fold />
         ) : (
           <div className="desk-org">
@@ -111,7 +125,7 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<Team
 /** The chart's rows, each indented by its depth; `?team=` brings its team's first row into view, once while the
     address names it. With `fold` (the rail) a row with reports has a chevron that closes it, and a closed row shows how
     many are under it; every row is open until the person closes it, and a team the address names is opened down to. */
-function OrgRows({ org, reveal, teamMenu, fold = false }: Pick<TeamProps, 'org' | 'reveal' | 'teamMenu'> & { fold?: boolean }) {
+function OrgRows({ org, reveal, teamMenu, fold = false }: Required<Pick<TeamProps, 'org'>> & Pick<TeamProps, 'reveal' | 'teamMenu'> & { fold?: boolean }) {
   const [shut, setShut] = usePref<Record<string, boolean>>(SHUT_PREF, {});
   const closed = (key: string) => fold && shut[key] === true;
   const rows = useMemo(() => flatOrg(org, fold ? (k) => shut[k] === true : undefined), [org, fold, shut]);

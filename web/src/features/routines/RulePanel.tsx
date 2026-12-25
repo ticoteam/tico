@@ -29,6 +29,7 @@ import { Select } from "@/kit/Select";
 import { fmtDate } from "@/lib";
 import { ReadFault, SidePanel, type FailedRead } from "@/pagekinds";
 import type { RuleScope } from "./actions";
+import "./routines.css";
 import { DuePanel } from "./DuePanel";
 import {
   Face,
@@ -246,7 +247,7 @@ function RuleShell({
         {aside && <span className="rr-aside">{aside}</span>}
         <span className="rr-dlg-foot">
           {foot ?? (
-            <Button variant="quiet" onClick={onClose}>
+            <Button onClick={onClose}>
               Close
             </Button>
           )}
@@ -657,8 +658,8 @@ function NewRulePanel({
       aside={aside}
     >
       <section className="rail-sec rr-form">
-        <div className="rr-field">
-          <span className="set-name">Applies to</span>
+        <div className="f">
+          <span className="f-label">Applies to</span>
           <Segmented
             label="Applies to"
             options={NEW_RULE_SCOPES}
@@ -735,7 +736,7 @@ function HealthEditor({ id, onClose }: { id: string; onClose: () => void }) {
             >
               Save
             </Button>
-            <Button variant="quiet" onClick={onClose}>
+            <Button onClick={onClose}>
               Cancel
             </Button>
           </>
@@ -874,7 +875,7 @@ function useOrgRuleForm({
       >
         {rule ? "Save" : "Add rule"}
       </Button>
-      <Button variant="quiet" onClick={onCancel}>
+      <Button onClick={onCancel}>
         Cancel
       </Button>
     </>
@@ -919,8 +920,8 @@ function useOrgRuleForm({
           />
         </>
       )}
-      <div className="rr-field">
-        <span className="set-name">Do</span>
+      <div className="f">
+        <span className="f-label">Do</span>
         <Segmented
           label="Do"
           options={BROKEN}
@@ -1267,7 +1268,7 @@ export function useStageRuleForm({
       >
         {rule ? "Save" : "Add rule"}
       </Button>
-      <Button variant="quiet" onClick={onCancel}>
+      <Button onClick={onCancel}>
         Cancel
       </Button>
       {question && (
@@ -1278,7 +1279,7 @@ export function useStageRuleForm({
           alert
           actions={
             <>
-              <Button variant="quiet" onClick={() => setAsking(false)}>
+              <Button onClick={() => setAsking(false)}>
                 Cancel
               </Button>
               <Button

@@ -298,9 +298,10 @@ def _bot_owner(conn: "sqlite3.Connection", bot: object) -> str | None:
     if not is_bot(bot):
         return None
     found = read_cache.one(conn, _OWNER_SQL, (actor_id(bot),))  # `_blocked_bots` reads every bot's together
-    if not found or not found[0]:
+    owner_id = found["owner_id"] if found else None  # by name: Health primes this statement with whole bot_config rows
+    if not owner_id:
         return None
-    owner = str(found[0]) if is_human(found[0]) else human_actor(found[0])
+    owner = str(owner_id) if is_human(owner_id) else human_actor(owner_id)
     return owner if R.active_person(conn, owner) else None
 
 
@@ -925,13 +926,16 @@ def _prime_engine_rows(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> N
 
 
 _PRIMED = ("waiting_on.prime",)  # the tasks whose waits this snapshot has read already
+_PRIMED_REVIEWS = ("waiting_on.prime.reviews",)  # those of them read with `reviews`
 
 
-def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False) -> dict[str, Row]:
+def prime(
+    conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False, reviews: bool = False
+) -> dict[str, Row]:
     """Read many tasks as `task_engine.task()` and `task_requirements.standings` read each one, a few statements in
     all, for the reads of each task that follow in this snapshot: a list of waits costs what one task's does. Gives
     the tasks it read, by id (none where nothing is kept for the snapshot). `slim=True` reads only SLIM_TASK_COLUMNS
-    for unread tasks and reuses any already-primed full or slim row."""
+    for unread tasks and reuses any already-primed full or slim row. `reviews`: task_requirements._prime_pages."""
     import sqlite3
 
     values = read_cache.cache(conn)
@@ -974,11 +978,19 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
     primed: set[str] = values.setdefault(_PRIMED, set())
     fresh = [row for row in rows if str(row["id"]) not in primed]
     returned = {str(row["id"]): row for row in rows}
+    # A task primed without `reviews` has only those left to read: R.prime reads nothing the snapshot already keeps.
+    primed_reviews: set[str] = values.setdefault(_PRIMED_REVIEWS, set())
+    again = (
+        [row for row in rows if str(row["id"]) in primed and str(row["id"]) not in primed_reviews] if reviews else []
+    )
+    if fresh or again:
+        R.prime(conn, [*fresh, *again], reviews=reviews)
+    if reviews:
+        primed_reviews.update(returned)
     rows = fresh
     ids = [str(row["id"]) for row in rows]
     if not ids:
         return returned
-    R.prime(conn, rows)
     task_wakes.prime_holds(conn, ids)  # each task's worktree wait and held run: a bot's turn may be Paused on it
     task_depends.prime(conn, ids)  # the tasks each depends on that are still open
     # Whether a task filed each person's request in a by-hand stage that moves requests on (task_engine.not_held_by_hand).
@@ -1169,29 +1181,19 @@ def _blocked_bots(conn: "sqlite3.Connection", person: str, company: bool) -> set
     """The bots that cannot run whose fixer (`_fixer`) is `person`: the bots they own, and for the company's person
     every bot (a cause that stops them all, an owner who left), and every bot a task or a stage still names that has
     no `bots` row (task_wakes: "was removed", which only the company's person fixes)."""
+    owners = {str(row["bot"]): row["owner_id"] for row in read_cache.configs(conn)}
     if company:
         bots = [str(found[0]) for found in conn.execute(_NAMED_BOTS).fetchall()]
     else:
-        bots = [
-            str(found[0])
-            for found in conn.execute(
-                "SELECT bot FROM bot_config WHERE owner_id IN (?, ?)", (person, actor_id(person))
-            ).fetchall()
-        ]
+        bots = [bot for bot, owner in owners.items() if owner in (person, actor_id(person))]
     actors = [f"bot:{bot}" for bot in bots]
     task_wakes.prime_bots(conn, actors)
-    # Each bot that cannot run asks who owns it (`_fixer`): every one's owner in one statement.
-    owners = (
-        {}
-        if not bots
-        else {
-            str(found[0]): (found[1],)
-            for found in conn.execute(
-                "SELECT bot, owner_id FROM bot_config WHERE bot IN (SELECT value FROM json_each(?))", _listed(bots)
-            ).fetchall()
-        }
+    # Each bot that cannot run asks who owns it (`_fixer`): every one's owner is primed together.
+    read_cache.prime(
+        conn,
+        _OWNER_SQL,
+        {(bot,): read_cache.one_col("owner_id", owners[bot]) if bot in owners else None for bot in bots},
     )
-    read_cache.prime(conn, _OWNER_SQL, {(bot,): owners.get(bot) for bot in bots})
     seen = _seen(conn)
     out: set[str] = set()
     for bot in actors:
@@ -1308,12 +1310,7 @@ def candidates(conn: "sqlite3.Connection", person: str, shots: bool = False) -> 
             ).fetchall()
         }
         found |= set(paged)
-        found |= {
-            str(row[0])
-            for row in conn.execute(
-                "SELECT task_id FROM task_links WHERE kind='pr' AND state IN ('open', 'draft') AND mergeable='conflict'"
-            ).fetchall()
-        }
+        found |= set(pr_conflicts.all_conflicts(conn))
         managed = {
             str(row[0])
             for row in conn.execute(
@@ -1714,12 +1711,10 @@ def _lists(
     from . import approval_asks
 
     cards = paid_renders.cards(conn) if shots else {}
-    # What each task's linked PRs' reviews covered (task_requirements._new_heads, which a page's ask reads): Needs you's
-    # lists alone, where every candidate is read; a pass that reads no page would pay for it.
-    R.prime_reviews(conn, task_ids)
     # The engine's slim rows: no body, acceptance or checkpoint, which no wait reads. An entry names its task by number
-    # and title, read beside them in one statement.
-    read = prime(conn, task_ids, slim=True)
+    # and title, read beside them in one statement. `reviews`: what the linked PRs' reviews covered, which a page's ask
+    # reads (task_requirements._new_heads); a pass that reads no page would pay for it.
+    read = prime(conn, task_ids, slim=True, reviews=True)
     names = _numbers_and_titles(conn, task_ids)
     # Each Paused entry's bots and tasks, as sets beside its ordered lists: a cause many tasks share is looked up once.
     members: dict[tuple[str, str], tuple[set[str], set[str]]] = {}

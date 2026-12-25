@@ -244,7 +244,7 @@ def runnable_fallbacks(record, ready, rows):
 
 SIGN_IN_TITLE = "Sign in to Claude and ChatGPT, or add API keys"
 SIGN_IN_LINE = (
-    "Sign in with your own Claude and ChatGPT accounts in Settings > Computers. Don't share one login across your team."
+    "Sign in with your own Claude and ChatGPT accounts in Settings > Providers. Don't share one login across your team."
 )
 NOT_ISOLATED_LINE = (
     "This computer can't run Gateway work without the Docker runner; sign in to Claude and ChatGPT "
@@ -280,6 +280,6 @@ def card(c, settings=None):
         "requester_id": None,
         "origin_actor": None,
         "from_person": None,
-        "link": "#/settings",
-        "link_label": "Open Settings > Computers",
+        "link": "#/settings/providers",
+        "link_label": "Open Settings > Providers",
     }

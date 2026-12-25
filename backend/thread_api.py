@@ -32,7 +32,6 @@ from pydantic import BaseModel, Field
 from . import (
     audit_log,
     delivery,
-    events,
     flight,
     org_rule_check,
     rule_breaks,
@@ -228,23 +227,42 @@ def shared_files(c, files, who, attachments):
     reader is checked against the page's audience as it is now, wherever the thread is read or the page opened. Page
     permissions are independent of the thread's: narrowing a page takes it from the thread's readers outside it."""
     from .blobs import register
-    from .files import page_rows, stored_version, version_refusal as files_version_refusal
+    from .files import ANY_OF, page_rows, prime_visible, version_refusal as files_version_refusal
 
-    items = []
-    for attachment in attachments:
-        fid, number, title = visuals.parse(attachment)
-        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
-        version = (
-            c.execute("SELECT * FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone()
-            if row and not row["archived"] and files.visible(c, who, row, {})
-            else None
+    if not attachments:
+        return []
+    parsed = [visuals.parse(a) for a in attachments]
+    fids = list(dict.fromkeys(fid for fid, _, _ in parsed))
+    rows = {r["id"]: r for r in c.execute(f"SELECT * FROM bot_files WHERE id IN {ANY_OF}", (json.dumps(fids),))}
+    # Joined to its blob, as files.stored_version reads it: a version with no blob is none.
+    versions = {
+        (v["file_id"], v["version"]): v
+        for v in c.execute(
+            "SELECT v.* FROM json_each(?) w JOIN bot_file_versions v ON v.file_id=json_extract(w.value,'$[0]') "
+            "AND v.version=json_extract(w.value,'$[1]') JOIN blobs b ON b.id=v.blob_id",
+            (json.dumps(parsed),),
         )
+    }
+    pages = page_rows(c, fids)
+    prime_visible(c, list(rows.values()))
+    # Every check before the first new blob: a write empties the snapshot's cache the checks share.
+    for fid, number, _ in parsed:
+        row, version = rows.get(fid), versions.get((fid, number))
         # The exact version, as its download checks it (version_refusal): a file one may open can hold a version one
         # may not (a page's audience, a scan, a fenced blob).
-        if version is None or files_version_refusal(c, files.auth, who, row, number, stored_version(c, fid, number)):
+        if (
+            not row
+            or row["archived"]
+            or not files.visible(c, who, row, {})
+            or version is None
+            or files_version_refusal(c, files.auth, who, row, number, version)
+        ):
             raise Problem("not_found", SHARE_REFUSED.format(ref=f"{fid}@{number}"), 404)
-        title = title or row["title"] or version["name"]
-        if page_rows(c, [fid]):
+    items = []
+    for fid, number, title in parsed:
+        version = versions[fid, number]
+        title = title or rows[fid]["title"] or version["name"]
+        if fid in pages:
             items.append(visuals.linked(fid, dict(version), title))
             continue
         item = register(c, who, version["digest"], version["size"], version["name"], version["mime"])
@@ -295,7 +313,7 @@ def _task_session(c, who, conversation_id, to):
     room = threads.thread_row(c, conversation_id)
     if not room or room.get("parent_id") or threads.audience_of(room) != "task" or not room.get("task_id"):
         return None
-    task = H.task(c, room["task_id"])
+    task = H.task_untagged(c, room["task_id"])
     if task and who.role != "bot":
         from .chat_goals import may_direct
 
@@ -527,7 +545,7 @@ def _match(c, v, actors):
     whose members, the viewer left out, are exactly `actors`, newest activity first, at most MATCH_LIMIT; `dm` is the id
     of the viewer's open DM with the one person or bot named, when there is one (it is never in `threads`). A teammate
     the server does not know matches nothing. The candidates are one query driven by the first teammate's membership
-    rows (`thread_members_actor`), then each passes the same read check as the rail."""
+    rows (`thread_members_actor`), then each passes the same read check as Browse."""
     if not actors:
         raise Problem("actor", "Name at least one teammate", 422)
     if len(actors) > MATCH_ACTORS:
@@ -805,38 +823,17 @@ def search(request: Request, deps: Injected, q: str = "", before: str | None = N
 
 
 @router.get(
-    "/api/v2/threads/rail",
-    **api_v2(
-        "Threads",
-        "listThreadRail",
-        "The threads the viewer is in, by title: `pinned` (at most 200 a page) and `threads`, each going on through `next_cursor` until both are done; `catch_up`, `catch_up_ids`, `unread` (each chat Catch up counts that the rail does not list) and `dms` on the first page. Company, team and members threads and group DMs; never a 1:1 DM, a Home, a task's thread or a meeting",
-        "ThreadRail",
-    ),
-)
-def rail(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
-    """The threads the viewer is in, by title: `pinned` (first page), then `threads`, paged. Never a 1:1 DM, a Home,
-    a task's thread or a meeting. The first page also has Catch up's count and the unread in each one-teammate DM,
-    and `seq`: the change number it is as of (read first, in the same snapshot), so a live stream that resumes from
-    it (`GET /api/v2/events?after=`) misses nothing since and the page need not read the rail again when it connects."""
-    v = threads.viewer(deps.auth, request.state.identity)
-    with deps.store.read_transaction() as c:
-        seq = None if cursor else events.latest(c)
-        page = thread_rail.rail(c, v, cursor=cursor, limit=limit if limit is not None else thread_rail.RAIL_LIMIT)
-        return page if seq is None else {**page, "seq": seq}
-
-
-@router.get(
     "/api/v2/threads/browse",
     **api_v2(
         "Threads",
         "browseThreads",
-        "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one puts it in the rail",
+        "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one takes it off this list",
         "ThreadBrowse",
     ),
 )
 def browse(request: Request, deps: Injected, q: str | None = None, cursor: str | None = None, limit: int | None = None):
     """Company and team threads the viewer may read and is not in, newest activity first, `q` matching the title.
-    Following one (PUT .../follow) puts it in the rail."""
+    Following one (PUT .../follow) takes it off this list."""
     v = threads.viewer(deps.auth, request.state.identity)
     with deps.store.read_transaction() as c:
         return thread_rail.browse(c, v, q=q, cursor=cursor, limit=limit or thread_rail.BROWSE_LIMIT)
@@ -1358,15 +1355,14 @@ def edit_message(request: Request, deps: Injected, message_id: str, body: Messag
     changes nothing and Send anyway makes it."""
     who = request.state.identity
     viewer = threads.viewer(deps.auth, who)
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         # Only one's own message one can read is edited: anything else is the 404/403 before any check, so neither
         # the reach check nor the rule check reads (or names who reads) a message hidden from the caller.
         # Writer refusals belong in the mutation transaction; this lookup only checks ownership.
         thread_id = (
             threads._own_say(c, *threads._actor_of(viewer), message_id, check_writer=False).get("conversation_id") or ""
         )
-    if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
-        with deps.store.read() as c:
+        if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
             secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text)
     # A bot's edit that @mentions someone new out of its reach is refused before the rule check spends judgment.
     reach.precheck(deps.store, who, lambda c: reach.check_edit(c, who, message_id, body.text, viewer))
@@ -1836,10 +1832,14 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
     def named_destination(c, who, body, create=True):
         return recipient_gate.named_destination(c, who, body, auth, create=create)
 
-    def send(c, who, body, prepared=None):
-        body = routed_message(c, who, body)
+    def send(c, who, body, prepared=None, resolved_destination=False):
+        """`resolved_destination`: `body` is the caller's own copy, its room named in this transaction (message_write)."""
+        if not resolved_destination:
+            body = routed_message(c, who, body)
         check_refs(c, who, body.refs)
-        body = recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth)
+        body = recipient_gate.require_recipient(
+            c, who, body.to, body=body, auth=auth, resolved_destination=resolved_destination
+        )
         to, refs, conversation_id, way = body.to, body.refs, body.conversation_id, body.delivery
         # A mail setup's card Tico already posted to them is not shown to them twice.
         refs = connect_cards.without_posted(refs, lambda sid: channel_hooks.mail().has_setup_card(c, sid, to))
@@ -1883,7 +1883,7 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 # A bot's deferred message rides with the recipient's next run of any kind, as a waiting
                 # bot-to-bot message does: its own DM may not see another turn.
                 task_ref = H._task_ref(refs.get("task"))
-                held_note = bot_to_bot.hold(c, message, H.task(c, task_ref) if task_ref else None)
+                held_note = bot_to_bot.hold(c, message, H.task_untagged(c, task_ref) if task_ref else None)
                 due = delivery.defer(c, to, "note", held_note["id"], defer_for=body.defer_for)
             else:
                 due = delivery.defer(
@@ -1898,18 +1898,12 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
 
         said = message.get("warnings")  # what the send told its writer, kept across the reloads below
         goal = current_chat_goal(c, message["conversation_id"])
-        # Added to the stored references, so the marks H.say set (a bot_to_bot hold, quiet) stay (Dev 328).
+        added, report = {}, None
         if goal and goal["status"] == "active":
-            stored = {
-                **(message.get("refs") or {}),
-                "goal_context": {"id": goal["id"], "updated_at": goal["updated_at"]},
-            }
-            c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(stored), message["id"]))
-            message = H.message(c, message["id"])
-            assert message is not None  # the message just stored
+            added["goal_context"] = {"id": goal["id"], "updated_at": goal["updated_at"]}
         if body.attachments:
             # The visuals go on the message it was sent as: versions of files in this conversation (backend/visuals.py).
-            attached, report = visuals.attach(
+            added["attachments"], report = visuals.attach(
                 c,
                 who,
                 app.state.files,
@@ -1918,10 +1912,14 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 conversation_id=message["conversation_id"],
                 prepared=prepared,
             )
-            stored = {**(message.get("refs") or {}), "attachments": attached}
+        if added:
+            # Added to the stored references, so the marks H.say set (a bot_to_bot hold, quiet) stay (Dev 328).
+            stored = {**(message.get("refs") or {}), **added}
             c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(stored), message["id"]))
-            message = {**visual_view(c, who, [H.message(c, message["id"])])[0], "visuals": report}
-        if (goal and goal["status"] == "active") or body.attachments:
+            message = H.message(c, message["id"])
+            assert message is not None  # the message just stored
+            if body.attachments:
+                message = {**visual_view(c, who, [message])[0], "visuals": report}
             H.held_queue_recheck(c, message["id"])
             if said:
                 message = {**message, "warnings": said}
@@ -2151,7 +2149,7 @@ def messages(
             and "outcome" in rc
             and org_rule_check.holds(rc)
         ):
-            recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth)
+            recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth, resolved_destination=True)
         replay = {"body": body.model_dump(mode="json", by_alias=True), **({"files": files} if files else {})}
         rule = org_rule_check.apply(c, rc, body.text, replay, audience_now=audience)
         if rule and rule.get("moved"):
@@ -2161,7 +2159,7 @@ def messages(
         if rule and rule.get("held"):
             return org_rule_check.held_answer(c, who, rule, auth=auth)
         sent = body.model_copy(update={"text": org_rule_check.warned_text(rule, body.text)}) if rule else body
-        message = send(c, who, sent, prepared=prepared)
+        message = send(c, who, sent, prepared=prepared, resolved_destination=True)
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))
         return {**message, **org_rule_check.answer(rule)}
 
@@ -2242,9 +2240,17 @@ def messages(
         elif not H.is_human(who.actor):
             # A bot's message to a person that names no room goes to the person's chat Home (hubdb.chat_home). The checks
             # must see that Home: it is made here if the bot has none open (an archived one), so a private run's words
-            # cannot reach a Home the checks never named.
-            with store.transaction() as c:
-                body.conversation_id = named_destination(c, who, body)
+            # cannot reach a Home the checks never named. Only making it takes the write lock.
+            to, make = str(body.to), False
+            if to.lower() != "assistant" and not to.startswith("bot:"):
+                with store.read() as c:
+                    to = to if to.startswith("human:") else auth.target(c, who, to)
+                    if H.is_human(to) and body.kind != "notice":
+                        body.conversation_id = H.chat_home(c, who.actor, to, create=False)
+                        make = not body.conversation_id and bot_home_merge.chat_home_missing(c, to, who.actor)
+            if make:
+                with store.transaction() as c:
+                    body.conversation_id = named_destination(c, who, body)
         elif str(body.to).lower() != "assistant":
             # A person's message to a bot that names no room is written to the bot's personal room (rooms.chat_room), which
             # is the chat's Home once the bot's chats have moved (rooms.personal_room). The recipient is resolved as the

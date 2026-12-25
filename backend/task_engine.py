@@ -523,7 +523,7 @@ def stage_read(conn: "sqlite3.Connection", task_id: str, stage_row: Row) -> None
     """The history line of a private task that enters a stage whose named bot reads it only while it holds the stage:
     "Reviewer 1 can read this while it holds Review 1". Who can see does not change."""
     H = _h()
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     bot = row.get("owner_id") if row else None
     if not row or not H.task_private(conn, row) or not names(stage_row, bot) or not H.stage_read_only(conn, bot, row):
         return
@@ -849,7 +849,7 @@ def _cascades_since(conn: "sqlite3.Connection", mark: int) -> list[list[str]]:
     `cascade` close in its history] (its sub-tasks, and the hand-offs its stage filed on entering). Kept on the close's
     history row as `closed_with`."""
     # Unary `+` keeps SQLite on the primary-key `rowid > ?` seek (0–5 rows written since `mark`) instead of scanning
-    # every `move` row in `history_events_kind` and running `json_extract` over all of them.
+    # every `move` row in `history_events_kind_created_id` and running `json_extract` over all of them.
     rows = conn.execute(
         "SELECT subject_id, id FROM history_events WHERE rowid>? AND +subject_type='task' AND +kind='move' "
         "AND json_extract(data, '$.consequence')='cascade' AND json_extract(data, '$.move')='closed' ORDER BY rowid",

@@ -485,7 +485,7 @@ def _gateway(b):
 
 
 def _models(b):
-    """Each bot's Gateway model, set through the API the way Settings > Bots sets it."""
+    """Each bot's Gateway model, set through the API the way the agent's Settings set it."""
     b.at(days=6.4)
     for slug, model in CONTENT["models"].items():
         with b.store.read() as c:

@@ -142,8 +142,15 @@ def blockers(conn: "sqlite3.Connection", task_id: str) -> list[tuple[str, str]]:
 
 def blockers_of(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
     """`blockers` of many tasks in one statement, with or without the snapshot's cache (a list read outside a
-    transaction keeps nothing between reads)."""
-    return _open_of(conn, sorted({str(t) for t in task_ids if t}))
+    transaction keeps nothing between reads). A task `prime` or `blockers` read in this snapshot is not read again;
+    each list is the caller's own."""
+    ids = sorted({str(t) for t in task_ids if t})
+    values = read_cache.cache(conn)
+    if values is None:
+        return _open_of(conn, ids)
+    for task_id, found in _open_of(conn, [t for t in ids if (KIND, t) not in values]).items():
+        values[(KIND, task_id)] = found
+    return {t: list(values[(KIND, t)]) for t in ids}
 
 
 def prime(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
@@ -159,7 +166,8 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
         values[(KIND, task_id)] = found
     # Each blocker's number, title and stage, for the "Blocked by #304 ..., in Build" lines that follow: one statement
     # for the list, not one per blocker.
-    named = sorted({blocker for t in ids for blocker, _ in values.get((KIND, t)) or ()})
+    named = {blocker for t in ids for blocker, _ in values.get((KIND, t)) or ()}
+    named = sorted(b for b in named if ("one", _NAMED, (b,)) not in values)
     if named:
         rows = conn.execute(_NAMED.replace("t.id=?", "t.id IN (SELECT value FROM json_each(?))"), (json.dumps(named),))
         found = {str(row[0]): row for row in rows}
@@ -211,15 +219,20 @@ _BLOCKING = (
 
 def blocking(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> dict[str, list[tuple[str, object, str]]]:
     """{task id: [(dependent id, its number, since)]}: the open tasks each of these blocks ("Blocks #307, #308"), oldest
-    dependency first, in one statement however many."""
+    dependency first, in one statement however many. Read once a snapshot for each task, whoever asks: a caller leaves
+    out the dependents its reader may not open."""
     import json
 
     ids = sorted({str(t) for t in task_ids if t})
-    out: dict[str, list[tuple[str, object, str]]] = {task_id: [] for task_id in ids}
-    if ids:
-        for found in conn.execute(_BLOCKING, (json.dumps(ids),)):
+    values = read_cache.cache(conn)
+    kept: dict[Any, Any] = {} if values is None else values
+    unread = [task_id for task_id in ids if ("blocking", task_id) not in kept]
+    if unread:
+        out: dict[str, list[tuple[str, object, str]]] = {task_id: [] for task_id in unread}
+        for found in conn.execute(_BLOCKING, (json.dumps(unread),)):
             out[str(found[0])].append((str(found[1]), found[2], str(found[3])))
-    return out
+        kept.update({("blocking", task_id): found for task_id, found in out.items()})
+    return {task_id: list(kept[("blocking", task_id)]) for task_id in ids}
 
 
 def dependents(conn: "sqlite3.Connection", task_id: str) -> list[str]:

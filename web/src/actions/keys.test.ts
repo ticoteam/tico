@@ -126,6 +126,17 @@ describe('shortcuts', () => {
     expect(fired.map((f) => f.id)).toEqual(['shell.fold', 'shell.fold']);
     toast.remove();
 
+    // A dialog already closed, still fading out, is not a modal blocker
+    fired.length = 0;
+    const leaving = document.body.appendChild(document.createElement('div'));
+    leaving.setAttribute('role', 'dialog');
+    press(document.body, '[');
+    expect(fired).toEqual([]);
+    leaving.setAttribute('data-ending-style', '');
+    press(document.body, '[');
+    expect(fired.map((f) => f.id)).toEqual(['shell.fold']);
+    leaving.remove();
+
     // An incoming call card (.ring[role="alertdialog"]) is not a modal blocker
     fired.length = 0;
     const ring = document.body.appendChild(document.createElement('aside'));

@@ -97,7 +97,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
   const [readingLaw, setReadingLaw] = useState(false);
   const [whoFor, setWhoFor] = useState<OrgRule | null>(null);
   const navigate = useNavigate();
-  const law = useQuery(constitutionQuery).data;
+  const { data: law, isPending: lawPending } = useQuery(constitutionQuery);
 
   const invQuery = useInfiniteQuery({
     ...monitorsInventoryInfiniteQuery({ scope, action, q, who }),
@@ -160,8 +160,8 @@ export function RulesPage({ search }: { search: RulesSearch }) {
       className="rr"
       actions={
         <>
-          {law && (
-            <Button variant="quiet" icon="lock" aria-haspopup="dialog" onClick={() => setReadingLaw(true)}>
+          {(law || lawPending) && (
+            <Button variant="quiet" icon="lock" aria-haspopup="dialog" disabled={!law} onClick={() => setReadingLaw(true)}>
               Constitution
             </Button>
           )}
@@ -208,7 +208,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
                     data-target={`scope:${p.value}`}
                     onClick={() => setList({ scope: p.value })}
                   >
-                    <span>{p.label}</span>
+                    <span className="rr-pill-t" data-t={p.label}>{p.label}</span>
                     <span className="rr-pill-n">{counts && (counts[p.value] ?? 0)}</span>
                   </button>
                 );
@@ -321,7 +321,7 @@ function DefaultsDialog() {
       title="Company defaults"
       className="rr modal-wide rr-defaults"
       actions={
-        <Button variant="quiet" onClick={close}>
+        <Button onClick={close}>
           Close
         </Button>
       }
@@ -363,7 +363,7 @@ function ConstitutionDialog({ id, title, onClose }: { id: string; title: string;
       className="rr modal-wide rr-law"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             {dirty ? 'Cancel' : 'Close'}
           </Button>
           {doc.data && (
@@ -376,17 +376,17 @@ function ConstitutionDialog({ id, title, onClose }: { id: string; title: string;
     >
       <div className="rr-law-text" aria-busy={doc.isPending || undefined}>
         {doc.data ? (
-          <textarea
-            className="rr-law-edit"
-            aria-label={title}
+          <Field
+            area
+            label={title}
+            labelHidden
             value={body}
-            onChange={(e) => setDraft(e.target.value)}
+            onValueChange={setDraft}
             placeholder="Write your company's core principles in Markdown…"
-            rows={14}
             autoFocus
           />
         ) : doc.isError ? (
-          <p className="row-sub">Couldn't load the constitution</p>
+          <ReadFault what="The constitution" reads={[doc]} inline />
         ) : null}
       </div>
     </Dialog>
@@ -493,7 +493,7 @@ function MakeRule({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <Button variant="quiet" onClick={onClose}>
+            <Button onClick={onClose}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -530,7 +530,7 @@ function AcceptWho({ rule, onClose }: { rule: OrgRule; onClose: () => void }) {
       description={agentWords(rule.text)}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!who.length} onClick={() => add()}>

@@ -3,12 +3,14 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
+import { writePref } from '@/prefs';
 import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
   useDoneLines: () => [],
-  MessageBones: () => <div role="status" aria-label="Loading messages" />,
+  useDoneReading: () => false,
+  ChatBones: () => <div role="status" aria-label="Loading messages" />,
   Conversation: ({
     id,
     mentionOnly,
@@ -88,6 +90,7 @@ const show = (who: string) =>
 
 describe('TeammateChat', () => {
   it('never asks for a chat with myself, even before it knows who I am', async () => {
+    writePref('my-id.v1', 'human:p1'); // as this device read it last
     show('p1');
     await act(async () => {
       await Promise.resolve();

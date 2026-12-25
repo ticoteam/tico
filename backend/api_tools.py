@@ -22,17 +22,17 @@ holds which level and whether it is an MCP server. Mailboxes, Tico's numbers and
 A check is one authenticated GET to the tool's `check_path` (its known service's when it has none:
 tool_services.check_path_for) with each stored key: 2xx is Working, 403 Works (limited) (the vendor knows the key, the
 path needs a scope it lacks), a 401 whose reply says the key lacks a permission for the path (`_missing_scope`) Works
-(limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed.
-An id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that
-would not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it
-Working even when a check failed. REJECTED_AFTER consecutive plain 401s on a key trigger a live check when available.
-The streak counts as Key rejected when the check confirms it or the key has no check. The scheduler checks every API
-tool with a check path every CHECK_EVERY on a background thread, its keys on the proxy or on computers alike;
-"Check now" runs one at once. A check sends
-the key only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing
-about a key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
-remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than hold
-a pasted key.
+(limited) too, only any other 401 Key rejected, anything else (a timeout, a refused address, a 500) Check failed. An
+id stored as a key (`tool_settings.known_name`) is never sent as one, and a status never comes from a check that would
+not run today (`_checked_today`). A proxied tool's real calls (`call_health`, over CALLS_WINDOW) can make it Working
+even when a check failed, until a check that used to pass keeps failing after the last of them. REJECTED_AFTER
+consecutive plain 401s on a key trigger a live check when available. The streak counts as Key rejected when the check
+confirms it or the key has no check. The scheduler checks every API tool with a check path every CHECK_EVERY on a
+background thread, its keys on the proxy or on computers alike; "Check now" runs one at once. A check sends the key
+only to the tool's own https address, pinned to the public IP it resolved to (backend/egress.py), and nothing about a
+key but its tool and id is logged or stored. A tool with an MCP address (`mcp_url`, backend/mcp_connect.py) is a
+remote MCP server: its check is MCP's initialize and tools/list instead, and it may sign in over OAuth rather than
+hold a pasted key.
 
 A key's end date (`expires_on`) is typed by a person, or read from the vendor on its check (`vendor_end_date`: GitHub
 and Cloudflare say it on every check that works), and then marked `expires_source` 'vendor': the vendor's date replaces
@@ -56,7 +56,7 @@ can see the tool, changes it (`set_audience`, event `tool.audience_changed`); a 
 list. The proxy follows grants alone, so it keeps working for whoever can use the tool.
 
 A Finance connection (`fin_connections.credential_ref`, backend/modules/finance/finance) that reads one of a tool's keys shows under
-Who can use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
+Who may use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
 it reads a key, deleting that key or its tool (or the vault's credential) is a 409 `key_in_use`; replacing its value
 is fine.
 
@@ -364,12 +364,12 @@ def key_for(c, tool_id, subject):
     if not held:
         if _held(c, tool_id, subject):
             raise Problem(
-                "tool_access", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 403
+                "tool_access", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 403
             )
         raise Problem(
             "tool_access",
-            f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Tools > "
-            f"{tool['name']} > Who can use it",
+            f"{_label(c, subject)} has no access to {tool['name']}. Set a level in Library > Apps > "
+            f"{tool['name']} > Who may use it",
             403,
         )
     level = max((level for _key, level in held), key=RANK.get)
@@ -506,17 +506,19 @@ def _prime_health(c, tool_ids):
 
 
 def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
-    """A 401 streak overrides recent success when the check confirms rejection or the key has no check."""
+    """A 401 streak overrides recent success when the check confirms rejection or the key has no check, and so does a
+    check that stopped passing after the last call that worked (`_stopped_since`)."""
     calls = read_cache.rows(c, CALLS_SQL, (tool_id, _since(c, now)))
     streaks = {}
-    working = False
+    good = None  # the last call that worked
     for call in reversed(calls):
         key = call["credential_id"]
         if _plain_401(call):
             streaks.setdefault(key, []).append(call["created_at"])
         else:
             streaks.pop(key, None)
-        working |= 200 <= call["status_code"] < 300
+        if 200 <= call["status_code"] < 300:
+            good = call["created_at"]
     for key, streak in streaks.items():
         if len(streak) < REJECTED_AFTER:
             continue
@@ -527,7 +529,26 @@ def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
         check = checks.get(key)
         if check and check["checked_at"] >= streak[REJECTED_AFTER - 1] and check["detail"] == "Key rejected":
             return "rejected"
-    return "working" if working else None
+    if good is None:
+        return None
+    keys = latest_checks(c, tool_id) if checks is None else checks
+    return None if any(_stopped_since(c, tool_id, key, good) for key in keys) else "working"
+
+
+def _stopped_since(c, tool_id, key_id, good):
+    """Whether the key's check used to pass and has failed ever since the last call that worked (`good`): the tool
+    stopped, so that call says nothing about now. A check that never passed may need a scope the key's calls do not,
+    and one failure alone may be a blip: there the call stands."""
+    failed = 0
+    for row in read_cache.rows(c, CHECKS_SQL, (tool_id,)):  # newest first
+        if row["credential_id"] != key_id:
+            continue
+        if row["ok"]:
+            return failed > 1
+        if row["checked_at"] < good:
+            return False
+        failed += 1
+    return False
 
 
 def state_of(c, tool, keys=None, now=None):
@@ -777,6 +798,12 @@ def _person(subject, name):
     return {"kind": kind, "id": H.actor_id(subject), "name": name, "initials": _initials(name)}
 
 
+# A caller's newest call to a tool, one index seek each however long the history is. A call counts for its `bot`, or for
+# its `actor` when it names none; SQLite uses either partial index only when the query repeats its condition on `bot`.
+BOT_LAST_CALL_SQL = "SELECT max(created_at) FROM tool_calls WHERE bot=? AND tool_id=? AND bot<>''"
+ACTOR_LAST_CALL_SQL = "SELECT max(created_at) FROM tool_calls WHERE actor=? AND tool_id=? AND bot=''"
+
+
 def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     """Who can use the tool: one row per subject with an effective grant, its level and (`usage`) last use. Anyone but
     an administrator (or the Tools page's owner bot, `tools_reader`) sees only their own row and the grants they made.
@@ -809,16 +836,14 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
         subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
         if row["used_at"] > used.get(subject, ""):
             used[subject] = row["used_at"]
-    for row in (
-        c.execute(
-            "SELECT actor, bot, max(created_at) AS at FROM tool_calls WHERE tool_id=? GROUP BY actor, bot", (tool_id,)
-        )
-        if usage
-        else ()
-    ):
-        subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
-        if (row["at"] or "") > used.get(subject, ""):
-            used[subject] = row["at"]
+    for subject in found if usage else ():
+        seeks = [(ACTOR_LAST_CALL_SQL, subject)]
+        if subject.startswith("bot:"):
+            seeks.append((BOT_LAST_CALL_SQL, subject[4:]))
+        for sql, caller in seeks:
+            at = c.execute(sql, (caller, tool_id)).fetchone()[0]
+            if (at or "") > used.get(subject, ""):
+                used[subject] = at
     tool = _tool(c, tool_id)
     on_computers = tool is not None and tool["delivery"] != "proxy"
     out = []
@@ -850,7 +875,7 @@ def _module_sources(c, key_ids):
 
 
 def finance_rows(c, tool_id):
-    """Who can use it, Finance's part: one row while a Finance connection (fin_connections, on installs with Finance)
+    """Who may use it, Finance's part: one row while a Finance connection (fin_connections, on installs with Finance)
     reads one of the tool's keys, at Read and write when that is the Read and write key, last used at its last sync.
     Read-only here: it goes when the source is disconnected."""
     keys = {k["id"]: k for k in _keys(c, tool_id)}
@@ -1388,7 +1413,7 @@ def _check_tool(store, vault, tool_id):
         elif not tool["base_url"] or not check_path_of(tool):
             raise Problem(
                 "check",
-                f"{tool['name']} has no check. Set its address and check path in Tools > {tool['name']} > Settings",
+                f"{tool['name']} has no check. Set its address and check path in Library > Apps > {tool['name']}",
                 409,
             )
         else:
@@ -1420,7 +1445,7 @@ def _check_tool(store, vault, tool_id):
     if not stored:
         if held:
             raise Problem("check", f"{tool['name']} holds only ids, no key to check", 409)
-        raise Problem("check", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 409)
+        raise Problem("check", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 409)
     results = [(key, *_check_one(tool, key, secret)) for key, secret in stored]
     stored = None  # the values leave scope before anything is written
     return _record_checks(store, tool_id, results)
@@ -1982,7 +2007,7 @@ def _key_at(c, tool_id, level, other_than=None, env=None):
 def _taken(tool, level):
     return Problem(
         "key_level",
-        f"{tool['name']} already has a {LEVEL_NAMES[level]} key. Replace its value in Tools > {tool['name']} > Keys",
+        f"{tool['name']} already has a {LEVEL_NAMES[level]} key. Replace its value in Library > Apps > {tool['name']}",
         409,
     )
 
@@ -2255,14 +2280,14 @@ def _set_level(c, who, vault, tool, tool_id, subject, level):
         )
         if target is None:
             raise Problem(
-                "tool_access", f"{tool['name']} has no stored key. Add one in Tools > {tool['name']} > Keys", 409
+                "tool_access", f"{tool['name']} has no stored key. Add one in Library > Apps > {tool['name']}", 409
             )
     elif level == "read_write":
         target = next((k for k in keys if k["access_level"] == "read_write"), None)
         if target is None:
             raise Problem(
                 "tool_access",
-                f"{tool['name']} has no Read and write key. Add one in Tools > {tool['name']} > Keys",
+                f"{tool['name']} has no Read and write key. Add one in Library > Apps > {tool['name']}",
                 409,
             )
     for key in _keys(c, tool_id):
@@ -2286,7 +2311,9 @@ def _set_template_level(c, who, vault, tool, subject, level, keys):
             targets[key["env"]] = key
     if not targets:
         missing = "stored key" if level == "read" else "Read and write key"
-        raise Problem("tool_access", f"{tool['name']} has no {missing}. Add one in Tools > {tool['name']} > Keys", 409)
+        raise Problem(
+            "tool_access", f"{tool['name']} has no {missing}. Add one in Library > Apps > {tool['name']}", 409
+        )
     chosen = {k["id"] for k in targets.values()}
     for key in _keys(c, tool["id"]):
         if key["id"] not in chosen:

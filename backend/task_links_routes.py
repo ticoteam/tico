@@ -202,12 +202,10 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
 
     def work(c):
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if delegated_unconfirmed(who) and (body.remove or body.url):
             # Agent Ops acting for a person adds or removes a link only on that person's own tap (a Confirm card).
-            what = (
-                ("Remove a link from " if body.remove else "Add a link to ") + "“" + H.task(c, task_id)["title"] + "”"
-            )
+            what = ("Remove a link from " if body.remove else "Add a link to ") + "“" + row["title"] + "”"
             return request.app.state.agent_ops_propose(
                 c, who, "POST", f"/api/v2/tasks/{tid}/links", body.model_dump(exclude_none=True), what
             )
@@ -265,8 +263,8 @@ def task_relation(request: Request, tid: str, body: M.TaskRelation, deps: Inject
     def work(c):
         task_id = auth.resolve_task(c, who, tid)
         other_id = auth.resolve_task(c, who, body.task)
-        auth.task(c, who, task_id)
-        auth.task(c, who, other_id)
+        auth.task(c, who, task_id, tags=False)
+        auth.task(c, who, other_id, tags=False)
         changed = TR.relate(
             c,
             who.actor,
@@ -292,8 +290,8 @@ def task_relation(request: Request, tid: str, body: M.TaskRelation, deps: Inject
 def _drop_pair(c, auth, who, tid, other):
     task_id = auth.resolve_task(c, who, tid)
     other_id = auth.resolve_task(c, who, other)
-    auth.task(c, who, task_id)
-    auth.task(c, who, other_id)
+    auth.task(c, who, task_id, tags=False)
+    auth.task(c, who, other_id, tags=False)
     return task_id, other_id
 
 
@@ -420,9 +418,7 @@ def statuses(request: Request, deps: Injected, bot: str | None = None, since: st
             return {
                 "bot": bot,
                 "status": status_line(c, who, bot, default, inputs, auth=auth),
-                "history": [
-                    privacy.status(c, who, r, **inputs) for r in H.status_history(c, bot, since=since_time(since))
-                ],
+                "history": privacy.status_history(c, who, bot, since=since_time(since), **inputs),
             }
         from .views import updating
 

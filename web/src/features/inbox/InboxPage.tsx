@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { refusalFor } from '@/actions';
-import { meQuery, threadLost } from '@/data';
+import { meQuery, threadLost, useNaming } from '@/data';
 import { askOf, decisionShownQuery, emailOf, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { MenuThreads } from '@/features/threads/exports';
@@ -9,13 +9,14 @@ import { asksOf, catchUpQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
+import { Link } from '@/kit/Link';
 import { Menu as Drop, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { SkeletonRows } from '@/kit/Skeleton';
+import { SkeletonRows, useHeld } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
-import { PageHead } from '@/pagekinds';
+import { PageHead, ReadFault } from '@/pagekinds';
 import { readPref, writePref } from '@/prefs';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
@@ -23,6 +24,7 @@ import { isDocumentApproval } from './InboxCard';
 import { InboxDeck, SnoozeButton } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
+import { groupMatchingThreads } from './matchingThreads';
 import { MobileCloseTaskDialog, MobileDetailsDialog, mobileUsesReplyBar } from './MobileInboxItem';
 import { PassMenu } from './PassMenu';
 import { prefetchCard } from './prefetch';
@@ -42,7 +44,7 @@ const READ_AHEAD = 5;
 const LANE_VIEW: Record<Exclude<Lane, 'all'>, string> = { tasks: 'Tasks only', threads: 'Threads only', mail: 'Mail only' };
 
 const MAIL_STATUS: Record<string, string> = {
-  refused: 'Gmail refused to share your mail: reconnect Google in Settings.',
+  refused: 'Gmail refused to share your mail.',
   unavailable: "Gmail didn't answer: your mail will show when it does.",
 };
 
@@ -113,7 +115,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const { data: tidied } = useQuery({ ...inboxTidiedQuery, enabled: !everyThread });
   const rulesDetail = useQuery({ ...inboxRulesQuery, enabled: rulesOpen });
   const drawQuick = read.isPending && read.isFetching && !!quickPage;
-  const pages = useMemo(() => read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined), [read.data, drawQuick, quickPage]);
+  // A card says who it is from: it waits a moment for the names, so none is first drawn as an id.
+  const naming = useHeld(useNaming());
+  const opening = naming || read.isPending;
+  const pages = useMemo(() => (naming ? undefined : (read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined))), [naming, read.data, drawQuick, quickPage]);
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
   // reset page immediately in render so stale pre-reset pages never flash before the cache trims.
   const resetAt = pages ? pages.findLastIndex((p, n) => n > 0 && p.reset) : -1;
@@ -200,22 +205,22 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     read.hasNextPage &&
     visible([held], pending, section).length > 0 &&
     !(held.lane === 'threads' && held.thread_id && threadLost(held.thread_id));
-  const { rawItems, items, batch: sendBatch } = useMemo(() => {
+  // Main folds threads that carry the same verified ask into one card; the member the cursor names is the one shown.
+  const { rawItems, items, batches, matchGroups, folded } = useMemo(() => {
     const raw = keep && held ? [...listed.slice(0, last), held, ...listed.slice(last)] : listed;
-    const grouped = section === 'main' && !expandSends ? collapseSendAsks(raw) : { items: raw, batch: [] };
-    return { rawItems: raw, items: grouped.items, batch: grouped.batch };
-  }, [keep, held, listed, last, section, expandSends]);
-  const sendAnchorRef = sendBatch.length >= 2 ? sendBatch[0]!.item_ref : null;
-  const directFound = items.findIndex((i) => i.item_ref === at);
-  const found =
-    directFound >= 0
-      ? directFound
-      : sendAnchorRef && at && sendBatch.some((i) => i.item_ref === at)
-        ? items.findIndex((i) => i.item_ref === sendAnchorRef)
-        : -1;
+    const grouped = section === 'main' && !expandSends ? collapseSendAsks(raw) : { items: raw, batches: [] };
+    const rows = section === 'main' ? groupMatchingThreads(grouped.items, at) : grouped.items.map((item) => ({ item, members: [item] }));
+    const groups = new Map(rows.filter((r) => r.members.length > 1).map((r) => [r.item.item_ref, r.members] as const));
+    return { rawItems: raw, items: rows.map((r) => r.item), batches: grouped.batches, matchGroups: groups, folded: raw.length - rows.length };
+  }, [keep, held, listed, last, section, expandSends, at]);
+  const selectedBatch = at && batches.find((batch) => batch.some((i) => i.item_ref === at));
+  const selectedRef = selectedBatch ? selectedBatch[0]!.item_ref : at;
+  const found = items.findIndex((i) => i.item_ref === selectedRef);
   const index = fromTop ? 0 : found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
   const current = items[index];
-  const isSendBatchAnchor = !!current && current.item_ref === sendAnchorRef;
+  const sendBatch = batches.find((batch) => batch[0]?.item_ref === current?.item_ref);
+  const sendAnchorRef = sendBatch?.[0]?.item_ref;
+  const isSendBatchAnchor = !!sendBatch;
 
   // Keep frozen order and cursor synced only when refs, scoring state, or active item ref/version actually change
   // (never firing on object-identity churn from identical refetches).
@@ -277,9 +282,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const commits = useCommits();
   // A triage settles after its click (an answer, a reply, an Undo): it reads the deck as it is then, never as it was
   // drawn when the click came.
-  const live = useRef({ items, current, section });
+  const live = useRef({ items, current, section, matchGroups });
   useEffect(() => {
-    live.current = { items, current, section };
+    live.current = { items, current, section, matchGroups };
   });
   // each held card's place, by its version: the card that took it, so an Undo opens it again only while the person
   // is still there
@@ -293,7 +298,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       setPending((m) => new Map(m).set(key, kind));
       // the next card shows in its place, unless the person already moved on from it (a reply that lands late)
       if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze') || (view === 'passed' && kind === 'pass')) return;
-      const next = now[now.indexOf(on) + 1]?.item_ref ?? null;
+      const sibling = live.current.matchGroups.get(on.item_ref)?.find((other) => other.item_ref !== on.item_ref);
+      const next = sibling?.item_ref ?? now[now.indexOf(on) + 1]?.item_ref ?? null;
       tookPlace.current.set(key, next);
       setAt(next);
     },
@@ -445,7 +451,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         // a key held down presses the answer once
         if (e.repeat) return;
         // the card's answers, in left-to-right order in the footer slot
-        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button')[Number(k) - 1];
+        const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button:not([aria-hidden])')[Number(k) - 1];
         if (chip && !chip.disabled) {
           chip.click();
         } else if (k === '1') {
@@ -562,8 +568,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // Inbox's, and a lane's own view counts what it has drawn.
   const counts = isQuick ? (lane === 'all' ? badge : undefined) : first?.counts;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
-  const collapsedDelta = sendBatch.length >= 2 ? sendBatch.length - 1 : 0;
-  const of = Math.max(section === 'main' ? left - collapsedDelta : 0, items.length);
+  const of = Math.max(section === 'main' ? left - folded : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
   const mobileSimple = cards && section === 'main' && !everyThread && !isSendBatchAnchor;
@@ -692,7 +697,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     void answeredHere(triage, current, true);
   };
 
-  const reply = !everyThread && !isSendBatchAnchor && (!mobileSimple || mobileReply) && (
+  // nothing left to answer on a phone: no reply box, so the bar's own box (Message Tico) is back in its place
+  const bare = cards && !!pages && !current && !isFetchingNextPage;
+  const reply = !everyThread && !isSendBatchAnchor && !bare && (!mobileSimple || mobileReply) && (
     <ReplyBar
       item={pages ? current : undefined}
       segment={activeSegment}
@@ -702,15 +709,17 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     />
   );
   const showDesktopRail = railOpen && !cards && !everyThread;
+  // The quick read's few rows are not in the full read's order: the queue is drawn once, unless the full read is slow.
+  const queueHeld = useHeld(isQuick || (!pages && opening));
   const queueNode = (
     <InboxList
-      items={items}
+      items={queueHeld ? [] : items}
       currentRef={current?.item_ref ?? null}
       section={section}
       lane={lane}
       passedCount={counts?.passed ?? 0}
-      loading={!pages && read.isPending}
-      failed={!pages && read.isError}
+      loading={queueHeld || (!pages && opening)}
+      failed={!pages && !opening && read.isError}
       hasMore={hasNextPage}
       loadingMore={isFetchingNextPage}
       onSelect={selectFromQueue}
@@ -725,6 +734,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       }}
     />
   );
+  const matchGroup = current && !isSendBatchAnchor && !everyThread && activeSegment === 'source' ? matchGroups.get(current.item_ref) : undefined;
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
   const view = everyThread
     ? 'All threads'
@@ -738,8 +748,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const tidiedCount = tidied?.items.length ?? 0;
   const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
   // short notes: beside the pager on a computer, a row over the card on a phone
+  const waiting = !current && !everyThread && !cards && !pages && opening;
   const notes = (view || first?.scoring || reprioritizing || showTidied) && (
-    <div className="ibx-notes">
+    <div className={waiting ? 'ibx-notes is-waiting' : 'ibx-notes'}>
       {view && (
         <p className="ibx-view" role="status">
           {view}
@@ -785,6 +796,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                 onClick={toggleRail}
               />
             )}
+            {/* its place while the list is read: what stands after it does not move as it lands */}
+            {waiting && (
+              <span className="ibx-pager is-waiting" aria-hidden="true">
+                <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled />
+                <span className="ibx-pager-btn">10 of 10</span>
+                <IconButton icon="chevron" label="Next" size="sm" quiet disabled />
+              </span>
+            )}
             {current && !everyThread && (
               <span className="ibx-pager">
                 <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
@@ -794,7 +813,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                   aria-label="Open queue"
                   onClick={openQueueFromPager}
                 >
-                  <span aria-live="polite">
+                  {/* its place alone until the whole Inbox is counted, never the few a quick read brought */}
+                  <span aria-live="polite" style={{ visibility: isQuick && lane === 'all' && badge === undefined ? 'hidden' : undefined }}>
                     {index + 1} of {of}
                   </span>
                 </button>
@@ -870,6 +890,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           {status && (
             <p className="ibx-status" role="status">
               {status}
+              {first?.mail_status === 'refused' && (
+                <>
+                  {' '}
+                  <Link className="lnk" href="/library/tools?tool=mailbox">
+                    Reconnect Google
+                  </Link>
+                </>
+              )}
             </p>
           )}
           {paused && (
@@ -885,15 +913,13 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           {/* the cards as last read, while they are there: the deck and the box under it show the same card, though a read
               again failed */}
           {everyThread ? (
-            <Suspense fallback={<SkeletonRows label="Loading your threads" />}>
+            <Suspense fallback={<div className="ca-list"><SkeletonRows rows={3} label="Loading your threads" /></div>}>
               <MenuThreads asks={asksOf(catchUp).threads} />
             </Suspense>
-          ) : !pages && read.isPending ? (
+          ) : !pages && opening ? (
             <SkeletonRows label="Loading your Inbox" />
           ) : !pages ? (
-            <p className="ibx-status" role="alert">
-              Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
-            </p>
+            <ReadFault what="Your Inbox" reads={[read]} variant="primary" />
           ) : (
             <div
               className="ibx-touch"
@@ -901,8 +927,30 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               onPointerEnter={(e) => e.pointerType === 'mouse' && touch()}
               onFocus={touch}
             >
-              {isSendBatchAnchor ? (
+              {matchGroup && (
+                <details className="ibx-matching" key={matchGroup[0]!.item_ref}>
+                  <summary>
+                    <span>{matchGroup.length} matching threads</span>{' '}
+                    <span className="ibx-matching-to">Replying to {current?.title}</span>
+                  </summary>
+                  <ul>
+                    {matchGroup.map((m) => (
+                      <li key={m.item_ref}>
+                        <button
+                          type="button"
+                          aria-current={m.item_ref === current?.item_ref ? 'true' : undefined}
+                          onClick={() => selectFromQueue(m.item_ref)}
+                        >
+                          {m.title}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {sendBatch ? (
                 <SendBatchCard
+                  key={sendAnchorRef}
                   batch={sendBatch}
                   canSkip={index < items.length - 1}
                   onApproved={(approvedRefs) => {

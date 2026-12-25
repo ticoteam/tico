@@ -136,17 +136,18 @@ def ensure(c, aid):
 
 
 def touch(c, aid, kind=None, payload=None):
-    ensure(c, aid)
     if kind:
         payload = payload or {}
         # No arguments, message text or tool output in list metadata.
         label = scrub(payload.get('tool') or kind)[:120]
-        c.execute(
-            'UPDATE attempt_diagnostics SET last_event_at=?,last_event=?,stalled_at=NULL WHERE attempt_id=?',
-            (H.now(), label, aid),
-        )
+        sql = 'UPDATE attempt_diagnostics SET last_event_at=?,last_event=?,stalled_at=NULL WHERE attempt_id=?'
+        params = (H.now(), label, aid)
     else:
-        c.execute('UPDATE attempt_diagnostics SET heartbeat_at=?,stalled_at=NULL WHERE attempt_id=?', (H.now(), aid))
+        sql = 'UPDATE attempt_diagnostics SET heartbeat_at=?,stalled_at=NULL WHERE attempt_id=?'
+        params = (H.now(), aid)
+    if c.execute(sql, params).rowcount == 0:  # only an attempt's first touch has no row yet
+        ensure(c, aid)
+        c.execute(sql, params)
 
 
 def keep(c, row: AttemptRow, body):
@@ -372,6 +373,23 @@ def metadata(c, aid):
     }
 
 
+def sweep_due(c, at=None, listening_since=None) -> bool:
+    """Whether `sweep` would write now, one check per write of its: asked on a read, so an idle minute takes no lock."""
+    at = at or H.now()
+    cutoff, old = H.shift(at, seconds=-STALL_MINUTES * 60), H.shift(at, days=-7)
+    return bool(
+        c.execute(
+            "SELECT 1 FROM attempts a LEFT JOIN attempt_diagnostics d ON d.attempt_id=a.id "
+            "WHERE a.state IN ('leased','running') AND (d.attempt_id IS NULL OR (d.stalled_at IS NULL AND "
+            "max(coalesce(d.heartbeat_at,a.created_at),coalesce(d.last_event_at,a.created_at))<=?)) LIMIT 1",
+            (cutoff,),
+        ).fetchone()
+        or any(_cap_candidates(c, at, listening_since))
+        or c.execute('SELECT 1 FROM attempt_diagnostics WHERE stderr_at<? LIMIT 1', (old,)).fetchone()
+        or c.execute('SELECT 1 FROM attempt_diagnostics WHERE failed_tools_at<? LIMIT 1', (old,)).fetchone()
+    )
+
+
 def sweep(c, at=None, listening_since=None):
     at = at or H.now()
     cutoff = H.shift(at, seconds=-STALL_MINUTES * 60)
@@ -408,16 +426,9 @@ def max_run_minutes(c, bot):
         return MAX_RUN_MINUTES
 
 
-def cap(c, at, listening_since=None):
-    """End a run the computer has gone silent on, once it is past its limit plus the grace.
-
-    Silent means no heartbeat or event for STALL_MINUTES; past means started more than max_run_minutes plus
-    MAX_RUN_GRACE_MINUTES ago. Silence is counted only from listening_since, when this server began listening, so a
-    server outage is never the computer's silence. The lease lapses now and execution.expire ends the run on its
-    existing path. That path never extends a capped run (execution.expire reads CAP_EVENT), and the reason names the
-    cap. A run whose computer still heartbeats is left to the runner's own limit."""
+def _cap_candidates(c, at, listening_since=None):
+    """(row, its limit in minutes, silent since) of each live run `cap` ends now, for it and `sweep_due`."""
     cutoff = H.shift(at, seconds=-STALL_MINUTES * 60)
-    now = H.now()
     for row in c.execute(
         "SELECT a.id,a.bot_id,a.started_at,max(a.started_at,coalesce(d.heartbeat_at,''),"
         "coalesce(d.last_event_at,'')) AS seen FROM attempts a "
@@ -428,8 +439,20 @@ def cap(c, at, listening_since=None):
     ).fetchall():
         minutes = max_run_minutes(c, row['bot_id'])
         seen = max(row['seen'], listening_since or '')
-        if H.shift(row['started_at'], seconds=(minutes + MAX_RUN_GRACE_MINUTES) * 60) > at or seen > cutoff:
-            continue
+        if H.shift(row['started_at'], seconds=(minutes + MAX_RUN_GRACE_MINUTES) * 60) <= at and seen <= cutoff:
+            yield row, minutes, seen
+
+
+def cap(c, at, listening_since=None):
+    """End a run the computer has gone silent on, once it is past its limit plus the grace.
+
+    Silent means no heartbeat or event for STALL_MINUTES; past means started more than max_run_minutes plus
+    MAX_RUN_GRACE_MINUTES ago. Silence is counted only from listening_since, when this server began listening, so a
+    server outage is never the computer's silence. The lease lapses now and execution.expire ends the run on its
+    existing path. That path never extends a capped run (execution.expire reads CAP_EVENT), and the reason names the
+    cap. A run whose computer still heartbeats is left to the runner's own limit."""
+    now = H.now()
+    for row, minutes, seen in _cap_candidates(c, at, listening_since):
         reason = (
             f'Ended by the server: no heartbeat for {STALL_MINUTES} minutes, more than '
             f'{MAX_RUN_GRACE_MINUTES} minutes past max_run_minutes ({minutes:g} minutes)'

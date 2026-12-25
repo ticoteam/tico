@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import { useSyncExternalStore, type ReactNode } from 'react';
+import { Children, useSyncExternalStore, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { meQuery, useDirectory, type Actor, type Directory } from '@/data';
+import { meQuery, useDirectory, useFace, type Actor, type Directory } from '@/data';
+import { Avatar } from '@/kit/Avatar';
+import { Button } from '@/kit/Button';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
@@ -36,6 +38,13 @@ const agentsOf = (d: Directory) => d.actors.filter((a) => a.kind === 'agent').ma
 const NO_FACES: Record<string, Face> = {};
 const NONE: Face[] = [];
 
+/** The place of a head button on its way: its words, unseen. */
+export const HeldPlace = ({ children }: { children: string }) => (
+  <span className="set-act is-waiting" aria-hidden="true" inert>
+    <Button variant="primary">{children}</Button>
+  </span>
+);
+
 /** Owners and admins change company-wide settings; a member's read of the roster is refused (403). */
 export function useAdmin(): boolean {
   const me = useQuery(meQuery);
@@ -49,8 +58,8 @@ export function useAdmin(): boolean {
     (403) is how a demotion shows. */
 export function useAdminAccess(): boolean | undefined {
   const me = useQuery(meQuery);
-  const access = useQuery({ ...accessQuery, retry: false });
   const owner = !me.isError && me.data?.role === 'owner';
+  const access = useQuery({ ...accessQuery, retry: false, enabled: !owner });
   const listed = !access.isError && (access.data?.you === 'owner' || access.data?.you === 'admin');
   if (owner || listed) return true;
   return me.isPending || access.isPending ? undefined : false;
@@ -59,6 +68,11 @@ export function useAdminAccess(): boolean | undefined {
 /** Everyone, by each id form the directory answers, without status lines: an agent's status event does not redraw
     the reader. Empty until the directory is read. */
 export const useFaces = (): Record<string, Face> => useDirectory(facesOf) ?? NO_FACES;
+
+/** A row's face, its name beside it already. */
+export function RowFace({ actor, name }: { actor: string; name: string }) {
+  return <Avatar {...useFace(actor, name)} decorative />;
+}
 
 /** Everyone, people first, without status lines. */
 export const useEveryone = (): Face[] => useDirectory(everyoneOf) ?? NONE;
@@ -75,10 +89,16 @@ export { isForbidden } from './main';
 
 /** A label and the control that changes it, on the facts grid. */
 export function Line({ label, target, children }: { label: string; target?: string; children: ReactNode }) {
+  // bare words before a verb get a box of their own, so the verb is spaced from them, not read as the line's first
+  const kids = Children.toArray(children);
+  const words = kids.findIndex((k) => typeof k === 'object');
   return (
     <div className="fact" data-target={target}>
       <span>{label}</span>
-      <span className="fact-v">{children}</span>
+      <span className="fact-v">
+        {words > 0 ? <span>{kids.slice(0, words)}</span> : null}
+        {words > 0 ? kids.slice(words) : children}
+      </span>
     </div>
   );
 }
@@ -91,7 +111,6 @@ export function SwitchLine({
   onChange,
   target,
   disabled,
-  wrap,
 }: {
   label: string;
   detail?: string;
@@ -99,12 +118,22 @@ export function SwitchLine({
   onChange: (on: boolean) => void;
   target?: string;
   disabled?: boolean;
-  /** A label longer than the label column wraps instead of being cut: its words are the setting. */
-  wrap?: boolean;
 }) {
   return (
-    <div className={wrap ? 'fact set-sw is-wrap' : 'fact set-sw'} data-target={target}>
+    <div className="fact set-sw" data-target={target}>
       <Switch label={<span>{label}</span>} checked={checked} onCheckedChange={onChange} disabled={disabled} />
+      {detail && <span className="set-sw-detail">{detail}</span>}
+    </div>
+  );
+}
+
+/** A switch line's place while its answer is read: the same words, unseen, so it is exactly as tall. */
+export function PendingSwitch({ label, detail }: { label: string; detail?: string }) {
+  return (
+    <div className="fact set-sw is-pending" aria-hidden="true">
+      <span className="opt">
+        <span>{label}</span>
+      </span>
       {detail && <span className="set-sw-detail">{detail}</span>}
     </div>
   );

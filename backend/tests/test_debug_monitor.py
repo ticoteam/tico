@@ -1,4 +1,4 @@
-"""Tests for Settings › Monitor read-only endpoints (backend/debug_monitor.py)."""
+"""Tests for Settings > Status > Monitor read-only endpoints (backend/debug_monitor.py)."""
 
 import json
 

@@ -103,7 +103,7 @@ apart from the team's docs. It is built in memory when the server starts and reb
 stored in the team's docs, so it cannot be edited (`405 read_only`), listed with `tico doc list`, synced or backed up as
 team content. `GET /api/v2/docs/search?collection=company|manual|all` (default `company`, which is what the Docs page uses)
 and `tico doc search` (all: matching team and manual sections ranked together) label each manual result `Tico manual` with its
-file (`docs/backups.md`), a link to that page (the GitHub file at the release tag, `main` on a build with no version) and the
+file (`docs/files.md`), a link to that page (the GitHub file at the release tag, `main` on a build with no version) and the
 section's excerpt. `tico doc read manual:<name>` (`GET /api/v2/docs/manual/{name}`) reads one page; `GET /api/v2/docs/manual`
 lists them.
 

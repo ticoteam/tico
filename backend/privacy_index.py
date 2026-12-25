@@ -162,14 +162,16 @@ class ReadIndex:
             }
             self.meeting_rooms = set(self.bound_rooms)
             if c.execute("SELECT 1 FROM live_meeting_turns LIMIT 1").fetchone():
-                # The legacy Tico inputs live_privacy.Sources reads room by room, for every room at once.
+                # The legacy Tico inputs live_privacy.Sources reads room by room, for every room at once. Through the
+                # index of the messages that name a meeting turn, as there: the sender index is every Tico message ever.
                 self.meeting_rooms.update(
                     row[0]
                     for row in c.execute(
-                        "SELECT DISTINCT m.conversation_id FROM messages m JOIN live_meeting_turns t "
-                        "ON t.id=json_extract(m.refs,'$.live_meeting.turn_id') "
+                        "SELECT DISTINCT m.conversation_id FROM messages m INDEXED BY messages_live_meeting_input "
+                        "JOIN live_meeting_turns t ON t.id=json_extract(m.refs,'$.live_meeting.turn_id') "
                         "AND t.meeting_id=json_extract(m.refs,'$.live_meeting.meeting_id') "
-                        "WHERE m.sender_id=? AND m.recipient_id='bot:'||t.bot",
+                        "WHERE json_extract(m.refs,'$.live_meeting.turn_id') IS NOT NULL "
+                        "AND m.sender_id=? AND m.recipient_id='bot:'||t.bot",
                         (H.TICO_ACTOR,),
                     )
                 )
@@ -283,18 +285,23 @@ class ReadIndex:
             self._meeting_ids = {row[0] for row in self.c.execute("SELECT id FROM live_meetings")}
         return mid in self._meeting_ids
 
+    def run_events(self, aid):
+        """The (action, detail) of each event that adds to what a run carries."""
+        return self.c.execute(
+            "SELECT action,detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ") AND target=?",
+            (aid,),
+        ).fetchall()
+
     def _attempt_sources(self, aid):
         # A LIMIT or a time window must not load every historical run. Keep the
         # fleet/event interval map separate from these primary-key SQL reads.
         row = self.c.execute(
-            "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)
+            "SELECT j.message_id,a.task_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)
         ).fetchone()
         if not row:
             return set()
-        ids = {r[0] for r in self.c.execute(privacy.RUN_TASK_SQL, (aid,)) if r[0] in self.private}
-        for (detail,) in self.c.execute(
-            "SELECT detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ") AND target=?", (aid,)
-        ):
+        ids = {row["task_id"]} if row["task_id"] is not None and row["task_id"] in self.private else set()
+        for _action, detail in self.run_events(aid):
             ids.update(self.references(H._json(detail, {}) or {}))
         mids = [
             row["message_id"],
@@ -347,10 +354,7 @@ class ReadIndex:
             return None
         if any(tid in self.denied for (tid,) in self.c.execute(privacy.RUN_TASK_SQL, (aid,))):
             return False
-        for action, detail in self.c.execute(
-            "SELECT action,detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ") AND target=?",
-            (aid,),
-        ):
+        for action, detail in self.run_events(aid):
             data = H._json(detail, {}) or {}
             if not isinstance(data, dict):
                 return None

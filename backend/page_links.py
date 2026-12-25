@@ -129,7 +129,7 @@ def prime(c: Any, rows: Iterable[Any]) -> None:
             f"WHERE file_id IN ({marks}) GROUP BY file_id,actor ORDER BY last_at DESC,actor",
             part,
         ):
-            writers[row["file_id"]].append(row)
+            writers[row["file_id"]].append(read_cache.projected(row, ("actor", "versions", "last_at")))
     read_cache.prime_rows(c, LINKS_SQL, {(fid,): value for fid, value in links.items()})
     read_cache.prime_rows(c, WRITERS_SQL, {(fid,): value for fid, value in writers.items()})
     targets = {str(r["target"]) for found in links.values() for r in found}
@@ -145,7 +145,7 @@ def prime(c: Any, rows: Iterable[Any]) -> None:
 
 
 def _prime_targets(c: Any, targets: set[str]) -> None:
-    cast(Callable[..., Any], H.prime_tasks)(c, {t[5:] for t in targets if t.startswith("task:")})
+    cast(Callable[..., Any], H.prime_tasks)(c, {t[5:] for t in targets if t.startswith("task:")}, with_tags=False)
     values = read_cache.cache(c)
     for kind, table in (("goal", "goals"), ("page", "bot_files")):
         ids = sorted(t.split(":", 1)[1] for t in targets if t.startswith(kind + ":"))
@@ -246,7 +246,7 @@ def _target_name(c: Any, auth: Any, who: Any, target: str, known: dict[str, str]
         if kind == "company" and ident == "company":
             return "Company"
         if kind == "task":
-            task = auth.task(c, who, ident)
+            task = auth.task(c, who, ident, tags=False)
             return (f"D-{task['number']} " if task.get("number") else "") + str(task["title"])
         if kind == "bot" and auth.bot_access(c, who, ident)["see"]:
             return known.get(target, ident)

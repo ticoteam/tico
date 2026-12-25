@@ -137,8 +137,8 @@ CASES = {
     "no stages": (lambda r: r.update(stages=[]), "A pipeline needs at least one stage."),
     "two stages, one name": (lambda r: _stage(r, 1).update(name="intake"), "Two stages are called intake."),
     "a stage called Done": (lambda r: _stage(r, 1).update(name="Done"), "Every pipeline ends in Done and Closed"),
-    "an owner nobody is": (lambda r: _stage(r).update(owner="bot:nobody"), "must be a bot, a person or the task's"),
-    "an owner word": (lambda r: _stage(r).update(owner="whoever"), "must be a bot, a person or the task's"),
+    "an owner nobody is": (lambda r: _stage(r).update(owner="bot:nobody"), "must be an agent, a person or the task's"),
+    "an owner word": (lambda r: _stage(r).update(owner="whoever"), "must be an agent, a person or the task's"),
     "an expected time": (
         lambda r: _stage(r).update(expected_minutes=60),
         "A stage has no expected time any more (Intake)",
@@ -189,7 +189,7 @@ CASES = {
         lambda r: _stage(r).update(on_enter={"file_into": "nowhere"}, requirements=[{"kind": "linked_done"}]),
         "Intake files into a pipeline that does not exist",
     ),
-    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The Manager must be a bot or a person"),
+    "a manager nobody is": (lambda r: r.update(manager_id="bot:nobody"), "The Manager must be an agent or a person"),
     "a rubric that is not text": (
         lambda r: _req(r).update(kind="page", settings={"rubric": 5}),
         "What the Decision model checks on Intake must be text.",
@@ -409,9 +409,12 @@ def test_a_pipelines_manager_and_stage_owner_are_people_who_can_act(c):
     X.left(c, BEN)
     X.no_sign_in(c, CARA)
     for change, words in (
-        (lambda r: r.update(manager_id=BEN), f"The Manager must be a bot or a person here, not {BEN}"),
-        (lambda r: r.update(manager_id=CARA), f"The Manager must be a bot or a person here, not {CARA}"),
-        (lambda r: _stage(r).update(owner=CARA), "The owner of Intake must be a bot, a person or the task's assignee"),
+        (lambda r: r.update(manager_id=BEN), f"The Manager must be an agent or a person here, not {BEN}"),
+        (lambda r: r.update(manager_id=CARA), f"The Manager must be an agent or a person here, not {CARA}"),
+        (
+            lambda r: _stage(r).update(owner=CARA),
+            "The owner of Intake must be an agent, a person or the task's assignee",
+        ),
     ):
         record = _ops()
         _req(record, 1).update(person_id=ANA)  # Sign off names Ben, who left

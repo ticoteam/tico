@@ -234,8 +234,8 @@ def calendar_allowed(c, who, address, person=None, change=False):
 
 
 CALENDAR_OFF = (
-    "The company turned Create and change calendar events off in Tico (Library > Apps > More > Email settings > What Tico "
-    "may do), so Tico will not add the event"
+    "The company turned Create and change calendar events off in Tico (Library > Apps > More > Email "
+    "settings), so Tico will not add the event"
 )
 
 

@@ -15,7 +15,7 @@ Plain code: nothing past its time reads a little and writes nothing. Each batch 
 many messages, never which words.
 
 Each run of the app's lifespan keeps its own worker (`Retention`, a loop of backend/loops.py): it looks every LOOK
-seconds and runs once EVERY has passed since the last run started (Settings > Routines' record, or this worker's own
+seconds and runs once EVERY has passed since the last run started (Automations > Routines' record, or this worker's own
 mark when that record could not be written), as the scheduler's fixed-cadence jobs are timed. Its cursor (where the
 last run stopped) is its own, so two apps in one process never skip each other's roots. A run's failure goes on the
 scheduler's next health row (`take_failures`), as when the scheduler ran it.
@@ -116,7 +116,7 @@ class Retention:
 
     def one_pass(self, at=None):
         """A run when one is due (EVERY after the newer of the last recorded start and this worker's mark), else
-        nothing. A failed run is recorded on its Settings > Routines row and kept for the scheduler's health row."""
+        nothing. A failed run is recorded on its Automations > Routines row and kept for the scheduler's health row."""
         at = at or datetime.now(timezone.utc)
         try:
             with self.store.read() as c:

@@ -155,7 +155,7 @@ FIXED = {
 
 
 def run_now(store, auth, key, actor):
-    """Run now (Settings > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
+    """Run now (Automations > Routines): one controlled job, once. A plain-code job runs here and its run record is on its
     row when this returns (a failure is recorded, not raised). Returns whether
     background work started."""
     from .store import Problem
@@ -183,10 +183,15 @@ def run_now(store, auth, key, actor):
 def step_stall_marks(ctx):
     # Stall marks and the server's run cap first, in their own short write, every minute: a slow step below must not
     # keep a silent run unmarked, and a run past its limit lapses here, before plain expiry looks at it.
-    with ctx.locked("stall_marks") as c:
-        from . import run_diagnostics
+    from . import run_diagnostics
 
-        run_diagnostics.sweep(c, stamp(ctx.at), listening_since=ctx.scheduler.listening_since)
+    at, listening_since = stamp(ctx.at), ctx.scheduler.listening_since
+    # Read first: most minutes no run is silent and nothing is old enough to clear, so they take no write lock.
+    with ctx.store.read() as c:
+        if not run_diagnostics.sweep_due(c, at, listening_since=listening_since):
+            return "Checked", True
+    with ctx.locked("stall_marks") as c:
+        run_diagnostics.sweep(c, at, listening_since=listening_since)
     return "Checked", True
 
 
@@ -202,11 +207,9 @@ def _org_turns_due(c):
     )
 
 
-def _source_outages_due(c):
-    from . import login_holds, performance, source_outages
+def _source_outages_due(c, settings=None):
+    from . import execution, login_holds, performance, source_outages
 
-    if c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone():
-        return True
     if c.execute(login_holds.OPEN_SQL + " LIMIT 1").fetchone():
         return True
     now_ts = H.parse_ts(H.now()).timestamp()
@@ -217,6 +220,10 @@ def _source_outages_due(c):
         "SELECT value FROM registry_metadata WHERE key LIKE ?", (source_outages.PREFIX + "%",)
     ).fetchall():
         if (H._json(raw, {}) or {}).get("active"):
+            return True
+    # Queued work alone is no outage: only a held-back bot's notices that one wake can carry need the write lock.
+    for bot in source_outages.batchable_bots(c):
+        if (settings is None or execution.cooling_off(c, settings, bot)) and source_outages._batch_groups(c, bot):
             return True
     return False
 
@@ -253,7 +260,9 @@ def _housekeeping_due(c, execution):
 
     now = H.now()
     due = set()
-    if c.execute("SELECT 1 FROM jobs WHERE state='uncertain' AND attempt_id IS NOT NULL LIMIT 1").fetchone() or (
+    if c.execute(
+        "SELECT 1 FROM jobs INDEXED BY jobs_uncertain WHERE state='uncertain' AND attempt_id IS NOT NULL LIMIT 1"
+    ).fetchone() or (
         H._has_table(c, "burst_guests")
         and c.execute(
             "SELECT 1 FROM burst_guests WHERE return_pending NOT IN (?,'revoke','expired','settled') LIMIT 1",
@@ -270,7 +279,7 @@ def _housekeeping_due(c, execution):
         due.add("release_deploy_drains")
     if c.execute("SELECT 1 FROM bot_status WHERE state='limited' LIMIT 1").fetchone():
         due.add("release_limits")
-    if _source_outages_due(c):
+    if _source_outages_due(c, execution.store.settings):
         due.add("source_outages_tick")
     if _org_turns_due(c):
         due.add("company_turns_tick")
@@ -860,10 +869,11 @@ class Scheduler:
                     failures.append({"computer_retirement": type(exc).__name__})
                 for sweep in HOURLY_SWEEPS:
                     sweep(self.store, stamp(at))  # a module's own: a support ticket waits in triage at most an hour
-                from . import org_rule_check
+                from . import bot_stops, org_rule_check
 
                 with self.store.transaction() as c:
                     org_rule_check.expire_unreviewed(c, H.now())  # a held write nobody decided is kept, unsent
+                    bot_stops.close_ended_items(c)  # a held run that ended another way leaves no ask behind
                 from . import screening
 
                 screening.sweep(self.store, stamp(at))  # a screened item waits at most an hour
@@ -903,7 +913,7 @@ class Scheduler:
                     with locked("goal_colour:" + goal_id) as c:
                         G.refresh(c, [goal_id])
                 run.did("Done")
-        # The controlled jobs, each on its saved preset (Settings > Routines): goal asks and Books check.
+        # The controlled jobs, each on its saved preset (Automations > Routines): goal asks and Books check.
         for key, run in QUICK.items():
             if cfgs and self.due(key, at, cfgs, last):
                 run(self.store, self.execution.auth, at, failures)

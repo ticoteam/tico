@@ -37,7 +37,7 @@ import {
   setKeyExpiry,
   sendingQuery,
   servicePageQuery,
-  servicesQuery,
+  serviceQuery,
   teamsQuery,
   toolsQuery,
   vaultQuery,
@@ -374,18 +374,16 @@ describe('a declared tool', () => {
   it('shows its keys, who has it at what level, and its page @s787', async () => {
     serve();
     queryClient.setQueryData(toolsQuery.queryKey, { rows: [indexRow({ id: 'declared:samplecrm', kind: 'declared', name: 'Sample CRM', service: 'samplecrm' })] } as never);
-    queryClient.setQueryData(servicesQuery.queryKey, [
-      {
-        service: 'samplecrm',
-        title: 'Sample CRM',
-        kind: 'api',
-        summary: 'Customer records',
-        credentials: ['SAMPLECRM_API_KEY', 'SAMPLECRM_SECRET'],
-        writes: 'approval',
-        bots: ['helper'],
-        connections: [{ bot: 'helper', status: 'ready', write: 'allowed', env: 'SAMPLECRM_API_KEY' }],
-      },
-    ]);
+    queryClient.setQueryData(serviceQuery('samplecrm').queryKey, {
+      service: 'samplecrm',
+      title: 'Sample CRM',
+      kind: 'api',
+      summary: 'Customer records',
+      credentials: ['SAMPLECRM_API_KEY', 'SAMPLECRM_SECRET'],
+      writes: 'approval',
+      bots: ['helper'],
+      connections: [{ bot: 'helper', status: 'ready', write: 'allowed', env: 'SAMPLECRM_API_KEY' }],
+    });
     queryClient.setQueryData(servicePageQuery('samplecrm').queryKey, { body: 'Finds a customer by email.' });
     queryClient.setQueryData(vaultQuery.queryKey, vault([storedKey({ id: 'c2', name: 'Sample CRM key', env: 'SAMPLECRM_API_KEY', tool_id: 'samplecrm' })]) as never);
     at('/library/tools?tool=declared%3Asamplecrm', <ToolsPage search={{ tool: 'declared:samplecrm' }} />);
@@ -1216,6 +1214,35 @@ describe('Google', () => {
     expect(screen.getByText('Google said no')).toBeTruthy();
     fireEvent.click(again);
     await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/mail/google/connect', {}]));
+  });
+
+  it('offers Connect Google again after a disconnect or a sign-in left halfway, saying what is left to do at Google', async () => {
+    const show = async (mine: MyGoogle) => {
+      serve((url) => (url.endsWith('/mail/google') ? mine : google({ can_admin: false })));
+      queryClient.setQueryData(googleQuery.queryKey, google({ can_admin: false }));
+      queryClient.setQueryData(myGoogleQuery.queryKey, mine);
+      at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+      return screen.findByText('Your account');
+    };
+    const me = { configured: true, mailbox: 'alex@example.test', message: null };
+    await show({ ...me, status: 'disconnected' });
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy();
+    expect(screen.queryByText('disconnected')).toBeNull();
+    // nothing is connected and nobody here is an admin: the ⋯ would be empty
+    expect(screen.queryByRole('button', { name: 'Google settings' })).toBeNull();
+    cleanup();
+    await show({ ...me, status: 'disconnected', message: 'Google was not told.', hint: 'Remove Tico there.' });
+    expect(screen.getByText('Google was not told. Remove Tico there.')).toBeTruthy();
+    cleanup();
+    await show({ ...me, status: 'signing_in' });
+    expect(screen.getByText('Sign-in not finished')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Google settings' }));
+    expect((await screen.findAllByRole('menuitem')).map((m) => m.textContent)).toEqual(['Disconnect your Google']);
+    cleanup();
+    await show({ ...me, status: 'finishing' });
+    expect(screen.getByText('Connecting')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
   });
 
   it('saves and removes the Google OAuth app from the ⋯, showing guided steps, Google Cloud links, redirect address and copy control', async () => {

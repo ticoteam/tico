@@ -179,7 +179,7 @@ def test_a_token_works_only_for_its_tool_and_its_live_run(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=? WHERE subject='bot:ops'", (H.now(),))
     r = call(api, "GET", "api/v1/me/", token)
-    assert r.status_code == 403 and "Tools > Close CRM" in r.json()["error"]["detail"]
+    assert r.status_code == 403 and "Library > Apps > Close CRM" in r.json()["error"]["detail"]
     # The run ended: refused, and nothing more reached the vendor.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE credential_grants SET revoked_at=NULL WHERE subject='bot:ops'")
@@ -455,6 +455,7 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
     def rpc(method, **params):
         return call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 
+    assert rpc("server/discover").status_code == 200
     assert rpc("initialize").status_code == 200
     assert (
         call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code
@@ -474,7 +475,7 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "delete_issue"}},
     ]
     assert call(api, "POST", "mcp", token, json=batch).status_code == 403
-    assert vendor.seen == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    assert vendor.seen == ["server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"]
     # A Read and write caller is not filtered.
     give(api, key(api, "close-crm", FULL + "-w", env="CLOSE_W"), "bot:finance", "read_write")
     _, finance = run(api, "finance")
@@ -574,14 +575,14 @@ def test_a_name_that_resolves_to_a_private_address_is_refused_and_nothing_is_sen
         ANSWERS["api.close.example"] = answer
         r = call(api, "GET", "api/v1/me/", token)
         assert r.status_code == 403 and r.json()["error"]["code"] == "tool_address", answer
-        assert "Change it on Tools > Close CRM" in r.json()["error"]["detail"]
+        assert "Change it in Library > Apps > Close CRM" in r.json()["error"]["detail"]
     assert vendor.seen == []
     with api.app.state.store.read() as c:
         assert [r["result"] for r in c.execute("SELECT result FROM tool_calls")] == ["refused"] * 4
     # A local name is refused by its spelling, before any lookup.
     from backend import tool_proxy
 
-    assert "Change it on Tools > Meta" in tool_proxy.address_problem("https://metadata.internal/", "Meta")
+    assert "Change it in Library > Apps > Meta" in tool_proxy.address_problem("https://metadata.internal/", "Meta")
 
 
 class Refusing:

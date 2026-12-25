@@ -197,6 +197,28 @@ def test_what_a_run_writes_after_it_saved_a_key_is_kept_for_retries_without_the_
     assert again.json()["task"]["id"] == first.json()["task"]["id"]
 
 
+def test_what_a_run_writes_after_it_saved_a_key_never_holds_the_key(api):
+    """The run still knows the key it saved: a task, comment or message it writes next keeps every other word."""
+    odd = 'plum"river-0042-lantern'
+    cited, _ = turn_headers(api, f"Ops needs our Acme password: {odd}")
+
+    def write(path, body):
+        res = api.post("/api/v2/" + path, json=body, headers={**cited, "Idempotency-Key": path + str(len(str(body)))})
+        assert res.status_code == 200, res.text.replace("lantern", "")
+        return res.json()
+
+    tid = write("tasks", {"owner": "ops", "title": "Open Acme"})["task"]["id"]
+    write("credential-set", {"env": "ACME_PASSWORD", "for_bot": "ops", "value": odd})
+    write("tasks", {"owner": "ops", "title": "Sign in to Acme", "body": f"Use {odd} there"})
+    write(f"tasks/{tid}/comments", {"text": f"The password is {odd}."})
+    write(f"tasks/{tid}", {"title": f"Open Acme with {odd}"})
+    with api.app.state.store.read() as c:
+        words = [r[0] for r in c.execute("SELECT body FROM messages UNION ALL SELECT title FROM tasks")]
+    left = sum("river-0042-lantern" in text for text in words)
+    assert left == 0
+    assert {"Use •••• there", "The password is ••••.", "Open Acme with ••••"} <= set(words)
+
+
 def test_a_short_saved_value_never_changes_the_names_in_a_kept_answer():
     from backend import credential_cards
 

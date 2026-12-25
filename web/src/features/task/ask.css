@@ -1,13 +1,18 @@
 /* ---------- the ask card (AskCard.tsx): one frame for every ask, the slim raised card of parts.css .answer ---------- */
 .answer.askcard{position:relative;padding:var(--s-2h) var(--s-2) var(--s-2) var(--s-3h)}
+/* a card still being read keeps its room (ThreadCards.tsx EmailCard) */
+.askcard-room{visibility:hidden}
 .askcard-top{display:flex;align-items:center;gap:var(--s-2);min-height:24px;padding-right:var(--s-1)}
 .askcard-top .an-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.askcard-top .askcard-note{max-width:45%}
+.askcard-top .askcard-note{flex-shrink:0;max-width:45%}
 /* four choices (Snooze, Close, Request changes, Approve) outgrow a narrow chat column: the row wraps, right-aligned, never spilling off its left edge */
 .askcard .an-row{justify-content:flex-end;flex-wrap:wrap;row-gap:var(--s-1);margin-top:var(--s-1h)}
 .askcard-note{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-/* on a computer, what answering does sits at the left of the buttons' row (AskCard.tsx); a long one shortens, wherever it is */
+/* on a computer, what answering does sits at the left of the buttons' row (AskCard.tsx); a long one shortens, wherever it is.
+   In a narrow card the buttons go under it together, never the last one alone */
 .askcard .an-row .askcard-note{margin-right:auto}
+.askcard-acts{display:contents}
+.askcard-note+.askcard-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--s-1) var(--s-2);min-width:0}
 .askcard-top>.pill,.askcard-top>.btn{flex:none}
 .askcard.is-asked{padding:var(--s-2h) var(--s-2) var(--s-2h) var(--s-3h)}
 .askcard.is-asked .hollow{flex:none;margin:0 var(--s-0)}
@@ -38,15 +43,16 @@
 /* in a thread the card is a link, drawn in line with the timeline's cards: no lift, its files as chips */
 .askcard.is-link{display:block;margin:var(--s-1) 0 var(--s-0);background:none;box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);text-decoration:none}
 .askcard.is-link:hover{background:var(--hover)}
+/* it names the thing: a long name wraps rather than be cut, to three lines at most */
+.askcard.is-link .askcard-top .an-name{white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .askcard.is-link .askcard-top>.ico{width:14px;height:14px;color:var(--faint)}
 .askcard-what{margin-top:var(--s-1);color:var(--ink-2);line-height:var(--lh-read);overflow-wrap:anywhere}
+/* the subject of the email an OK sends, on the ask and on the email's own tab */
+.ap-subj{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow-wrap:anywhere}
 /* A rule's or an outbound action's OK binds every field it shows: each is shown whole, wrapped, never cut short. */
 .askcard-rule .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .askcard-values{margin:var(--s-1) 0 0;padding-left:var(--s-3)}
 .askcard-text{white-space:pre-wrap}
-/* and a held reply says so before its reason, the two apart by a gap */
-.askcard-held{display:flex;flex-wrap:wrap;column-gap:var(--s-2)}
-.askcard-held>:first-child{color:var(--muted)}
 .askcard-rule .facts .fact{align-items:start;padding-top:var(--s-1);padding-bottom:var(--s-1)}
 .askcard-files{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-1h)}
 .askcard-files .file{height:28px;margin-top:0;min-width:0;max-width:100%;padding:0 var(--s-2h);border-radius:var(--r-chip);font-size:var(--t-sm);color:var(--ink-2)}
@@ -81,11 +87,11 @@
 }
 /* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
    whole card: the two icons at its start, Request changes and Approve at its end, on one line */
-.askcard .an-row>.askcard-icon{flex:none}
+.askcard .an-row .askcard-icon{flex:none}
 .answer.askcard.is-slim{padding:0;background:none;box-shadow:none}
 .askcard.is-slim .an-row{flex-wrap:nowrap;justify-content:flex-start;margin-top:0}
-.askcard.is-slim .an-row>.grow{flex:1 1 0;min-width:var(--s-2)}
-.askcard.is-slim .an-row>.askcard-note{flex:0 1 auto;margin-right:0}
+.askcard.is-slim .an-row .grow{flex:1 1 0;min-width:var(--s-2)}
+.askcard.is-slim .an-row .askcard-note{flex:0 1 auto;margin-right:0}
 /* the thing it asks about is open beside it (a computer's preview): flat in place, the same size, saying so quietly */
 .answer.askcard.is-current{background:var(--selected);box-shadow:inset 0 0 0 1px var(--line-strong)}
 /* in a sheet whose one row holds its buttons (the Inbox, AskSlot): no card of its own, a strip with the ask's accent at
@@ -106,11 +112,10 @@
 .chat-ok-info{flex:1 1 0;min-width:0;display:flex;align-items:baseline;gap:var(--s-2)}
 .chat-ok-title{flex:0 1 auto;font-weight:var(--w-strong);color:var(--ink);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .chat-ok-sub{flex:1 1 0;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
-.chat-ok-age{flex:none;margin-left:auto;padding-right:var(--s-1);font-size:var(--t-sm);color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chat-ok-age{flex:none;margin-left:auto;padding-right:var(--s-1);font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .chat-ok-acts{flex:none;display:flex;align-items:center;gap:var(--s-1)}
 .chat-ok-more{padding:0 var(--s-2);border:0;background:var(--well);border-radius:var(--r-chip);height:var(--ctl-sm);color:var(--muted);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .chat-ok-more:hover{background:var(--well-2);color:var(--ink)}
-.chat-ok-more:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .chat-ok-go{height:var(--ctl-sm);padding:0 var(--s-2h);font-size:var(--t-sm);white-space:nowrap}
 .chat-ok-go .ico{width:14px;height:14px}
 .chat-ok-head{display:flex;align-items:center;gap:var(--s-2);min-width:0}
@@ -129,14 +134,11 @@
 .chat-ok-bar{display:flex;justify-content:flex-start;align-self:stretch}
 .chat-ok-pill{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2h);border:0;border-radius:var(--r-pill);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink-2);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums;cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .chat-ok-pill:hover{background:var(--well-2);color:var(--ink)}
-.chat-ok-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .chat-ok-done{display:inline-flex;align-items:center;gap:var(--s-1h);align-self:flex-start;height:var(--ctl-sm);padding:0 var(--s-2h);border-radius:var(--r-pill);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong)}
 .chat-ok-done .ico{width:14px;height:14px;color:var(--st-done)}
 
 :where(html[data-layout="cards"]){
   .answer.askcard.chat-ok{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3)}
-  /* a card in a chat names the thing: on a phone it wraps rather than be cut, to three lines at most */
-  .askcard.is-link .askcard-top .an-name{white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
   /* the thing takes the card's width (Send email to <name>, read whole), its subject and time under it, and Review & send
      with the rest on a line of their own below */
   .chat-ok-row{flex-wrap:wrap;row-gap:var(--s-1h)}

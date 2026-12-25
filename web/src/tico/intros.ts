@@ -17,9 +17,6 @@ export interface Intro {
   beats?: readonly Beat[];
 }
 
-/* The Agent bar open beside the page, or its tucked edge when it is folded. */
-const AGENT_BAR: Beat = { sel: '.pane.chat-2, .shell-edge[data-edge="chat"]', label: 'Talk to its agent' };
-
 export const INTROS: Readonly<Record<string, Intro>> = {
   tasks: {
     line: 'Everything your agents made, in order of what moves the goal.',
@@ -28,10 +25,10 @@ export const INTROS: Readonly<Record<string, Intro>> = {
       { sel: '[data-target="tasks:new"]', label: 'Ask for something new' },
     ],
   },
-  products: { line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
-  risk: { line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
-  listening: { line: 'What customers say everywhere, sorted into themes.', beats: [AGENT_BAR] },
-  contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR] },
+  products: { line: 'What you sell, watched by an agent.' },
+  risk: { line: 'What could stop you winning, found before it bites.' },
+  listening: { line: 'What customers say everywhere, sorted into themes.' },
+  contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.' },
   finance: {
     line: 'Bring in your books. Get a P&L, and give agents budgets.',
     beats: [{ sel: '.page-tabs a[href*="tab=budgets"]', label: 'Agents spend only what you budget' }],

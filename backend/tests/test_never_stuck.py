@@ -1226,7 +1226,7 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
     time_machine.shift(timedelta(minutes=1))
     closed = health._never_stuck_check(c, "0", full=True, filing=False)
     assert closed["counts"]["no_one"] == 0 and closed["status"] == "ok" and closed["at"] == check["at"]
-    assert "Read at" in closed["summary"] and "Read at" not in check["summary"]
+    assert "Read on" in closed["summary"] and "Read at" not in check["summary"]
 
 
 class _Store:

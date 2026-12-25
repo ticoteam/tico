@@ -52,7 +52,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Subscriptions | Provider logins and usage for a computer's own sign-in. |
 | Team chart | Humans and bots, and who reports to whom. |
 | Bots | The bots a person can see, and their live status. |
-| Computers | The computers that run bots: what each one runs at once. |
+| Computers | The computers that run bots: what each one runs at once, and the commands agents run on their Pool. |
 | Conversations | Chats with bots: send, list, and stream replies. |
 | Tasks | Work assigned to people and bots. |
 | Pipelines | The stages a task goes through and what it takes to leave each one. |
@@ -170,7 +170,8 @@ Whatever the credential, the caller is a human on your roster and sees what that
 only files, updates and closes tasks, such as your product's backend, uses a service key instead,
 `Authorization: Bearer tico_sk_...`: it is no one on your roster and reaches `POST /api/v2/inbound/tasks` and nothing
 else ([service-keys.md](service-keys.md)). A booking page uses one of scope `availability`, which reads open times and books
-([availability.md](availability.md)).
+([availability.md](availability.md)). A system that reads the bookings made uses one of scope `bookings`, which only
+lists them ([service-keys.md](service-keys.md#bookings-keys)).
 A person's skills helper holds a device token, `Authorization: Bearer tico_sd_...`: it is that person, but reaches only
 the skills marketplace, its zips and the helper's two reports ([skills.md](skills.md#peoples-claude-code)).
 
@@ -188,7 +189,7 @@ included:
   `403 forbidden` with what is missing. A task, update, file or run of a bot they cannot read is left out of
   lists (counts and pages included) and answers `403` when asked for by id.
 - `GET /api/v2/bots/{bot}` is one bot: its profile if the caller can see it, its status, queue and goals too if they can
-  read it. `GET /api/v2/bots/{bot}/routines` needs Read, and so do a bot's goals on the Goals
+  read it. `GET /api/v2/automations?owner={bot}` (its routines) needs Read, and so do a bot's goals on the Goals
   routes ([goals-and-kpis.md](goals-and-kpis.md)); a team goal is visible to everyone.
 - `GET /api/v2/bots/{bot}/access` and `PUT /api/v2/bots/{bot}/access` read and set the three audiences, for the
   bot's managers: `{"see": {"everyone": true}, "read": {"teams": ["legal"]}, "write": {"everyone": true}, "revision": 3}`.
@@ -197,14 +198,16 @@ included:
 ## Rate limits and size limits
 
 Each API client has a fair share of the server, so one script cannot slow everyone else: an API token or service key
-runs at most 4 requests at once and 240 a minute, a bot or a person's Assistant 8 at once and 600 a minute. Past
+runs at most 4 requests at once and 300 a minute, a bot or a person's Assistant 8 at once and 600 a minute. Past
 either, the request is refused at once with `429 rate_limited`, a `Retry-After` header and the same seconds in
 `retry_after`; the `tico` client waits that long, a minute at most, and sends it again. A person's own sign-in has a ceiling of 24 at once and 600 a minute, across
 all their tabs; `/api/v2/events`, `/api/v2/me`, file thumbnails and the team icon do not count toward it. Reading a whole
-task (`GET /api/v2/tasks/{task}` without `?view=detail`) is limited to 2 at once and 60 a minute for each client, on top
-of its own limit. Runners have no limit. The server's operator changes the numbers with
+task (`GET /api/v2/tasks/{task}` without `?view=detail`) is limited to 2 at once and 300 a minute for each client, on top
+of its own limit. The social routes (`/api/v2/social/…`) are limited to 120 a minute for each client in the same way,
+since they share the company's Tico HQ allowance with its rule checks: read a page of posts, not one post at a time.
+Runners have no limit. The server's operator changes the numbers with
 `TICO_FAIR_SHARE_<KIND>_CONCURRENT` and `TICO_FAIR_SHARE_<KIND>_PER_MINUTE`, where the kind is `TOKEN`, `BOT`, `SESSION`
-or `FULL_TASK` (0 is no limit). Writes are limited to 2 MB
+or `FULL_TASK` (0 is no limit), and `TICO_FAIR_SHARE_SOCIAL_PER_MINUTE`. Writes are limited to 2 MB
 (uploads and meeting imports 20 MB, `413 too_large`), a few actions have a daily budget (`429`), and each open live
 stream costs the server a small read every second. [custom-frontend.md](custom-frontend.md#rate-limits) has the
 guidance.
@@ -244,8 +247,8 @@ routes: `done`, `move`, `owner`, `snooze`, `unsnooze`, `try-again` and `asks`, e
 refusal is a 409 that says what is missing and what may be done next. The routes and the task as JSON are in
 [Tasks](tasks.md#api).
 
-A mover may pass an imported task's own `number` (`422 duplicate` when it is taken), and `#18945` (`%2318945` in a URL)
-works wherever a task id does. `GET /api/v2/tasks` takes `owner`, `requester`, `status` (`open`, `done`, `closed`),
+A mover may pass an imported task's own `number` (`422 duplicate` when it is taken), and a task's number,
+`18945` or `#18945` (`%2318945` in a URL), works wherever a task id does. `GET /api/v2/tasks` takes `owner`, `requester`, `status` (`open`, `done`, `closed`),
 `label`, `number` and `sort` (`queue` or `finished`). A client that polls asks `updated_since=<ISO 8601 with a
 timezone>`
 for only the tasks changed after that instant, and `brief=true` to leave out bodies and acceptance criteria.

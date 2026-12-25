@@ -1,5 +1,5 @@
 # pyright: strict
-"""Remote MCP servers as Tools (docs/credential-vault.md#mcp-servers): Tools › Add › MCP server.
+"""Remote MCP servers as Tools (docs/credential-vault.md#mcp-servers): Library > Apps.
 
 An MCP tool is an API tool (backend/api_tools.py) with `mcp_url`: the server's address. Its key is reached two ways:
 - **Token**: a pasted personal access token or API key, stored as the tool's key in the vault, sent as
@@ -472,7 +472,9 @@ def store_sign_in(c: Any, vault: Any, tool: Any, actor: str, tokens: Json) -> st
     ).fetchone()
     if other is not None:
         raise Problem(
-            "key_level", f"{tool['name']} already has a Read and write key. Delete it in Tools > {tool['name']}", 409
+            "key_level",
+            f"{tool['name']} already has a Read and write key. Delete it in Library > Apps > {tool['name']}",
+            409,
         )
     cid = existing["id"] if existing else H.new_id()
     ciphertext, nonce = vault.cipher.encrypt(c, cid, encode(tokens))
@@ -584,7 +586,7 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             "check",
             f"{tool['name']} has no stored key. "
             + ("Sign in" if _meta(tool) else "Add one")
-            + f" in Tools > {tool['name']}",
+            + f" in Library > Apps > {tool['name']}",
             409,
         )
     results: list[tuple[Any, bool, int | None, str]] = []
@@ -952,7 +954,7 @@ def start(store: Any, vault: Any, settings: Any, who: Any, tool_id: str) -> dict
         TA.require(c, who, TA.tool(), action=TA.EDIT, admins=vault.admins, auth=vault.auth)
         tool = api_tools._readable(c, who, tool_id, vault.admins)
     if not tool["mcp_url"] or not _meta(tool):
-        raise Problem("sign_in", f"{tool['name']} has no sign-in. Add a token in Tools > {tool['name']} > Keys", 409)
+        raise Problem("sign_in", f"{tool['name']} has no sign-in. Add a token in Library > Apps > {tool['name']}", 409)
     meta = register(store, vault, settings, tool)
     verifier, challenge = mcp_client.pkce()
     state = secrets.token_urlsafe(32)

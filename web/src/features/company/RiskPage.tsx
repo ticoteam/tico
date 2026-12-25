@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useRef, useState, type ReactNode } from 'react';
+import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { useIdentities } from '@/data';
 import { Field } from '@/kit/Field';
@@ -14,7 +15,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { Table, Tr } from '@/kit/Table';
 import { toast } from '@/kit/Toast';
-import { fmtAge, fmtDate, fmtMoney } from '@/lib';
+import { fmtDate, fmtMoney } from '@/lib';
 import { FiguresStrip, List, PageMore, Record, RecordPanel, Section, SidePanel } from '@/pagekinds';
 import type { MatterDate, Risk, RiskDetail } from '@/api/schema';
 import { Markdown } from '@/kit/Markdown';
@@ -173,7 +174,7 @@ function LiveRisk({ risk: r, matters, selected }: { risk: Risk; matters: MatterR
             <NewPill m={m} />
             <span className="rk-stage">{m.task.stage ?? ''}</span>
             <Face id={m.task.owner_id} />
-            <span className="row-age">{m.task.created_at ? fmtAge(m.task.created_at) : ''}</span>
+            {m.task.created_at ? <Ago at={m.task.created_at} className="row-age" /> : <span className="row-age" />}
           </PanelLink>
         ))}
       {open && r.closed > 0 && (
@@ -527,8 +528,8 @@ function KeyDate({ task, d }: { task: string; d: MatterDate }) {
   const late = isLate(d);
   return (
     <>
-      <div className={d.done_at ? 'dt kd is-done' : 'dt kd'} data-target={`date:${d.id}`}>
-        <span className="dt-mark">
+      <div className={d.done_at ? 'kd is-done' : 'kd'} data-target={`date:${d.id}`}>
+        <span className="kd-mark">
           <button type="button" className="kd-tick" aria-label={d.done_at ? 'Mark not done' : 'Mark done'} aria-pressed={!!d.done_at} onClick={() => void change.run({ task, date: d.id, done: !d.done_at })}>
             {d.done_at ? <Icon name="check" /> : <i className="hollow" />}
           </button>
@@ -667,8 +668,8 @@ function MatterDates({ row }: { row: MatterRow }) {
         <KeyDate key={d.id} task={task} d={d} />
       ))}
       {dates.map((d) => (
-        <div key={`${d.id}:${d.due_on}`} className={d.mark ? 'dt is-done' : 'dt'}>
-          <span className="dt-mark">
+        <div key={`${d.id}:${d.due_on}`} className={d.mark ? 'kd is-done' : 'kd'}>
+          <span className="kd-mark">
             <DateMark d={d} />
           </span>
           <Go to={BASE} search={{ risk, panel: `due:${d.id}:${d.due_on}` }} className="row-title">
@@ -676,7 +677,7 @@ function MatterDates({ row }: { row: MatterRow }) {
           </Go>
           <span className={!d.mark && soon(d.due_on) ? 'row-age is-due-soon' : 'row-age'}>{fmtDate(d.due_on)}</span>
           {d.mark?.proof && (
-            <div className="dt-proof">
+            <div className="kd-proof">
               <span className="chip-file">
                 <Icon name={d.mark.proof.kind === 'email' ? 'mail' : d.mark.proof.kind === 'file' ? 'file' : 'link'} />
                 <span>{proofWords(d.mark.proof)}</span>
@@ -821,7 +822,7 @@ function RiskSections({ d, open }: { d: RiskDetail; open?: string }) {
               <span className="rk-forum">{m.matter?.forum}</span>
               <span className="rk-stage">{m.task.stage}</span>
               <Face id={m.task.owner_id} />
-              <span className="row-age">{m.task.created_at ? fmtAge(m.task.created_at) : ''}</span>
+              {m.task.created_at ? <Ago at={m.task.created_at} className="row-age" /> : <span className="row-age" />}
             </PanelLink>
           ))}
         </Section>

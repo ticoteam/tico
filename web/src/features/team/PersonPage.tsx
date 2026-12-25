@@ -190,6 +190,8 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
   const role = access?.people.find((x) => x.id === id);
   const admin = access?.you === 'owner' || access?.you === 'admin';
   const self = me?.id === actor.id;
+  const passwords = !!access?.account_password;
+  const removable = role?.removable !== false && role?.role !== 'owner';
   const manage = !!reach?.you?.manage;
   const team = teamOf(groups.data ?? [], 'person', id);
   const boss = useActorIdentity(p?.reports_to);
@@ -243,12 +245,14 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
               </LabelValue>
             )}
           </Facts>
-          {admin && !self && (
+          {admin && !self && (passwords || removable) && (
             <Foot>
-              <button className="verb" type="button" onClick={() => setEditing('password')}>
-                Make a password
-              </button>
-              {role?.removable !== false && role?.role !== 'owner' && (
+              {passwords && (
+                <button className="verb" type="button" onClick={() => setEditing('password')}>
+                  Make a password
+                </button>
+              )}
+              {removable && (
                 <button className="verb" type="button" onClick={() => setEditing('remove')}>
                   Remove from {company}
                 </button>
@@ -308,7 +312,8 @@ function SlackRow({ t }: { t: SlackThread }) {
  * else, and while it loads or if it fails, the column goes on without it.
  */
 function SlackSection({ id, path, handle }: { id: string; path: string; handle?: string }) {
-  const { data: threads } = useQuery(slackQuery(id));
+  const me = useQuery(meQuery).data;
+  const { data: threads } = useQuery({ ...slackQuery(id), enabled: !!me && (me.role === 'owner' || bareId(me.id) === id) });
   if (!threads) return null;
   if (!threads.length)
     return (

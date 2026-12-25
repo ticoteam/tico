@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import Query, Request
 from pydantic import Field
 
-from . import api_routing, cloud_machines as CM, compute_pool, hubdb_pools as pools
+from . import api_routing, cloud_machines as CM, cloud_machines_pressure, compute_pool, hubdb_pools as pools
 from .api_contract import api_v2
 from .api_answers.pools import PoolSummary, PoolList, PoolDetail, PoolMembership, PoolDeleted
 from .store import encode
@@ -30,6 +30,7 @@ class PoolChange(Contract):
     pause_minutes: int | None = Field(None, ge=5, le=1440)
     grow_storage: bool | None = None
     burst_enabled: bool | None = None
+    guidance: str | None = Field(None, max_length=1000)
 
 
 class PoolMember(Contract):
@@ -87,6 +88,7 @@ def show_pool(request: Request, pool: str, deps: Injected):
             **found,
             "members": pools.members(c, found["id"]),
             "bots": [b["slug"] for b in bots if (access.get(b["id"]) or {}).get("see")],
+            "week": cloud_machines_pressure.week(c, found["id"]),
         }
 
 
@@ -99,8 +101,10 @@ def update_pool(request: Request, pool: str, body: PoolChange, deps: Injected):
             raise Problem("validation", "Unknown Tico machine size", 422)
         if body.name:
             fields["name"] = body.name.strip()
+        if body.guidance is not None:
+            fields["guidance"] = body.guidance.strip()
         pools.update(c, found["id"], fields)
-        if found["is_default"] and fields.keys() - {"name", "burst_enabled"}:
+        if found["is_default"] and fields.keys() - {"name", "burst_enabled", "guidance"}:
             mode = body.tico_machines_mode or found["tico_machines_mode"]
             if body.tico_machines_count is not None and body.tico_machines_mode is None:
                 mode = "fixed"

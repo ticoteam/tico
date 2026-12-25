@@ -44,7 +44,7 @@ and a maximum). Use maintenance for guardrails.
 
 - `tico goal list`: the plans and goals.
 - `tico goal list --all`: current goals.
-- `tico goal create ... --bet <id>`: a goal you own, tied to a bet.
+- `tico goal create --owner me --title "<words>"`: a goal you own; `--parent <id>` ties it to the goal it supports.
 - `tico goal checkin <id> "<words>"`: the weekly check-in.
 - `tico goal status`: how goals stand.
 - `tico proposal create ...`: a change to someone else's goal, a target, or the strategy.

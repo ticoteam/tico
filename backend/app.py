@@ -632,7 +632,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import system_routines
 
             def recorded(key, work):
-                # One system routine's run, recorded for Settings > Routines (backend/system_routines.py).
+                # One system routine's run, recorded for Automations > Routines (backend/system_routines.py).
                 with system_routines.recording(store, key) as run:
                     work()
                     run.did("Done", quiet=True)
@@ -718,7 +718,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
                         logging.getLogger("tico.scheduler").error("Scheduler tick failed: %s", type(exc).__name__)
                 try:
-                    # Seconds between beats (Automations > Heartbeat), read each pass: 10 by default, 5 to 60.
+                    # Seconds between beats (Automations > Routines > Heartbeat), read each pass: 10 by default, 5 to 60.
                     await asyncio.wait_for(
                         stop.wait(), timeout=await workers.offload("scheduler", fenced(heartbeat.interval), store)
                     )
@@ -787,6 +787,14 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
             retention = thread_retention.Retention(store)
             loops.start(retention.periodic())
+            # Commands agents run on their Pool (backend/compute_jobs.py): placed, taken back and dropped.
+            from . import compute_jobs
+
+            loops.start(compute_jobs.Upkeep(store, execution).periodic())
+            # Decide moves an agent when a computer is full or its Pool has guidance (backend/pool_keeper.py).
+            from . import pool_keeper
+
+            loops.start(pool_keeper.Keeper(store, execution).periodic())
             workers.task("scheduler", schedule_loop())
             loops.start(app.state.directory.periodic(telemetry))
             loops.start(app.state.granola.periodic())
@@ -962,6 +970,7 @@ def _mutation(auth, store):
                 with H.refusal_task(task_id):
                     if task_id:
                         H._writer(c, request.state.identity.actor, task_id=task_id)
+                    credential_cards.scrub_words(request.state.identity.attempt_id, request.url.path, body)
                     return fn(c)
             except H.Refused as exc:
                 exc.private = getattr(exc, "private", False) or H.PRIVATE_WRITE.get()
@@ -2018,9 +2027,10 @@ def _configure_features(
     api_routing.include(app, pools.router)
     cloud_machines.wire(app, settings, store, execution)
     api_routing.include(app, cloud_machines.router)
-    from . import compute_pool
+    from . import compute_jobs, compute_pool
 
     api_routing.include(app, compute_pool.router)
+    api_routing.include(app, compute_jobs.router)
     api_routing.include(app, company_server.router)
     from .modules.support import support_access
 

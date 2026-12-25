@@ -233,7 +233,7 @@ SPEND_ACTION = "judge.spend"
 
 
 def saved_cap(c):
-    """The monthly cap saved in Automations > Maintenance (registry_metadata `maintenance`, `monthly_cap_usd`), or None
+    """The monthly cap saved in Automations > Routines > Maintenance (registry_metadata `maintenance`, `monthly_cap_usd`), or None
     when none is saved: the environment's setting then holds."""
     row = c.execute("SELECT value FROM registry_metadata WHERE key='maintenance'").fetchone()
     try:

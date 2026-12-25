@@ -28,6 +28,27 @@ import { SelectBar, StageMenu } from './many';
 import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
+
+/** The editor's place while its code loads, so the board beside it is drawn once, at the width it keeps. No Panel of its
+    own: that would take the focus, and the editor could not give it back to what opened it. */
+function EditorFrame({ panel, p, onClose }: { panel: string; p: Pipeline | undefined; onClose: () => void }) {
+  const stage = panel.startsWith('stage:') ? p?.stages.find((s) => `stage:${s.id}` === panel)?.name : undefined;
+  const cards = useCards();
+  return (
+    <aside className="pane side pnl" aria-busy="true">
+      <header className="side-head">
+        {cards && (
+          <button type="button" className="ib back pk-back" aria-label="Back" title="Back" onClick={onClose}>
+            <Icon name="chevron" className="flip" />
+          </button>
+        )}
+        <b>{panel === 'new-pipeline' ? 'New pipeline' : (stage ?? p?.name ?? 'Pipeline')}</b>
+        <span className="grow" />
+        {!cards && <IconButton icon="close" label="Close" quiet onClick={onClose} />}
+      </header>
+    </aside>
+  );
+}
 import { Blocks, Faces, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
 import { PipelinePick } from './PipelinePick';
 import {
@@ -55,6 +76,7 @@ import { stripTitleTags } from '@/lib/titleTags';
 import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
 import { StepSwipe, tomorrowMorning } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
+import './pending.css';
 import './tasks.css';
 import { closingKeyboard } from '@/lib/keyboard';
 
@@ -153,7 +175,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     }
   }
   const editorPanel = search.panel ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<EditorFrame panel={search.panel} p={p} onClose={() => setPanel(undefined)} />}>
       <TasksEditorPanel
         pipeline={pipeline}
         p={p}
@@ -192,7 +214,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     ...head,
     title: p?.name ?? 'Tasks',
     crumb: p ? <PipelinePick pipelines={pipes} current={p.id} /> : true,
-    search: !cards || finding || search.q ? <TaskFind search={search} focus={finding} placeholder="Find" /> : undefined,
+    // by pipeline: words still settling as another one is opened stay behind with the board they were typed on
+    search: !cards || finding || search.q ? <TaskFind key={pipeline} search={search} focus={finding} placeholder="Find" /> : undefined,
     actions: (
       <>
         {cards && (
@@ -341,7 +364,7 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
     });
   };
   const editorPanel = search.panel ? (
-    <Suspense fallback={null}>
+    <Suspense fallback={<EditorFrame panel={search.panel} p={p} onClose={() => setPanel(undefined)} />}>
       <TasksEditorPanel
         pipeline={pipeline}
         p={p}
@@ -633,9 +656,9 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
     zones: COLUMN,
     controls: '.tk-more, .card-quick',
     drop: (zone, card) => {
-      if (zone.contains(card)) return;
       const task = card.getAttribute('data-task') ?? '';
       const to = zone.getAttribute('data-target')?.slice('stage:'.length) ?? '';
+      if (rows.find((t) => t.id === task)?.stage_id === to) return;
       const name = p.stages.find((s) => s.id === to)?.name;
       void move.run({ task, to }).then((r) => {
         if (!r.ok) return;

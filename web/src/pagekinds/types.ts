@@ -80,8 +80,6 @@ export interface StateProps {
       didn't load · server restarting"); they are read again by themselves when that could help, and Try again shows
       only when it could not. */
   reads?: readonly FailedRead[];
-  /** Fault: Try again calls this (instead of reading `reads` again). Without `reads`: "<title> did not load". */
-  onRetry?: () => void;
   /** No access: who can share it ("Maya Okafor can share it with you.") and the ways out. */
   noAccess?: { text?: string; actions?: ReactNode };
 }

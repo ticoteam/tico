@@ -465,6 +465,9 @@ and what a merge would move. `POST /api/v2/tasks/{id}/merge` takes `{"into": "<o
 ## Related tasks
 
 A relation is a note between two tasks. A task never waits on one, except an order in Merge.
+Anyone who can read both tasks, an agent too, can add `related`, `duplicate_of` or `follow_up`, and take off one they
+added. An order is set by whoever can change the later task. Taking off someone else's link needs the right to change
+both tasks.
 
 | Kind | Means |
 |---|---|
@@ -804,7 +807,7 @@ refusal never counts toward a bot's quarantine.
 | `POST /api/v2/tasks/{id}/done` | `note?, version` | the work of this stage is finished |
 | `POST /api/v2/tasks/{id}/move` | `to, why?, version` | forward, push past, back, done, close, reopen |
 | `POST /api/v2/tasks/{id}/move` | `to_pipeline, to?, why?, version` | to another pipeline |
-| `POST /api/v2/tasks/move` | `ids` or `from: {pipeline, stage}`, `to_pipeline?, to?, why?` | many: to another pipeline, or (`to` alone) each in its own: `{batch_id, moved, skipped: [{id?, code, reason}]}`, at most 500 |
+| `POST /api/v2/tasks/move` | `ids` or `from: {pipeline, stage}`, `to_pipeline?, to?, why?, undo?` | many: to another pipeline, or (`to` alone) each in its own: `{batch_id, moved, skipped: [{id?, code, reason}]}`, at most 500 |
 | `POST /api/v2/tasks/owner` | `ids` or `from`, `owner, why?` | reassign many; a person's: `{batch_id, changed, unchanged, skipped}` |
 | `POST /api/v2/tasks/snooze` | `ids` or `from`, `until?, why?` | snooze many; a person's: as above |
 | `POST /api/v2/tasks/{id}/owner` | `owner, why?, version` | reassign |

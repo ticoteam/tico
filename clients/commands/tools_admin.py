@@ -138,7 +138,7 @@ def tool_vendor(api, args):
 
 @tool(
     "tico_tool_google",
-    "How Google Email and Calendar connect here, as Tools > Email shows it: the Workspace key (`workspace`, a "
+    "How Google Email and Calendar connect here, as Library > Apps > Email shows it: the Workspace key (`workspace`, a "
     "replacement waiting in `pending`), the OAuth app personal sign-in uses (`oauth`: configured, source, redirect_uri), "
     "what Tico may do in Google (`permissions`), whether the caller may set it up (`can_admin`), their own mailbox "
     "(`me`), and for an admin, Agent Ops or the Tools Owner each person's mailbox and whether it is connected "

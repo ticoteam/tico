@@ -94,7 +94,7 @@ def test_no_value_can_reach_the_row(api):
     # The heartbeat copy other pages read does not carry the list at all.
     assert (
         "tools"
-        not in json.loads(api.get("/api/v2/operations", headers=headers()).text)["machines"][0]["readiness"]["bots"][
+        not in json.loads(api.get("/api/v2/operations", headers=headers()).text)["computers"][0]["readiness"]["bots"][
             "ops"
         ]
     )

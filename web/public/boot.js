@@ -17,7 +17,8 @@
     var palette = document.createElement('link');
     palette.id = 'tico-palettes';
     palette.rel = 'stylesheet';
-    palette.href = new URL('looks/palettes.css', document.currentScript.src).href;
+    // from /boot.js in development and /next/assets/boot-<hash>.js in a build (vite.config.ts)
+    palette.href = new URL('../looks/palettes.css', document.currentScript.src).href;
     palette.onerror = function () { palette.remove(); };
     document.head.appendChild(palette);
     theme = theme === 'garden' || theme === 'sky' ? 'light' : 'dark';
@@ -34,6 +35,13 @@
   if (levels.indexOf(motion) < 0) motion = read('motion.v1');
   if (levels.indexOf(motion) < 0) motion = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'more';
   root.setAttribute('data-motion', motion);
+  // The text face, asked for before the styles that name it (tokens.css), so the first words are drawn in it and do not
+  // change width. Not a preload link: index.html says why.
+  try {
+    var face = new FontFace('Atkinson Hyperlegible Next', 'url("' + new URL('fonts/atkinson-hyperlegible-next.woff2', document.currentScript.src).href + '") format("woff2")', { weight: '200 800', style: 'normal', display: 'swap' });
+    document.fonts.add(face);
+    face.load().catch(function () { document.fonts.delete(face); });
+  } catch { /* no FontFace: the stylesheet's own loads */ }
   // Phone cards or sheets, as src/shell/layout.ts modeFor decides (CARDS_AT, SHEETS_AT): every phone style switches on
   // this one attribute, so it is set before the first paint and kept on resize for screens with no frame (sign-in,
   // the desktop's call window). The frame writes the same value from the same rule.

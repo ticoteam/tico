@@ -311,7 +311,7 @@ def test_a_failing_sleeping_job_diagnostic_does_not_break_computer_listings(clou
         'job_refusal' if check == 'task' else 'login_refusal',
         task_check if check == 'task' else per_job_login,
     )
-    for path, key in [('computers', 'computers'), ('operations', 'machines')]:
+    for path, key in [('computers', 'computers'), ('operations', 'computers')]:
         checked.clear()
         rows = {row['id']: row for row in get(cloud.api, path)[key]}
         counts = rows[computer['runner_id']]['turn_counts']
@@ -341,7 +341,7 @@ def test_resting_computer_splits_job_waits_without_a_stale_sample_label(cloud):
     waiting_task(cloud)
     work(cloud)
     rid = computer['runner_id']
-    for path, key in [('computers', 'computers'), ('operations', 'machines')]:
+    for path, key in [('computers', 'computers'), ('operations', 'computers')]:
         row = next(row for row in get(cloud.api, path)[key] if row['id'] == rid)
         waits = row['turn_counts']['waits']
         assert sum(w['count'] for w in waits) == 2

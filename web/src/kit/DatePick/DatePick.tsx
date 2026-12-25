@@ -15,13 +15,14 @@ export type DatePickProps = {
   placeholder?: string;
   disabled?: boolean;
   error?: boolean;
+  autoFocus?: boolean;
 };
 
 const WEEK = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
 /** A date field that opens a month to pick a day from, with a time under it. */
-export function DatePick({ label, labelHidden = false, value, onValueChange, withTime = true, placeholder, disabled = false, error = false }: DatePickProps) {
+export function DatePick({ label, labelHidden = false, value, onValueChange, withTime = true, placeholder, disabled = false, error = false, autoFocus }: DatePickProps) {
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState(() => startOfMonth(value ?? new Date()));
   const [draft, setDraft] = useState<Date | null>(value);
@@ -90,6 +91,7 @@ export function DatePick({ label, labelHidden = false, value, onValueChange, wit
       type="button"
       className={['field is-date', error && 'is-error', disabled && 'is-disabled'].filter(Boolean).join(' ')}
       disabled={disabled}
+      autoFocus={autoFocus}
       aria-labelledby={`${ids}l ${ids}v`}
     >
       <Icon name="calendar" />
@@ -190,11 +192,11 @@ function monthName(d: Date) {
 function dayName(d: Date) {
   return dayFmt.format(d);
 }
-/** "Tue, Nov 24, 10:15 AM", with the year only when it is not this year. */
+/** "Tue, Nov 24, 10:15 AM". In another year the year is said, and with a time it takes the weekday's room: one line. */
 function formatValue(d: Date, withTime: boolean) {
   const year = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
   return new Intl.DateTimeFormat('en-US', {
-    weekday: 'short',
+    weekday: year && withTime ? undefined : 'short',
     month: 'short',
     day: 'numeric',
     year,

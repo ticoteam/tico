@@ -8,6 +8,7 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Markdown } from '@/kit/Markdown';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
@@ -15,7 +16,7 @@ import { fmtDate, fmtMoney, isTico, TICO_NAME } from '@/lib';
 import { ReadFault, SidePanel } from '@/pagekinds';
 import { BoardItemEditor, BoardView, type ItemRef } from './BoardEditor';
 import { routineBoard, takesTemplate } from './board';
-import { Ends, Face, HeadSwitch, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, useWhoName, Verb, Word } from './parts';
+import { Ends, Face, HeadSwitch, NoRuns, PanelRead, press, pressOut, RemoveItem, useConfirmRemove, useName, useWhoName, Verb, Word } from './parts';
 import { hooksQuery, reposQuery, routineQuery, routinesQuery, runsQuery, useEndRefresh, versionsQuery } from './queries';
 import { ApplyTemplate } from './Templates';
 import type { OnlyIf, Routine, Trigger, Version } from './types';
@@ -140,11 +141,13 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
       {step?.prompt && (
         <section className="rail-sec">
           <h3>Instruction</h3>
-          <p className="inst t-read">{step.prompt}</p>
+          <div className="inst t-read">
+            <Markdown text={step.prompt} compact flow />
+          </div>
         </section>
       )}
       {board && <BoardView routine={r} board={board} onOpen={setItem} />}
-      {!tmp && <Runs id={r.id} />}
+      {!tmp && <Runs id={r.id} runnable={!r.readonly} />}
       {remove.node}
       {testing && <TestRun routine={r} onClose={() => setTesting(false)} />}
       {applying && <ApplyTemplate routine={r} onClose={() => setApplying(false)} />}
@@ -195,7 +198,7 @@ function TestRun({ routine, onClose }: { routine: Routine; onClose: () => void }
       description={dropped ? "Dropped by the trigger's filters" : undefined}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => go()}>
@@ -334,7 +337,7 @@ function HoldLine({ routine, held, dropped }: { routine: Routine; held: number; 
         alert
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsking(false)}>
+            <Button onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button
@@ -413,22 +416,26 @@ function OnlyIfFact({ value }: { value: OnlyIf }) {
   return <LabelValue label="Only if">{onlyIfWords(value, stageName, who)}</LabelValue>;
 }
 
-function Runs({ id }: { id: string }) {
+/** `runnable`: a built-in that only shows work Tico runs itself has nothing to run now. */
+function Runs({ id, runnable }: { id: string; runnable: boolean }) {
   const runs = useQuery(runsQuery(id));
   const list = runs.data ?? [];
   return (
     <section className="rail-sec">
       <h3>
         Last runs
-        <Verb onClick={() => void press('routines.runNow', { routine: id })} target={`routine-runs:${id}`}>
-          Run now
-        </Verb>
+        {runnable && (
+          <Verb onClick={() => void press('routines.runNow', { routine: id })} target={`routine-runs:${id}`}>
+            Run now
+          </Verb>
+        )}
       </h3>
       {runs.isError && (
         <Word>
           <ReadFault what="Runs" reads={[runs]} inline />
         </Word>
       )}
+      {runs.data?.length === 0 && <NoRuns />}
       {list.map((run) => {
         const at = run.started_at ?? run.finished_at;
         // A skipped run (its Only if, or dropped mid-run): one dim word, its reason on hover; a cost only when work was done.

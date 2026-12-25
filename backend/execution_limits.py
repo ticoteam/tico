@@ -382,11 +382,12 @@ def continuation_thread(c: Any, job_id: Any, loads: Any = None):
     return row["thread_id"] if row else None
 
 
+# Its WHERE repeats the partial index attempts_bot_limited_finished word for word, or SQLite cannot use it.
 LAST_LIMIT_SQL = (
     "SELECT id,finished_at,json_extract(result,'$.limit_resets_at') AS resets_at "
     "FROM attempts WHERE bot_id=? AND state IN ('failed','interrupted') "
-    "AND finished_at IS NOT NULL AND json_extract(result,'$.limited')=1 "
-    "AND json_extract(result,'$.check') IS NULL "
+    "AND finished_at IS NOT NULL AND CASE WHEN json_valid(result) THEN json_extract(result,'$.limited') END=1 "
+    "AND CASE WHEN json_valid(result) THEN json_extract(result,'$.check') END IS NULL "
     "ORDER BY finished_at DESC LIMIT 1"
 )
 
@@ -501,15 +502,15 @@ def empty_fallback_interruption(c: Any, settings: Any, row: Any, result: Any):
     """An acknowledged terminal interruption with complete telemetry, before any output or effects."""
     E = _E()
     field = E.login_holds.field
-    hold = E.own_login_hold(c, settings, row['bot_id'])
     if not (
-        hold.get('reset')
-        and field(result, 'outcome') == 'interrupted'
+        field(result, 'outcome') == 'interrupted'
         and field(result, 'primary_held')
         and field(result, 'fallback')
         and not field(result, 'text')
-        and (hold.get('until') or '') > E.H.now()
     ):
+        return False
+    hold = E.own_login_hold(c, settings, row['bot_id'])
+    if not hold.get('reset') or (hold.get('until') or '') <= E.H.now():
         return False
     job = c.execute("SELECT * FROM jobs WHERE id=?", (row['job_id'],)).fetchone()
     facts = E.retry_facts(c, job, row['started_at'], E.H.now())
@@ -642,17 +643,22 @@ def cooling_off_loads(c: Any):
     (model_subscriptions.held_plan's live=True)."""
     E = _E()
     from . import claim_loads, roster_clock
-    from .read_cache import cache, prime
+    from .read_cache import cache, one_col, prime
 
     if cast(Any, cache)(c) is None:
         return None
     shared = roster_clock.configs(c)
     configs = (
-        {r["bot"]: r for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")}
+        {
+            r["bot"]: E.BS.OneRow((r["config"],))
+            for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")
+        }
         if shared is None
         else {bot: E.BS.OneRow((text,)) for bot, text in shared.items()}
     )
-    places = {r["bot"]: r for r in c.execute("SELECT runner_id,bot FROM assignments")}
+    places = {
+        r["bot"]: one_col("runner_id", r["runner_id"]) for r in c.execute("SELECT runner_id,bot FROM assignments")
+    }
     bots = configs.keys() | places.keys()
     cast(Any, prime)(c, E.BS.ONE_SQL, {(b,): configs.get(b) for b in bots})
     cast(Any, prime)(c, E.PLACE_SQL, {(b,): places.get(b) for b in bots})

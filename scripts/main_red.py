@@ -14,7 +14,7 @@ the newest green run on main before it whose candidate is an ancestor of C:
   request for changes). Tico ingests pull request reviews (backend/github.py, pull_request_review), and a bot's review
   becomes a note that wakes the pull request's owner. A review GitHub refuses becomes one comment instead.
 - More than three suspects, and every likely break a pytest node id: the alarm leaves the reviews to the bisect job
-  (.github/workflows/main-red.yml, on RunsOn). The bisect runs the failing tests at the red candidate, then at the
+  (.github/workflows/main-red.yml). The bisect runs the failing tests at the red candidate, then at the
   midpoints of the first-parent commits in G..C, each run twice: both fail is bad, both pass is good, a mix is flaky.
   Only the pull request of the first bad commit gets a review, at most three. A mix ends the bisect as flaky: no
   review, and the test is named as flaky: it is fixed at its root cause the same day, or deleted. A probe that cannot
@@ -519,7 +519,7 @@ def bisect_lines(report):
     verdict = found["verdict"]
     if verdict == "pending":
         text = [
-            "Bisecting %d suspect pull requests on RunsOn; the bisect job updates this issue when it finishes."
+            "Bisecting %d suspect pull requests; the bisect job updates this issue when it finishes."
             % len(report["suspects"])
         ]
     elif verdict == "culprit":

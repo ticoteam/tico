@@ -421,7 +421,7 @@ def exhausted(c, send, attempts, status, shown, now):
             H.TICO_ACTOR,
             f"Webhook {hook['name']} is not receiving events",
             f"Tico gave up on a {send['type']} event after {attempts} attempts ({shown}). "
-            f"Check the endpoint, then retry the send from Tools › Webhooks or "
+            f"Check the endpoint, then retry the send from Library > Apps or "
             f"`tico webhook retry {send['id']}`.",
             hook["created_by"],
             question=f"Can you check the endpoint of webhook {hook['name']}?",

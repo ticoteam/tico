@@ -30,9 +30,11 @@ its own text (see [sessions](sessions.md)).
 
 ## Memory reports from older computers
 
-Runners before the Improve release report memory commits after each run (`POST /api/v2/bots/{bot}/memory/report`).
-The server no longer keeps a memory history: the route answers `{"recorded": 0}` to the computer the bot is assigned
-to, so an older runner never logs a failed report, and 403 to anyone else. A newer runner need not call it.
+Runners up to v0.6.584 report memory commits after each run and every five minutes
+(`POST /api/v2/bots/{bot}/memory/report`); newer ones send nothing. The server keeps no memory history: the route
+answers `{"recorded": 0}` to the computer the bot is assigned to, so an older runner never logs a failed report, and
+403 to anyone else. It can go once every runner the server gives work to is newer
+([Runner wire contract](runner-wire-contract.md#a-runner-older-than-the-server-takes)).
 
 ## API
 

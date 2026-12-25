@@ -5,7 +5,7 @@ import re
 import threading
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from sqlite3 import Connection
@@ -13,16 +13,17 @@ from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from . import claude_login, gateway_connection, holds, login_holds, plan_exits, providers, read_cache
+from . import claude_login, gateway_connection, holds, login_holds, plan_exits, providers, read_cache, row_clock
 from . import hubdb
 from . import model_subscriptions as model_subs
 from .auth import Identity
 from .models import ID, Contract
-from .store import Problem
+from .store import Problem, encode
 
 MS: Any = model_subs
 H: Any = hubdb
 RC: Any = read_cache
+CLOCK: Any = row_clock
 GATEWAY: Any = gateway_connection
 PROVIDERS: Any = providers
 Row = dict[str, Any]
@@ -108,6 +109,16 @@ def plan_runtimes() -> set[str]:
     return {spec["runtime"] for spec in MS.KINDS.values() if spec["billing"] == "subscription"}
 
 
+def _own(c: Connection, auth: Any, who: Identity, had: Row) -> None:
+    """A person who picks the payer Tico had already started the agent on (first_payer.py) makes it their own choice."""
+    if had["set_by"] != H.TICO_ACTOR or not can_assign(auth, who, had["person"]):
+        return
+    c.execute(
+        "UPDATE agent_subscriptions SET set_by=? WHERE bot=? AND runtime=?", (who.actor, had["bot"], had["runtime"])
+    )
+    H.event(c, who.actor, "agent_subscription.changed", had["bot"], {"runtime": had["runtime"], "kind": had["kind"]})
+
+
 def save(c: Connection, auth: Any, who: Identity, bot: str, changes: dict[str, Pick | None]) -> dict[str, Row]:
     """Patch only the supplied tools, with permission checked on each changed payer."""
     MS._reader(who)
@@ -131,10 +142,12 @@ def save(c: Connection, auth: Any, who: Identity, bot: str, changes: dict[str, P
                 "human:" + pid if pid and (":" not in pick.person or pick.person.strip().startswith("human:")) else ""
             )
             if had and had["kind"] == "pool" and had["person"] == person:
+                _own(c, auth, who, had)
                 continue
             person = MS.owner_of(c, pick.person)
         else:
             if had and had["kind"] == pick.kind and had["subscription_id"] == pick.subscription_id:
+                _own(c, auth, who, had)
                 continue
             sub = MS.row(c, pick.subscription_id)
             if not sub:
@@ -189,6 +202,41 @@ def for_removal(c: Connection, sub: Row) -> list[tuple[str, str]]:
                 )
             ]
     return sorted(affected)
+
+
+def for_removal_map(c: Connection, subs: Sequence[Row]) -> dict[str, list[tuple[str, str]]]:
+    """{provider id: `for_removal`} for these providers, in three reads at most however many there are."""
+    affected: dict[str, list[tuple[str, str]]] = {sub["id"]: [] for sub in subs}
+    if not affected:
+        return affected
+    among = "IN (SELECT value FROM json_each(?))"
+    for r in c.execute(
+        "SELECT subscription_id,bot,runtime FROM agent_subscriptions "
+        f"WHERE subscription_id<>'' AND subscription_id {among}",
+        (encode(list(affected)),),
+    ):
+        affected[r[0]].append((r[1], r[2]))
+    runtimes: dict[str, str] = {kind: MS.KINDS[kind]["runtime"] for kind in MS.POOL_KINDS}
+    pools = {s["id"]: (s["owner_id"], runtimes[s["kind"]]) for s in subs if s["owner_id"] and s["kind"] in runtimes}
+    if pools:
+        # Every plan of these owners, not only `subs`: a list leaves some out, and each still keeps its pool going.
+        plans: dict[tuple[str, str], set[str]] = {}
+        owners = encode(sorted({owner for owner, _ in pools.values()}))
+        for r in c.execute(f"SELECT id,owner_id,kind FROM model_subscriptions WHERE owner_id {among}", (owners,)):
+            if r[2] in runtimes:
+                plans.setdefault((r[1], runtimes[r[2]]), set()).add(r[0])
+        pools = {sid: pool for sid, pool in pools.items() if not plans.get(pool, set()) - {sid}}
+    if pools:
+        picked: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        owners = encode(sorted({owner for owner, _ in pools.values()}))
+        for r in c.execute(
+            f"SELECT person,runtime,bot FROM agent_subscriptions WHERE kind='pool' AND person<>'' AND person {among}",
+            (owners,),
+        ):
+            picked.setdefault((r[0], r[1]), []).append((r[2], r[1]))
+        for sid, pool in pools.items():
+            affected[sid] += picked.get(pool, [])
+    return {sid: sorted(picks) for sid, picks in affected.items()}
 
 
 def unset_removed(c: Connection, actor: str, affected: list[tuple[str, str]]) -> None:
@@ -294,12 +342,13 @@ def prime(c: Connection, bots: list[str]) -> None:
     holds.prime(c, holds.LOGIN_LIMIT, "login", logins)
 
 
-def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
+def read(c: Connection, bots: list[str], job: str | None = None, *, count_live: bool = True) -> Inputs:
     """Read the selected agents, providers and their usage together for one claim snapshot.
 
     Each provider is read once however many agents pick it: a person's pool is picked by most of a team's agents, and
     joining the providers to every (agent, pool member) pair read each wide provider row once per agent (181 agents on
-    one pool took 0.6 s a read). Each candidate is its own dict, the provider's columns beside the pick's."""
+    one pool took 0.6 s a read). Each candidate is its own dict, the provider's columns beside the pick's. Without
+    `count_live` it carries no `live_turns` (`_providers`)."""
     result = Inputs({bot: {} for bot in bots}, {})
     reconnect_owners: dict[tuple[str, str], str] = {}
     for batch in H.chunks(bots):
@@ -354,7 +403,7 @@ def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
             ids = list(dict.fromkeys([*ids, *spares]))
         selected[key] = ids
     result.reconnecting.update(reconnect_owners)
-    subs = _providers(c, sorted({sid for ids in selected.values() for sid in ids}))
+    subs = _providers(c, sorted({sid for ids in selected.values() for sid in ids}), count_live=count_live)
     grants = _grants(c, [p for p in chosen if p["parent_grant"] is not None])
     for pick in chosen:
         ids = selected[(pick["bot"], pick["runtime"])]
@@ -522,12 +571,16 @@ def clear_live_turns(store_token: object | None = None) -> None:
 
 def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | None = None) -> dict[str, int]:
     """{subscription_id: turns holding a place} across the team, excluding shell sign-ins. Parked managed starts (no
-    unexpired start_until) and expired leases do not count; active in-memory rewrite holds for the same store do."""
+    unexpired start_until) and expired leases do not count; active in-memory rewrite holds for the same store do.
+    A read snapshot counts each subscription's attempts once; the holds are not in the snapshot, so each call adds them."""
     if not subscription_ids:
         return {}
     now = H.now()
     found: dict[str, int] = {}
-    for batch in H.chunks(subscription_ids):
+    counted: dict[str, int] | None = None
+    if exclude is None and not CLOCK._written(c) and (values := RC.cache(c)) is not None:
+        counted = values.setdefault("agent_subscriptions.live_turns", {})
+    for batch in H.chunks([sid for sid in subscription_ids if counted is None or sid not in counted]):
         marks = ",".join("?" * len(batch))
         exclude_sql = "AND a.id<>? " if exclude is not None else ""
         params: tuple[Any, ...] = (now, now, *([exclude] if exclude is not None else []), *batch)
@@ -543,6 +596,10 @@ def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | Non
             params,
         ):
             found[sid] = turns
+        if counted is not None:
+            counted.update({sid: found.get(sid, 0) for sid in batch})
+    if counted is not None:
+        found = {sid: turns for sid in subscription_ids if (turns := counted[sid])}
     token = getattr(c, "store_token", None)
     if token is not None:
         with _LIVE_HOLDS_LOCK:
@@ -576,15 +633,16 @@ def plan_at_limit(c: Connection, aid: str, handed_runtime: str | None) -> bool:
     return live_turns(c, [row["subscription_id"]], exclude=aid).get(row["subscription_id"], 0) >= row["max_live_turns"]
 
 
-def _providers(c: Connection, ids: list[str]) -> dict[str, Row]:
+def _providers(c: Connection, ids: list[str], *, count_live: bool = True) -> dict[str, Row]:
     """{id: provider} for the payable providers among `ids`: not a computer's own key, and with a value to hand out.
-    Each carries its plan usage (`payer_usage`) and its live turns across the team (`live_turns`)."""
+    Each carries its plan usage (`payer_usage`) and its live turns across the team (`live_turns`),
+    a key left out when not `count_live`: a reader that needs the count then fails instead of reading it as none."""
     from .subscription_refresh import PLAN_PREFIX
 
     found: dict[str, Row] = {}
     for batch in H.chunks(ids):
         marks = ",".join("?" * len(batch))
-        live = live_turns(c, batch)
+        live = live_turns(c, batch) if count_live else {}
         for row in c.execute(
             f"SELECT s.*,m.value AS payer_usage FROM {MS.SUBS} s "
             "LEFT JOIN credentials v ON v.id=s.credential_id LEFT JOIN registry_metadata m ON m.key=?||s.id "
@@ -593,7 +651,8 @@ def _providers(c: Connection, ids: list[str]) -> dict[str, Row]:
             (PLAN_PREFIX, *batch),
         ):
             sub = dict(row)
-            sub["live_turns"] = live.get(sub["id"], 0)
+            if count_live:
+                sub["live_turns"] = live.get(sub["id"], 0)
             found[sub["id"]] = sub
     return found
 
@@ -665,7 +724,7 @@ def resolve(
         # A page primed every bot's inputs in this snapshot (prime); parked sign-ins are read per job, so only without one.
         snapshot = values.get(("agent_subscriptions.inputs", bot))
     if snapshot is None or bot not in snapshot.picks:
-        snapshot = read(c, [bot], job)
+        snapshot = read(c, [bot], job, count_live=enforce_live_limit)
     pick = snapshot.picks[bot].get(runtime)
     if pick is None:
         return None
@@ -769,6 +828,8 @@ def resolve(
         limited = ""
         if HOLD.payment(hold.get("error")):
             reason = f"payment past due, retry at {when}"
+        elif HOLD.key_refused(hold.get("error")):
+            reason = f"the provider refused this API key. Replace it in Settings > Providers, or retry at {when}"
         elif hold.get("capacity"):
             reason = f"busy until {when}"
         else:
@@ -798,7 +859,7 @@ def for_runner(
     if snapshot is None and job is None and (values := RC.cache(c)) is not None:
         snapshot = values.get(("agent_subscriptions.inputs", bot))
     if snapshot is None or bot not in snapshot.picks:
-        snapshot = read(c, [bot], job)
+        snapshot = read(c, [bot], job, count_live=enforce_live_limit)
     if runtime not in snapshot.picks[bot]:
         return None
     caps: list[str] = H._json(runner["capabilities"], []) or []

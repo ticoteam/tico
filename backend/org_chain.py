@@ -5,6 +5,7 @@ automation_access so every permission check agrees on who sits above whom on the
 """
 
 from collections.abc import Callable, Iterable, Mapping
+from functools import cache
 from typing import Any
 
 from . import hubdb_core as H
@@ -38,7 +39,7 @@ def person_chain(people: list[dict[str, Any]], pid: str) -> set[str]:
 def _group_parent(
     gid: str,
     roster: dict[str, Any] | None,
-    entries: dict[str, Any] | None,
+    entries: Mapping[str, Any] | None,
     *,
     archived: Iterable[str] = (),
     use_group_lead: bool = False,
@@ -69,26 +70,16 @@ def _group_parent(
     return ""
 
 
-def ancestors(
-    actor: str,
+def _stepper(
     roster: dict[str, Any] | None,
-    entries: dict[str, Any] | None,
-    archived: Iterable[str] = (),
+    entries: Mapping[str, Any] | None,
+    archived: Iterable[str],
     *,
-    bare_people: bool = False,
-    use_group_lead: bool = False,
-) -> list[str]:
-    """Canonical actors (`human:<id>` or `bot:<id>`) above `actor` on the org chart, nearest first.
-
-    Department groups (`g:<id>`) are stepped through so the returned list contains only people and bots.
-    """
+    bare_people: bool,
+    use_group_lead: bool,
+) -> Callable[[str], str]:
+    """`step(key) -> parent key` of one chart, for `walk`."""
     from . import people as P
-
-    kind = H.actor_kind(actor)
-    if kind not in ("bot", "human"):
-        return []
-    ident = H.actor_id(actor)
-    start_key = ("b:" if kind == "bot" else "p:") + ident
 
     archived_set = set(archived or ())
 
@@ -111,14 +102,29 @@ def ancestors(
                 )
         return nxt
 
-    out: list[str] = []
-    for key in walk(start_key, step):
-        head, _, rest = key.partition(":")
-        if head == "p":
-            out.append(H.human_actor(rest))
-        elif head == "b":
-            out.append(H.bot_actor(rest))
-    return out
+    return step
+
+
+def ancestors(
+    actor: str,
+    roster: dict[str, Any] | None,
+    entries: Mapping[str, Any] | None,
+    archived: Iterable[str] = (),
+    *,
+    bare_people: bool = False,
+    use_group_lead: bool = False,
+) -> list[str]:
+    """Canonical actors (`human:<id>` or `bot:<id>`) above `actor` on the org chart, nearest first.
+
+    Department groups (`g:<id>`) are stepped through so the returned list contains only people and bots.
+    """
+    kind = H.actor_kind(actor)
+    if kind not in ("bot", "human"):
+        return []
+    step = _stepper(roster, entries, archived, bare_people=bare_people, use_group_lead=use_group_lead)
+    above = walk(("b:" if kind == "bot" else "p:") + H.actor_id(actor), step)
+    named = {"p": H.human_actor, "b": H.bot_actor}
+    return [named[key[0]](key[2:]) for key in above if key[0] in named]
 
 
 def is_above(
@@ -127,7 +133,7 @@ def is_above(
     target: str,
     *,
     roster: dict[str, Any] | None = None,
-    entries: dict[str, Any] | None = None,
+    entries: Mapping[str, Any] | None = None,
     archived: Iterable[str] | None = None,
     bare_people: bool = True,
     use_group_lead: bool = False,
@@ -144,34 +150,36 @@ def is_above(
     return actor in ancestors(target, roster, entries, archived, bare_people=bare_people, use_group_lead=use_group_lead)
 
 
-def subtree(
-    c: Any,
-    actor: str,
-    *,
-    roster: dict[str, Any] | None = None,
-    entries: dict[str, Any] | None = None,
-    archived: Iterable[str] | None = None,
-    bare_people: bool = True,
-    use_group_lead: bool = False,
-) -> set[str]:
-    """Every active human and bot actor that reports up to `actor` on the org chart (excluding `actor`)."""
-    from . import groups as G
+# The snapshot's key for the stored chart's `step`, which a round of streams keeps between its viewers.
+CHART = ("org_chart",)
 
-    roster = G._roster(c) if roster is None else roster
-    entries = G._configs(c) if entries is None else entries
-    archived_set = set(G._archived(c) if archived is None else archived)
-    candidates: list[str] = []
-    for person in (roster or {}).get("people") or []:
-        pid = person.get("id")
-        if pid and not person.get("hidden"):
-            candidates.append(H.human_actor(pid))
-    for slug in entries or {}:
-        if slug not in archived_set:
-            candidates.append(H.bot_actor(slug))
+
+def chart(c: Any) -> Callable[[str], str]:
+    """`step(key) -> parent key` of the chart as stored, for `walk`. Each person, bot and group is worked out once a
+    snapshot, however many readers ask who is above or below whom."""
+    from . import hubdb_reads, read_cache, views
+
+    def build() -> Callable[[str], str]:
+        roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
+        return cache(_stepper(roster, entries, hubdb_reads.archived_bots(c), bare_people=True, use_group_lead=False))
+
+    return read_cache.value(c, CHART, build, shared=True)
+
+
+def members(c: Any) -> dict[str, str]:
+    """{`p:` or `b:` key: actor} for every person and active bot on the stored chart."""
+    from . import hubdb_reads, views
+
+    archived = hubdb_reads.archived_bots(c)
+    people = views.roster(c, shared=True).get("people") or []
     return {
-        cand
-        for cand in candidates
-        if cand != actor
-        and actor
-        in ancestors(cand, roster, entries, archived_set, bare_people=bare_people, use_group_lead=use_group_lead)
+        **{"p:" + person["id"]: H.human_actor(person["id"]) for person in people},
+        **{"b:" + slug: H.bot_actor(slug) for slug in views.entries(c, shared=True) if slug not in archived},
     }
+
+
+def subtree(c: Any, actor: str) -> set[str]:
+    """Every active human and bot actor that reports up to `actor` on the org chart (excluding `actor`)."""
+    step, me = chart(c), ("b:" if H.is_bot(actor) else "p:") + H.actor_id(actor)
+    # Someone who left hangs under nobody (people.org_parent), so they are below nobody.
+    return {one for key, one in members(c).items() if me in walk(key, step)}

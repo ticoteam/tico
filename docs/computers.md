@@ -54,8 +54,13 @@ success. Otherwise its owner reconnects the plan.
 **Paid by** on an agent's settings picks a person's pool, one plan or one key for each AI tool. The **Paid by**
 column in **Settings → Agents** shows the choice for the agent's current tool. **Last turn** shows the recorded payer
 or the current payer wait with its reason, known reset time and who can fix it. New agents
-start on their human owner's pool for each tool where the owner has a connected plan. The pool's owner or an admin
-can assign it or one of its providers to an agent they manage. Run `tico subscription show <agent>` to read the choice
+start on their human owner's pool for each tool where the owner has a connected plan. When nothing else can run a
+tool (the Gateway is off and no computer is signed in to it), the first plan or API key you save for it also becomes
+**Paid by** for the agents nobody picked a payer for: a person's plan or key for the agents they own, a company key for
+the agents owners and admins own. Their later agents without a pool start on that key too. An admin picks a payer for
+a member's agent. When such a key is removed and still nothing else can run the tool, those agents move to the same
+owner's next key for it. An agent whose **Paid by** a person cleared stays clear. The pool's owner or an admin can assign
+it or one of its providers to an agent they manage. Run `tico subscription show <agent>` to read the choice
 and `tico subscription set <agent> <tool> <pool|plan|key|unset> [person or provider id]` to change it.
 
 On a pool, the next turn uses the compatible plan with the soonest reset and more than 0.5% left. Plans with
@@ -138,6 +143,11 @@ person's message in a thread that wakes the bot, such as an @mention. Tico's rou
 wait, and so do messages between bots. On Linux computers (including cloud machines and Docker), memory pressure also
 holds a person's messages. On Macs and computers whose platform is unknown, a person's messages pass the server's memory
 hold too.
+
+A Linux computer whose work mostly waits for its disk (PSI `full avg300` at 50% or more, until it is below 25%) starts
+turns as usual, but counts as full in its Pool: new agents and jobs go to another computer while one has room, and
+agents from a running Tico machine are not brought back to it.
+From 20%, Tico also ends an agent's search over the whole computer (`find /`) that has run for more than 20 seconds.
 
 The Linux runner also checks current memory before starting a harness or preparing its thread, including when a
 fallback is the first harness for the turn. Its local hold uses the same 85% and 80% thresholds, even with diagnostics
@@ -378,6 +388,82 @@ tico pool show dev
 ```
 
 Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain or remove the computer.
+`tico pool show` also sums up the last seven days under `week`: minutes in which a turn waited because the Pool's
+computers were full, machine-minutes overflow machines ran and were in use, and the most turns at once on the Pool's
+computers, overflow included. A turn waiting for an offline computer is not counted.
+
+### Say how a Pool should be used
+
+Tico already moves agents off computers that are offline, draining or low on disk, and spreads long-term load. For
+anything else, tell it in plain English under **Settings → Computers**, in the Pool's **Guidance**, or with the CLI:
+
+```sh
+tico pool set dev --guidance "Keep QA agents off studio on weekdays"
+```
+
+- Every ten minutes [Decide](ai-gateway.md) reads the guidance beside each computer's load, its agents and its jobs, and
+  picks one agent to move, or none. A Pool without guidance is only looked at while one of its computers is full.
+  A full computer gives up at most one agent an hour.
+- It moves only an idle agent, to an online computer with room, disk space and the agent's tools, and then leaves that
+  agent there for six hours. An agent with a task worktree or a pinned computer stays.
+- In a Pool with guidance this also replaces the automatic moves that even out load and bring agents back from Tico
+  machines, so they never work against it. Without a working Decide those moves carry on as before.
+- Everyone in the company can read the guidance.
+- It never starts or rents a computer. If Decide is off, unavailable or unsure, nothing moves.
+
+### Run a command on a Pool
+
+An agent can run a long or heavy command, such as a crawl or a large conversion, on its Pool instead of in its turn.
+It says what the command needs, and Tico gives it the least busy computer with room:
+
+```sh
+tico compute run --about "Convert the 2026 archive" --memory 4 --hours 6 --files ./convert -- python3 convert.py
+tico compute list
+tico compute show <job>
+tico compute get <job> --out ./result
+tico compute stop <job>
+```
+
+- The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
+  come back with `tico compute get`. Larger data moves by the command's own links.
+- With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
+  half of a computer's memory.
+- One paused Tico machine with the room is woken for a waiting job. After 15 minutes without room anywhere, a Pool whose
+  **Tico machines** are on **Automatic** adds one, if a new machine would have the room: one per job at most. A Pool on
+  **Off** or **Fixed** adds none, and a computer whose CPU is only busy is waited for.
+- `--docker` sends the job to a computer where Docker works, so an agent on a computer without it needs no move and no
+  computer of its own. A container is not part of the job's memory or its end: give it a limit, `--rm` and
+  `--user "$(id -u):$(id -g)"` (files root leaves in the job's folder cannot be deleted), and stop what runs in the
+  background.
+- Only Linux computers take jobs, and only while **Performance** is on, which is how Tico knows their free memory.
+- Tico wakes the agent when the job ends, and once if it has waited 15 minutes, on the task or in the chat it started the
+  job from. The wait message says what is short and the most free disk any computer has.
+- A job ends at its time limit or when it uses more memory than it asked for. When its computer's disk is nearly full it
+  starts again in a new folder on a computer with room, asking for twice the disk, up to five starts in all.
+- A computer that restarts, which every runner update does, runs the command again in the same folder, up to five
+  starts. Have a long command save its progress there and go on from it.
+- A job whose computer is not heard from for 30 minutes starts again on another one, in a new folder.
+- A job gets no Tico token and no saved credential. It runs as the same system user as the agents' turns.
+- An agent uses only its own Pool, and sees only its own jobs. Owners and admins can use any Pool with `--pool`.
+  Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.
+- Jobs and their files are deleted seven days after they end.
+
+### Move an agent to more room
+
+An agent whose own turns need more disk, memory or Docker than its computer has asks to move:
+
+```bash
+tico compute move --about "Build the full site" --disk 80 --memory 8
+```
+
+- With the room already there, Tico says so and nothing moves. Otherwise the agent ends its turn, and moves to a computer
+  of its Pool once one has the room and none of its turns is running. While only its running turns hold it up, it gets no
+  new ones. Tico wakes it there, on the task or in the chat it asked from.
+- Only what is on GitHub comes along, so the agent commits and pushes first. It starts a new
+  session there, so it also notes on the task where it got to. An agent whose repository is on no GitHub stays, and
+  `tico compute show` says why.
+- The request waits like a job: a message after 15 minutes, for up to a day. An agent an admin keeps on one computer,
+  or with a cloud machine of its own, cannot move itself.
 
 ## The computers list
 

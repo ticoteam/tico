@@ -2,24 +2,32 @@
    Every view keeps one grammar with Budgets (limits.css): a section's name on --page-x, its card's edge under it,
    rows 12 by 16 inside, a hairline between them. */
 
-.perm .perm-views {
-  margin-left: var(--s-3);
+/* Requests keeps room for its count, which is read after the page is drawn */
+.perm .perm-views button:last-child {
+  min-width: 11.5ch;
+}
+
+/* in the strip these end the row: the search and My access, which only Access has, come and go before the views */
+.desk-kids-acts.perm>.pk-acts>* {
+  order: -1;
 }
 
 /* a phone: the views and My access on a line of their own under the title */
 html[data-layout="cards"] .perm > .pk-head {
   height: auto;
   flex-wrap: wrap;
-}
-
-html[data-layout="cards"] .perm .perm-views {
-  margin-left: 0;
+  /* the title where every other page's head has it */
+  padding-top: calc(var(--page-top) + (var(--head-h) - var(--tap)) / 2);
 }
 
 .perm-lede {
   margin: var(--s-1) 0 var(--s-4) var(--page-x);
   font-size: var(--t-sm);
   color: var(--muted);
+}
+
+html[data-layout="cards"] .perm-lede {
+  margin-top: var(--s-3);
 }
 
 .perm-stack {
@@ -34,8 +42,15 @@ html[data-layout="cards"] .perm .perm-views {
   max-width: 1240px;
 }
 
+/* the cards' own edges part the sections: no line between them */
+:is(.perm-stack, .lim-stack) .stage + .stage {
+  margin-top: var(--s-2);
+  padding-top: 0;
+  border-top: 0;
+}
+
 .perm-card {
-  margin-left: var(--page-x);
+  margin-inline: var(--page-x);
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   background: var(--sheet-low);
@@ -46,9 +61,7 @@ html[data-layout="cards"] .perm .perm-views {
   margin-right: var(--s-5);
 }
 
-.perm-card-top,
-.perm-card-body,
-.perm-card-foot {
+.perm-card-top {
   padding: var(--s-3) var(--s-4);
 }
 
@@ -60,10 +73,6 @@ html[data-layout="cards"] .perm .perm-views {
   border-bottom: 1px solid var(--line);
 }
 
-.perm-card-foot {
-  border-top: 1px solid var(--line);
-}
-
 .perm-card-none {
   margin: 0;
   padding: var(--s-3) var(--s-4);
@@ -73,6 +82,8 @@ html[data-layout="cards"] .perm .perm-views {
 
 .perm-alert {
   justify-content: space-between;
+  font-size: var(--t-sm);
+  color: var(--muted);
 }
 
 .perm-group + .perm-group {
@@ -115,7 +126,6 @@ html[data-layout="cards"] .perm .perm-views {
 }
 
 .perm-row:focus-visible {
-  outline: var(--focus-ring);
   outline-offset: var(--focus-gap-in);
 }
 
@@ -130,29 +140,20 @@ html[data-layout="cards"] .perm .perm-views {
 .perm-row-name {
   font-weight: var(--w-strong);
   color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .perm-row-sub {
   font-size: var(--t-sm);
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.perm-row-sub.is-wrap,
-.perm-row-name.is-wrap {
-  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .perm-row-go {
   flex-shrink: 0;
   font-size: var(--t-md);
   line-height: 1;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .perm-row:hover .perm-row-go {
@@ -187,13 +188,6 @@ html[data-layout="cards"] .perm .perm-views {
   align-items: center;
   gap: var(--s-2);
   flex-shrink: 0;
-}
-
-.perm-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-1);
 }
 
 .perm-note {
@@ -234,23 +228,19 @@ html[data-layout="cards"] .perm .perm-views {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
+  min-height: calc(21px + 2 * var(--s-2h)); /* as tall before its pill is read */
   padding: var(--s-2h) 0;
   border-bottom: 1px solid var(--line);
   font-size: var(--t-sm);
 }
 
-.perm-kv:last-child {
-  border-bottom: none;
+.perm-kv-wait {
+  flex: none;
+  width: 36px; /* a switch's room, so the words beside it wrap the same before it is read */
 }
 
-.perm-result {
-  padding: var(--s-3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-card);
-  background: var(--surface-card);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
+.perm-kv:last-child {
+  border-bottom: none;
 }
 
 :where(html[data-layout="cards"]) .perm-req-row {
@@ -313,11 +303,6 @@ html[data-layout="cards"] .perm .perm-views {
   text-underline-offset: 2px;
 }
 
-.perm-acc-name.is-link:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-gap);
-}
-
 .perm-acc-level {
   font-weight: var(--w-strong);
   color: var(--ink);
@@ -337,8 +322,11 @@ html[data-layout="cards"] .perm .perm-views {
   width: auto;
 }
 
+/* where it comes from sits under its own name, not halfway to the next */
 :where(html[data-layout="cards"]) .perm-acc {
   grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  row-gap: var(--s-0);
 }
 
 :where(html[data-layout="cards"]) .perm-acc-src {

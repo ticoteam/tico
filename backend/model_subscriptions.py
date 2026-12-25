@@ -23,10 +23,11 @@ from pydantic import Field, SecretStr
 
 from . import api_routing
 from . import bot_settings as BS
-from . import hubdb as H, plan_exits
+from . import hubdb as H, plan_exits, read_cache
 from .credentials import SERVICE, Vault, keep_service
 from .deps import Injected
 from .models import Contract, Empty, ID
+from .plain_time import day_time
 from .store import Problem, encode, readiness_document
 from .api_contract import KEYLESS, api_v2, error, ref
 
@@ -811,13 +812,7 @@ def _name_of(c, actor):
     return _display_name(person) or "A teammate"
 
 
-def _when(ts):
-    """A hold's end as a person reads it: "Nov 22 09:00 UTC"."""
-    try:
-        when = _at(str(ts)).astimezone(timezone.utc)
-    except ValueError:
-        return str(ts or "")
-    return f"{when:%b} {when.day} {when:%H:%M} UTC"
+_when = day_time  # a hold's end, as agent_subscriptions words it
 
 
 def hold_words(held, label, runtime, *, manages=False):
@@ -833,7 +828,7 @@ def hold_words(held, label, runtime, *, manages=False):
         RUNTIME_LABELS.get(runtime, runtime),
     )
     limit = f"its {held['limit']} usage limit" if held["limit"] else "its usage limit"
-    until = f" until {_when(held['until'])}" if held["until"] else ""
+    until = f" until {day_time(held['until'])}" if held["until"] else ""
     if held["pinned"]:
         problem = f"{label}'s only {tool} plan, {held['plan']}, is at {limit}{until}"
     else:
@@ -1475,7 +1470,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
 
 
 def _with_model_week(models, named, read_at, model_week):
-    """The rows Settings > Models shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
+    """The rows Settings > Providers shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
     the plan's last read (taken at `read_at`) named first (`named`, its `scoped_model`, as T3 Code maps it), while the
     turn is newer than that read. Shown
     only: holds and routing keep the read's own figures (`windows`). A read that named none moves no row."""
@@ -1522,13 +1517,13 @@ def payment_item(c, sid):
         return None
 
 
-def problem(c, sub):
+def problem(c, sub, loads=None):
     """What a person must fix on a plan that still counts, in a few words, or "": a payment past due, while the
-    provider's refusal holds its login (login_holds.payment)."""
+    provider's refusal holds its login (login_holds.payment). `loads` as in login_holds.get."""
     from . import login_holds
 
     runtime = (KINDS.get(sub["kind"]) or {}).get("runtime", "")
-    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime) if runtime else {}
+    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime, loads) if runtime else {}
     return "Payment past due" if hold and login_holds.payment(hold.get("error")) else ""
 
 
@@ -1541,6 +1536,7 @@ def view(c, sub, ctx=None):
     spec = KINDS.get(sub["kind"]) or {}
     runtime = spec.get("runtime", "")
     computers = [g["runner_id"] for g in ctx["grants"].get(sub["id"], [])]
+    loads = SimpleNamespace(holds=ctx["holds"])
     added = _person(c, ctx, sub["added_by"])
     owner = _person(c, ctx, sub["owner_id"]) if sub.get("owner_id") else {}
     return {
@@ -1553,13 +1549,13 @@ def view(c, sub, ctx=None):
         "status": sub["status"],
         "status_detail": sub["status_detail"],
         "status_at": sub["status_at"],
-        "problem": problem(c, sub),
+        "problem": problem(c, sub, loads),
         "preview": sub["preview"],
         "revision": sub["revision"],
         "computers": list(dict.fromkeys(computers)),
         "usage": _usage(c, sub, ctx),
         "usage_refresh": SR.plan_view(ctx["meta"].get(SR.plan_key(sub["id"]))),
-        "available": available(c, sub, runtime, SimpleNamespace(holds=ctx["holds"]), exits=ctx["exits"]),
+        "available": available(c, sub, runtime, loads, exits=ctx["exits"]),
         "expired": _expired(c, sub, runtime, ctx["exits"]),
         # A full login runs out about a month after its sign-in: when to reconnect, shown a few days before.
         "reconnect_by": claude_login.reconnect_by(sub),
@@ -1641,6 +1637,12 @@ def listed(c, settings=None):
             (MAX_SUBSCRIPTIONS,),
         )
     )
+    # The people `_person` and `owner_of` look up, read together: hubdb.human's own statement, so its reads find them.
+    people = sorted({H.actor_id(pid) for s in subs for pid in (s["added_by"], s["owner_id"]) if pid})
+    if people:
+        named = c.execute("SELECT * FROM humans WHERE id IN (SELECT value FROM json_each(?))", (encode(people),))
+        found = {r["id"]: r for r in named}
+        read_cache.prime(c, "SELECT * FROM humans WHERE id=?", {(pid,): found.get(pid) for pid in people})
     ctx = _listing(c) if subs else None
     views = [view(c, s, ctx) for s in subs]
     if ctx is None:
@@ -2328,6 +2330,9 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
     if body.kind == "claude_login" or codex_upkeep:
         claude_login.read_soon(c, sid)
     _follow(c, settings, who.actor, owner)
+    from . import first_payer
+
+    first_payer.saved(c, settings, auth, row(c, sid), who.actor, now)
     return view(c, row(c, sid))
 
 
@@ -2380,7 +2385,7 @@ def _provider_attempts(c, sid, picks):
 
 def remove(c, settings, who, sid, confirm=False, *, auth=None):
     """Delete a provider, clear exact picks or emptied pools, and restart the affected turns."""
-    from . import agent_subscriptions, claude_login, login_holds, quarantine_stops
+    from . import agent_subscriptions, claude_login, first_payer, login_holds, quarantine_stops
     from .execution import lift_limited_on_computer
 
     sub = row(c, sid) or _retired_row(c, "id", sid)
@@ -2411,6 +2416,7 @@ def remove(c, settings, who, sid, confirm=False, *, auth=None):
     # A computer given the owner's plans keeps them: its set moves on at the next turn (`settle`).
     c.execute("DELETE FROM computer_subscriptions WHERE subscription_id=? AND person=''", (sid,))
     c.execute("UPDATE computer_subscriptions SET subscription_id='' WHERE subscription_id=?", (sid,))
+    picks = first_payer.next_key(c, settings, sub, picks, who.actor, H.now())
     agent_subscriptions.unset_removed(c, who.actor, picks)
     c.execute("DELETE FROM model_subscriptions WHERE id=?", (sid,))
 
@@ -3556,20 +3562,19 @@ def list_subscriptions(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     settings = deps.settings
-    from .agent_subscriptions import can_assign, for_removal
+    from .agent_subscriptions import can_assign, for_removal_map
 
     who = request.state.identity
     auth.domain(who)
     _reader(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         subscriptions = listed(c, settings)
-        removal = {}
         for sub in subscriptions:
             sub["can_remove"] = _may_manage_provider(auth, who, sub)
-            if sub["can_remove"]:
-                removal[sub["id"]] = {bot for bot, _ in for_removal(c, sub)}
+        affected = for_removal_map(c, [sub for sub in subscriptions if sub["can_remove"]])
+        removal = {sid: {bot for bot, _ in picks} for sid, picks in affected.items()}
         bots = {agent["id"] for sub in subscriptions for agent in sub["agents"]}
-        bots.update(bot for affected in removal.values() for bot in affected)
+        bots.update(*removal.values())
         access = auth.bot_accesses(c, who, sorted(bots)) if bots else {}
         assignable = {}
         for sub in subscriptions:
@@ -3714,7 +3719,8 @@ def delete(request: Request, sid: str, deps: Injected, confirm: bool = False):
 
     def work(c):
         _manage_provider(c, auth, who, sid, retired=True)
-        return remove(c, settings, who, sid, confirm, auth=auth)
+        # A person's tap on a Confirm card is the confirmation: a card sends no query, and its words say what is cleared.
+        return remove(c, settings, who, sid, confirm or who.confirmed, auth=auth)
 
     return mutate(request, Empty(), work)
 

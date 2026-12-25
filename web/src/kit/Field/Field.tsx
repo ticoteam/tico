@@ -1,8 +1,9 @@
-import { useEffect, useEffectEvent, useRef, useState, type ComponentProps, type PointerEvent, type Ref } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps, type PointerEvent, type Ref } from 'react';
 import { Field as BaseField } from '@base-ui/react/field';
 import { Input } from '@base-ui/react/input';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { fitText } from '@/lib/fitText';
 import { isComposing } from '@/lib/keyboard';
 
 type IconName = ComponentProps<typeof Icon>['name'];
@@ -51,6 +52,7 @@ export function Field({
   ...control
 }: FieldProps) {
   const own = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => fitText(own.current), [control.value]);
   if (import.meta.env.DEV && error && error.trim().split(/\s+/).length > 4) console.warn('A field error is four words at most:', error);
   const focusControl = (e: PointerEvent) => {
     if (e.target !== e.currentTarget) return;

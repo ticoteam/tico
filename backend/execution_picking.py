@@ -84,34 +84,16 @@ def _candidate(
     a bot-wide check that raises, and stops picking once CLAIM_HOLDS jobs are held; without it the error
     propagates. `skip`: the job ids a claim has already dropped, which are passed over."""
     E = _E()
-    # Taken lanes, each "bot|lane": the server's active attempts and the runner's own busy list.
-    busy = set(E.live_lanes(c))
-    mine = {tuple(entry.split("|", 1)) for entry in (body.busy_lanes or ()) if "|" in entry}
-    busy |= mine
-    # Prefer the bot holding the fewest real places; waiting workers still fence their lanes,
-    # but neither occupy a place nor impose a per-bot cap.
-    held = E.turns_here(c, assigned_runner)
-    followed = {}
-    ready: Any = E.readiness_document(runner["readiness"])
-    if preparing:
-        ready = {**ready, "bots": {}}
-    # Unconfirmed effects hold the interrupted conversation and task until review. Other
-    # tasks and routines for the same bot can continue. A person's unrelated chat also
-    # remains claimable so an interrupted routine cannot silence its owner.
-    default = E.usage_limits.company(c)
     from . import read_cache
-    from .subscriptions import context  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .subscriptions import context  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    subscription_context = cast(Any, context)(c)
-    held_bots = set(body.busy_bots or ())
     # The runner may name its bot by id or slug, as everywhere a bot is named from outside.
     only = (
         (E.H.resolve_bot(c, body.bot) or cast("dict[Any, Any]", {})).get("id", body.bot)
         if body.bot is not None
         else None
     )
-    bots: list[Any] = []
     # A selected-job recheck must not classify unrelated queued bots while
     # holding the writer. Resolve its current bot, state and hold here.
     # A bot whose only queued runs wait out a claim error is not read either: an idle computer polls while they
@@ -135,23 +117,40 @@ def _candidate(
     ).fetchall()
     if eligible is not None:
         assigned = [row for row in assigned if row["bot"] in eligible]
-    configs = {r["bot"]: r["config"] for r in read_cache.configs(c)} if assigned else {}
-    if assigned:
-        assigned = [row for row in assigned if row["bot"] in configs]
+    if not assigned:
+        return None
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c)}
+    assigned = [row for row in assigned if row["bot"] in configs]
+    if not assigned:
+        return None
+    # Taken lanes, each "bot|lane": the server's active attempts and the runner's own busy list.
+    busy = set(E.live_lanes(c))
+    mine = {tuple(entry.split("|", 1)) for entry in (body.busy_lanes or ()) if "|" in entry}
+    busy |= mine
+    # Prefer the bot holding the fewest real places; waiting workers still fence their lanes,
+    # but neither occupy a place nor impose a per-bot cap.
+    held = E.turns_here(c, assigned_runner)
+    followed = {}
+    ready: Any = E.runner_readiness.local_sign_ins(read_cache.readiness(c, runner["id"], runner["readiness"]))
+    if preparing:
+        ready = {**ready, "bots": {}}
+    # Unconfirmed effects hold the interrupted conversation and task until review. Other
+    # tasks and routines for the same bot can continue. A person's unrelated chat also
+    # remains claimable so an interrupted routine cannot silence its owner.
+    default = E.usage_limits.company(c)
+    subscription_context = cast(Any, context)(c)
+    held_bots = set(body.busy_bots or ())
+    bots: list[Any] = []
     # What the per-bot checks read for every one of these bots, in fixed set queries, before the first check
-    # (claim_loads). No queued bot, no reads. The recheck of one job (under the write lock) reads only its bot's
+    # (claim_loads). The recheck of one job (under the write lock) reads only its bot's
     # holds and this computer's grants, not every open hold and every computer's.
-    loads = (
-        E.claim_loads.read(
-            c,
-            self.store.settings,
-            {runner["id"]: runner},
-            [row["bot"] for row in assigned],
-            narrow=job_id is not None,
-            job=job_id,
-        )
-        if assigned
-        else None
+    loads = E.claim_loads.read(
+        c,
+        self.store.settings,
+        {runner["id"]: runner},
+        [row["bot"] for row in assigned],
+        narrow=job_id is not None,
+        job=job_id,
     )
     if failed is not None and loads is not None:
         # A narrow read for one job keeps what earlier checks in this claim read (company_waiter checks one job of
@@ -474,7 +473,12 @@ def idle_claim(self: Any, c: Any, who: Any, body: Any, key: Any = None, selected
         ).fetchone()
     ):
         return None
-    answer = self._idle_claim(c, who, body, selected, failed)
+    opened = E.privacy.snapshot(c)
+    try:
+        answer = self._idle_claim(c, who, body, selected, failed)
+    finally:
+        if opened and c.in_transaction:
+            c.rollback()
     if answer is not None:
         self.record_contact(E.H.now())
     return answer

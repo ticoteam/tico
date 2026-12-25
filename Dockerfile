@@ -21,7 +21,7 @@ ARG NATIVE=compiled
 # The previous release's server image (ghcr.io/ticoteam/tico:vX.Y.Z), whose page files this build carries forward
 # (scripts/carry_web_assets.py). Any other build carries nothing.
 ARG PREVIOUS_RELEASE=no-previous-release
-ARG PYTHON_IMAGE=python:3.15.2-slim-trixie@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+ARG PYTHON_IMAGE=python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 
 FROM ${PYTHON_IMAGE} AS download
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
@@ -71,7 +71,7 @@ RUN curl -fsSL --retry 3 -o /tmp/python.tar.xz \
     && find /out/usr/local -type f \( -name '*.so*' -o -name 'python3.*t' \) -exec strip --strip-unneeded '{}' + \
     && rm -rf /tmp/src /tmp/python.tar.xz
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS python-ft
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS python-ft
 ENV LANG=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netbase tzdata \
       libbz2-1.0 libffi8 libgdbm-compat4t64 libgdbm6t64 libmpdec4 libncursesw6 libreadline8t64 libsqlite3-0 libssl3t64 \
@@ -132,8 +132,8 @@ FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678
 # The Python dependencies, kept apart from the source so a source change reuses this layer. uv installs the same
 # pinned requirements as pip, about ten times faster; it is only mounted here, so no image ships it.
 FROM python AS venv
-# A compiler and libyaml headers for any package without a wheel for this Python (PyYAML 6.0.3 on 3.15); this
-# stage is not shipped, only its venv.
+# A compiler and libyaml headers for any package without a wheel for this Python; this stage is not shipped, only its
+# venv.
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libyaml-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN python -m venv /opt/tico/.venv

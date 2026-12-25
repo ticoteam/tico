@@ -1,7 +1,8 @@
 """Availability endpoints (docs/availability.md): the open slots of a pool of hosts, and booking one for somebody.
 
-A bot lists, reads, books and cancels with the tools here. Making and changing an endpoint, and deciding on the bookings
-it holds, is a person's: those are commands of the shell alone (`add_commands`, `run`)."""
+A bot lists, reads, books and cancels with the tools here, and sets the times of an endpoint that lists it. Making an
+endpoint, changing the rest of it and deciding on the bookings it holds is a person's: those are commands of the shell
+alone (`add_commands`, `run`)."""
 
 import argparse
 import json
@@ -15,6 +16,7 @@ from clients.commands._registry import tool
 from clients.commands._schemas import _key, _s
 
 SLUG = _s("The endpoint's slug, from tico_availability_list")
+TIMES = ("minutes", "step", "hours", "buffer", "min_notice_minutes", "days_ahead")
 
 
 def _path(slug, *rest):
@@ -100,6 +102,48 @@ def availability_cancel(api, args):
     return api.call("DELETE", _path(args["slug"], "bookings", args["booking_id"]), body, key=_key(args))
 
 
+@tool(
+    "tico_availability_set_times",
+    "Change when an availability endpoint can be booked: its meeting length, starts, week, gaps, notice and how far ahead. "
+    "Only what you give changes. For its owner, the admins and a bot it lists; nothing else of an endpoint is a bot's to "
+    "change. tico_availability_list shows the times it has: as `times` to a bot, in `policy` to its owner and the admins.",
+    {
+        "slug": SLUG,
+        "minutes": {"type": "integer", "minimum": 5, "maximum": 480, "description": "The meeting's length"},
+        "step": {
+            "type": ["integer", "null"],
+            "minimum": 5,
+            "maximum": 240,
+            "description": "Minutes between starts; null ('' as a flag) is 15, or the length when shorter",
+        },
+        "hours": {
+            "type": ["object", "null"],
+            "description": "The week it is open, inside its hosts' own hours; null ('' as a flag) is their hours alone",
+            "properties": {
+                "days": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+                },
+                "starts": _s("HH:MM"),
+                "ends": _s("HH:MM"),
+                "time_zone": _s("Such as America/Chicago"),
+            },
+            "required": ["days", "starts", "ends", "time_zone"],
+        },
+        "buffer": {"type": "integer", "minimum": 0, "maximum": 240, "description": "Free minutes kept on both sides"},
+        "min_notice_minutes": {"type": "integer", "minimum": 0, "maximum": 20160, "description": "The shortest notice"},
+        "days_ahead": {"type": "integer", "minimum": 1, "maximum": 60, "description": "How far ahead one may book"},
+    },
+    required=("slug",),
+    writes=True,
+)
+def availability_set_times(api, args):
+    policy = {name: args[name] for name in TIMES if name in args}
+    if not policy:
+        raise ValueError(f"Give at least one of {', '.join(TIMES)}")
+    return api.patch(_path(args["slug"]), {"policy": policy}, key=_key(args))
+
+
 def _book(fields):
     """--email, --name and --time-zone are the booker; each --answer is question=value."""
     booker = {key: fields.pop(key, None) for key in ("email", "name", "time_zone")}
@@ -114,6 +158,26 @@ def _book(fields):
         "booker": {k: v for k, v in booker.items() if v},
         **({"answers": answers} if answers else {}),
     }
+
+
+def _step(given):
+    return int(given) if given else ""
+
+
+def _hours(given):
+    """'mon,tue 09:00-17:00 America/Chicago' as the policy has it."""
+    days, _, rest = given.strip().partition(" ")
+    span, _, zone = rest.strip().partition(" ")
+    starts, sep, ends = span.partition("-")
+    if not sep or not zone.strip():
+        raise ValueError("--hours is days, times and a zone: 'mon,tue,wed 09:00-17:00 America/Chicago'")
+    return {"days": days.split(","), "starts": starts, "ends": ends, "time_zone": zone.strip()}
+
+
+def _times(fields):
+    """The flags with --step and --hours as the policy has them; '' takes one away."""
+    out = {key: None if key in ("step", "hours") and value == "" else value for key, value in fields.items()}
+    return {**out, "hours": _hours(out["hours"])} if out.get("hours") else out
 
 
 AVAILABILITY = (
@@ -145,6 +209,17 @@ AVAILABILITY = (
         args=(Arg("reason", flag="--reason"),),
         example="tico availability cancel demo bk_3f9a1c7e5b2d4860",
     ),
+    Command(
+        "availability set-times",
+        "change when an endpoint can be booked (its owner, admins and the bots it lists)",
+        args=(
+            Arg("step", type=_step, metavar="MINUTES"),
+            Arg("hours", type=str, metavar="DAYS HH:MM-HH:MM ZONE"),
+            Arg("min_notice_minutes", flag="--notice", metavar="MINUTES"),
+        ),
+        convert=_times,
+        example="tico availability set-times demo --notice 240 --hours 'mon,tue,wed 09:00-17:00 America/Chicago'",
+    ),
 )
 
 
@@ -171,8 +246,8 @@ def _endpoint_flags(parser, creating):
         "--caller",
         action="append",
         metavar="CALLER",
-        help="who may read and book: service:<key id> or bot:<slug>; repeat for more. Replaces the whole list; '' alone "
-        "empties it",
+        help="who may read and book: service:<key id> or bot:<slug> (a bookings key only lists the bookings); repeat for "
+        "more. Replaces the whole list; '' alone empties it",
     )
     rules = parser.add_mutually_exclusive_group()
     rules.add_argument("--rules", help="plain English: who may book, what to hold or decline, which host takes what")
@@ -192,8 +267,8 @@ def _endpoint_flags(parser, creating):
         help="the week it is open, inside its hosts' own hours: 'mon,tue,wed 09:00-17:00 America/Chicago'; '' is "
         "their hours alone",
     )
-    parser.add_argument("--buffer", type=int, help="free minutes kept on both sides; default 0")
-    parser.add_argument("--notice", type=int, metavar="MINUTES", help="the shortest notice; default 60")
+    parser.add_argument("--buffer", type=int, help="free minutes kept on both sides; default 15")
+    parser.add_argument("--notice", type=int, metavar="MINUTES", help="the shortest notice; default 120")
     parser.add_argument("--days-ahead", type=int, help="how far ahead one may book; default 14")
     parser.add_argument("--per-person", type=int, metavar="N", help="upcoming bookings one email may hold; default 1")
     parser.add_argument("--meet", action=argparse.BooleanOptionalAction, help="make a Google Meet link; the default")
@@ -231,25 +306,11 @@ def add_commands(group):
         one.set_defaults(fn="availability " + word)
 
 
-def _step(given):
-    return int(given) if given else ""
-
-
-def _hours(given):
-    """'mon,tue 09:00-17:00 America/Chicago' as the policy has it."""
-    days, _, rest = given.strip().partition(" ")
-    span, _, zone = rest.strip().partition(" ")
-    starts, sep, ends = span.partition("-")
-    if not sep or not zone.strip():
-        raise ValueError("--hours is days, times and a zone: 'mon,tue,wed 09:00-17:00 America/Chicago'")
-    return {"days": days.split(","), "starts": starts, "ends": ends, "time_zone": zone.strip()}
-
-
 def _endpoint_body(args):
     policy = {
         "minutes": args.minutes,
         "step": args.step,
-        "hours": _hours(args.hours) if args.hours else None,
+        "hours": args.hours,
         "buffer": args.buffer,
         "min_notice_minutes": args.notice,
         "days_ahead": args.days_ahead,
@@ -257,10 +318,7 @@ def _endpoint_body(args):
         "add_meet": args.meet,
         "questions": json.loads(Path(args.questions_file).read_text()) if args.questions_file else None,
     }
-    policy = {key: value for key, value in policy.items() if value is not None}
-    for key in ("step", "hours"):
-        if getattr(args, key) == "":
-            policy[key] = None
+    policy = _times({key: value for key, value in policy.items() if value is not None})
     body = {
         "title": args.title,
         "hosts": args.host,

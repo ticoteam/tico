@@ -39,7 +39,7 @@ export function CalendarFilter({ roster, look, onShow, search, onSearch }: Calen
   const count = (own ? 0 : look.ids.length) + off.length + (list ? hasOf(search.has).length + (search.review ? 1 : 0) : 0);
   return (
     <Popover
-      className="pop cal-filter"
+      className="cal-filter"
       label="Filter calendars"
       open={open}
       onOpenChange={setOpen}

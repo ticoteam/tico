@@ -71,6 +71,7 @@ mod idle_load;
 mod inbox_rewrites;
 mod instructions;
 mod isolation;
+mod jobs;
 mod keeper;
 mod lanes;
 mod lease;
@@ -80,7 +81,6 @@ mod login;
 mod mail_retire;
 mod manifest;
 mod mcp;
-mod memory_history;
 mod model_exit;
 mod model_subscriptions;
 mod op;
@@ -105,6 +105,8 @@ mod runner;
 mod safegit;
 mod sandbox;
 mod screen;
+#[cfg(target_os = "linux")]
+mod searches;
 mod session_sizes;
 mod sessions;
 mod sidejobs;
@@ -345,7 +347,7 @@ fn profile_main(action: ProfileAction, config: &mut config::Config) -> i32 {
                     .next()
                     .unwrap_or_default();
                 let name = harness_tools::name_for(&runtime);
-                println!("{name} authenticates with an API key, not an interactive login: save {key} in Tools > Credentials and grant it to the bot. This profile's {name} sessions live in {}.", home.display());
+                println!("{name} authenticates with an API key, not an interactive login: save {key} in Library > Apps and grant it to the bot. This profile's {name} sessions live in {}.", home.display());
                 return 0;
             }
             if command.is_empty()

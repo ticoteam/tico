@@ -254,7 +254,7 @@ def run_session_key(c: Any, bot: Any, config: Any, run: Any):
     task_id = E.work_task_id(msg, conv) if msg else run["task_id"]
     if not conv and not task_id:
         return None
-    task = E.H.task(c, task_id) if task_id else None
+    task = E.H.task_untagged(c, task_id) if task_id else None
     root = E.session_task_id(c, bot, config, task_id)
     if not conv:
         return E.sessions.session_key(config, bot, root, None, task_private=bool(task and task.get("private")))
@@ -328,6 +328,17 @@ def queued_task_sql():
     return "coalesce(" + ",".join(refs) + f",nullif(trim(cv.task_id,{whitespace}),''))"
 
 
+def _job_message_id(c: Any, row: Any) -> Any:
+    """The id of the message an attempt's job answers: joined on the row `Execution.attempt` gives, else read once a
+    snapshot."""
+    if "job_message_id" in row.keys():
+        return row["job_message_id"]
+    from .read_cache import one
+
+    job = one(c, "SELECT message_id FROM jobs WHERE id=?", (row["job_id"],))
+    return job[0] if job else None
+
+
 def finished_before_start(c: Any, row: Any):
     """Whether a turn that has not started (it waits before it starts: start_places) is for a task
     that was marked done or closed after the message that started it: it is skipped rather than run. A person's own
@@ -335,13 +346,11 @@ def finished_before_start(c: Any, row: Any):
     E = _E()
     if row["state"] != "leased":
         return False
-    msg = E.H.message(
-        c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0], include_deleted=True
-    )
+    msg = E.H.message(c, _job_message_id(c, row), include_deleted=True)
     if msg and E.H.in_person_name(msg):
         return False
     task_id = E.H.message_task_id(msg, E.H.conversation(c, msg["conversation_id"])) if msg else None
-    task = E.H.task(c, task_id) if task_id else None
+    task = E.H.task_untagged(c, task_id) if task_id else None
     ended = task and task["status"] in ("done", "closed") and (task.get("closed_at") or task.get("done_at"))
     return bool(ended and ended >= msg["created_at"])
 
@@ -391,8 +400,8 @@ def held_before_start(c: Any, row: Any):
         return True
     from . import task_wakes
 
-    message = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-    return bool(message) and not task_wakes.may_start(c, message[0], attempt=row["id"])
+    message = _job_message_id(c, row)
+    return bool(message) and not task_wakes.may_start(c, message, attempt=row["id"])
 
 
 def claim_refusal(
@@ -583,9 +592,10 @@ def _claim_refusal(
     # A hold on the login the turn would sign in with decides (login_refusal), so a ready fallback can take the turn.
     if E.login_refusal(c, settings, runner["id"], bot, config, ctx=subscription_context, loads=loads):
         # Already-started fallback work continues its own login even if new fallbacks have since been disabled.
-        pending = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,))
+        pending = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,)).fetchall()
+        E.prime_job_continuations(c, pending, loads)
         if not any(
-            E.source_continuation(c, j['id'])
+            E.source_continuation(c, j['id'], loads=loads)
             and not E.login_refusal(c, settings, runner['id'], bot, config, j['id'], loads=loads)
             for j in pending
         ):

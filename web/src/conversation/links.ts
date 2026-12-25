@@ -8,7 +8,7 @@ import { newAddressFor } from '@/oldAddress/map';
 
 export type Pointer =
   | { kind: 'file'; file: string; version?: number }
-  | { kind: 'app'; to: string; icon: IconName; what: 'task' | 'teammate' | 'thread' | 'doc' | 'page' }
+  | { kind: 'app'; to: string; icon: IconName; what: 'task' | 'teammate' | 'thread' | 'doc' | 'support' | 'page' }
   | { kind: 'web'; href: string; icon: IconName; label: string; site: string };
 
 /** An app file id: `file-<hex>` (a page, a spec) or any id the files route takes. */
@@ -32,6 +32,7 @@ function appAt(to: string): Pointer {
   if ((p === '/library/files' || p === '/library/pages') && file && FILE_ID.test(file)) {
     return { kind: 'file', file, version: whole(u.searchParams.get('v')) };
   }
+  if (u.searchParams.get('chat') === 'support') return { kind: 'app', to, icon: 'help', what: 'support' };
   if (/^\/(task|flow)\/[^/]+|^\/tasks\/[^/]+\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'tasks', what: 'task' };
   if (/^\/team\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'people', what: 'teammate' };
   if (/^\/threads\/[^/]+/.test(p)) return { kind: 'app', to, icon: 'threads', what: 'thread' };

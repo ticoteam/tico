@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { useAction, run, refusal } from '@/actions';
-import { directoryQuery, meQuery } from '@/data';
+import { directoryQuery, meQuery, useMyId } from '@/data';
 import { faultHides } from '@/data/readFault';
 import { allPlansQuery, orgRows, isLive, isColour, latestByAuthor } from '@/features/alignment/exports';
 import { goalsTreeQuery, goalQuery } from '@/features/company/exports';
@@ -11,40 +11,21 @@ import { firstPipeline, pipelinesQuery } from '@/features/tasks/routing';
 import { NewTask } from '@/features/tasks/exports';
 import { whoHref } from '@/features/team/routing';
 import { FileLink } from '@/conversation/FileLink';
-import { useCards } from '@/kit/Popover';
+import { Button } from '@/kit/Button';
+import { Dialog } from '@/kit/Dialog';
+import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
-import { Select } from '@/kit/Select';
+import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Link } from '@/kit/Link';
+import { useCards } from '@/kit/Popover';
+import { Select } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
+import { ReadFault } from '@/pagekinds';
 import { Board } from './Board';
-import { HomeChat, trackHomeKeyboard } from './HomeChat';
+import { HomeChat } from './HomeChat';
 import { labels, type Person, type Objective } from './model';
 import type { FleetSearch } from './routing';
-
-function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    el?.showModal();
-    el?.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
-    const stop = trackHomeKeyboard(el);
-    return () => {
-      stop?.();
-      el?.close();
-    };
-  }, []);
-  return (
-    <dialog className="mc-dialog" closedby="any" ref={ref} aria-label={title} onCancel={close}>
-      <header>
-        <h2>{title}</h2>
-        <button className="mc-square" aria-label="Close" onClick={close}>
-          <Icon name="close" />
-        </button>
-      </header>
-      {children}
-    </dialog>
-  );
-}
 
 function NewGoal({
   people,
@@ -60,55 +41,49 @@ function NewGoal({
   company: boolean;
 }) {
   const [busy, setBusy] = useState(false);
+  const [title, setTitle] = useState('');
   const [owner, setOwner] = useState(initialOwner ?? (company ? 'company' : people[0]?.id));
   const [parent, setParent] = useState('');
-  const container = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const available = owner === 'company' ? company : people.some((p) => p.id === owner);
+  const add = async () => {
+    setBusy(true);
+    const result = await run('goals.create', { title: title.trim(), owner, parent: goals.find((g) => g.id === parent)?.id }, { via: 'click' });
+    if (!result.ok) toast(refusal(result, "Couldn't add goal"));
+    // It may have been closed meanwhile, and another one opened.
+    if (!field.current) return;
+    if (result.ok) close();
+    else setBusy(false);
+  };
   return (
-    <Sheet title="Add goal" close={close}>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const draft = e.currentTarget;
-          const form = new FormData(draft);
-          const title = String(form.get('title')).trim();
-          if (!title || busy || !available) return;
-          setBusy(true);
-          const result = await run('goals.create', { title, owner, parent: goals.find((g) => g.id === parent)?.id }, { via: 'click' });
-          // The original sheet may have closed and another draft may already be open.
-          if (!draft.isConnected) return;
-          if (result.ok) close();
-          else {
-            setBusy(false);
-            toast(refusal(result, "Couldn't add goal"));
-          }
-        }}
-      >
-        <label>
-          Goal
-          <input required name="title" maxLength={300} placeholder="Reduce hosting costs by 15%" />
-        </label>
-        <Select
-          label="Owner"
-          container={container}
-          value={owner ?? null}
-          placeholder="Choose an owner"
-          options={[...(company ? [{ value: 'company', label: 'Company' }] : []), ...people.map((p) => ({ value: p.id, label: p.name }))]}
-          onValueChange={setOwner}
-        />
-        <Select
-          label="Supports"
-          container={container}
-          value={parent}
-          options={[{ value: '', label: 'No parent goal' }, ...goals.map((g) => ({ value: g.id, label: g.title }))]}
-          onValueChange={setParent}
-        />
-        <button className="mc-save" disabled={busy || !available}>
-          Add goal
-        </button>
-      </form>
-      <div ref={container} />
-    </Sheet>
+    <Dialog
+      open
+      onOpenChange={(open) => !open && close()}
+      title="Add goal"
+      actions={
+        <>
+          <Button onClick={close}>Cancel</Button>
+          <Button variant="primary" busy={busy} disabled={!title.trim() || !available} onClick={() => void add()}>
+            Add goal
+          </Button>
+        </>
+      }
+    >
+      <Field ref={field} label="Goal" value={title} onValueChange={setTitle} maxLength={300} placeholder="Reduce hosting costs by 15%" autoFocus />
+      <Select
+        label="Owner"
+        value={owner ?? null}
+        placeholder="Choose an owner"
+        options={[...(company ? [{ value: 'company', label: 'Company' }] : []), ...people.map((p) => ({ value: p.id, label: p.name }))]}
+        onValueChange={setOwner}
+      />
+      <Select
+        label="Supports"
+        value={parent}
+        options={[{ value: '', label: 'No parent goal' }, ...goals.map((g) => ({ value: g.id, label: g.title }))]}
+        onValueChange={setParent}
+      />
+    </Dialog>
   );
 }
 
@@ -130,59 +105,77 @@ function Detail({
   const data = useQuery(goalQuery(g.id));
   const goal = faultHides(data) ? undefined : data.data?.goal;
   const owner = people.find((p) => p.id === g.owner);
-  function contact(a: Person, label: string) {
+  const note = goal?.status_note || goal?.checkins[0]?.body || goal?.body;
+  const tasks = goal?.tasks.filter((t) => t.status === 'open') ?? [];
+  /** A name that opens a chat with them. */
+  function contact(a: Person) {
     if (!message)
       return (
-        <Link href={chat(a)} onClick={close}>
-          {label}
+        <Link className="mc-who" href={chat(a)} onClick={close}>
+          {a.name}
         </Link>
       );
-    if (a.id === viewer) return label;
+    if (a.id === viewer) return a.name;
     return (
       <button
+        type="button"
+        className="mc-who"
+        aria-label={'Message ' + a.name}
         onClick={() => {
           close();
           message(a);
         }}
       >
-        {label} <Icon name="sms" />
+        {a.name} <Icon name="sms" />
       </button>
     );
   }
   return (
-    <Sheet title={g.title} close={close}>
-      <section>
-        <b>{labels[g.status]}</b>
-        {owner ? contact(owner, 'Owner · ' + owner.name) : g.owner === 'company' ? 'Company goal' : g.ownerName || 'Owner unavailable'}
-        {data.isPending ? (
-          'Loading…'
-        ) : !goal ? (
-          <button onClick={() => void data.refetch()}>Retry</button>
-        ) : (
-          <>
-            <p>{goal.status_note || goal.checkins[0]?.body || goal.body}</p>
-            <b>Open tasks</b>
-            {!goal.tasks.some((t) => t.status === 'open') && <span>No linked tasks</span>}
-            {goal.tasks
-              .filter((t) => t.status === 'open')
-              .map((t) => {
-                const assignee = people.find((p) => p.id === t.owner_id);
-                return (
-                  <div key={String(t.id)}>
-                    <Link href={'/task/' + encodeURIComponent(String(t.id))} onClick={close}>
-                      {String(t.title)}
-                    </Link>
-                    {assignee && contact(assignee, ' · ' + assignee.name)}
-                  </div>
-                );
-              })}
-          </>
-        )}
-        <Link href={'/alignment?goal=' + encodeURIComponent(g.id)} onClick={close}>
-          Open Alignment
-        </Link>
-      </section>
-    </Sheet>
+    <Dialog
+      open
+      onOpenChange={(open) => !open && close()}
+      title={g.title}
+      actions={
+        <>
+          <Link className="btn btn-quiet" href={'/alignment?goal=' + encodeURIComponent(g.id)} onClick={close}>
+            Open Alignment
+          </Link>
+          <Button variant="primary" onClick={close}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      <Facts>
+        <LabelValue label="Status">{labels[g.status]}</LabelValue>
+        <LabelValue label="Owner">{owner ? contact(owner) : g.owner === 'company' ? 'Company' : g.ownerName || 'Not available'}</LabelValue>
+      </Facts>
+      {note && <p>{note}</p>}
+      {data.isPending ? (
+        <SkeletonRows rows={2} />
+      ) : !goal ? (
+        <p>
+          <ReadFault what="Tasks" reads={[data]} inline />
+        </p>
+      ) : (
+        tasks.length > 0 && (
+          <div className="mc-tasks">
+            <span className="f-label">Open tasks</span>
+            {tasks.map((t) => {
+              const assignee = people.find((p) => p.id === t.owner_id);
+              return (
+                <div key={String(t.id)} className="row">
+                  <Link className="row-title" href={'/task/' + encodeURIComponent(String(t.id))} onClick={close}>
+                    {String(t.title)}
+                  </Link>
+                  {assignee && <span className="row-sub">{contact(assignee)}</span>}
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+    </Dialog>
   );
 }
 
@@ -217,6 +210,7 @@ export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
       hue: a.hue,
     };
   });
+  const myId = useMyId();
   const allowed = people.filter((p, i) => me?.role === 'owner' || p.id === me?.id || rows[i]?.above.includes(me?.id ?? ''));
   const goals: Objective[] = (faultHides(read) ? [] : (read.data?.goals ?? [])).filter(isLive).map((g) => ({
     id: g.id,
@@ -256,12 +250,12 @@ export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
     <>
       <Board
         people={people}
-        viewer={me?.id}
+        viewer={myId}
         goals={goals}
         chat={chat}
         search={search}
         onSearchChange={updateSearch}
-        mobile={phone ? { message, goal: (a) => setAdding({ owner: a.id }), allowed: new Set(allowed.map((a) => a.id)) } : undefined}
+        mobile={phone ? { message, goal: (a) => setAdding({ owner: a.id }), allowed: new Set(allowed.map((a) => a.id)), waits: !me } : undefined}
         addBot={add.disabled ? undefined : () => void add.run()}
         addGoal={allowed.length || me?.role === 'owner' ? () => setAdding({}) : undefined}
         assign={pipeline ? (a) => assign(a.id) : undefined}

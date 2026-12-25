@@ -27,6 +27,14 @@ pub fn hooks_dir() -> &'static Path {
     hooks()
 }
 
+/// Git by its whole path, as `env`'s PATH finds it: a bare name with a PATH set makes the system copy this process for
+/// each start (as isolation::GROUP_WRITABLE says).
+pub fn program(env: &Env) -> PathBuf {
+    env.get("PATH")
+        .and_then(|path| crate::env::which("git", path))
+        .unwrap_or_else(|| "git".into())
+}
+
 /// What every runner git command starts with (safe_git.PREFIX), for git outside a checkout.
 pub fn prefix() -> Vec<String> {
     vec![
@@ -99,7 +107,7 @@ pub fn machine_environment(source: &Env) -> Env {
     let mut entries: Vec<(String, String)> = vec![];
     for scope in ["--system", "--global"] {
         let hooks = format!("core.hooksPath={}", hooks().display());
-        let out = std::process::Command::new("git")
+        let out = std::process::Command::new(program(&trusted))
             .args([
                 "--no-optional-locks",
                 "-c",
@@ -212,7 +220,7 @@ pub fn for_turn_user(
     let mut entries: Vec<(String, String)> = vec![];
     if let Some(system) = trusted_system(env) {
         let hooks = format!("core.hooksPath={}", hooks().display());
-        let out = std::process::Command::new("git")
+        let out = std::process::Command::new(program(env))
             .args([
                 "--no-optional-locks",
                 "-c",
@@ -393,7 +401,7 @@ fn neutralize_repositories(
     let mut file_transport = false;
     for path in paths.iter().filter(|p| p.is_dir()) {
         // Read as the supervisor, which runs no program for `config --list`; only this listing trusts `*`.
-        let out = std::process::Command::new("git")
+        let out = std::process::Command::new(program(env))
             .args([
                 "--no-optional-locks",
                 "-c",

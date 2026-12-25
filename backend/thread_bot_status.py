@@ -574,7 +574,7 @@ def _blocked(c, bot, location, refusal):
     """(detail, fix, code) when something stops the bot, else None; `refusal` is the claim's latest recorded refusal.
     The claim's refusal is read before "asleep": a stopped cloud machine is not woken for work a refusal holds, so the
     refusal is the cause (#3967). Its words and fix come from backend/wait_reasons.py; a code with none shows itself."""
-    from . import wait_reasons
+    from . import start_places, wait_reasons
     from .cloud_machines import OUT_OF_CREDIT_WAIT, STALE, WAKE_SPENT, resting
     from .models_preset import LOGIN_NAMES
 
@@ -617,6 +617,8 @@ def _blocked(c, bot, location, refusal):
             # Else the refusal below holds the work, and the machine is not woken for it.
         else:
             return OFFLINE, _fix(computer_href or settings_href), "offline"
+    if not reason and start_places.disk_full(c, computer):
+        reason = "disk_full"
     if not reason or reason in BUSY_REASONS:
         return None
     if reason == "draining":

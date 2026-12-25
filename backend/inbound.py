@@ -94,8 +94,7 @@ class Wait(Contract):
 def code_from(text):
     # Prefer an explicitly labelled code. Never interpret a number from a URL as a code.
     match = re.search(
-        r'(?i)(?:verification|security|sign[ -]?in|login|one[ -]?time)?\s*(?:code|otp|pin)'
-        r'\s*(?:is|:|=)?\s*([0-9](?:[0-9 -]{2,12})[0-9]|[A-Z0-9]{4,10})\b',
+        r'(?i)(?:code|otp|pin)\s*(?:is|:|=)?\s*([0-9](?:[0-9 -]{2,12})[0-9]|[A-Z0-9]{4,10})\b',
         text,
     )
     if match:
@@ -215,7 +214,7 @@ class Inbound:
         if self.off:
             raise Problem(
                 'inbound_unconfigured',
-                'Tico addresses and numbers are not connected. Ask your owner to set them up in Tools > Settings > Email.',
+                'Tico addresses and numbers are not connected. Ask your owner to set them up in Library > Apps > More > Email settings.',
                 409,
             )
         try:
@@ -843,7 +842,7 @@ class Inbound:
         return loops.Periodic('inbound', self.one_pass, every=15)
 
     def one_pass(self):
-        # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with them off
+        # Each pass is one run of Inbound mail (Automations > Routines), on a server whose timers run; a copy with them off
         # (a rehearsal, the tests) still keeps its retention, unrecorded.
         from . import system_routines as SR
 

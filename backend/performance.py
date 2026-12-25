@@ -113,7 +113,7 @@ def ingest(c, runner_id, samples, now=None):
             continue
         kept += 1
         if at >= stored:
-            readings.append((at, _pct(s.mem_used, s.mem_total), s.mem_psi))
+            readings.append((at, _pct(s.mem_used, s.mem_total), s.mem_psi, s.io_psi))
         ts = at // MINUTE * MINUTE
         if not minutes or minutes[-1] != ts:
             minutes.append(ts)
@@ -214,21 +214,24 @@ def ingest(c, runner_id, samples, now=None):
     if readings:
         # The readings in time order set the computer's memory hold bitmask (start_places.computer_hold):
         # bit 1 = memory at 85% or more (clears below 80%), bit 2 = Linux PSI memory pressure at 10% or more
-        # (clears below 5%). Each latch updates independently so memory and PSI hysteresis never cross-contaminate.
+        # (clears below 5%), bit 4 = a busy disk (start_places.disk_busy), which holds no start. Each latch updates
+        # independently so memory and PSI hysteresis never cross-contaminate.
         held = (c.execute("SELECT memory_hold FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone() or [0])[0]
-        for _, mem, psi in readings:
+        for _, mem, psi, io in readings:
+            busy = io is not None and (io >= IO_BUSY_AT or (bool(held & 4) and io >= IO_BUSY_CLEAR))
+            held = (held & 3) | (4 if busy else 0)
             if mem is None and psi is None:
                 continue
             mem_held = (
                 bool(held & 1) if mem is None else mem >= MEM_HOLD_AT or (bool(held & 1) and mem >= MEM_HOLD_CLEAR)
             )
             psi_held = False if psi is None else psi >= PSI_HOLD_AT or (bool(held & 2) and psi >= PSI_HOLD_CLEAR)
-            held = (1 if mem_held else 0) | (2 if psi_held else 0)
+            held = (1 if mem_held else 0) | (2 if psi_held else 0) | (held & 4)
         c.execute(
             "INSERT INTO runner_states(runner_id,memory_hold,last_sampled_at) VALUES(?,?,?) "
             "ON CONFLICT(runner_id) DO UPDATE SET memory_hold=excluded.memory_hold,"
             "last_sampled_at=max(coalesce(runner_states.last_sampled_at,0),excluded.last_sampled_at)",
-            (runner_id, held, max(at for at, _, _ in readings)),
+            (runner_id, held, max(at for at, *_ in readings)),
         )
     for ts in sorted(set(minutes)):  # each minute in turn: a backlog's calm minute ends an overload
         detect(c, runner_id, ts)
@@ -274,6 +277,7 @@ def _add_usage(c, runner_id, span, ts, kind, key, bot, harness, n, cpu, cpu_max,
 LOAD_FRESH_S = 120
 MEM_HOLD_AT, MEM_HOLD_CLEAR = 85.0, 80.0  # new starts wait at this memory, and start again below the lower one
 PSI_HOLD_AT, PSI_HOLD_CLEAR = 10.0, 5.0  # Linux PSI `some avg10` holds at 10% and clears below 5%
+IO_BUSY_AT, IO_BUSY_CLEAR = 50.0, 25.0  # Linux PSI `full avg300`: the disk is what slows this computer
 
 
 def load_status(c, runner_id, now=None, *, include_memory=True):
@@ -792,20 +796,22 @@ def summary(overloads, days, label=lambda b: b):
     return text + ("; each time " + " and ".join(common) if common else "; no single cause ran every time") + "."
 
 
-def advice(overloads, bots):
+def advice(overloads, bots, pooled=False):
     """What to do about repeated overloads on a computer several bots share: {"text", "bots"} naming the bots (two at
-    most, busiest first in the newest, by the names in `overloads`) that ran in every one of 2 or more overloads, to give their own Large machine
-    rather than a bigger one; None when there are fewer overloads, no bot in all of them, or no other bot ran here in
-    the window (`bots`, Busiest bots), since a machine of its own is what such a bot has already."""
+    most, busiest first in the newest, by the names in `overloads`) that ran in every one of 2 or more overloads. In a
+    Pool (`pooled`) their heavy commands go to its other computers, which are paid for already; elsewhere they get their
+    own Large machine rather than a bigger one. None when there are fewer overloads, no bot in all of them, or no other
+    bot ran here in the window (`bots`, Busiest bots), since a machine of its own is what such a bot has already."""
     if len(overloads) < 2:
         return None
     common = set.intersection(*[{b["bot"] for b in o["bots"] if b["bot"]} for o in overloads])
     every = [b["bot"] for b in overloads[-1]["bots"] if b["bot"] in common][:2]  # the newest one's busiest first
     if not every or not {b["bot"] for b in bots if b["bot"]} - set(every):
         return None
-    if len(every) == 1:
-        return {"text": f"Give {every[0]} its own Large machine.", "bots": every}
-    return {"text": f"Give {every[0]} and {every[1]} their own Large machine.", "bots": every}
+    who, whose = " and ".join(every), "its" if len(every) == 1 else "their"
+    if pooled:
+        return {"text": f"Have {who} run {whose} heavy commands on the Pool: `tico compute run`.", "bots": every}
+    return {"text": f"Give {who} {whose} own Large machine.", "bots": every}
 
 
 # ------------------------------------------------------------------------------------------------ reading
@@ -946,7 +952,11 @@ def view(c, runner_id, hours, now=None, label=lambda b: b, access=None):
         "busiest": {"bots": bots, "processes": procs},
         "overloads": overloads,
         "summary": summary(overloads, hours / 24, lambda b: b or "another bot"),
-        "advice": advice(overloads, bots),
+        "advice": advice(
+            overloads,
+            bots,
+            bool(c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (runner_id,)).fetchone()),
+        ),
     }
 
 

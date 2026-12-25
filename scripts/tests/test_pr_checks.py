@@ -1156,9 +1156,6 @@ def test_a_receipt_that_cannot_read_its_pages_exits_zero_and_says_so(stdin):
     assert out.startswith("| Job | Result | Seconds |") and out.rstrip().endswith(checks.RECEIPT_INCOMPLETE)
 
 
-RUNSON_WORKFLOWS = ("ci.yml", "remote-run.yml")
-
-
 def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
     """Without main pushes, pr-cache.yml keeps main's caches fresh. Each cache it warms is a PR-check cache with the
     same action, key, path or shared key, on the same GitHub-hosted runner image (a key holds the image and arch), and every
@@ -1466,27 +1463,44 @@ def test_a_failed_suite_leg_cancels_its_queue_group_run_and_checks_still_reports
     assert "!cancelled()" in jobs["timings"]["if"]
 
 
-def test_every_runs_on_label_sits_behind_the_hosted_switch_and_stays_the_default():
-    """vars.TICO_CI_HOSTED == 'true' moves a RunsOn job to a GitHub-hosted runner. Unset, each RunsOn label is the
-    default, and only a hosted job frees the preinstalled SDKs."""
+def test_every_linux_job_runs_on_github_first_and_on_our_own_machines_only_behind_the_switch():
+    """The repository is public, so GitHub-hosted runners are free and come first. A RunsOn label is only what
+    TICO_CI_HOSTED=false, or a remote run that needs 8 vCPUs, falls back to; a job a pull request starts never uses one."""
     import yaml
 
-    for name in RUNSON_WORKFLOWS:
-        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]
-        for job_name, job in jobs.items():
+    switched = set()
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text())
+        events = workflow.get("on", workflow.get(True))  # YAML 1.1 reads a bare `on` key as true
+        events = set([events] if isinstance(events, str) else events)
+        for job_name, job in workflow["jobs"].items():
             runner = str(job.get("runs-on", ""))
+            where = (path.name, job_name)
             if "runs-on=" not in runner:
                 continue
-            # The arm64 jobs nest their arch choice inside the switch: "&& (matrix.arch == 'arm64' && ... || ...)".
-            # A release validation's incremental mode (anchor set) is hosted too, so the switch is a hosted-or-mode test.
-            hosted = ("${{ vars.TICO_CI_HOSTED == 'true' && ", "${{ (vars.TICO_CI_HOSTED == 'true' || ")
-            assert runner.startswith(hosted) and "'ubuntu-24.04'" in runner, (name, job_name)
-            assert "format('runs-on={0}/" in runner, (name, job_name)  # the RunsOn label is the fallback, kept verbatim
-            if "arm64" in runner:
-                assert "'ubuntu-24.04-arm'" in runner, (name, job_name)
+            switched.add(path.name)
+            before, _, own = runner.partition(" || format('runs-on={0}/")
+            assert own, where
+            # Then Tico's own CI pool, and RunsOn only while the pool is off. The pool takes these files on main only.
+            choice, _, pool = before.partition(" || vars.TICO_CI_POOL == 'true' && ")
+            assert "'tico-public-" in pool and events == {"workflow_dispatch"}, where
+            assert path.name == "remote-run.yml" or pool.startswith("github.ref == 'refs/heads/main' && "), where
+            assert choice.startswith(
+                (
+                    "${{ vars.TICO_CI_HOSTED != 'false' && ",
+                    "${{ (vars.TICO_CI_HOSTED != 'false' ",
+                    "${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' ",
+                )
+            ), where
+            assert "'ubuntu-24.04'" in choice and ("arm64" not in own or "'ubuntu-24.04-arm'" in choice), where
             for step in job.get("steps", []):
                 if "/opt/ghc" in str(step.get("run", "")):
-                    assert step.get("if", "").startswith("vars.TICO_CI_HOSTED == 'true'"), (name, job_name)
+                    assert step.get("if") == "runner.environment == 'github-hosted'", where
+    assert switched == {"ci.yml", "main-red.yml", "remote-run.yml"}
+    remote = yaml.safe_load((ROOT / ".github/workflows/remote-run.yml").read_text())["jobs"]["run"]["runs-on"]
+    assert remote.startswith("${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || ")
+    pool = "|| vars.TICO_CI_POOL == 'true' && format('tico-public-{0}cpu-x64', inputs.cpus) || format('runs-on="
+    assert pool in remote
 
 
 def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_skipped_passes(tmp_path):
@@ -2108,6 +2122,26 @@ def test_the_formal_gate_runs_for_its_inputs_a_selection_reaching_a_traced_harne
     assert checks.formal_check(["backend/task_engine.py"], None) and checks.formal_check([], [])
 
 
+def test_the_formal_gate_leaves_out_the_runner_traces_only_for_a_change_they_do_not_read():
+    for name in (
+        "runner-rs/src/drain.rs",
+        "formal/RunnerUpdateDrain.tla",
+        "scripts/check_formal.py",
+        checks.PR_WORKFLOW,
+    ):
+        assert checks.formal_rust(["backend/store.py", name]), name
+    assert checks.formal_rust([])  # a diff that could not be read
+    assert not checks.formal_rust(["backend/execution.py", "web/src/data/held.ts", "relay-rs/src/main.rs"])
+    # Every file the crate compiles in from outside itself is an input: without it the traces would not build.
+    crate = checks.ROOT / "runner-rs"
+    for source in crate.rglob("src/**/*.rs"):
+        for path in re.findall(r'include_(?:str|bytes)!\(\s*"([^"]+)"', source.read_text(encoding="utf-8")):
+            target = (source.parent / path).resolve()
+            if not target.is_relative_to(crate):
+                name = target.relative_to(checks.ROOT).as_posix()
+                assert checks.formal_rust([name]), f"{source.name} compiles in {name}: add it to FORMAL_RUST"
+
+
 def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkeypatch, mapped):
     fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
@@ -2122,6 +2156,7 @@ def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkey
     written = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert plan["web"]["related"] == ["src/data/held.ts"] and plan["formal"] is True
     assert written["web"] == "true" and written["web_tests"] == "related" and written["formal"] == "true"
+    assert written["formal_rust"] == "false"  # held.ts is no input of the runner's traces
     assert json.loads(written["web_shards"]) == plan["web"]["shards"]
     assert json.loads((tmp_path / "plan.json").read_text())["web"]["related"] == ["src/data/held.ts"]
 

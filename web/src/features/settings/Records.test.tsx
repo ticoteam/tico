@@ -94,7 +94,7 @@ describe('Settings › Changelog @s1068', () => {
     expect(within(newest).getByText('Change e1')).toBeTruthy();
     expect(within(newest).getByText('Fixed')).toBeTruthy();
     expect(within(newest).getByText('New')).toBeTruthy();
-    expect(within(newest).getByText('Mar 4')).toBeTruthy();
+    expect(within(newest).getByText(/^Mar 4/)).toBeTruthy(); // with its year once that is over
     const older = screen.getByRole('region', { name: '0.0.1' });
     expect(within(older).getByText('Change e3')).toBeTruthy();
     expect(within(older).queryByText('New')).toBeNull();
@@ -317,14 +317,17 @@ describe('Settings › Health @s1082', () => {
   });
 });
 
-/* jsdom lays nothing out, so these read the Health row's grid from settings.css the way a browser's cascade picks it:
-   of the rules whose selector matches, the most specific wins, and the later one on a tie (as desktop.test.tsx does). */
+/* jsdom lays nothing out, so these read the Health row's grid from parts.css and settings.css the way a browser's cascade
+   picks it: of the rules whose selector matches, the most specific wins, and the later one on a tie (as desktop.test.tsx does). */
 // Read with node's fs: web's types leave node out, and `?raw` CSS is empty under vitest.
 const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
 const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
-const SETTINGS_CSS = fs.readFileSync(new URL('./settings.css', here), 'utf8')
-  .replace(/\/\*[\s\S]*?\*\//g, '')
-  .replace(/@container[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, ''); // the fleet's and computers' narrow cards only
+const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+const block = (at: string) => new RegExp(`@${at}[^{]*\\{(?:[^{}]*\\{[^{}]*\\})*[^{}]*\\}`, 'g');
+const PARTS = fs.readFileSync(new URL('../../styles/parts.css', here), 'utf8');
+const SETTINGS = fs.readFileSync(new URL('./settings.css', here), 'utf8');
+const PAGE_CSS =
+  bare(PARTS).replace(block('(?:media|container|supports|keyframes)'), '') + bare(SETTINGS).replace(block('container'), ''); // the fleet's and computers' narrow cards only
 
 /** Drops each `:where(…)`, which counts for nothing, matching its brackets however deep they go. */
 function dropWhere(sel: string): string {
@@ -349,12 +352,12 @@ function specificity(sel: string): number {
   return ids * 10000 + classes * 100 + elements;
 }
 
-const CSS_RULES = SETTINGS_CSS.split('}')
+const CSS_RULES = PAGE_CSS.split('}')
   .map((r) => r.split('{'))
   .filter((r): r is [string, string] => r.length === 2)
   .flatMap(([sel, body], order) => sel.split(/,(?![^(]*\))/).map((s) => ({ sel: s.trim(), body, order })));
 
-/** The value settings.css gives `prop` on `el`, or undefined when no rule there sets it. */
+/** The value the two files give `prop` on `el`, or undefined when no rule there sets it. */
 function cascaded(el: Element, prop: string): string | undefined {
   const own = new RegExp(`(?:^|;)\\s*${prop.replace(/[-]/g, '\\-')}\\s*:\\s*([^;]+)`);
   let best: { spec: number; order: number; value: string } | undefined;
@@ -426,8 +429,8 @@ describe('Settings › Health: wrapping on desktop and phone @s1082', () => {
     expect(cascaded(sub(queue), 'overflow-wrap')).toBe('anywhere');
     // Fine row stays on its single line
     expect(cascaded(db, 'grid-template-areas')).toBe('"name sub fixes word"');
-    expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto 92px');
-    expect(cascaded(title(db), 'white-space')).toBeUndefined();
+    expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto auto');
+    expect(cascaded(title(db), 'white-space')).toBe('nowrap');
     expect(cascaded(sub(db), 'white-space')).toBe('nowrap');
   });
 

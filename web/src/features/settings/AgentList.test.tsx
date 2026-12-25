@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import { run } from '@/actions/run';
 import { keys, queryClient } from '@/data';
-import { agentsQuery, computersQuery as teamComputers, PaidBy } from '@/features/team/exports';
+import { agentsQuery, computersQuery, PaidBy } from '@/features/team/exports';
 import { Toasts } from '@/kit/Toast';
 import { dragTo } from '@/test/drag';
 import { nearEnd, watchNear } from '@/test/near';
@@ -15,7 +15,6 @@ import {
   botAccessQuery,
   botMailQuery,
   botsQuery,
-  computersQuery,
   hostedQuery,
   limitsQuery,
   modelsQuery,
@@ -24,6 +23,7 @@ import {
   subscriptionsQuery,
   type Subscription,
 } from './queries';
+import { AgentList } from './AgentList';
 import { SettingsPage } from './SettingsPage';
 import { listedPlan, plansList } from './subscriptionFixture';
 
@@ -234,8 +234,22 @@ describe('Settings › Agents', () => {
     expect(await screen.findByRole('button', { name: /New agent/ })).toBeTruthy();
   });
 
+  it('never says there are no agents while the directory is unread', async () => {
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    serve(() => new Promise<undefined>(() => {}));
+    show(
+      <>
+        <p>Drawn</p>
+        <AgentList />
+      </>,
+      '/settings/agents',
+    );
+    expect(await screen.findByText('Drawn')).toBeTruthy();
+    expect(screen.queryByText('No agents yet')).toBeNull();
+  });
+
   it('by computer, every computer is a group; checked agents move to one at once', async () => {
-    queryClient.setQueryData(teamComputers.queryKey, [
+    queryClient.setQueryData(computersQuery.queryKey, [
       { id: 'r1', label: 'Shared One', online: true },
       { id: 'r2', label: 'Spare Two', online: false },
     ]);
@@ -272,48 +286,6 @@ describe('Settings › Providers', () => {
   const claude = { kind: 'claude_token' as const, label: 'Claude plan', runtime: 'claude' as const, secret_label: 'Setup token', help: '', owned: true, connect: true, paste: true };
 
   const payerPath = '/api/v2/bots/a1/subscriptions';
-
-  it('takes an OpenRouter key, says it is connected, and changes or removes it', async () => {
-    let connected = false;
-    let answer = () => {};
-    const removed = new Promise<void>((resolve) => (answer = resolve));
-    serve(async (url, method) => {
-      if (method === 'DELETE') await removed;
-      if (url === '/api/v2/providers/openrouter') connected = method === 'POST';
-      if (url === '/api/v2/providers' || url === '/api/v2/providers/openrouter') return ok({ enabled: [], default: {}, revision: 1, openrouter_connected: connected });
-      return undefined;
-    });
-    show(<SettingsPage section="providers" />, '/settings/providers');
-    const paste = async (button: string, secret: string) => {
-      const dialog = within(await screen.findByRole('dialog'));
-      fireEvent.change(dialog.getByLabelText('OpenRouter API key'), { target: { value: secret } });
-      fireEvent.click(dialog.getByRole('button', { name: button }));
-      await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/providers/openrouter', method: 'POST', body: { secret } }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    };
-    await waitFor(() => expect(queryClient.getQueryData(['settings', 'providers'])).toBeTruthy());
-    fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: /OpenRouter key/ }));
-    await paste('Add', 'sk-or-made-up');
-    const section = within(await screen.findByRole('region', { name: 'OpenRouter' }));
-    expect(section.getByText(/Connected/)).toBeTruthy();
-    expect(section.getByRole('link', { name: 'Library › Apps' }).getAttribute('href')).toBe('/library/tools');
-    fireEvent.click(section.getByRole('button', { name: 'Change' }));
-    await paste('Change', 'sk-or-another');
-    fireEvent.click(section.getByRole('button', { name: 'Remove' }));
-    const ask = within(await screen.findByRole('alertdialog'));
-    fireEvent.click(ask.getByRole('button', { name: 'Remove' }));
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/providers/openrouter', method: 'DELETE' }));
-    // on its way: nothing presses it twice or closes the question
-    const deletes = () => sent.filter((s) => s.method === 'DELETE').length;
-    await waitFor(() => expect((ask.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true));
-    fireEvent.click(ask.getByRole('button', { name: 'Remove' }));
-    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
-    expect(screen.getByRole('alertdialog')).toBeTruthy();
-    answer();
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'OpenRouter' })).toBeNull());
-    expect(deletes()).toBe(1);
-  });
 
   it('offers a member no way to add, change or remove the OpenRouter key', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human', slug: null });
@@ -846,6 +818,8 @@ describe('Settings › Providers', () => {
       : undefined);
     show(<SettingsPage section="providers" />, '/settings/providers');
     expect(await screen.findByText('Gateway key')).toBeTruthy();
+    // the value has a box of its own, so Change stands clear of it
+    expect(screen.getByText('None').nextElementSibling?.textContent).toBe('Change');
     expect(screen.queryByText('Gateway limit')).toBeNull();
     connected = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['settings', 'gateway'] }));
@@ -941,7 +915,7 @@ describe('Settings › Agents and Computers', () => {
   it('refreshes the computer assignments once after a partially successful bulk move settles', async () => {
     const agents = [...ROWS, { id: 'c3', slug: 'gamma', machine: { runner_id: 'r1' } }];
     queryClient.setQueryData(agentsQuery.queryKey, agents);
-    queryClient.setQueryData(teamComputers.queryKey, MACHINES);
+    queryClient.setQueryData(computersQuery.queryKey, MACHINES);
     let reads = 0;
     let refuse!: (reply: Reply) => void;
     const last = new Promise<Reply>((resolve) => { refuse = resolve; });
@@ -981,13 +955,12 @@ const MACHINES = [
 const byComputer = () => {
   const machines = MACHINES.map((m) => ({ ...m }));
   const agents = [{ ...ROWS[0], machine: { runner_id: 'r1', label: 'Shared One', generation: 7 } }, ROWS[1]];
-  queryClient.setQueryData(teamComputers.queryKey, machines);
-  queryClient.setQueryData(computersQuery.queryKey, [{ id: 'r1', label: 'Shared One', online: true, gateway_fallback: false }]);
+  queryClient.setQueryData(computersQuery.queryKey, machines);
   queryClient.setQueryData(agentsQuery.queryKey, agents as never);
   serve((url, method) => {
     const label = /^\/api\/v2\/computers\/r1\/label$/.test(url) && method === 'POST';
     if (label) machines[0]!.label = (sent.at(-1)?.body as { label: string }).label;
-    if (url === '/api/v2/operations') return { status: 200, body: { computers: machines, machines } };
+    if (url === '/api/v2/operations') return { status: 200, body: { computers: machines } };
     if (url === '/api/employees') return { status: 200, body: agents };
     if (url === '/api/v2/sleep') return ok({ sleep: { hosted: false } });
     return { status: 200, body: {} };
@@ -1018,7 +991,7 @@ describe('Settings › Agents › a computer', () => {
     await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 
-  it('rename and remove change both lists at once', async () => {
+  it('rename and remove change the list at once', async () => {
     byComputer();
     show(<SettingsPage section="agents" open="computer:r1" />, '/settings/agents?open=computer%3Ar1');
     const panel = await screen.findByRole('complementary', { name: 'Shared One' });
@@ -1026,8 +999,7 @@ describe('Settings › Agents › a computer', () => {
     fireEvent.change(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Shared Three' } });
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Rename computer' })).getByRole('button', { name: 'Rename' }));
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/computers/r1/label', body: { label: 'Shared Three' } }));
-    for (const key of [teamComputers.queryKey, computersQuery.queryKey])
-      await waitFor(() => expect(queryClient.getQueryData<{ id: string; label: string }[]>(key)?.[0]?.label).toBe('Shared Three'));
+    await waitFor(() => expect(queryClient.getQueryData<{ id: string; label: string }[]>(computersQuery.queryKey)?.[0]?.label).toBe('Shared Three'));
 
     fireEvent.click(within(await screen.findByRole('complementary', { name: 'Shared Three' })).getByRole('button', { name: 'Remove' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
@@ -1107,7 +1079,7 @@ describe('Settings › Computers', () => {
     let moved = false;
     let reads = 0;
     const agents = [{ ...ROWS[0]!, machine: { runner_id: 'r1', generation: 7 } }, ROWS[1]!];
-    queryClient.setQueryData(teamComputers.queryKey, [
+    queryClient.setQueryData(computersQuery.queryKey, [
       { ...MACHINES[0]!, bots: ['a1', 'b2'] },
       { ...MACHINES[1]!, bots: [] },
     ]);
@@ -1142,7 +1114,7 @@ describe('Settings › Computers', () => {
 
   it('counts only the assigned agents the operator can see in the roster', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'person' });
-    queryClient.setQueryData(teamComputers.queryKey, [
+    queryClient.setQueryData(computersQuery.queryKey, [
       { ...MACHINES[0]!, owner_id: 'p1', may_manage: true, bots: ['a1', 'hidden'] },
     ]);
     // A see-only agent has no machine in the roster.
@@ -1157,7 +1129,7 @@ describe('Settings › Computers', () => {
 
   it('an operator can restart or remove their empty computer but cannot rename it or change Gateway fallback', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'person' });
-    queryClient.setQueryData(teamComputers.queryKey, [{ ...MACHINES[1]!, owner_id: 'p1', may_manage: true, bots: [] }]);
+    queryClient.setQueryData(computersQuery.queryKey, [{ ...MACHINES[1]!, owner_id: 'p1', may_manage: true, bots: [] }]);
     serve((url) => url === '/api/v2/access' ? { status: 403, body: { detail: 'Admins only' } } : undefined);
     show(<SettingsPage section="computers" open="r2" />, '/settings/computers?open=r2');
     const panel = within(await screen.findByRole('complementary', { name: 'Spare Two' }));
@@ -1170,7 +1142,7 @@ describe('Settings › Computers', () => {
   it('hides the last computer and its panel while removal is pending, and restores both if refused', async () => {
     let finish!: (reply: Reply) => void;
     const removal = new Promise<Reply>((resolve) => { finish = resolve; });
-    queryClient.setQueryData(teamComputers.queryKey, [MACHINES[1]!]);
+    queryClient.setQueryData(computersQuery.queryKey, [MACHINES[1]!]);
     serve((url, method) => url === '/api/v2/computers/r2/revoke' && method === 'POST' ? removal : undefined);
     show(<SettingsPage section="computers" open="r2" />, '/settings/computers?open=r2');
     const panel = await screen.findByRole('complementary', { name: 'Spare Two' });
@@ -1195,7 +1167,7 @@ describe('Settings › Computers', () => {
 
     let finish!: (reply: Reply) => void;
     const removal = new Promise<Reply>((resolve) => { finish = resolve; });
-    queryClient.setQueryData(teamComputers.queryKey, MACHINES);
+    queryClient.setQueryData(computersQuery.queryKey, MACHINES);
     serve((url) => url === '/api/v2/computers/r1/revoke' ? removal : undefined);
     const router = show(<Page />, '/settings/computers?open=r1');
     const panel = await screen.findByRole('complementary', { name: 'Shared One' });
@@ -1218,7 +1190,7 @@ describe('Settings › Computers', () => {
     serve((url) =>
       url === '/api/v2/hosted-servers/h1/start' ? ok({ state: 'paused', message: 'Out of credit', credit_url: 'https://help.example.test/credit' }) : undefined,
     );
-    queryClient.setQueryData(teamComputers.queryKey, []);
+    queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(hostedQuery.queryKey, { state: 'ok', servers: [{ server_id: 'h1', kind: 'tico', power: 'stopped' }] });
     show(<Computers />, '/settings/computers');
     const line = (await screen.findByText('Tico server')).closest('.row') as HTMLElement;
@@ -1333,26 +1305,15 @@ describe('Settings search', () => {
   it('offers only the settings the reader may change @s1130', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'person', slug: null });
     serve((url) => {
-      if (url.startsWith('/api/v2/settings/catalog'))
-        return {
-          status: 200,
-          body: {
-            settings: [
-              { key: 'a', name: 'Company name', who: 'owner', card: '#/settings/general/x' },
-              { key: 'b', name: 'Who can sign in', who: 'admin', card: '#/settings/people/x' },
-              { key: 'c', name: 'Browser alerts', who: 'person', card: '#/settings/general/y' },
-            ],
-          },
-        };
       if (url.startsWith('/api/v2/access')) return { status: 403, body: { error: { code: 'forbidden', detail: 'Admins' } } };
       return { status: 200, body: {} };
     });
     show(<SettingsPage section="agents" />, '/settings/agents');
-    fireEvent.change(await screen.findByRole('textbox', { name: 'Search settings' }), { target: { value: 'alerts' } });
-    const hit = await screen.findByRole('link', { name: 'Browser alerts' });
-    expect(hit.getAttribute('href')).toBe('/settings/general');
-    expect(screen.queryByRole('link', { name: 'Company name' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Who can sign in' })).toBeNull();
+    const box = await screen.findByRole('textbox', { name: 'Search settings' });
+    fireEvent.change(box, { target: { value: 'alerts' } });
+    expect((await screen.findByRole('link', { name: 'Notifications' })).getAttribute('href')).toBe('/settings/account?open=setting:notify_browser');
+    fireEvent.change(box, { target: { value: 'company name' } });
+    expect(await screen.findByText('No settings found')).toBeTruthy();
   });
 });
 

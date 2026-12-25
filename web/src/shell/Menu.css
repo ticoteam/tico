@@ -26,6 +26,12 @@
 .cat-title{font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
 .cat .acts{margin:0 calc(var(--s-2) * -1) 0 auto;display:flex;gap:calc(var(--s-0) / 2)}
 .ca-list{flex:1;min-height:var(--s-18);overflow:auto;scrollbar-width:none;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);align-content:start;padding-bottom:var(--s-2);margin:0;border-top:0}
+/* its loading rows stand as its own do: the face first, then the name, then the time */
+.ca-list .task.is-skeleton{grid-template-columns:var(--av-sm) minmax(0,1fr) 46px;grid-template-areas:"av title age";column-gap:var(--s-2)}
+.ca-list .task.is-skeleton>.sk{grid-area:title}
+.ca-list .task.is-skeleton>.sk-av{grid-area:av}
+.ca-list .task.is-skeleton>.sk-age{grid-area:age}
+.ca-list .task.is-skeleton>span:not(.sk){display:none}
 .ca .tree-team{font-size:inherit;font-weight:var(--w-text)}
 .ca .tree-row.is-new,.ca .tree-team.is-new{color:var(--ink);font-weight:var(--w-strong)}
 .ca .tree-row{color:var(--ink-2)}
@@ -58,7 +64,7 @@
 .tree-team .tree-chev{width:16px;margin-left:var(--s-0)}
 .tree-fold:hover .tree-chev,.tree-team:hover .tree-chev{color:var(--ink-2)}
 .tree-fold.is-open .tree-chev .ico{transform:rotate(90deg)}
-.tree-fold:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.tree-fold:focus-visible{outline-offset:var(--focus-gap-in)}
 .tree-line>.tree-more{display:none;flex:none}
 @media (hover:hover){
   .tree-line:is(:hover,:focus-within)>.tree-more,.tree-line>.tree-more[data-popup-open]{display:inline-grid}
@@ -69,7 +75,6 @@
 .org>.tree-node:first-child::before{top:0}
 .org>.tree-node:last-child::before{bottom:auto;height:15px}
 .org>.tree-node>.tree-line::before{content:"";position:absolute;left:-8px;top:15px;width:7px;border-top:1px solid var(--line)}
-.ca-src{flex:none;border-top:1px solid var(--line);padding:var(--s-1) 0 var(--s-1h);display:grid;gap:calc(var(--s-0) / 2)}
 /* a Threads row (pass 7): face, title, one quiet mark, then its age or the Dot; Archive on hover, or a swipe */
 /* clip, not hidden: a scroll container's least height is 0, so in the Threads list's grid, once it runs past its sheet,
    every row was squeezed below its 30px; a clip still keeps a swiped row and its Archive inside the line */
@@ -85,9 +90,8 @@
 .cr.is-swiped>.tree-row{transform:translateX(-84px)}
 .cr-swipe{position:absolute;right:0;top:0;bottom:0;width:80px;border:0;border-radius:var(--r-row);background:var(--well-2);color:var(--ink);font:inherit;font-size:var(--t-xs);display:grid;place-items:center;align-content:center;gap:calc(var(--s-0) / 2);cursor:pointer}
 .cr-swipe .ico{width:15px;height:15px}
-.ca-src .grp{width:100%;border:0;background:none;font:inherit;cursor:pointer;text-align:left}
-.ca-src .grp .faces{margin-left:auto}
-.ca-arch{border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
+.ca-arch .faces{margin-left:auto}
+.ca-arch{width:100%;border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
 .grp{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2);font-weight:var(--w-strong)}
 .grp:hover{background:var(--nav-hover)}
 .grp.is-active{background:var(--selected);color:var(--ink)}
@@ -98,6 +102,9 @@
 /* Tico's chips, over its box: what to ask about the open page. */
 .qchips{display:flex;flex-wrap:wrap;gap:var(--s-2);transition:opacity var(--dur-enter) var(--ease),display var(--dur-enter) allow-discrete}
 @starting-style{.qchips{opacity:0}}
+/* they land with the messages, all at once */
+.chat-body:is([aria-busy],[aria-hidden])~.chat-foot .qchips{display:none;transition:none}
+.qchips.is-waiting{visibility:hidden}
 /* scrolled up in the chat (Conversation's data-up), the asks fade away; at the end they come back. Typing, or the person's
    own press or Tab into the box (Composer's data-in), hides them at once; leaving the box empty brings them back. */
 .chat-foot[data-up] .qchips{display:none;opacity:0;transition:opacity var(--dur-leave) var(--ease-in),display var(--dur-leave) allow-discrete}
@@ -105,7 +112,7 @@
 .qchip{align-self:start;display:inline-flex;align-items:center;gap:var(--s-1h);height:30px;padding:0 var(--s-3);border:0;border-radius:var(--r-pill);background:var(--well-2);color:var(--ink-2);font:inherit;font-size:var(--t-sm);cursor:pointer}
 .qchip .ico{width:14px;height:14px;color:var(--muted)}
 .qchip:hover{color:var(--ink)}
-.qchip:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.qchip:focus-visible{outline-offset:var(--focus-gap-in)}
 :root[data-layout="cards"] .qchip{height:var(--ctl-sm);padding:0 var(--s-4);font-size:var(--t-md)}
 .phone .phone .tree-fold{height:44px;min-width:44px;justify-content:flex-end;padding-right:var(--s-2)}
 .phone .tree-n{font-size:var(--t-sm)}
@@ -116,7 +123,7 @@
 /* on a phone the whole card scrolls: the list is not a scroller of its own */
 .m-scroll .ca{flex:none}
 .m-scroll .ca-list{overflow:visible;-webkit-mask-image:none;mask-image:none}
-/* what waits in the Inbox: the amber pill and mark, as on the desktop's rail (tico/threads .th-n) */
+/* what waits: the amber pill in the menu, on the desktop's rail and on the threads; `.is-quiet` is a plain count */
 .nav-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1);font-variant-numeric:tabular-nums}
 .nav-item>.ico.is-ask{color:var(--st-ask)}
 /* a phone's closed Team row: who is busy now, ringed, four at most */

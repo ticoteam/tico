@@ -19,19 +19,21 @@
 .desk-tm-sort{flex:none;display:flex;gap:var(--s-0);margin:var(--s-1) var(--s-2) var(--s-1) var(--s-2);padding:var(--s-0);border-radius:var(--r-ctl);background:var(--well)}
 .desk-tm-sort>button{flex:1;height:22px;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);font:inherit;font-size:var(--t-xs);cursor:pointer}
 .desk-tm-sort>button[aria-pressed="true"]{background:var(--seg-on);color:var(--ink);box-shadow:var(--lift-ctl)}
-.desk-tm-sort>button:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.desk-tm-sort>button:focus-visible{outline-offset:var(--focus-gap-in)}
 /* the list fades out above Help rather than cutting its last row in half; its end scrolls clear of the fade */
 .desk-tm>.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-1) var(--s-4) 0;scrollbar-width:thin}
 /* the rail's org chart: 13px a level, a faint hairline down from each manager's face past their reports */
-.desk-tm .desk-mate{height:34px;padding-left:calc(var(--depth,0) * 13px + var(--s-2));color:var(--ink-2)}
+.desk-tm-fault{margin:0;padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+.desk-tm .desk-mate{min-height:34px;padding-left:calc(var(--depth,0) * 13px + var(--s-2));color:var(--ink-2)}
 .desk-tm .desk-line{--guide:color-mix(in srgb,var(--line) 60%,transparent)}
 .desk-tm .desk-line::before{content:"";position:absolute;top:0;bottom:0;left:calc(var(--s-2) + 10px);width:calc(var(--depth,0) * 13px);background:repeating-linear-gradient(90deg,var(--guide) 0 1px,transparent 1px 13px);pointer-events:none}
 /* a row with reports: its chevron at the right closes them; closed, it shows how many */
-.desk-fold{position:absolute;top:0;right:0;height:34px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--faint);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
+.desk-fold{position:absolute;top:0;right:0;height:100%;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
 .desk-fold>.ico{width:12px;height:12px;transition:rotate var(--dur-fast) var(--ease)}
 .desk-fold[aria-expanded="true"]>.ico{rotate:90deg}
 .desk-fold:hover{color:var(--ink-2)}
-.desk-fold:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.desk-fold:not(:hover)>.ico{color:var(--faint)}
+.desk-fold:focus-visible{outline-offset:var(--focus-gap-in)}
 .desk-line:has(>.desk-fold)>.desk-mate{padding-right:calc(var(--s-8) + var(--s-1))}
 .desk-line:has(>.desk-fold)>.desk-more{right:calc(var(--s-8) + var(--s-1))}
 .desk-tm .desk-mate.is-team{color:var(--muted);font-size:var(--t-xs)}
@@ -44,9 +46,8 @@
 .desk-mode-l{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .desk-mode.is-on{background:var(--raised);color:var(--ink);box-shadow:var(--lift-1)}
 .desk-mode.is-on>.ico{color:var(--ink)}
-.desk-mode:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.desk-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
-.desk-n.is-quiet{background:var(--well-2);color:var(--muted)}
+.desk-mode:focus-visible{outline-offset:var(--focus-gap-in)}
+.nav-n.is-quiet{background:var(--well-2);color:var(--muted)}
 @media (hover:hover) and (pointer:fine){
   .desk-mode:not(.is-on):hover{color:var(--ink);background:var(--nav-hover)}
 }
@@ -55,9 +56,8 @@
 .desk-tico{flex:1 1 0;min-width:0;display:flex;animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-tico[hidden]{display:none}
 .desk-tico>.pane{flex:1;min-width:0;box-shadow:var(--lift-2)}
-/* on Tico's sheet the page's fills lose their step: the field rises to --raised, the bubble and chips go a step down */
+/* on Tico's sheet the page's fills lose their step: the bubble and chips go a step down */
 .desk-tico .bubble,.desk-tico .qchip{background:var(--bubble-low)}
-.desk-tico .composer{background:var(--raised)}
 .desk-ws{flex:1 1 0;min-width:0;display:flex;gap:var(--gap-pane);animation:desk-in var(--dur) var(--desk-ease) both}
 .desk-wspage{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-1);min-height:0}
 .desk-wspage>.pane,.desk-wspage>main{flex:1;min-height:0;min-width:0}
@@ -67,11 +67,15 @@
 .desk-side>.pane,.desk-record>.pk-panel-host,.desk-record>.pk-panel-host>.pane{flex:1;min-width:0}
 /* A section's strip of pages over each of them (SectionStrip.tsx). On a computer the tabs that fit show and the rest
    go under More at the row's end: a tab past the cut stays drawn, out of sight, so the row can measure it. */
-.page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1)}
-:where(html:not([data-layout="cards"])) .desk-kids{display:flex;align-items:center;gap:var(--s-2);min-height:var(--bar)}
-:where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 0;min-width:0;position:relative;overflow:hidden}
-.desk-kids-end{flex:none;display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.desk-kids-end:empty{display:none}
+.page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1);
+  container:page / inline-size} /* a page's buttons drawn here fold at the page's width, as they do in its own head */
+:where(html:not([data-layout="cards"])) .desk-kids{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);min-height:var(--bar)}
+/* room for the open page and More, or the page's buttons go on a row of their own */
+:where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 200px;min-width:0;position:relative;overflow:hidden}
+/* `--room`: what the page's buttons took last, kept for them while they load (endRoom.ts) */
+.desk-kids-end{flex:none;display:flex;justify-content:flex-end;padding-block:var(--s-1h);min-width:min(var(--room, 0px),100% - 220px)}
+.desk-kids-end:not([data-room]):has(>.desk-kids-host:empty){display:none}
+.desk-kids-host{display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .desk-kids-acts{display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .desk-kids-acts .pk-acts{display:contents}
 .desk-kids-acts .search{width:184px;max-width:208px}
@@ -113,7 +117,7 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 .desk-mate-tab{display:inline-grid;place-items:center;width:28px;height:26px;padding:0;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .desk-mate-tab>.ico{width:15px;height:15px}
 .desk-mate-tab.is-on{background:var(--surface);color:var(--ink);box-shadow:var(--lift-1)}
-.desk-mate-tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
+.desk-mate-tab:focus-visible{outline-offset:var(--focus-gap-in)}
 .desk-modal[data-split] .desk-matechat .side-head{display:none}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);height:auto;min-height:0;padding:var(--s-2) var(--s-3) var(--s-1) calc(var(--s-6) + var(--s-1))}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>:is(.pk-back,.av,.pk-title,.pk-acts,.grow){display:none}
@@ -128,20 +132,22 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 /* the Team page */
 .desk-team{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
 .desk-team-head{flex:none;display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);padding:var(--s-2) var(--s-2) var(--s-1) var(--s-3);font-size:var(--t-sm);color:var(--ink-2)}
-.desk-org{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-2) var(--s-3)}
-.desk-mate{display:flex;align-items:center;gap:var(--s-2);width:100%;height:30px;padding:0 var(--s-1) 0 calc(var(--depth,0) * 14px + var(--s-1));border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);text-align:left;text-decoration:none;cursor:pointer}
+.desk-org{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;padding:0 var(--s-2) var(--s-3)}
+.desk-mate{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;padding:0 var(--s-1) 0 calc(var(--depth,0) * 14px + var(--s-1));border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);text-align:left;text-decoration:none;cursor:pointer}
 .desk-mate.is-team{cursor:default;color:var(--ink-2)}
 button.desk-mate.is-team{cursor:pointer}
 /* the team an old link names (`?team=`) */
 .desk-mate.is-hl{box-shadow:inset 2px 0 0 var(--focus)}
 /* a row and, for a teammate who heads a team, the team's More beside it: shown on hover and on the keys' focus */
-.desk-line{position:relative;display:flex;align-items:center;content-visibility:auto;contain-intrinsic-size:34px}
+.desk-line{position:relative;display:flex;align-items:center;content-visibility:auto;contain-intrinsic-size:auto 34px}
 .desk-more{position:absolute;right:0;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .desk-line:hover>.desk-more,.desk-more:focus-visible,.desk-more[aria-expanded="true"]{opacity:1}
-.desk-mate:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.desk-mate:focus-visible{outline-offset:var(--focus-gap-in)}
 .desk-face{position:relative;flex:none;display:grid;place-items:center;width:22px;height:22px;color:var(--muted)}
 .desk-face>.ico{width:16px;height:16px}
-.desk-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* a long name takes a second line rather than lose its end; two lines fit the row's own height, so rows stay even and
+   none grows as it is first drawn */
+.desk-name{flex:1;min-width:0;line-height:1.15;overflow-wrap:break-word}
 /* a thread's face (tico/ThreadFaces): a spinner on its corner while that teammate works */
 .desk-spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--line-strong);border-top-color:var(--ink);background:var(--ground);
   animation:work 800ms linear infinite;animation-play-state:var(--loop,running)}
@@ -151,13 +157,16 @@ button.desk-mate.is-team{cursor:pointer}
 /* the org chart across the stage: one centred column, roomier rows, each team a heading over the people in it */
 .desk-ws .desk-team-head,.desk-ws .desk-org{width:100%;max-width:760px;margin:0 auto}
 .desk-ws .desk-team-head{padding:var(--s-4) var(--s-3) var(--s-2)}
-.desk-ws .desk-team-head>b{font-size:var(--t-md);color:var(--ink)}
+.desk-ws .desk-team-head>h1{font-family:var(--font-text);font-size:var(--t-md);line-height:var(--lh-tight);letter-spacing:var(--track-text);color:var(--ink)}
 .desk-ws .desk-org{padding:0 var(--s-3) var(--s-4)}
-.desk-ws .desk-mate{height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
+.desk-ws .desk-mate{min-height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
+/* the room a row not drawn yet takes is its own height, so the rows below it stay put as it is */
+.desk-ws .desk-line{contain-intrinsic-size:auto 36px}
+.desk-ws .desk-line:has(.is-team){contain-intrinsic-size:auto 44px}
 .desk-ws .desk-mate.is-team{margin-top:var(--s-2);color:var(--ink);font-weight:var(--w-strong)}
 /* a phone: a row a finger can hit */
-html[data-layout="cards"] .desk-mate{height:var(--row)}
-html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
+html[data-layout="cards"] .desk-mate{min-height:var(--row)}
+html[data-layout="cards"] .desk-line{contain-intrinsic-size:auto var(--row)}
 
 /* a thread under the Assistant, shown while the stage holds something else: lit halfway and not lifted, a selection
    out of focus. The Assistant's own row takes no mark: its press always opens the Assistant. */
@@ -189,6 +198,14 @@ html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 .desk-rail .desk-tm-fold{color:var(--muted);font-weight:var(--w-strong)}
 .desk-rail>.desk-mode:last-child{border-top:1px solid var(--line-ground);border-radius:0;height:44px}
 @media(max-width:1080px){.desk .desk-rail{width:208px}}
+/* a narrow window has no room for a list and its record side by side: the record lies over the list, which keeps its names */
+@media(max-width:960px){
+  .desk-ws{position:relative}
+  .desk-record{position:absolute;inset:0 0 0 auto;z-index:var(--z-pop)}
+  .desk-record .pane{box-shadow:var(--lift-3)}
+}
 @media(max-height:740px){
-  .desk-rail :is(.desk-mode,.th-row),.desk-rail .desk-tm .desk-mate,.desk-rail .desk-fold{height:30px}
+  .desk-rail :is(.desk-mode,.th-row){height:30px}
+  .desk-rail .desk-tm .desk-mate{min-height:30px}
+  .desk-rail .desk-line{contain-intrinsic-size:auto 30px}
 }

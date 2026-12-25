@@ -423,29 +423,49 @@ def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only
     assert "--suite" in steps["Run the candidate's unchanged release gate, this part"]["run"]
 
 
-def test_an_incremental_validation_runs_its_critical_path_on_runson_and_its_test_parts_hosted():
-    """Every validation's critical path (candidate, the Linux binaries, the images) runs on RunsOn, hosted only under
-    TICO_CI_HOSTED: the x86_64 binaries build about 2 minutes faster there and need no disk clean-up. An incremental
-    validation's python and browser parts run hosted; its product VM needs the 35 GiB disk and the Docker images, so it
-    stays on RunsOn."""
+def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_the_switch_is_off():
+    """Every part runs on GitHub-hosted runners. TICO_CI_HOSTED=false moves them to our own, except an incremental
+    validation's python and browser parts, which need no large disk or Docker images."""
     ci, _ = _workflow("ci.yml")
     jobs = ci["jobs"]
-    for name in ("candidate", "native-linux", "images"):
+    for name in ("candidate", "native-linux", "images", "web-journeys"):
         runs_on = str(jobs[name]["runs-on"])
-        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED == 'true' && ") and "inputs.anchor" not in runs_on, name
+        first = "ceiling" if name == "candidate" else "candidate"
+        full = f"needs.{first}.outputs.github_full != 'true' && "
+        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && " + full), name
+        assert "inputs.anchor" not in runs_on and first in str(jobs[name]["needs"]), name
         assert "runs-on=" in runs_on, name
     gate = str(jobs["gate"]["runs-on"])
+    assert gate.startswith("${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' || ")
+    assert jobs["candidate"]["outputs"]["github_full"] == "${{ needs.ceiling.outputs.github_full }}"
     assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
     assert "runs-on=" in gate
-    # The hosted disk clean-up step follows each job's own runner choice.
+    # A hosted runner clears its unused SDKs only when it is short of disk: always doing it cost 47-143 s.
     for name in ("native-linux", "images"):
         step = next(step for step in jobs[name]["steps"] if step.get("name", "").startswith("Free disk"))
-        assert step["if"] == "vars.TICO_CI_HOSTED == 'true'", name
+        assert step["if"] == "runner.environment == 'github-hosted'" and '"$free" -ge 30 ]' in step["run"], name
     # The gate's hosted parts start with about 85 GB free: no clean-up step on the critical path (47-143 s each). The
     # capacity preflight removes the unused SDKs only when a runner has less than the 35 GiB the gate needs.
     assert not [step for step in jobs["gate"]["steps"] if "Free disk" in step.get("name", "")]
     preflight = next(step for step in jobs["gate"]["steps"] if "capacity preflight" in step.get("name", ""))
     assert "hosted_release_check.py prepare" in preflight["run"]
+
+
+@pytest.mark.parametrize(
+    "seconds, full", [("4", ""), ("120", ""), ("121", "github_full=true\n"), ("", ""), ("not a number", "")]
+)
+def test_a_validation_leaves_github_when_its_first_job_waited_over_two_minutes(tmp_path, seconds, full):
+    """The first job always runs on GitHub, so its own wait says how busy GitHub is. An unknown wait changes nothing."""
+    ci, _ = _workflow("ci.yml")
+    step = next(step for step in ci["jobs"]["ceiling"]["steps"] if step.get("id") == "wait")
+    (tmp_path / "gh").write_text(f"#!/bin/sh\necho '{seconds}'\n[ -n '{seconds}' ]\n")
+    (tmp_path / "gh").chmod(0o755)
+    out = tmp_path / "out"
+    out.touch()
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out)}
+    env |= {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}
+    subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=True, capture_output=True)
+    assert out.read_text() == full
 
 
 def test_the_waits_for_this_runs_jobs_page_by_30_within_an_elapsed_time_bound():

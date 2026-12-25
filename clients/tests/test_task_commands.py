@@ -505,6 +505,24 @@ def test_show_prints_its_lines_and_json_prints_the_task(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["task"]["version"] == 12
 
 
+def test_show_reads_the_comments_and_runs_only_when_they_can_be_printed(monkeypatch, capsys):
+    """The lines say nothing of them, and a busy task's are most of its answer: --json and --fields read the whole."""
+    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
+    api = Recorder(task=TASK)
+    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: api)
+
+    def asked(line, **main):
+        api.calls.clear()
+        assert remotecli.main(hubcli.parser().parse_args(["task", "show", "t_9f3a", *line]), **main) == 0
+        return [query for _, path, query in api.calls if path == "tasks/t_9f3a"]
+
+    assert asked([]) == [{"view": "detail"}]
+    assert asked(["--json"]) == [{}]
+    capsys.readouterr()
+    assert asked([], fields=["task.version"]) == [{}]
+    assert json.loads(capsys.readouterr().out) == {"task.version": 12}
+
+
 REFUSAL = APIError(
     "task_not_met",
     "Not moved. Not met: Checks pass (lint, unit).",
@@ -628,6 +646,37 @@ def test_the_old_engines_tools_are_gone_and_a_call_by_one_is_an_unknown_tool():
         )
         assert reply["error"]["message"] == f"Unknown tool: {name}", name
     assert {"bot", "agent"} <= set(hubtools.offered_to(hubtools.BY_NAME["tico_task_unsnooze"]))
+
+
+def _call(name, arguments):
+    """The answer to one MCP call, and what it asked the API."""
+    api = Recorder()
+    reply = hubtools.Protocol(api, kind="member").handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    )
+    return reply["result"]["structuredContent"], api.calls
+
+
+def test_an_argument_a_tool_does_not_have_is_answered_with_the_ones_it_takes():
+    wrong, calls = _call("tico_thread_show", {"thread": "t1", "mailbox": "ana@acme.com"})
+    takes = ", ".join(hubtools.BY_NAME["tico_thread_show"]["inputSchema"]["properties"])
+    assert wrong["detail"] == f"tico_thread_show has no mailbox. It takes {takes}" and calls == []
+    # The right one missing and a wrong one sent, at once: both are said.
+    both, _ = _call("tico_email_search", {"mailbox": "ana@acme.com", "query": "invoice"})
+    assert both["detail"].startswith("tico_email_search needs q (") and both["detail"].endswith(". It has no query")
+
+
+@pytest.mark.parametrize("sent", [["open"], "open", '["open"]'])
+def test_a_list_sent_as_text_is_read_as_the_list_it_is(sent):
+    assert _call("tico_task_list", {"status": sent}) == _call("tico_task_list", {"status": ["open"]})
+    assert _call("tico_task_list", {"status": sent})[1]
+
+
+def test_text_that_is_not_the_list_or_object_asked_for_is_still_refused():
+    refused, calls = _call("tico_task_list", {"status": "opened"})
+    assert refused["detail"].startswith("arguments.status[0]: use one of open") and calls == []
+    refused, calls = _call("tico_api", {"method": "POST", "path": "tasks", "body": "not json"})
+    assert refused["detail"] == "arguments.body: expected object" and calls == []
 
 
 def test_task_show_text_names_people_and_bots_and_a_filed_task_by_its_title():

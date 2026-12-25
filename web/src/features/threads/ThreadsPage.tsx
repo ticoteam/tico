@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, useDoneLines } from '@/conversation';
+import { Conversation, useDoneLines, useDoneReading } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
-import { approvalCard, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, useApprovals } from '@/features/task/exports';
 import { AgentBox } from './AgentBox';
 import { agentOf, dmAgentOf, outsideOf, readOnlyOf, tasksAgentOf, teamOf } from './model';
 import { useMe, useTitle } from './people';
@@ -35,8 +35,9 @@ function ThreadConversation({ id, message }: { id: string; message?: string }) {
   // A thread with an agent shows what it asked you to approve, as cards among its messages; a card's page opens
   // beside this thread.
   const me = useMe();
-  const approvals = useApprovalCards({ agent: agentOf(data, me) }, `thread:${id}`);
+  const approvals = useApprovals({ agent: agentOf(data, me) }, `thread:${id}`);
   const done = useDoneLines(tasksAgentOf(data, me));
+  const doneReading = useDoneReading(tasksAgentOf(data, me));
   const team = data && teamOf(data);
   // 1:1 chat with an agent
   const agent = dmAgentOf(data, me);
@@ -49,9 +50,11 @@ function ThreadConversation({ id, message }: { id: string; message?: string }) {
       focus={message}
       title={title || undefined}
       card={(m) => approvalCard(m) ?? callCard(m)}
-      extra={done.length ? [...approvals, ...done] : approvals}
-      // no box until the thread says who may write in it
+      extra={done.length ? [...approvals.cards, ...done] : approvals.cards}
+      extraPending={approvals.pending || doneReading}
+      // no box until the thread says who may write in it; its room is kept meanwhile
       canPost={!isPending && !outside && data?.me?.can_post !== false}
+      boxPending={isPending}
       // a thread from outside has its agent's box in its foot, not a read-only line
       readOnly={outside ? null : readOnlyOf(data, title)}
       // a 1:1 chat with an agent: every message reaches it, so the box has no @ list

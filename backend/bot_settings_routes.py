@@ -10,9 +10,7 @@ from . import (
     api_routing,
     agent_subscriptions,
     bot_settings as BS,
-    company_billing,
     company_pause,
-    gateway_connection,
     holds,
     login_holds,
     model_login,
@@ -30,7 +28,6 @@ from .deps import Injected
 
 if TYPE_CHECKING:
     from .auth import Auth
-    from .credentials import Vault
     from .execution import Execution
     from .settings_admin import SettingsAdmin
 
@@ -142,12 +139,6 @@ def wire(
 
 def services(request: Request) -> Services:
     return request.app.state.bot_settings_routes_services
-
-
-def _vault(request: Request) -> "Vault":
-    """The app's vault, read on each request as the closure read `app.state.vault`."""
-    vault: Vault = request.app.state.vault
-    return vault
 
 
 router = api_routing.router()
@@ -632,15 +623,14 @@ def stop_turn(request: Request, bot: str, body: M.StopTurn, deps: Injected):
     **api_v2(
         "Bots",
         "getBotPauseState",
-        "Pause state and recorded person/time, readable open-task count and company billing pause; no billing amounts",
+        "Pause state, who paused it and when, and the count of its open tasks the caller may read",
         "BotPauseState",
     ),
 )
 def bot_pause_state(request: Request, bot: str, deps: Injected):
-    """The public pause banner, without billing amounts or unreadable task counts."""
+    """What a paused agent's card says and whether the caller may resume it. Tasks they may not read are not counted."""
     store = deps.store
     auth = deps.auth
-    settings = deps.settings
     who = request.state.identity
     auth.domain(who)
     with store.read() as c:
@@ -664,7 +654,7 @@ def bot_pause_state(request: Request, bot: str, deps: Injected):
             )
         )
         count = sum(1 for task in tasks if privacy.task_readable(c, who, task))
-        value = {
+        return {
             "state": row["state"],
             "revision": config["revision"] if config else None,
             "can_control": bool(auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)),
@@ -672,10 +662,6 @@ def bot_pause_state(request: Request, bot: str, deps: Injected):
             "paused_by": paused_by,
             "open_tasks": count,
         }
-        key, base = gateway_connection.target(c, _vault(request), settings)[:2]
-    # HQ calls must never hold a database transaction. Only the pause bit leaves this route.
-    value["company_paused"] = False if settings.demo else company_billing.paused(key, base)
-    return value
 
 
 @router.get("/api/v2/company/pause")
@@ -729,6 +715,8 @@ def control(request: Request, bot: str, body: M.BotControl, deps: Injected):
         if not (auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)):
             raise Problem("forbidden", "You do not manage this bot", 403)
         config = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
+        if not config:
+            raise Problem("not_found", "Agent not found", 404)
         if config["revision"] != body.expected_revision:
             raise Problem("version_conflict", "Bot configuration changed; refresh before controlling it", 409)
         if body.action in ("scope", "unscope"):

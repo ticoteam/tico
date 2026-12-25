@@ -2,17 +2,19 @@
 import './conversation.css';
 
 export { Conversation, SideHead, TicoDot, type ConversationProps } from './Conversation';
-export { Composer, readDraft, writeDraft, type ComposerProps } from './Composer';
+export { Composer, type ComposerProps } from './Composer';
+export { readDraft, writeDraft } from './drafts';
 export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
 export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
-export { MessageBones } from './Bones';
+export { ChatBones, MessageBones } from './Bones';
 export { ChatFault, chatGone } from './ChatFault';
 export { SessionLine, type Session } from './Session';
-export { StatusDots, useDoneLines } from './StatusDots';
+export { StatusDots, useDoneLines, useDoneReading } from './StatusDots';
 export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';
-export { clock, dayKey, dayLabel, stamp } from './dates';
+export { clock, dayKey, dayLabel } from './dates';
+export { useToday } from './useToday';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
 export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';
 export { activityQuery, watchThread, dropRun, liveQuery, waitsQuery, rootOf, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendFailure, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';

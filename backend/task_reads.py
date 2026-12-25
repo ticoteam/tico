@@ -24,12 +24,13 @@ the caller could read the task now, or could under one of those earlier states.
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import Response
 
 from . import events as E
+from . import read_cache
 
 if TYPE_CHECKING:
     import sqlite3
@@ -55,13 +56,18 @@ def access(visible_sql):
 
 
 def names(c):
-    """A tag of the display names an answer is annotated with (backend/names.py)."""
-    digest = hashlib.sha256()
-    for row in c.execute(
-        "SELECT 'human:'||id, name FROM humans UNION ALL SELECT 'bot:'||id, display_name FROM bots ORDER BY 1"
-    ):
-        digest.update(f"{row[0]}={row[1]}\n".encode())
-    return digest.hexdigest()[:12]
+    """A tag of the display names an answer is annotated with (backend/names.py), shared until one changes."""
+    from . import roster_clock
+
+    def build():
+        digest = hashlib.sha256()
+        for row in c.execute(
+            "SELECT 'human:'||id, name FROM humans UNION ALL SELECT 'bot:'||id, display_name FROM bots ORDER BY 1"
+        ):
+            digest.update(f"{row[0]}={row[1]}\n".encode())
+        return digest.hexdigest()[:12]
+
+    return roster_clock.shared(c, ("task_reads.names",), build)
 
 
 def cursor(c, visible_sql):
@@ -227,7 +233,8 @@ def readable_history(c, auth, who, history, visible_sql):
         history = [
             e for e in history if e.get("field") != "goal_id" or not ({e.get("old"), e.get("new")} & hidden_goals)
         ]
-    named = sorted({str(e[k]) for e in history for k in ("old", "new") if e.get(k)})
+    # An id is short: a long value (a note, a page's words) names no task and is not looked up.
+    named = sorted({str(e[k]) for e in history for k in ("old", "new") if e.get(k) and len(str(e[k])) <= 200})
     if named:
         # The named tasks that exist, and of those the ones the reader may not read. Most histories name none (a status,
         # a stage), and then the reader's whole rule is not prepared.
@@ -353,21 +360,31 @@ def _could_read(c, visible_sql, tid, ref):
 
 
 # ----------------------------------------------------------------------------- the engine's part of a list row
+_CAME_FROM = (
+    "SELECT t.id, prior.id, prior.name FROM json_each(?) ids "
+    "JOIN tasks t ON t.id=ids.value JOIN stages here ON here.id=t.stage_id AND here.side=1 "
+    "JOIN visits previous ON previous.rowid=("
+    "SELECT v.rowid FROM visits v JOIN stages s ON s.id=v.stage_id "
+    "WHERE v.task_id=t.id AND s.pipeline_id=t.pipeline_id AND s.kind='work' AND s.side=0 "
+    "ORDER BY v.entered_at DESC, v.rowid DESC LIMIT 1) "
+    "JOIN stages prior ON prior.id=previous.stage_id"
+)
+
+
 def came_from(c: "sqlite3.Connection", ids: list[str]) -> dict[str, dict[str, str]]:
-    """Each side-stage task's latest main work visit in its current pipeline, if it has one."""
-    return {
-        task: {"id": stage, "name": name}
-        for task, stage, name in c.execute(
-            "SELECT t.id, prior.id, prior.name FROM json_each(?) ids "
-            "JOIN tasks t ON t.id=ids.value JOIN stages here ON here.id=t.stage_id AND here.side=1 "
-            "JOIN visits previous ON previous.rowid=("
-            "SELECT v.rowid FROM visits v JOIN stages s ON s.id=v.stage_id "
-            "WHERE v.task_id=t.id AND s.pipeline_id=t.pipeline_id AND s.kind='work' AND s.side=0 "
-            "ORDER BY v.entered_at DESC, v.rowid DESC LIMIT 1) "
-            "JOIN stages prior ON prior.id=previous.stage_id",
-            (json.dumps(ids),),
-        )
-    }
+    """Each side-stage task's latest main work visit in its current pipeline, if it has one. Read once a snapshot for
+    each task; the caller gets dicts of its own."""
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    kept: dict[Any, Any] = {} if values is None else values
+    unread = [tid for tid in dict.fromkeys(ids) if ("task_came_from", tid) not in kept]
+    if unread:
+        found = {
+            task: {"id": stage, "name": name} for task, stage, name in c.execute(_CAME_FROM, (json.dumps(unread),))
+        }
+        kept.update({("task_came_from", tid): found.get(tid) for tid in unread})
+    return {tid: dict(hit) for tid in ids if (hit := kept[("task_came_from", tid)])}
 
 
 def brief(c, rows, visible_sql="1", viewer=None):
@@ -384,16 +401,27 @@ def brief(c, rows, visible_sql="1", viewer=None):
     named by neither its title nor its id in a turn's line, as in the task's own read (waiting_on.unnamed). A snoozed
     turn's line is the snooze's why, which may be any length: a row clips it to SNOOZE_LINE_BYTES, and the task's own read
     keeps it whole."""
-    from . import cloud_machines, read_cache
+    from . import cloud_machines, task_engine
     from . import waiting_on as W
     from .store import H
 
     ids = [row["id"] for row in rows]
     if not ids:
         return rows
-    origins = came_from(c, ids)
     waits = H.task_waits(c, ids)
     cache = read_cache.cache(c)
+    # Only a task in a side stage came from anywhere, and the snapshot holds the rows' stages by now. A row read without
+    # its stage is asked about, and so is every staged row outside a snapshot, where each stage would be a read.
+    origins = came_from(
+        c,
+        [
+            row["id"]
+            for row in rows
+            if "stage_id" not in row
+            or row["stage_id"]
+            and (cache is None or (task_engine.stage(c, row["stage_id"]) or {}).get("side"))
+        ],
+    )
     visits_sql, snoozes_sql = W._TASK_READS[1][0], W._TASK_READS[2][0]
     pushed, entered, stuck, visits, snoozed = set(), {}, set(), {}, set()
     missing_visits: list[str] = []
@@ -584,22 +612,26 @@ def run_task(c: "sqlite3.Connection", run: Any) -> str | None:
 def live_runs(c: "sqlite3.Connection", bots: dict[str, str]) -> dict[str, str]:
     """{task id: "leased" or "running"} of the tasks, of {task id: bot actor}, whose bot has a run on them now
     (`run_task`): its attempt is leased (its computer is starting it) or running, and its computer still renews the
-    lease. A bot's turn that is not running is waiting to try again."""
+    lease. A bot's turn that is not running is waiting to try again. Each bot's runs are read once a snapshot."""
+    from . import read_cache
     from .store import H
 
-    if not bots:
-        return {}
     wanted = {tid: str(H.actor_id(bot)) for tid, bot in bots.items()}
-    out: dict[str, str] = {}
-    for run in c.execute(
-        _RUN_ROWS + "WHERE a.bot_id IN (SELECT value FROM json_each(?)) AND a.state IN ('leased', 'running') "
-        "AND a.lease_until > ?",
-        (json.dumps(sorted(set(wanted.values()))), H.now()),
-    ).fetchall():
-        tid = run_task(c, run)
-        if tid in wanted and wanted[tid] == run["bot_id"] and out.get(tid) != "running":
-            out[tid] = str(run["state"])  # "running" wins over "leased"
-    return out
+    values = read_cache.cache(c)
+    kept: dict[Any, Any] = {} if values is None else values
+    unread = sorted({slug for slug in wanted.values() if ("bot_live_runs", slug) not in kept})
+    if unread:
+        found: dict[str, dict[str, str]] = {slug: {} for slug in unread}
+        for run in c.execute(
+            _RUN_ROWS + "WHERE a.bot_id IN (SELECT value FROM json_each(?)) AND a.state IN ('leased', 'running') "
+            "AND a.lease_until > ?",
+            (json.dumps(unread), H.now()),
+        ).fetchall():
+            tid, states = run_task(c, run), found[run["bot_id"]]
+            if tid and states.get(tid) != "running":
+                states[tid] = str(run["state"])  # "running" wins over "leased"
+        kept.update({("bot_live_runs", slug): states for slug, states in found.items()})
+    return {tid: state for tid, slug in wanted.items() if (state := kept[("bot_live_runs", slug)].get(tid))}
 
 
 # The one status line of a card (its board card, its head and over its chat's message box), `status_line` on every
@@ -719,21 +751,36 @@ def run_moved(c: "sqlite3.Connection", attempt_id: str) -> None:
         _send(c, [tid], "run")
 
 
+def _tells(c: "sqlite3.Connection", ids: Sequence[str], actors: Collection[str]) -> list[str]:
+    """Which of these open tasks say whether these agents can run: a wait on one of them (its turn, or Paused), or one
+    that waits only on people's answers, which holds its stage's slot while its owner is Paused (waiting_on.on_person).
+    The rest read the same either way: most of an agent's tasks sit in a stage left by hand or wait on something else."""
+    from . import waiting_on as W
+
+    return [
+        tid
+        for tid, waits in W.waiting_on_many(c, ids).items()
+        if any(w.who in actors and w.state in (W.BOT, W.PAUSED) for w in waits)
+        or (waits and all(w.state == W.PERSON and w.ask for w in waits))
+    ]
+
+
 def status_moved(
     c: "sqlite3.Connection", bots: Iterable[str] | None, tasks: Iterable[str] = (), kind: str = "status"
 ) -> None:
     """What decides whether these agents can run changed (a cloud machine's state, a hold, a computer assigned, placed or
-    revoked): every open task one of them owns or that waits on one of them (an ask), and `tasks`, is sent again, once
-    per transaction (`_send`). None is every agent (a company-wide hold): one `bulk` change. `kind` "shots": its paid
-    shots to reconcile moved (backend/paid_renders.py), so an open task view reads its waits again."""
+    revoked): every open task one of them owns or that waits on one of them (an ask), if it says so (`_tells`), and
+    `tasks`, is sent again, once per transaction (`_send`). None is every agent (a company-wide hold): one `bulk`
+    change. `kind` "shots": its paid shots to reconcile moved (backend/paid_renders.py), so an open task view reads its
+    waits again."""
     from .store import H
 
     if bots is None:
         _send(c, ["*"], "status")  # every list read again, once per transaction
         return
-    actors = json.dumps(sorted({f"bot:{H.actor_id(b)}" for b in bots if b}))
+    actors = sorted({f"bot:{H.actor_id(b)}" for b in bots if b})
     found = [
-        r[0]
+        str(r[0])
         for r in c.execute(
             "SELECT id FROM tasks WHERE status='open' AND owner_id IN (SELECT value FROM json_each(?1)) UNION "
             + " UNION ".join(
@@ -746,10 +793,10 @@ def status_moved(
                 "WHERE r.person_id IN (SELECT value FROM json_each(?1)) AND r.withdrawn_at IS NULL"
                 for join in ("v.id = r.visit_id", "v.stage_id = r.stage_id")
             ),
-            (actors,),
+            (json.dumps(actors),),
         )
     ]
-    _send(c, [*found, *tasks], kind)
+    _send(c, [*(_tells(c, found, actors) if found else ()), *tasks], kind)
 
 
 def comment_rights(c, auth, who, task_id):
@@ -759,7 +806,7 @@ def comment_rights(c, auth, who, task_id):
     party to the task (related_input.candidates), and its comment is what the stage waits on. What stays: the read
     check, onboarding, and the owner bot's own Write access and contact settings (refuse_comment). The task's pages stay
     with its parties (page_rights)."""
-    row = auth.task(c, who, task_id)
+    row = auth.task(c, who, task_id, tags=False)
     refuse_comment(c, auth, who, row)
     return row
 
@@ -817,33 +864,61 @@ def _picture_sql(mime, poster):
 # The newest picture of each task. `newest` keeps one row a task as it reads (SQLite takes the other columns from the
 # row max() picked), so nothing is sorted, and a blob's own size and thumbnail are read for the picture shown, not for
 # every version of every file.
-COVERS_SQL = (
-    "WITH pictures AS ("
+_FILE_PICTURES = (
     "SELECT f.task_id,f.id,v.version,v.mime,v.blob_id,v.width,v.height,v.thumb_blob_id,"
     "v.created_at,v.rowid AS position "
-    "FROM bot_files f CROSS JOIN bot_file_versions v ON v.file_id=f.id "
+    "FROM bot_files f CROSS JOIN bot_file_versions v INDEXED BY bot_file_versions_media ON v.file_id=f.id "
     "WHERE f.task_id IN ({marks}) AND f.archived=0 AND f.locator='tico_blob' AND "
+    # The index's own condition word for word, which SQLite needs to use it. Named, as the planner prefers the primary
+    # key, and so every page and script, where picture files have more versions than others.
+    "(v.mime LIKE 'image/%' OR v.mime LIKE 'video/%') AND "
     + _picture_sql(
         "v.mime", "coalesce(v.poster_blob_id,(SELECT m.poster_blob_id FROM blob_media m WHERE m.blob_id=v.blob_id))"
     )
-    + " UNION ALL SELECT a.task_id,b.id,1,b.content_type,b.id,NULL,NULL,NULL,b.created_at,b.rowid "
-    "FROM task_assets a CROSS JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({marks}) AND "
+)
+_ASSET_PICTURES = (
+    "SELECT a.task_id,b.id,1,b.content_type,b.id,NULL,NULL,NULL,b.created_at,b.rowid "
+    "FROM task_assets a CROSS JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({asset_marks}) AND "
     + _picture_sql("b.content_type", "(SELECT m.poster_blob_id FROM blob_media m WHERE m.blob_id=b.id)")
-    + " AND NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)), "
-    "newest AS (SELECT *,max(created_at||printf(' %010d %020d',version,position)) FROM pictures GROUP BY task_id) "
+    + " AND NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)"
+)
+_NEWEST_PICTURE = (
+    "), newest AS (SELECT *,max(created_at||printf(' %010d %020d',version,position)) FROM pictures GROUP BY task_id) "
     "SELECT n.task_id,n.id,n.version,n.mime,coalesce(n.width,m.width) AS width,coalesce(n.height,m.height) AS height,"
     "coalesce(n.thumb_blob_id,m.thumb_blob_id) AS thumb_blob_id "
     "FROM newest n LEFT JOIN blob_media m ON m.blob_id=n.blob_id"
 )
+COVERS_FILES_SQL = "WITH pictures AS (" + _FILE_PICTURES + _NEWEST_PICTURE
+COVERS_SPLIT_SQL = "WITH pictures AS (" + _FILE_PICTURES + " UNION ALL " + _ASSET_PICTURES + _NEWEST_PICTURE
+COVERS_SQL = COVERS_SPLIT_SQL.replace("{asset_marks}", "{marks}")  # the same tasks in both halves
 
 
-def covers(c, task_ids):
-    """The newest picture of each task, one query for a page of tasks."""
-    if not task_ids:
+def covers(c, task_ids, *, asset_ids=None):
+    """The newest picture of each task, one query for a page of tasks. A cover is the same for every reader, so one read
+    snapshot keeps it, "none" too, and a round of streams shares it (events._neutral). `asset_ids`: the tasks a caller
+    that has read this snapshot's task_assets found an image or video on, so no other task's are read again."""
+    ids = list(dict.fromkeys(str(t) for t in task_ids if t))
+    values = read_cache.cache(c)
+    if values is None:
+        return _covers(c, ids, asset_ids)
+    missing = [tid for tid in ids if ("task_cover", tid) not in values]
+    found = _covers(c, missing, asset_ids)
+    values.update({("task_cover", tid): found.get(tid) for tid in missing})
+    # Each caller gets its own copy: a changed cover must not change the snapshot's.
+    return {tid: dict(cover) for tid in ids if (cover := values[("task_cover", tid)]) is not None}
+
+
+def _covers(c, ids, asset_ids=None):
+    if not ids:
         return {}
-    marks = ",".join("?" * len(task_ids))
+    if asset_ids is None:
+        sql, assets = COVERS_SQL, ids
+    else:
+        assets = [tid for tid in ids if tid in asset_ids]
+        sql = COVERS_SPLIT_SQL if assets else COVERS_FILES_SQL
+    sql = sql.format(marks=",".join("?" * len(ids)), asset_marks=",".join("?" * len(assets)))
     out = {}
-    for row in c.execute(COVERS_SQL.format(marks=marks), (*task_ids, *task_ids)):
+    for row in c.execute(sql, (*ids, *assets)):
         suffix = "/poster" if row["mime"].startswith("video/") else "/thumb" if row["thumb_blob_id"] else ""
         out[row["task_id"]] = {
             "url": f"/api/v2/files/{row['id']}{suffix}?v={row['version']}",

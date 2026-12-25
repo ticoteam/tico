@@ -77,6 +77,25 @@ def test_a_support_attachment_carries_the_window_with_computers_and_bots_relabel
     assert r["runner_id"] not in D.canonical(bundle) and "ops" not in D.canonical(bundle)
 
 
+def test_a_bot_that_overloads_a_computer_is_sent_to_the_pool_and_given_a_machine_only_outside_one(world):
+    api, _, _ = world
+    r, _, _ = setup_attempt(api)  # ops ran here too
+    rid, now = r["runner_id"], int(time.time())
+    with api.app.state.store.transaction() as c:
+        ran = f'[{{"bot": "{H.resolve_bot(c, "counsel")["id"]}", "runs": 1}}]'
+        for at in (now - 1800, now - 900):
+            c.execute(
+                "INSERT INTO perf_overloads(runner_id,started_at,last_seen_at,ended_at,reasons,cpu_max,mem_max,runs_max,"
+                "bots) VALUES(?,?,?,?,'[\"cpu\"]',99,50,1,?)",
+                (rid, at, at + 60, at + 60, ran),
+            )
+    said = lambda: get(api, f"computers/{rid}/performance?hours=1", token="cara-test")["advice"]
+    assert said() == {"text": "Give counsel its own Large machine.", "bots": ["counsel"]}
+    post(api, "pools", {"name": "Default"})
+    post(api, "pools/default/members", {"runner_id": rid})
+    assert said()["text"] == "Have counsel run its heavy commands on the Pool: `tico compute run`."
+
+
 def test_a_bot_the_reader_may_not_see_is_unnamed_in_turns_overloads_and_the_summary(world):
     from backend.tests.helpers.bot_access import set_access
 

@@ -1856,6 +1856,6 @@ class Manager:
         )
 
     def one_pass(self) -> None:
-        from . import system_routines as SR  # each look is one run of Cloud machines (Settings > Routines)
+        from . import system_routines as SR  # each look is one run of Cloud machines (Automations > Routines)
 
         cast(Any, SR).pass_of(self.store, "cloud_machines", self.tick)

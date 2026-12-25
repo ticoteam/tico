@@ -255,6 +255,32 @@ describe('Conversation', () => {
     expect(keyOf.get(sends()[1]!)).toBe(keyOf.get(sends()[0]!));
   });
 
+  it("keeps a failed send's words for this box until it is sent, for a page loaded again, and a stuck send's once it has had no answer for long", async () => {
+    localStorage.clear();
+    const kept = () => (JSON.parse(localStorage.getItem(`tico-next:unsent.v1:${ME}`) ?? '{}') as Record<string, { text: string }>)[T]?.text;
+    let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
+    serve(() => reply);
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    expect(kept()).toBe('Ship it');
+    // a second one, on its way for long: both
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let answer!: (r: { status: number; body: unknown }) => void;
+    reply = new Promise((res) => (answer = res));
+    type('Then tell Ana');
+    expect(kept()).toBe('Ship it');
+    act(() => void vi.advanceTimersByTime(15_000));
+    expect(kept()).toBe('Ship it\n\nThen tell Ana');
+    vi.useRealTimers();
+    await act(async () => answer({ status: 200, body: msg(3, ME, 'Then tell Ana') }));
+    await waitFor(() => expect(kept()).toBe('Ship it'));
+    reply = { status: 200, body: msg(4, ME, 'Ship it') };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
+    expect(localStorage.getItem(`tico-next:unsent.v1:${ME}`)).toBeNull();
+  });
+
   it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
     let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
     serve(() => reply);
@@ -1233,7 +1259,7 @@ describe('an agent answering', () => {
   it("names a plan at its usage limit with Switch model and Wait, and Wait hides the line (#3967)", () => {
     show();
     const until = '2026-11-26T17:40:00+00:00';
-    const sent = 'It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)';
+    const sent = 'It hit its Antigravity usage limit (resets Nov 26, 17:40 UTC)';
     waiting(wait('cant_reply', 'm2', { detail: sent, code: 'payer_wait', until, fix: { label: 'Switch model', href: '#/bot/qa-owner/model' } }));
     // The server's UTC reset reads in the person's own time.
     const limit = `It hit its Antigravity usage limit (resets ${fmtWhen(until)})`;

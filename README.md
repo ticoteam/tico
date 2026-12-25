@@ -31,6 +31,7 @@ curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --
 
 It starts **both the server and a computer that runs your agents**. Open the sign-in link it prints (`http://127.0.0.1:8765`) and the setup chat connects your Claude, ChatGPT or Gemini subscription, or an API key.
 
+- **Have your AI agent do it:** give Claude Code, Codex or another agent [Install Tico with an agent](docs/install-with-an-agent.md).
 - **Free help:** the **?** chat in the app reaches Tico Support for setup and configuration help.
 - **Send Tico nothing:** add `--offline`, here or on a [team install](#self-host-for-a-team), to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
 - **Server only:** add `--no-runner`, then add computers later.
@@ -167,7 +168,7 @@ Run the tests your change touches:
 (cd web && npx vitest run src/features/settings)                   # the web app tests under one folder
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for testing, coding conventions, and the DCO sign-off (`git commit -s`), and [docs/desktop.md](docs/desktop.md#developing-the-desktop-app) for desktop app dev commands. Never commit credentials or real team data—use the fictional team Acme (`acme.example`).
+Found a bug or want a feature? [Open an issue](https://github.com/ticoteam/tico/issues/new/choose): we do not take outside pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md) for testing and coding conventions, and [docs/desktop.md](docs/desktop.md#developing-the-desktop-app) for desktop app dev commands. Never commit credentials or real team data—use the fictional team Acme (`acme.example`).
 
 ## Community & security
 

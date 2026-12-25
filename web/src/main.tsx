@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { queryClient } from '@/data/query-client';
 import { startVitals } from '@/data/vitals';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
-import { closeKeyboard } from '@/lib/keyboard';
+import { showCutText } from '@/lib/cutText';
+import { closeKeyboard, ringOnceUsed } from '@/lib/keyboard';
 import { openFileLink } from '@/conversation/fileLinkClick';
 import { appHref, router } from '@/router';
 // after the router, so the modules load in the order the router's own imports give them
@@ -13,6 +14,9 @@ import { AssetRecovery, startRecovery } from '@/features/notices/exports';
 import { startErrorReports } from '@/features/support/routing';
 import { markDesktop } from '@/shell';
 import '@/styles/index.css';
+
+// the text face, asked for before the first line of text needs it: drawn in another face first, every line shifts
+void document.fonts.load('1em "Atkinson Hyperlegible Next"').catch(() => undefined);
 
 /* The kit's links move through the router (no page load). An address is app-relative ("/tasks/engineering?view=list"),
    or an old app address (`/#/task/12`) that opens its new page; the router reads the search the way its routes do. */
@@ -34,6 +38,8 @@ function AppLink({ href, onClick, ...rest }: LinkProps) {
 setLinkComponent(AppLink);
 // the desktop preload marks the page before the first paint; a page it marked late is marked here
 markDesktop();
+ringOnceUsed();
+showCutText();
 
 // before anything draws: the app's own files failing (a release) are recovered here, whatever part fails
 startRecovery(router);
@@ -58,3 +64,7 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>,
 );
+
+// after the first paint, which needs neither: what paper and Windows' high contrast change, last so they win
+void import('@/styles/print.css').catch(() => undefined);
+void import('@/styles/contrast.css').catch(() => undefined);

@@ -3,6 +3,7 @@
 export { loadListening, loadRoutines, loadRules, validateListeningSearch, validateRoutinesSearch, validateRulesSearch } from './load';
 export {
   monitorsQuery,
+  placeMonitorsQuery,
   previewStage,
   retireMonitor,
   saveMonitor,

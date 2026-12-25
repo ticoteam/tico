@@ -49,7 +49,7 @@ def authors_of(c, settings, task_id, reviewer=None):
     from .shared_bots import follow
     from .usage_records import ran_on
 
-    task = H.task(c, task_id) if task_id else None
+    task = H.task_untagged(c, task_id) if task_id else None
     if not task:
         return set()
     rows = c.execute("SELECT id,bot_id FROM attempts WHERE task_id=?", (task_id,)).fetchall()
@@ -95,7 +95,7 @@ def _auto(c, settings, bot, authors):
         + (
             ": " + "; ".join(refused[:3])
             if refused
-            else ": enable an AI provider in Settings > Computers, or name one with --check-model"
+            else ": enable an AI provider in Settings > Providers, or name one with --check-model"
         ),
     )
 
@@ -126,7 +126,7 @@ def choose(c, settings, bot, spec, role, authors=()):
         raise CheckModelError(
             "check_model",
             f"{model} runs on the Tico AI Gateway, and this company's models choice keeps reviews and checks on "
-            "subscriptions: name a subscription model, or list it in Settings > Computers check models",
+            "subscriptions: name a subscription model, or add it to the check models",
         )
     row = models.get(model) or {}
     effort = str(row.get("default_effort") or "")
@@ -385,7 +385,7 @@ def review_default(c, settings, owner, parent_id):
     the bot works on its own model, as before, rather than the review being refused."""
     from .shared_bots import follow
 
-    parent = H.task(c, parent_id) if parent_id else None
+    parent = H.task_untagged(c, parent_id) if parent_id else None
     if not parent or not H.is_bot(owner) or parent["owner_id"] == owner:
         return None, None
     row = BS.one(c, H.actor_id(owner))

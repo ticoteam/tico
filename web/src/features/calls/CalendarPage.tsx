@@ -231,11 +231,12 @@ export function CalendarPage() {
     </>
   );
 
-  // Only past meetings are asked for: the list waits on those. Else on the calendars, and one that failed is named over
-  // the rest; the page has failed when all of them did.
+  // Only past meetings are asked for: the list waits on those. Else it waits on the calendars, and one that failed is
+  // named over the rest; the page has failed when all of them did. The grids never wait: the days and hours are known, and
+  // the events are drawn on them as they come, so another week keeps the grid and its place in the day.
   const reads = feeds.found ? asked.reads : feed.reads;
   const failed = pastOnly ? past.isError : reads.length > 0 && reads.every((r) => r.isError);
-  const waits = pastOnly ? past.isPending : feed.pending || (shown?.length === 0 && !known);
+  const waits = pastOnly ? past.isPending : (list && feed.pending) || (shown?.length === 0 && !known);
   const steps = ([-1, 1] as const).map((dir) => {
     const name = `${dir < 0 ? 'Previous' : 'Next'} ${UNIT[view]}`;
     return (
@@ -340,7 +341,7 @@ function Unread({ unread, reads, past }: Pick<ReturnType<typeof useFeed>, 'unrea
   const again = [...bad, ...(lost ? [lost] : [])];
   return (
     <p className="cal-note" role="status">
-      {unread.length ? `Couldn't read ${unread.join(', ')}` : bad.length ? "Some calendars didn't load" : "Past meetings didn't load"}
+      {unread.length ? `${unread.length === 1 ? 'Calendar' : 'Calendars'} didn't load: ${unread.join(', ')}` : bad.length ? "Some calendars didn't load" : "Past meetings didn't load"}
       {again.length > 0 && (
         <Button variant="quiet" className="btn-sm" onClick={() => again.forEach((r) => void r.refetch())}>
           Try again

@@ -159,6 +159,7 @@ describe('Settings › Tico Gateway @s710', () => {
     queryClient.setQueryData(gatewayQuery.queryKey, { connected: true, url: '', default_url: 'https://default.example.test', editable: true, preview: 'abc…xyz', revision: 2 });
     show(<GatewayLines />);
     fireEvent.click(await screen.findByRole('button', { name: 'Change' }));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true); // nothing typed yet
     fireEvent.change(screen.getByLabelText('Address'), { target: { value: 'https://new.example.test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Change where Tico Gateway sends?')).toBeTruthy();

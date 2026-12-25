@@ -489,7 +489,7 @@ def pick(conn: Any, who: Any, site: str) -> Picked:
             return _picked(tool, account)
     raise Problem(
         "no_account",
-        f"You have no account on {tools[0]['name']}; ask an admin to share one in Tools > {tools[0]['name']}.",
+        f"You have no account on {tools[0]['name']}; ask an admin to share one in Library > Apps > {tools[0]['name']}.",
         403,
     )
 
@@ -1425,7 +1425,7 @@ def set_access(
 
 
 def groups_view(c: Any, who: Any, admins: Iterable[str]) -> list[dict[str, Any]]:
-    """`GET /website-tools/groups`: each group with its member count (nested groups included), for the Who can use it
+    """`GET /website-tools/groups`: each group with its member count (nested groups included), for the Who may use it
     picker, and who is in it. Credential administrators only: they alone grant a login to a group."""
     _require_admin(c, who, admins)
     groups = _org_groups(c)
@@ -1549,12 +1549,12 @@ def create_website_tool(request: Request, body: WebsiteToolCreate) -> Any:
     **api_v2(
         "Tools",
         "listWebsiteToolGroups",
-        "Each group with its member count and its people and bots (actors), nested groups included, for Who can use it (credential administrators)",
+        "Each group with its member count and its people and bots (actors), nested groups included, for Who may use it (credential administrators)",
         "WebsiteToolGroups",
     ),
 )
 def website_tool_groups(request: Request, deps: Injected) -> Any:
-    """Each group with its member count, for the Who can use it picker (credential administrators)."""
+    """Each group with its member count, for the Who may use it picker (credential administrators)."""
     store = deps.store
     with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         return groups_view(c, request.state.identity, _admin_list(request))

@@ -336,7 +336,8 @@ pub struct Settings {
     /// The task's worktrees in other repos the session may work in (Claude `--add-dir`; others ignore it).
     pub add_dirs: Vec<String>,
     /// The turn's staged company skills folder (crate::company_skills::stage): Codex loads its skills as the app
-    /// server's extra skill root. Claude reads the same folder through `add_dirs`.
+    /// server's extra skill root, Antigravity through its session's `additionalDirectories` and pi with `--skill`.
+    /// Claude reads the same folder through `add_dirs`.
     pub company_skills: Option<String>,
     /// The bot's own MCP servers from bot.yaml, this harness's transports only (crate::perbot::mcp_for_run).
     pub mcp_servers: Vec<Value>,
@@ -1114,11 +1115,15 @@ pub fn harness_command(
 /// what it starts (tool commands, MCP servers, a browser) as well as itself. A turn's standard streams are piped, so
 /// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one.
 pub fn new_group(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    // SAFETY: setsid is async-signal-safe, and a just-forked child leads no group, so it succeeds.
+    // Turn cleanup follows the harness session, including children that start a new process group.
+    // SAFETY: setsid is async-signal-safe and the just-forked child leads no group.
     unsafe {
         command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
+            if libc::setsid() == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
         });
     }
     command

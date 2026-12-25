@@ -65,7 +65,7 @@ from . import trigger_presets as P
 from . import webhook_hooks as WH
 from .models import Contract
 from .slugs import slugify
-from .store import Problem
+from .store import Problem, delete_where
 from .store_hooks import NotRegistered
 from .api_contract import api_v2
 from .deps import Injected
@@ -95,7 +95,6 @@ LOGGED = 50  # deliveries in one trigger's log on the page
 UNHEARD = ("log", "note")
 NOTE_EVERY_HOURS = 1  # a trigger tells its maker at most this often that nothing listened
 REPLAY = ":replay:"  # a re-run delivery is `<delivery>:replay:<n>`
-SWEEP_BATCH = 2000
 MAX_RECOVER_HOURS = 30 * 24  # how far back a recovery may reach (a refused call is kept at most MAX_KEEP_DAYS)
 RECOVER_BATCH = 200  # refused calls one recovery re-runs; `more` says another round waits
 
@@ -318,6 +317,11 @@ def summary(c, settings, t, since=None):
             (t["id"], LISTED_AUTOMATIONS),
         ).fetchall()
     ]
+    return _format_summary(settings, t, last, day, refused, used)
+
+
+def _format_summary(settings, t, last, day, refused, used):
+    """One trigger as `summary` and `listing` both give it, from what each read of its calls and automations."""
     return {
         "id": t["id"],
         "name": t["name"],
@@ -342,13 +346,31 @@ def summary(c, settings, t, since=None):
 
 
 def listing(c, settings):
-    since = H.shift(H.now(), hours=-24)
-    out = [
-        summary(c, settings, t, since)
-        for t in c.execute(
-            "SELECT * FROM triggers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT ?", (LISTED,)
-        ).fetchall()
-    ]
+    """Every trigger as `summary` gives it, their calls and automations read together rather than one by one."""
+    rows = c.execute(
+        "SELECT * FROM triggers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT ?", (LISTED,)
+    ).fetchall()
+    if not rows:
+        return []
+    since, calls, used = H.shift(H.now(), hours=-24), {}, {t["id"]: [] for t in rows}
+    for ids in H.chunks(used):
+        # The newest accepted call is its own subquery: each trigger's index is read from the end, not grouped in full.
+        for r in c.execute(
+            "SELECT t.id,(SELECT max(received_at) FROM trigger_deliveries WHERE trigger_id=t.id AND outcome='accepted'),"
+            "count(CASE WHEN d.outcome='accepted' THEN 1 END),count(CASE WHEN d.outcome='refused' THEN 1 END) "
+            "FROM triggers t LEFT JOIN trigger_deliveries d ON d.trigger_id=t.id AND d.received_at>? "
+            f"WHERE t.id IN ({','.join('?' * len(ids))}) GROUP BY t.id",
+            (since, *ids),
+        ):
+            calls[r[0]] = r[1:]
+    for r in c.execute(
+        "SELECT id,name,owner_id,json_extract(flow,'$.trigger.id') AS trigger_id FROM automations "
+        "WHERE trigger_type='webhook' AND deleted_at IS NULL ORDER BY name,id"
+    ):
+        listeners = used.get(r["trigger_id"])
+        if listeners is not None and len(listeners) < LISTED_AUTOMATIONS:
+            listeners.append({"id": r["id"], "name": r["name"], "owner_id": r["owner_id"]})
+    out = [_format_summary(settings, t, *calls[t["id"]], used[t["id"]]) for t in rows]
     hook_relay.attach(c, out)
     return out
 
@@ -1176,24 +1198,11 @@ def read(c, who, trigger_id, delivery, part=1):
     return {**out, "body": raw.decode("utf-8", "replace")}
 
 
-def sweep(store, now=None, batch=SWEEP_BATCH):
-    """Hourly: stored bodies past their keep days go, and delivery ids older than SEEN_DAYS are forgotten, in short
-    transactions so a backlog never holds the writer."""
+def sweep(store, now=None):
+    """Hourly: stored bodies past their keep days go, and delivery ids older than SEEN_DAYS are forgotten."""
     now = now or H.now()
-    for sql, params in (
-        (
-            "DELETE FROM trigger_bodies WHERE rowid IN (SELECT rowid FROM trigger_bodies WHERE expires_at<? LIMIT ?)",
-            (now, batch),
-        ),
-        (
-            "DELETE FROM trigger_seen WHERE rowid IN (SELECT rowid FROM trigger_seen WHERE seen_at<? LIMIT ?)",
-            (H.shift(now, days=-SEEN_DAYS), batch),
-        ),
-    ):
-        while True:
-            with store.transaction() as c:
-                if c.execute(sql, params).rowcount < batch:
-                    break
+    delete_where(store, "trigger_bodies", "expires_at<?", (now,))
+    delete_where(store, "trigger_seen", "seen_at<?", (H.shift(now, days=-SEEN_DAYS),))
 
 
 def wire(app: "FastAPI") -> None:
@@ -1256,7 +1265,7 @@ def trigger_list(request: Request, deps: Injected):
     store = deps.store
     settings = deps.settings
     who = _readers(request)
-    with store.read() as c:
+    with store.read_transaction() as c:
         rows = listing(c, settings)
         if not _finance_admin(c, who):
             rows = [r for r in rows if r["consumer"] != "finance"]  # Finance's calls are read in Finance
@@ -1284,7 +1293,7 @@ def trigger_show(request: Request, trigger_id: str, deps: Injected):
     store = deps.store
     settings = deps.settings
     who = _readers(request)
-    with store.read() as c:
+    with store.read_transaction() as c:
         if finance_owned(_row(c, trigger_id)):
             _finance_only(c, who, "read")  # a Finance trigger is shown to finance admins only (spec 3.4)
         return {"trigger": show(c, settings, trigger_id)}

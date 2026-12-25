@@ -6,29 +6,35 @@
   min-height:30px;padding:0 var(--s-2);border-radius:var(--r-row);color:var(--ink)}
 /* in a dialog the labels start where its title does; the line keeps its padding for its hover */
 .modal>.facts{margin-inline:calc(var(--s-2) * -1)}
-.facts .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3);color:var(--muted)}
+/* a long label takes a second line, never a cut */
+.facts .fact>span:first-child{overflow-wrap:anywhere;padding-right:var(--s-3);line-height:var(--lh-meta);color:var(--muted)}
 .facts .fact-v{min-width:0;gap:var(--s-1h)}
 /* clipped a step out from its box: a working agent's ring stands just outside its face */
 .fact-t{min-width:0;overflow:clip;overflow-clip-margin:var(--s-1);white-space:nowrap;text-overflow:ellipsis}
+.fact-t>.switch{vertical-align:top} /* level with its label */
 .fact-pick{display:grid;flex:none;color:var(--faint)}
 .fact-pick .ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:1.8}
 button.fact{width:100%;border:0;background:none;font-family:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;text-align:left}
 .fact.is-edit{cursor:pointer;transition:background var(--dur-fast) var(--ease)}
 .fact.is-edit:hover{--surface:var(--hover);background:var(--hover)}
 .fact.is-edit:hover .fact-pick{color:var(--muted)}
-.fact.is-edit:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.fact.is-edit:focus-visible{outline-offset:var(--focus-gap-in)}
 .fact-num{justify-self:end;font-variant-numeric:tabular-nums;font-feature-settings:var(--feat-text)}
 /* a line with its ⋯ beside it: the line takes the room, the button keeps its own (a picker is a button, so the ⋯
-   cannot sit inside it) */
-.fact-more{display:flex;align-items:center;gap:var(--s-1)}
-.fact-more>.fact{flex:1;min-width:0}
+   cannot sit inside it). Its label keeps the width it has on the lines without one, so the values stay in one column. */
+.fact-more{display:flex;align-items:center;gap:var(--s-1);container-type:inline-size}
+.fact-more>.fact{flex:1;min-width:0;grid-template-columns:minmax(120px,calc((100cqi - var(--s-4))*.34)) minmax(0,1fr)}
+/* on a phone, a button that would squeeze the value to a word's width goes under it, at the line's end */
+html[data-layout="cards"] .fact-more:has(>.btn){flex-wrap:wrap;padding-bottom:var(--s-1h)}
+html[data-layout="cards"] .fact-more:has(>.btn)>.fact{flex-basis:240px}
+html[data-layout="cards"] .fact-more>.btn{margin-left:auto}
 /* a pick on a line reads as its value: ink at the body size, its chevron as the picker's (settings-general-dark) */
 .facts .fact-v>.dd{font-size:var(--t-base)}
 .facts .fact-v>.dd:not(.is-same){color:var(--ink)}
 .facts .fact-v>.dd>.ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:1.8}
 /* in a narrow side column (a side panel, a record's side) the value stands at the right edge, as the panels draw it
    (t-rules-rule-dark); a long value gives way, never the label's words. A line that holds a field keeps the columns. */
-:is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field)){display:flex;justify-content:space-between;gap:var(--s-3)}
+:is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field),.set-sw){display:flex;justify-content:space-between;gap:var(--s-3)}
 :is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field))>span:first-child{flex:none;max-width:60%;padding-right:0}
 :is(.pnl,.pk-rec-side) .facts .fact:not(:has(.field))>.fact-v{flex:0 1 auto;justify-content:flex-end;text-align:right}
 /* On a phone a line that opens something is a full tap high, as a line with a pick on it is. */

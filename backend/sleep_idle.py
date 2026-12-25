@@ -309,6 +309,8 @@ def busy(c, at):
         return "task_session"
     if c.execute("SELECT 1 FROM runner_harness_actions WHERE state IN ('requested','running') LIMIT 1").fetchone():
         return "runner_job"
+    if c.execute("SELECT 1 FROM compute_jobs WHERE ended_at IS NULL LIMIT 1").fetchone():
+        return "compute_job"
     if cloud_access.strict_cell() and online_computer(c):
         return "computer_online"
     for name, where in SENDS.items():
@@ -519,7 +521,7 @@ class SleepIdle:
         return Periodic("sleep_idle", self.one_pass, every=every, wait_first=True)
 
     def one_pass(self):
-        from . import system_routines as SR  # each look is one run of Sleep when idle (Settings > Routines)
+        from . import system_routines as SR  # each look is one run of Sleep when idle (Automations > Routines)
 
         SR.pass_of(self.store, "sleep_idle", self.tick)
 

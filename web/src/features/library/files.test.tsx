@@ -8,6 +8,7 @@ import { run } from '@/actions';
 import { bind } from '@/actions/bind';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
+import { ranged } from '@/test/ranged';
 import { FilePreview, FileViewerHost, Preview } from './FileViewer';
 import { FilesPage } from './FilesPage';
 import { docQuery, fileQuery, filesQuery, fileVersionsQuery, heldFileQuery } from './queries';
@@ -66,6 +67,7 @@ function serve(reply: (url: string, method: string) => unknown = () => ({})) {
   return sent;
 }
 
+/** A file's bytes as the server sends a range of them, here the whole file. */
 function holdResponse() {
   let send: (response: Response) => void = () => {};
   const response = new Promise<Response>((resolve) => {
@@ -107,7 +109,7 @@ const version = (n: number, current = false) => ({ version: n, current, name: 'n
 
 describe('a file', () => {
   it('shows its text, Download and its versions, each a link @s52', async () => {
-    serve(() => 'plain words');
+    serve(() => ranged('plain words'));
     queryClient.setQueryData(fileQuery('f1').queryKey, file() as never);
     queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [version(2, true), version(1)]);
     at('/library/files?file=f1', <FilesPage search={{ file: 'f1' }} />);
@@ -128,7 +130,7 @@ describe('a file', () => {
   });
 
   it('draws the version asked for, as a task shows it @s76', async () => {
-    const sent = serve((url) => (url.endsWith('/versions/1') ? 'first words' : 'later words'));
+    const sent = serve((url) => (url.endsWith('/versions/1') ? ranged('first words') : ranged('later words')));
     queryClient.setQueryData(fileQuery('f1').queryKey, file() as never);
     queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [version(2, true), version(1)]);
     at('/tasks/7', <FilePreview file="f1" version={1} />);
@@ -147,7 +149,7 @@ describe('a file', () => {
   });
 
   it('uses the historical version’s file type instead of the latest one', async () => {
-    serve(() => 'first words');
+    serve(() => ranged('first words'));
     queryClient.setQueryData(fileQuery('f1').queryKey, file({ mime: 'image/png', library_kind: 'image', name: 'notes.png' }) as never);
     queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [
       { ...version(2, true), mime: 'image/png', name: 'notes.png' },
@@ -160,7 +162,7 @@ describe('a file', () => {
 
   it('keeps quoted CSV data in its original cells', async () => {
     const csv = '\uFEFFName,Notes\r\n"Acme, Inc.","First line\r\nSecond ""quoted"" line"';
-    serve(() => new Response(csv, { headers: { 'Content-Type': 'text/csv' } }));
+    serve(() => ranged(csv));
     queryClient.setQueryData(fileQuery('f1').queryKey, file({ mime: 'text/csv', name: 'notes.csv' }) as never);
     queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [{ ...version(2, true), mime: 'text/csv', name: 'notes.csv' }]);
     at('/library/files?file=f1', <FilesPage search={{ file: 'f1' }} />);
@@ -169,8 +171,18 @@ describe('a file', () => {
     expect(within(table).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Acme, Inc.', 'First line\r\nSecond "quoted" line']);
   });
 
+  it('says where a long sheet stops, and gives the whole of it', async () => {
+    serve(() => ranged(`N\n${Array.from({ length: 2_100 }, (_, i) => i).join('\n')}`));
+    queryClient.setQueryData(fileQuery('f1').queryKey, file({ mime: 'text/csv', name: 'long.csv' }) as never);
+    queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [{ ...version(2, true), mime: 'text/csv', name: 'long.csv' }]);
+    at('/library/files?file=f1', <FilesPage search={{ file: 'f1' }} />);
+    const cut = await screen.findByText(/First 2,000 rows/);
+    expect(within(cut).getByRole('link', { name: 'Download' }).getAttribute('href')).toBe('/api/v2/files/f1/versions/2');
+    expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(2_001);
+  });
+
   it('keeps the desktop Files filters when opening an older version', async () => {
-    serve(() => 'plain words');
+    serve(() => ranged('plain words'));
     queryClient.setQueryData(fileQuery('f1').queryKey, file() as never);
     queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [version(2, true), version(1)]);
     at('/library/files?file=f1&kind=document&q=notes', <FilesPage search={{ file: 'f1', kind: 'document', q: 'notes' }} />);
@@ -184,7 +196,7 @@ describe('a file', () => {
     vi.stubGlobal('fetch', async (url: string) => {
       requests.push(url);
       if (url.endsWith('/versions')) return ready.response;
-      return Response.json(url.endsWith('/versions/1') ? 'first words' : 'later words');
+      return ranged(url.endsWith('/versions/1') ? 'first words' : 'later words');
     });
     queryClient.setQueryData(fileQuery('f1').queryKey, file() as never);
     at('/library/files?file=f1&v=1', <FilesPage search={{ file: 'f1', v: 1 }} />);
@@ -201,7 +213,7 @@ describe('a file', () => {
   it('offers download and lets a phone open an older file version without clearing the filters', async () => {
     document.documentElement.dataset.layout = 'cards';
     try {
-      serve(() => 'plain words');
+      serve(() => ranged('plain words'));
       queryClient.setQueryData(fileQuery('f1').queryKey, file() as never);
       queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [version(2, true), version(1)]);
       const router = at('/library/files?file=f1&kind=document', <FilesPage search={{ file: 'f1', kind: 'document' }} />);
@@ -237,7 +249,7 @@ describe('tags, metadata and made from', () => {
   });
 
   it('offers no ⋯ to a reader who may not write the file', async () => {
-    serve(() => 'plain words');
+    serve(() => ranged('plain words'));
     queryClient.setQueryData(['tags'], [{ id: 't1', key: 'client:acme' }]);
     queryClient.setQueryData(fileQuery('f1').queryKey, file({ tags: [], metadata: {}, parent: null, may_edit: false }) as never);
     queryClient.setQueryData(fileVersionsQuery('f1').queryKey, [version(2, true)]);
@@ -257,6 +269,16 @@ describe('tags, metadata and made from', () => {
 });
 
 describe('Files', () => {
+  it('does not say it is empty while its docs are still being read', async () => {
+    const docs = holdResponse();
+    vi.stubGlobal('fetch', async (url: string) => (String(url).includes('/docs') ? docs.response : Response.json({ files: [], sources: [], next_cursor: null })));
+    at('/library/files', <FilesPage search={{}} />);
+    await waitFor(() => expect(queryClient.getQueryCache().getAll().some((q) => q.queryKey.includes('files') && q.state.status === 'success')).toBe(true));
+    expect(screen.queryByText('No files yet')).toBeNull();
+    docs.send(Response.json({ docs: [], next_cursor: null }));
+    expect(await screen.findByText('No files yet')).toBeTruthy();
+  });
+
   it('searches a filtered list without fetching its unfiltered rows and lets a failed search retry', async () => {
     let searches = 0;
     const sent = serve((url) => {
@@ -297,6 +319,22 @@ describe('Files', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Images' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ kind: 'image' }));
+  });
+
+  it("keeps last evening's file out of Today, though it is under a day old", async () => {
+    serve();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 10, 18, 9) });
+    try {
+      queryClient.setQueryData(filesQuery('').queryKey, {
+        pages: [{ files: [{ ...file({ id: 'f1', title: 'Evening notes' }), last_activity_at: new Date(2026, 10, 17, 20).toISOString() }], has_more: false, next_cursor: null }],
+        pageParams: [''],
+      } as never);
+      at('/library/files', <FilesPage search={{}} />);
+      expect(await screen.findByText('This week')).toBeTruthy();
+      expect(screen.queryByText('Today')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('takes files dropped on the page sheet itself, with no wrapper around the sheet', async () => {
@@ -514,6 +552,35 @@ describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Star Team notes' }));
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/docs/doc-2') && s.method === 'PATCH')).toBe(true));
+  });
+
+  it('names what a file is linked to once, and not the maker its face shows', async () => {
+    const link = (target: string, role: string, name: string) => ({ target, role, name, by: 'bot:b1', at: '2026-11-01T00:00:00Z' });
+    serve((url) => {
+      if (url.includes('/api/v2/tags')) return { tags: [] };
+      if (url.includes('/api/v2/doc-sources')) return { sources: [], next_cursor: null };
+      if (url.includes('/api/v2/docs')) return { docs: [], next_cursor: null };
+      if (url.includes('/api/v2/files'))
+        return {
+          files: [
+            file({
+              id: 'f1',
+              title: 'Launch plan',
+              bot: 'b1',
+              bot_name: 'Ada',
+              last_activity_at: new Date().toISOString(),
+              links: [link('bot:b1', 'writer', 'Ada'), link('bot:b1', 'plan', 'Ada'), link('entity:e1', 'client', 'Acme'), link('entity:e1', 'related', 'Acme')],
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        };
+      return {};
+    });
+    at('/library/files', <FilesPage search={{}} />);
+    const list = await screen.findByRole('list', { name: 'Files' });
+    await waitFor(() => expect(within(list).getAllByText('Acme')).toHaveLength(1));
+    expect(within(list).queryByText('Ada')).toBeNull();
   });
 
   it('finds an archived doc by its title in the archived list, never the searches, and Restore brings it back', async () => {

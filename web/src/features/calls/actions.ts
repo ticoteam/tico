@@ -232,6 +232,8 @@ export const changeLinkAction = defineAction({
     rules: z.optional(z.string().check(z.maxLength(8000), z.describe('plain English for the decision model'))),
     minutes: z.optional(z.int().check(z.minimum(5), z.maximum(480))),
     step: z.optional(z.int().check(z.minimum(5), z.maximum(240))),
+    buffer: z.optional(z.int().check(z.minimum(0), z.maximum(240), z.describe('free minutes kept before and after a meeting'))),
+    min_notice_minutes: z.optional(z.int().check(z.minimum(0), z.maximum(20_160), z.describe('the shortest notice'))),
     per_person: z.optional(z.int().check(z.minimum(1), z.maximum(10), z.describe('upcoming bookings one email address may hold'))),
     /** null: each host’s own working hours alone. */
     hours: z.optional(z.nullable(z.strictObject({ days: z.array(weekday).check(z.minLength(1), z.maxLength(7)), starts: hhmm, ends: hhmm, time_zone: zone }))),

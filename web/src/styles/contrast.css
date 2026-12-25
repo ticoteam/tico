@@ -1,0 +1,14 @@
+/* Windows' high contrast drops every fill and shadow. So an edge says where a menu, a dialog or a box to type in ends,
+   a switch and a tick box keep their shape, and the choice made and the row or box the keys are on show. */
+@media (forced-colors:active){
+  :is(.menu,.pop,.modal,.tip,.toast,.vw.is-sheet>.vw-body,.composer,.field,.search){outline:1px solid CanvasText!important;outline-offset:-1px!important}
+  :is(.composer,.field,.search):focus-within,:is(.menu,.pop) [data-highlighted]{outline:2px solid Highlight!important;outline-offset:var(--focus-gap-in)!important}
+  [aria-pressed="true"]{outline:1px solid Highlight;outline-offset:-1px}
+  .doc-tab.is-on::after{background:Highlight}
+  .switch{outline:1px solid ButtonText;outline-offset:-1px}
+  .switch i{background:ButtonText}
+  .switch.is-on{background:Highlight}
+  .switch.is-on i{background:HighlightText}
+  .check-box,.radio-box,.md-box{outline:1px solid ButtonText;outline-offset:-1px}
+  .radio.is-on .radio-box{background:Highlight}
+}

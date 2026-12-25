@@ -12,7 +12,7 @@ TOOL_STATUS = obj({'tone': {'enum': ['ok', 'wait', 'fail', 'run', 'idle']}, 'tex
 WEBSITE_WHO = obj({'subject': 's', 'kind': {'enum': ['person', 'bot']}, 'id': 's', 'name': 's', 'initials': 's'})
 
 
-# One row of an account's Who can use it: a person, a bot or (to an administrator) a granted group with its member count.
+# One row of an account's Who may use it: a person, a bot or (to an administrator) a granted group with its member count.
 # `via` names the granted groups a person or bot granted directly is also in.
 WEBSITE_ACCESS = obj(
     {
@@ -229,7 +229,7 @@ SCHEMAS['ApiTool'] = obj(
                 ),
                 {'type': 'null'},
             ],
-            'description': 'A remote MCP server (Tools > Add > MCP server): its address, how it signs in, who signed '
+            'description': 'A remote MCP server (Library > Apps): its address, how it signs in, who signed '
             'in, and the tools its last check listed; null for an API tool',
         },
         'everyone_reads': obj({'on': 'b', 'enforceable': 'b'})

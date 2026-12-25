@@ -184,7 +184,7 @@ def test_task_actions_act_as_the_owner_with_the_automation_as_via(api):
     assert run["status"] == "ok", run
     with api.app.state.store.read() as c:
         row = c.execute(
-            "SELECT actor_id AS actor, via FROM history_events WHERE subject_type='task' AND subject_id=? AND note='Seen by the automation'",
+            "SELECT actor_id AS actor, via FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='note' AND new='Seen by the automation'",
             (made["id"],),
         ).fetchone()
         after = H.task(c, made["id"])

@@ -665,18 +665,19 @@ def uncategorized(
         args += list(card_ids)
     if not scopes:
         return []
-    other = (
-        f"OR (f.status='posted' AND EXISTS (SELECT 1 FROM fin_lines l JOIN fin_entries e ON e.id=l.entry_id "
-        f"WHERE l.entry_id=f.entry_id AND l.account_id IN ({_marks(other_ids)}) AND e.status='posted'))"
-        if other_ids
-        else ""
-    )
-    return c.execute(
-        f"SELECT {_FEED_SLIM} FROM fin_feed_txns f WHERE ({' OR '.join(scopes)}) AND f.pending=0 "
-        f"AND f.txn_date>=? AND f.txn_date<=? AND (f.status='new' {other}) "
-        "ORDER BY f.txn_date DESC, f.id DESC LIMIT ?",
-        (*args, start, end, *other_ids, most),
-    ).fetchall()
+    rows = f"({' OR '.join(scopes)}) AND f.pending=0 AND f.txn_date>=? AND f.txn_date<=?"
+    args += [start, end]
+    # Each part reads only rows that may be waiting, never every posted row in the window: the new ones by status, then
+    # the Other expenses lines to their feed rows. UNION keeps a row once however many of its entry's lines are there.
+    sql = f"SELECT {_FEED_SLIM} FROM fin_feed_txns f INDEXED BY fin_feed_txns_status WHERE {rows} AND f.status='new'"
+    if other_ids:
+        sql += (
+            f" UNION SELECT {_FEED_SLIM} FROM fin_lines l CROSS JOIN fin_entries e ON e.id=l.entry_id "
+            "CROSS JOIN fin_feed_txns f INDEXED BY fin_feed_txns_entry ON f.entry_id=e.id "
+            f"WHERE l.account_id IN ({_marks(other_ids)}) AND e.status='posted' AND f.status='posted' AND {rows}"
+        )
+        args += [*other_ids, *args]
+    return c.execute(sql + " ORDER BY txn_date DESC, id DESC LIMIT ?", (*args, most)).fetchall()
 
 
 # ------------------------------------------------------------------------------------------------ cash view

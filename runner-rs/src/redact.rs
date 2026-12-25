@@ -10,9 +10,9 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, Input, MatchKind};
 use base64::Engine;
 use serde_json::Value;
 
@@ -167,11 +167,13 @@ fn values(secrets: &[String]) -> BTreeSet<String> {
 
 struct Built {
     values: Vec<String>,
-    matcher: Option<AhoCorasick>,
+    /// Values to hide too, which no matcher holds yet: the next look at a text builds them in (`Redactor::built`).
+    fresh: BTreeSet<String>,
+    matcher: Option<Needles>,
     /// The values' UTF-16 LE and BE bytes as raw bytes. `matcher` holds them as latin-1 text, which only `holds` reads
     /// that way; raw bytes need these: a UTF-16 file is left out whatever its first 8000 bytes hold (`file_outcome`),
     /// and a non-ASCII value in UTF-16 is masked in bytes before anything decodes them (`scrub_bytes`).
-    wide: Option<AhoCorasick>,
+    wide: Option<Needles>,
 }
 
 /// `utf16_forms` as raw bytes: each latin-1 character back to the one byte it stands for.
@@ -232,34 +234,92 @@ fn automaton<P: AsRef<[u8]>>(patterns: &[P]) -> Option<AhoCorasick> {
     })
 }
 
+/// How many of a form's first bytes the automaton holds.
+const HEAD: usize = 32;
+
+/// Finds whole secrets, leftmost-longest. An automaton over every byte of every form costs over ten bytes of memory per
+/// byte, and a turn's sign-in tokens are thousands of characters in a dozen forms each: tens of MB for one turn, built
+/// anew with every token refreshed. So the automaton holds only where a form may begin (its first `HEAD` bytes), and
+/// the rest is compared there.
+struct Needles {
+    heads: AhoCorasick,
+    /// Every form whole, longest first.
+    whole: Vec<Vec<u8>>,
+}
+
+impl Needles {
+    /// None for no forms at all. An empty form is no secret: it is left out.
+    fn new(forms: impl IntoIterator<Item = Vec<u8>>) -> Option<Needles> {
+        let mut whole: Vec<Vec<u8>> = forms.into_iter().filter(|f| !f.is_empty()).collect();
+        if whole.is_empty() {
+            return None;
+        }
+        whole.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        let heads: BTreeSet<&[u8]> = whole.iter().map(|f| &f[..f.len().min(HEAD)]).collect();
+        let heads = automaton(&heads.into_iter().collect::<Vec<_>>())?;
+        Some(Needles { heads, whole })
+    }
+
+    /// The first secret in `data` at or after `from`, the longest of those that begin there.
+    fn find(&self, data: &[u8], mut from: usize) -> Option<std::ops::Range<usize>> {
+        while let Some(head) = self.heads.find(Input::new(data).range(from..)) {
+            let at = head.start();
+            if let Some(form) = self.whole.iter().find(|f| data[at..].starts_with(f)) {
+                return Some(at..at + form.len());
+            }
+            from = at + 1;
+        }
+        None
+    }
+
+    fn is_match(&self, data: impl AsRef<[u8]>) -> bool {
+        self.find(data.as_ref(), 0).is_some()
+    }
+
+    /// Every secret in `data`, each search going on where the last one ended.
+    fn find_iter<'a>(
+        &'a self,
+        data: &'a [u8],
+    ) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+        let mut from = 0;
+        std::iter::from_fn(move || {
+            let hit = self.find(data, from)?;
+            from = hit.end;
+            Some(hit)
+        })
+    }
+
+    /// `data` with every secret masked.
+    fn mask(&self, data: &[u8]) -> Vec<u8> {
+        let (mut out, mut kept) = (Vec::with_capacity(data.len()), 0);
+        for hit in self.find_iter(data) {
+            out.extend_from_slice(&data[kept..hit.start]);
+            out.extend_from_slice(MASK.as_bytes());
+            kept = hit.end;
+        }
+        out.extend_from_slice(&data[kept..]);
+        out
+    }
+
+    /// The longest form's length.
+    fn longest(&self) -> usize {
+        self.whole.first().map_or(0, Vec::len)
+    }
+}
+
 /// A matcher for values already chosen (`values` or `login_values`), not filtered again.
 fn build_values(chosen: BTreeSet<String>) -> Built {
     #[cfg(test)]
     BUILDS.with(|n| n.set(n.get() + 1));
     let mut vals: Vec<String> = chosen.into_iter().collect();
     vals.sort_by_key(|b| std::cmp::Reverse(b.len()));
-    let mut forms = BTreeSet::new();
-    for v in &vals {
-        forms.extend(variants(v));
-    }
-    forms.remove("");
-    let matcher = if forms.is_empty() {
-        None
-    } else {
-        automaton(&forms.iter().collect::<Vec<_>>())
-    };
-    let wide_forms: BTreeSet<Vec<u8>> = vals
-        .iter()
-        .flat_map(|v| utf16_bytes(v))
-        .filter(|f| !f.is_empty())
-        .collect();
-    let wide = if wide_forms.is_empty() {
-        None
-    } else {
-        automaton(&wide_forms.iter().collect::<Vec<_>>())
-    };
+    let forms: BTreeSet<String> = vals.iter().flat_map(|v| variants(v)).collect();
+    let matcher = Needles::new(forms.into_iter().map(String::into_bytes));
+    let wide_forms: BTreeSet<Vec<u8>> = vals.iter().flat_map(|v| utf16_bytes(v)).collect();
+    let wide = Needles::new(wide_forms);
     Built {
         values: vals,
+        fresh: BTreeSet::new(),
         matcher,
         wide,
     }
@@ -320,24 +380,17 @@ fn scan_windows(
     }
 }
 
-fn holds_match(m: &AhoCorasick, data: &[u8]) -> bool {
-    m.is_match(String::from_utf8_lossy(data).as_ref())
-        || (!data.is_ascii() && m.is_match(&data.iter().map(|&b| b as char).collect::<String>()))
+fn holds_match(m: &Needles, data: &[u8]) -> bool {
+    m.is_match(String::from_utf8_lossy(data).as_bytes())
+        || (!data.is_ascii() && m.is_match(data.iter().map(|&b| b as char).collect::<String>()))
 }
 
 /// What a file holds, including the Git binary heuristic and UTF-16 forms at any offset.
-fn inspect_file(
-    input: impl Read,
-    m: &AhoCorasick,
-    wide: Option<&AhoCorasick>,
-) -> io::Result<(bool, bool)> {
+fn inspect_file(input: impl Read, m: &Needles, wide: Option<&Needles>) -> io::Result<(bool, bool)> {
     let mut holds = false;
     let mut binary = false;
     let mut first = true;
-    let overlap = m
-        .max_pattern_len()
-        .max(wide.map_or(0, AhoCorasick::max_pattern_len))
-        + 3;
+    let overlap = m.longest().max(wide.map_or(0, Needles::longest)) + 3;
     scan_windows(input, overlap, |bytes, split| {
         if first {
             binary = bytes.iter().take(8000).any(|&b| b == 0)
@@ -359,7 +412,7 @@ fn inspect_file(
 fn rewrite_file(
     input: impl Read,
     mut out: impl Write,
-    m: &AhoCorasick,
+    m: &Needles,
     codes: &[String],
 ) -> io::Result<()> {
     let max_code = codes.iter().map(String::len).max().unwrap_or(0);
@@ -399,12 +452,12 @@ fn rewrite_file(
         }
         Ok(())
     };
-    scan_windows(input, m.max_pattern_len(), |bytes, split| {
+    scan_windows(input, m.longest(), |bytes, split| {
         let mut start = 0;
-        for hit in m.find_iter(bytes).take_while(|hit| hit.start() < split) {
-            write(&bytes[start..hit.start()])?;
+        for hit in m.find_iter(bytes).take_while(|hit| hit.start < split) {
+            write(&bytes[start..hit.start])?;
             write(MASK.as_bytes())?;
-            start = hit.end();
+            start = hit.end;
         }
         let consumed = split.max(start);
         write(&bytes[start..consumed])?;
@@ -419,7 +472,7 @@ fn rewrite_file(
 
 /// What one scrub masks: the secrets' matcher and the codes, each optional.
 struct Masks<'a> {
-    matcher: Option<&'a AhoCorasick>,
+    matcher: Option<&'a Needles>,
     codes: &'a [String],
 }
 
@@ -454,17 +507,36 @@ impl Redactor {
     /// Login values the browser typed or copied (a website password, a username) to mask from now on, any of at
     /// least `LOGIN_MIN_LENGTH` characters.
     pub fn add_login(&self, secrets: &[String]) {
+        self.hide(login_values(secrets));
+    }
+
+    /// Values already chosen, hidden from the next look at a text on. They are only noted here: one plan's refreshed
+    /// sign-in reaches every running turn, several values at a time, and a build for each held up the whole runner.
+    fn hide(&self, chosen: BTreeSet<String>) {
         let mut inner = self.inner.write().unwrap();
-        let fresh: Vec<String> = login_values(secrets)
-            .into_iter()
-            .filter(|v| !inner.values.contains(v))
-            .collect();
-        if fresh.is_empty() {
-            return;
+        for value in chosen {
+            if !inner.values.contains(&value) {
+                inner.fresh.insert(value);
+            }
         }
-        let mut all: BTreeSet<String> = inner.values.iter().cloned().collect();
-        all.extend(fresh);
-        *inner = build_values(all);
+    }
+
+    /// The matchers, holding every value given so far.
+    fn built(&self) -> RwLockReadGuard<'_, Built> {
+        loop {
+            let inner = self.inner.read().unwrap();
+            if inner.fresh.is_empty() {
+                return inner;
+            }
+            drop(inner);
+            let mut inner = self.inner.write().unwrap();
+            if !inner.fresh.is_empty() {
+                // The kept values were chosen when they came (a short login value among them): not filtered again.
+                let mut all = std::mem::take(&mut inner.fresh);
+                all.extend(inner.values.iter().cloned());
+                *inner = build_values(all);
+            }
+        }
     }
 
     /// Authenticator codes to mask from now on (digits only, at least six; anything else is not a code).
@@ -483,22 +555,22 @@ impl Redactor {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.inner.read().unwrap().matcher.is_none() && self.codes.read().unwrap().is_empty()
+        self.built().matcher.is_none() && self.codes.read().unwrap().is_empty()
     }
 
     /// The kinds of automaton the matchers are, text first (tests).
     #[cfg(test)]
     fn kinds(&self) -> Vec<Option<aho_corasick::AhoCorasickKind>> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         vec![
-            inner.matcher.as_ref().map(|m| m.kind()),
-            inner.wide.as_ref().map(|m| m.kind()),
+            inner.matcher.as_ref().map(|m| m.heads.kind()),
+            inner.wide.as_ref().map(|m| m.heads.kind()),
         ]
     }
 
     #[allow(dead_code)]
     pub fn values(&self) -> Vec<String> {
-        self.inner.read().unwrap().values.clone()
+        self.built().values.clone()
     }
 
     /// Login values and codes used to find replaced browser fields before taking a picture.
@@ -509,18 +581,7 @@ impl Redactor {
     }
 
     pub fn add(&self, secrets: &[String]) {
-        let mut inner = self.inner.write().unwrap();
-        let fresh: Vec<String> = values(secrets)
-            .into_iter()
-            .filter(|v| !inner.values.contains(v))
-            .collect();
-        if fresh.is_empty() {
-            return;
-        }
-        // The kept values were chosen when they came (a short login value among them): not filtered again.
-        let mut all: BTreeSet<String> = inner.values.iter().cloned().collect();
-        all.extend(fresh);
-        *inner = build_values(all);
+        self.hide(values(secrets));
     }
 
     /// One redactor holding every value and code of `all`: each matched against the same text, longest first, so a
@@ -529,7 +590,7 @@ impl Redactor {
         let mut values = BTreeSet::new();
         let mut codes = vec![];
         for r in all {
-            values.extend(r.inner.read().unwrap().values.iter().cloned());
+            values.extend(r.built().values.iter().cloned());
             codes.extend(r.codes.read().unwrap().iter().cloned());
         }
         Redactor {
@@ -540,7 +601,7 @@ impl Redactor {
 
     /// `text` with its secrets masked: borrowed, with nothing copied, when it holds none.
     pub fn scrub_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let codes = self.codes.read().unwrap();
         let masks = Masks {
             matcher: inner.matcher.as_ref(),
@@ -557,15 +618,13 @@ impl Redactor {
     /// A value in UTF-16 is masked as raw bytes first: a non-ASCII one is not valid UTF-8, so decoding before this
     /// (run_diagnostics' stderr lines) would replace it and leave it unmatched.
     pub fn scrub_bytes(&self, data: &[u8]) -> Vec<u8> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let data: Cow<[u8]> = match &inner.wide {
-            Some(w) if w.is_match(data) => {
-                Cow::Owned(w.replace_all_bytes(data, &vec![MASK.as_bytes(); w.patterns_len()]))
-            }
+            Some(w) if w.is_match(data) => Cow::Owned(w.mask(data)),
             _ => Cow::Borrowed(data),
         };
         let out = match &inner.matcher {
-            Some(m) => m.replace_all_bytes(&data, &vec![MASK.as_bytes(); m.patterns_len()]),
+            Some(m) => m.mask(&data),
             None => data.into_owned(),
         };
         mask_codes(&out, &self.codes.read().unwrap()).unwrap_or(out)
@@ -574,7 +633,7 @@ impl Redactor {
     /// The same structure with every string scrubbed; keys are left as they are. Borrowed, with nothing copied, when
     /// no string in it holds a secret. Otherwise a copy in which only the strings holding one are masked.
     pub fn scrub_json<'a>(&self, v: &'a Value) -> Cow<'a, Value> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let codes = self.codes.read().unwrap();
         if inner.matcher.is_none() && codes.is_empty() {
             return Cow::Borrowed(v);
@@ -594,9 +653,7 @@ impl Redactor {
     /// Whether these bytes carry a secret in any of its forms (read as latin-1, like the Python check). Codes are
     /// left out: they expire in seconds, and a number in a checkout matching one is far likelier chance.
     pub fn holds(&self, data: &[u8]) -> bool {
-        self.inner
-            .read()
-            .unwrap()
+        self.built()
             .matcher
             .as_ref()
             .is_some_and(|m| holds_match(m, data))
@@ -609,7 +666,7 @@ impl Redactor {
     /// a form once masked; else the masked bytes. A file left out is not committed and is named in the reply.
     #[cfg(test)]
     pub fn file_outcome(&self, data: &[u8]) -> FileScrub {
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let Some(matcher) = inner.matcher.as_ref() else {
             return FileScrub::Clean;
         };
@@ -823,7 +880,7 @@ impl Redactor {
         if info.len() > TEXT_LIMIT {
             return Ok(Scrubbed::LeftOut);
         }
-        let inner = self.inner.read().unwrap();
+        let inner = self.built();
         let Some(matcher) = inner.matcher.as_ref() else {
             return Ok(Scrubbed::Clean);
         };
@@ -959,8 +1016,9 @@ fn credential_shapes() -> &'static [(regex::Regex, &'static str)] {
 }
 
 /// `text` with every secret `m` finds masked. Called only when it finds one.
-fn masked(m: &AhoCorasick, text: &str) -> String {
-    m.replace_all(text, &vec![MASK; m.patterns_len()])
+fn masked(m: &Needles, text: &str) -> String {
+    // Forms are UTF-8, so one found in UTF-8 text begins and ends between characters.
+    String::from_utf8(m.mask(text.as_bytes())).unwrap_or_default()
 }
 
 /// Whether a string anywhere in `v` holds a secret.
@@ -1324,6 +1382,115 @@ mod tests {
         assert_eq!(r.kinds(), vec![Some(ContiguousNFA), Some(ContiguousNFA)]);
         r.add_login(&["site-password".into()]);
         assert_eq!(r.kinds(), vec![Some(ContiguousNFA), Some(ContiguousNFA)]);
+    }
+
+    /// `n` synthetic sign-in tokens of 2,000 characters that all begin alike, as one issuer's JWTs do.
+    fn sign_in_tokens(n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "eyJzeW50aGV0aWMiOiJoZWFkZXIiLCJhbGciOiJub25lIn0.{i:04}{}",
+                    "aB3_xY9-".repeat(244)
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn many_secrets_noted_at_once_are_all_hidden_after_one_build() {
+        // Every Antigravity start refreshes its plan's tokens, and each was built into every running turn's masker as
+        // it came: seconds in which the runner answered nothing.
+        let r = Redactor::new(&["the-turns-own-secret".into()]);
+        let before = BUILDS.with(|n| n.get());
+        let tokens = sign_in_tokens(6);
+        for token in &tokens {
+            r.add_login(std::slice::from_ref(token));
+        }
+        r.add(&["another-granted-secret".into()]);
+        r.add_login(&["pw12".into(), tokens[0].clone()]);
+        assert_eq!(BUILDS.with(|n| n.get()) - before, 0, "only noted so far");
+        for secret in tokens.iter().map(String::as_str).chain([
+            "the-turns-own-secret",
+            "another-granted-secret",
+            "pw12",
+        ]) {
+            assert_eq!(
+                r.scrub_text(&format!("x {secret} y")),
+                format!("x {MASK} y")
+            );
+        }
+        r.add_login(&tokens);
+        assert!(r.holds(tokens[5].as_bytes()));
+        assert_eq!(BUILDS.with(|n| n.get()) - before, 1);
+        // Given to a masker that held nothing, they count at once.
+        let none = Redactor::new(&[]);
+        assert!(none.is_empty());
+        none.add_login(&tokens[..1]);
+        assert!(!none.is_empty() && none.values().contains(&tokens[0]));
+    }
+
+    #[test]
+    fn a_maskers_tables_stay_small_however_long_its_secrets_are() {
+        // The automaton once held every byte of every form: tens of MB for each running turn of a computer that
+        // serves many plans, built anew with every token refreshed.
+        let r = Redactor::new(&sign_in_tokens(20));
+        let inner = r.built();
+        let tables: usize = [&inner.matcher, &inner.wide]
+            .iter()
+            .filter_map(|m| m.as_ref())
+            .map(|m| m.heads.memory_usage())
+            .sum();
+        assert!(tables < 200_000, "{tables} bytes");
+    }
+
+    #[test]
+    fn secrets_that_begin_alike_are_each_masked_whole_and_a_near_miss_is_left() {
+        let tokens = sign_in_tokens(3);
+        let r = Redactor::new(&tokens[..2]);
+        let near = &tokens[1][..tokens[1].len() - 1];
+        assert_eq!(
+            r.scrub_text(&format!("{}{} {} {near}", tokens[1], tokens[0], tokens[2])),
+            format!("{MASK}{MASK} {} {near}", tokens[2])
+        );
+    }
+
+    #[test]
+    fn whole_secrets_are_found_exactly_as_one_automaton_over_every_byte_finds_them() {
+        // Few letters and shared beginnings, so forms begin, hold and overlap one another round the `HEAD` boundary.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut roll = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..300 {
+            let stem: Vec<u8> = (0..HEAD * 2).map(|_| b"ab"[roll(2)]).collect();
+            let forms: BTreeSet<Vec<u8>> = (0..1 + roll(8))
+                .map(|_| {
+                    let mut form = stem[roll(4)..][..1 + roll(HEAD + 20)].to_vec();
+                    form.extend((0..roll(4)).map(|_| b"abc"[roll(3)]));
+                    form
+                })
+                .collect();
+            let listed: Vec<&Vec<u8>> = forms.iter().collect();
+            let mut text = vec![];
+            for _ in 0..12 {
+                let form = listed[roll(listed.len())];
+                text.extend_from_slice(&form[..form.len() - roll(3).min(form.len())]);
+                text.extend((0..roll(3)).map(|_| b"abc"[roll(3)]));
+            }
+            let every_byte: Vec<_> = automaton(&listed)
+                .unwrap()
+                .find_iter(&text)
+                .map(|m| m.range())
+                .collect();
+            let found: Vec<_> = Needles::new(forms.clone())
+                .unwrap()
+                .find_iter(&text)
+                .collect();
+            assert_eq!(found, every_byte, "{forms:?} in {text:?}");
+        }
     }
 
     #[test]

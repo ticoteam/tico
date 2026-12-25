@@ -14,7 +14,6 @@
 .sup-av .ico{width:60%;height:60%;stroke-width:1.8}
 .sup-facts{flex:none;padding:var(--s-1h) var(--s-2);border-bottom:1px solid var(--line)}
 .sup-facts .fact{grid-template-columns:128px minmax(0,1fr);min-height:28px;font-size:var(--t-sm)}
-.sup-facts .fact>span:first-child{color:var(--muted)}
 
 .sup-note{display:block;color:var(--muted);font-size:var(--t-sm)}
 .sup-note.sup-sent{text-align:right;margin:0 0 var(--s-2)}

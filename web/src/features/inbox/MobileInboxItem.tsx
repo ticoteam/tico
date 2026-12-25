@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { refusalFor, run, useAction } from '@/actions';
 import type { NeedsYouItem } from '@/api/schema';
 import { clock } from '@/conversation';
-import { directoryQuery, meQuery, queryClient } from '@/data';
+import { directoryQuery, meQuery, queryClient, useMyId } from '@/data';
 import { useActorIdentity } from '@/data/directory';
 import {
   accessDone,
@@ -58,7 +58,7 @@ import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
-import { isTico, TICO_NAME } from '@/lib/actors';
+import { idWords, isTico, TICO_NAME } from '@/lib/actors';
 import { ReadFault } from '@/pagekinds';
 import { Dot } from '@/tico/dot';
 import { isDocumentApproval, lineOf, MailBody, SideChatBody, SideSegment, TaskRequest, ThreadBody } from './InboxCard';
@@ -67,11 +67,12 @@ import {
   isRewriteEligible,
   keyRequestTitle,
   splitAskLead,
+  useRevealableRewrite,
   useScopedFeedbackDraft,
   useStableRewrite,
 } from './mobileRewrite';
 import { rereadInbox, type InboxItem, type InboxItemRewrite } from './queries';
-import { answeredHere, answerLabel, inlineOf, nativeHref, returnToOwner, type Triage } from './triage';
+import { answeredHere, answerLabel, inlineOf, nativeHref, pendingKey, returnToOwner, type Triage } from './triage';
 
 const mateHref = (id: string | null | undefined) => {
   const m = id ? /^(agent|bot|person|human):(.+)$/.exec(id) : null;
@@ -80,7 +81,7 @@ const mateHref = (id: string | null | undefined) => {
 
 /** Resolve requester display identity for the mobile header row (Avatar + name left, date right). */
 function useRequester(item: InboxItem, overrideActor?: string | null) {
-  const me = useQuery(meQuery).data?.id;
+  const me = useMyId();
   const actorId = item.lane === 'mail' ? null : (overrideActor ?? item.sender ?? null);
   const system = item.lane !== 'mail' && isTico(actorId);
   const actor = useActorIdentity(item.lane === 'mail' || system ? null : actorId);
@@ -95,7 +96,7 @@ function useRequester(item: InboxItem, overrideActor?: string | null) {
       ? senderName({ from_header: item.sender }) || item.sender || 'Sender'
       : system
         ? TICO_NAME
-        : actor?.name ?? actorId ?? '';
+        : actor?.name ?? (actorId ? idWords(actorId) : '');
   const href = item.lane === 'mail' || system ? null : mateHref(actorId);
   return { name, self, system, actor, href };
 }
@@ -366,12 +367,12 @@ function MobileApprovalDock({
                 <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
                   Changes reviewed
                 </Button>
-                <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
+                <Link className="btn btn-fill ibx-mob-primary" href={reviewLink}>
                   {primaryLabel}
                 </Link>
               </div>
             ) : (
-              <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
+              <Link className="btn btn-fill ibx-mob-primary" href={reviewLink}>
                 {primaryLabel}
               </Link>
             )
@@ -1359,7 +1360,7 @@ function MobilePausedRequest({
       Resume
     </Button>
   ) : fix ? (
-    <Link className="btn btn-primary ibx-mob-primary" href={fix}>
+    <Link className="btn btn-fill ibx-mob-primary" href={fix}>
       Open settings
     </Link>
   ) : one && actor ? (
@@ -1419,7 +1420,10 @@ function MobileGeneralItem({
 }) {
   const navigate = useNavigate();
   const eligible = isRewriteEligible(item);
-  const stableRewrite = useStableRewrite(item, eligible);
+  const [stableRewrite, revealRewrite] = useRevealableRewrite(item, eligible);
+  // a summary the reader asked for mid-thread goes above the thread, which stays mounted so their place is kept
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const keepThread = item.lane === 'threads' && revealedKey === pendingKey(item);
   const showSide = segment === 'team' && !!item.side?.thread_id;
   const rawTitle = item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title;
   const title = stableRewrite ? stableRewrite.ask : rawTitle;
@@ -1431,15 +1435,29 @@ function MobileGeneralItem({
     <>
       <MobileCardHead item={item} />
       <h2 className="ibx-mob-title">{title}</h2>
+      {!showSide && item.lane === 'threads' && revealRewrite && (
+        <div className="ibx-mob-inline-act">
+          <Button
+            variant="quiet"
+            onClick={() => {
+              setRevealedKey(pendingKey(item));
+              revealRewrite();
+            }}
+          >
+            Show summary
+          </Button>
+        </div>
+      )}
       {item.passed_from && (
         <div className="ibx-passed-banner" role="note">
           <Pill>Passed by {item.passed_from.owner_name}</Pill>
           {item.passed_from.waiting && <span className="ibx-passed-wait">Waiting for you to send back</span>}
         </div>
       )}
+      {!showSide && keepThread && stableRewrite?.context && <p className="ibx-mob-ctx">{stableRewrite.context}</p>}
       {showSide ? (
         <SideChatBody threadId={item.side!.thread_id} onUseInEmail={item.lane === 'mail' ? onUseInEmail : undefined} />
-      ) : stableRewrite ? (
+      ) : stableRewrite && !keepThread ? (
         <>
           {stableRewrite.context && <p className="ibx-mob-ctx">{stableRewrite.context}</p>}
           {item.lane === 'tasks' && href && (

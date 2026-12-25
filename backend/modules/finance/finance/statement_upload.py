@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from ....plain_time import counted
 from . import banking, posting_rules as PR, vendors
 from .context import Ctx
 from .core import feeds as F
@@ -297,7 +298,7 @@ def statement_post(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     skip: set[str] = set(V.texts(p, "skip", SF.MAX_ROWS)) if p.get("skip") else set()
     unknown = skip - {j.row.external_id for j in judged}
     if unknown:
-        raise invalid(f"{len(unknown)} skipped row(s) are not in this file")
+        raise invalid(f"{counted(len(unknown), 'skipped row is', 'skipped rows are')} not in this file")
     posting = [j for j in judged if j.status == NEW and j.row.external_id not in skip]
     if not posting:
         raise invalid("no new rows to post: every row is already in Tico or skipped")

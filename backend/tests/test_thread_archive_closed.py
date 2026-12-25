@@ -1,6 +1,6 @@
-"""A thread tied to a task leaves Threads and Catch up when the task is done or closed, and comes back when the
-task reopens or someone posts in it again (a close's own notice does not count); it stays readable. An archived thread
-leaves both at once, comes back when unarchived, and only a manager archives. Fictional people only: ana (owner), ben
+"""A thread tied to a task leaves Catch up when the task is done or closed, and comes back when the task reopens or
+someone posts in it again (a close's own notice does not count); it stays readable. An archived thread leaves Threads
+and Catch up at once, comes back when unarchived, and only a manager archives. Fictional people only: ana (owner), ben
 and cara (humans)."""
 
 import json
@@ -10,7 +10,7 @@ import pytest
 
 from backend import threads
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
-from backend.tests.helpers.api import headers  # noqa: F401
+from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.test_thread_rail import ids, listed, new_thread, post_as, private_ref, say
 
 FINISHES = ({"status": "done"}, {"status": "closed"})
@@ -40,13 +40,14 @@ def change_task(api, task, body, token="ana-test"):
     return response.json().get("task", response.json())
 
 
+def caught(api, thread_id, token="ben-test"):
+    """Whether Catch up lists the thread for the reader."""
+    return thread_id in [item["thread"]["id"] for item in listed(api, "catch-up", token)["items"]]
+
+
 def shows(api, thread_id, token="ben-test"):
     """(in Threads, in Catch up) for the reader, through the public list routes."""
-    rail = listed(api, "rail", token)
-    catch_up = listed(api, "catch-up", token)
-    in_threads = thread_id in ids(rail["pinned"] + rail["threads"])
-    in_catch_up = thread_id in [item["thread"]["id"] for item in catch_up["items"]]
-    return in_threads, in_catch_up
+    return thread_id in ids(get(api, "threads", token)["threads"]), caught(api, thread_id, token)
 
 
 def view_of(api, thread_id, token="ben-test"):
@@ -73,13 +74,13 @@ def task_thread(api, task, title="Pricing"):
     return thread
 
 
-def test_a_thread_on_a_task_that_is_done_or_closed_leaves_threads_and_catch_up(api):
+def test_a_thread_on_a_task_that_is_done_or_closed_leaves_catch_up(api):
     for number, finish in enumerate(FINISHES):
         task = make_task(api, title=f"Finish {number}")
         thread = task_thread(api, task, title=f"Pricing {number}")
-        assert shows(api, thread["id"]) == (True, True)
+        assert caught(api, thread["id"])
         change_task(api, task, finish)
-        assert shows(api, thread["id"]) == (False, False), finish
+        assert not caught(api, thread["id"]), finish
         # Still reachable from the thread itself: nothing is deleted or shut.
         readable = api.get(f"/api/v2/threads/{thread['id']}", headers=headers("ben-test"))
         assert readable.status_code == 200, readable.text
@@ -89,29 +90,29 @@ def test_a_closed_task_thread_comes_back_when_the_task_reopens(api):
     task = make_task(api)
     thread = task_thread(api, task)
     task = change_task(api, task, {"status": "done"})
-    assert shows(api, thread["id"]) == (False, False)
+    assert not caught(api, thread["id"])
     change_task(api, task, {"status": "open"})
-    assert shows(api, thread["id"]) == (True, True)
+    assert caught(api, thread["id"])
 
 
 def test_a_post_after_the_task_closed_brings_its_thread_back_and_a_later_task_edit_does_not_hide_it(api):
     task = make_task(api)
     thread = task_thread(api, task)
     task = change_task(api, task, {"status": "done"})
-    assert shows(api, thread["id"]) == (False, False)
+    assert not caught(api, thread["id"])
     say(api, thread["id"], "One more number", token="cara-test")
-    assert shows(api, thread["id"]) == (True, True)
+    assert caught(api, thread["id"])
     change_task(api, task, {"title": "Ship pricing (renamed)"})
-    assert shows(api, thread["id"]) == (True, True)
+    assert caught(api, thread["id"])
 
 
 def test_finishing_a_task_writes_nothing_that_brings_its_own_thread_back(api):
     task = make_task(api)
     conversation = task["conversation_id"]
     say(api, conversation, "Update from Ana")
-    assert shows(api, conversation)[1] is True
+    assert caught(api, conversation)
     change_task(api, task, {"status": "done"})
-    assert shows(api, conversation)[1] is False
+    assert not caught(api, conversation)
 
 
 def test_a_restricted_post_brings_a_closed_task_thread_back_only_for_a_reader_who_may_read_it(api):
@@ -120,18 +121,18 @@ def test_a_restricted_post_brings_a_closed_task_thread_back_only_for_a_reader_wh
     task = make_task(api)
     thread = task_thread(api, task)
     change_task(api, task, {"status": "done"})
-    assert shows(api, thread["id"], "cara-test") == (False, False)
+    assert not caught(api, thread["id"], "cara-test")
     secret = private_ref(api)
     post_as(api, thread["id"], "human:cara", "Private numbers", refs={"task": secret})
-    assert shows(api, thread["id"], "cara-test") == (True, True)
-    assert shows(api, thread["id"], "ben-test") == (False, False)
+    assert caught(api, thread["id"], "cara-test")
+    assert not caught(api, thread["id"], "ben-test")
     # A thread's own view (its checks per row, not over every thread) says the same to each.
     assert not view_of(api, thread["id"], "cara-test").get("task_hidden")
     assert view_of(api, thread["id"], "ben-test")["task_hidden"] is True
 
 
 def test_a_thread_view_says_when_its_task_hides_it_and_a_post_clears_that(api):
-    # The live stream sends this view, so a client that patches a row from it hides the row the rail hides.
+    # The live stream sends this view, so a client that patches a row from it hides the row Catch up hides.
     task = make_task(api)
     thread = task_thread(api, task)
     assert not view_of(api, thread["id"]).get("task_hidden")

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
+import { fmtDate } from '@/lib';
 import { Section } from '@/pagekinds';
 import { Verb, act } from './parts';
 import { allTokensQuery, tokensQuery, type CompanyToken } from './queries';
@@ -13,8 +14,6 @@ export const EXPIRES = [
   { value: '90', label: '90 days' },
   { value: '365', label: '1 year' },
 ] as const;
-
-const day = (at: string) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 /** Everyone else's live tokens, for the owner and the admins: whose each is, and Revoke (asked first; it is final). */
 export function AllTokens() {
@@ -37,7 +36,7 @@ export function AllTokens() {
         <div key={t.id} className="row g-tok" data-target={`token:${t.id}`} title={t.label}>
           <span className="row-title">{t.label}</span>
           <span className="row-cell">{t.name ?? t.email ?? ''}</span>
-          <span className="row-cell">{t.last_used_at ? day(t.last_used_at) : 'Never'}</span>
+          <span className="row-cell">{t.last_used_at ? fmtDate(t.last_used_at) : 'Never'}</span>
           <span className="hl-act">
             <Verb quiet onClick={() => setRevoking(t)}>
               Revoke
@@ -53,7 +52,7 @@ export function AllTokens() {
         description={`Anything using it stops at once${revoking?.name ? `, for ${revoking.name}` : ''}. This can't be undone.`}
         actions={
           <>
-            <Button variant="quiet" onClick={() => setRevoking(null)}>
+            <Button onClick={() => setRevoking(null)}>
               Cancel
             </Button>
             <Button

@@ -1068,6 +1068,69 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
 }
 
 #[tokio::test]
+async fn a_moved_agents_idle_worktrees_go_and_come_back_with_their_work() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    let env = turn_env(&tmp.0, &[]);
+    let path = |task: &str| sessions::path_for(&projects, "ops", task);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+    let age = |task: &str| {
+        let admin = main.join(".git/worktrees").join(task);
+        for p in [path(task), admin.join("index"), admin.join("logs/HEAD")] {
+            std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        }
+    };
+    for task in ["idle", "open", "fresh"] {
+        let made = sessions::ensure(&main, &path(task), task, &env).await;
+        assert_eq!(made.unwrap().1, "");
+    }
+    std::fs::write(path("idle").join("draft.md"), "unsaved").unwrap();
+    sh(
+        &path("idle"),
+        &["commit", "-q", "--allow-empty", "-m", "unpushed"],
+    );
+    let commit = sh(&path("idle"), &["rev-parse", "HEAD"]);
+    age("idle");
+    age("open");
+
+    let config_file = tmp.0.join("runner.json");
+    std::fs::write(&config_file, json!({"projects_dir": projects}).to_string()).unwrap();
+    let runner = crate::runner::Runner::new(
+        crate::config::Config::load(&config_file).unwrap(),
+        crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    );
+    let assign = |bots: Vec<Value>| {
+        *runner.assignments.lock().unwrap() = std::sync::Arc::new(bots);
+    };
+    assign(vec![json!({"bot": "ops"})]);
+    assert!(runner.moved_worktrees().is_empty(), "its agent lives here");
+    assign(vec![
+        json!({"bot": "ops-branch", "config": {"shared_from": "ops"}}),
+    ]);
+    let shared = runner.moved_worktrees().is_empty();
+    assert!(shared, "an agent here still works in its repository");
+
+    assign(vec![]);
+    let held = std::collections::HashSet::from([path("open").join("server.log")]);
+    runner.evict_moved(runner.moved_worktrees(), &held).await;
+    assert!(!path("idle").exists());
+    assert!(
+        path("open").exists(),
+        "a process still has a file in it open"
+    );
+    assert!(path("fresh").exists(), "it changed today");
+
+    let back = sessions::ensure(&main, &path("idle"), "idle", &env).await;
+    assert_eq!(back.unwrap().1, "");
+    assert_eq!(sh(&path("idle"), &["rev-parse", "HEAD"]), commit);
+    assert_eq!(
+        std::fs::read_to_string(path("idle").join("draft.md")).unwrap(),
+        "unsaved"
+    );
+}
+
+#[tokio::test]
 async fn opening_or_closing_a_session_keeps_an_unowned_eviction_directory() {
     let tmp = Tmp::new();
     let (projects, main) = bot_checkout(&tmp.0);
@@ -2124,6 +2187,8 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
         ("cloned", String::new())
     );
     assert!(path.join("AGENT.md").is_file());
+    let beside = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(beside(), 1, "nothing is left beside it");
     let (state, detail) = fetchrepo::clone_repository(&path, "org/bot-ops", &env, Some(&url)).await;
     assert_eq!(
         (state, detail.as_str()),
@@ -2132,6 +2197,15 @@ async fn fetching_a_bots_repository_clones_it_and_leaves_no_half_clone() {
             "bot-ops already exists here and is not an empty folder; left as it is"
         )
     );
+
+    // A download the runner's restart cut off is started again.
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::create_dir_all(path.with_file_name(".bot-ops.part").join(".git")).unwrap();
+    assert_eq!(
+        fetchrepo::clone_repository(&path, "org/bot-ops", &env, Some(&url)).await,
+        ("cloned", String::new())
+    );
+    assert_eq!(beside(), 1);
 
     // GitHub's repository is still empty: nothing is left behind to block the next try.
     let empty = tmp.0.join("empty.git");
@@ -2612,6 +2686,56 @@ async fn a_missing_agent_file_inside_the_retry_window_answers_from_the_cache_wit
     // retry window the recorded answer comes back, and those checks (which run git) are never reached.
     std::os::unix::fs::symlink(crate::env::root(), &path).unwrap();
     assert_eq!(runner.fetch_repository(&bot, &entry, &path).await, first);
+}
+
+#[tokio::test]
+async fn a_slow_repository_download_goes_on_beside_the_heartbeat() {
+    let tmp = Tmp::new();
+    let projects = tmp.0.join("workspace");
+    std::fs::create_dir_all(&projects).unwrap();
+    let bot = format!("slow-{}", uuid::Uuid::new_v4().simple());
+    let config_path = tmp.0.join("runner.json");
+    std::fs::write(
+        &config_path,
+        json!({"projects_dir": projects, "repos": {}, "runner_id": "r1"}).to_string(),
+    )
+    .unwrap();
+    let config = crate::config::Config::load(&config_path).unwrap();
+    let mine = config.runner_id();
+    // A server that takes the call and says nothing holds the fetch open.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = format!("http://{}", silent.local_addr().unwrap());
+    let runner = std::sync::Arc::new(crate::runner::Runner::new(
+        config,
+        crate::client::Client::new(&hub, "t", 60, 0).unwrap(),
+        crate::state::State::open(&tmp.0.join("state")).unwrap(),
+    ));
+    let entry = json!({"bot": bot, "repository": "org/slow-bot", "config": {}, "generation": 1, "runner_id": mine});
+    let wait = std::time::Duration::from_millis(50);
+
+    // The heartbeat goes on while the download does, and the next one starts no second.
+    runner.fetch_missing(&[entry.clone()], wait).await;
+    let (call, _) = silent.accept().await.unwrap();
+    runner.fetch_missing(&[entry], wait).await;
+    assert!(runner.fetching.lock().unwrap().contains(&bot));
+    assert_eq!(
+        fetchrepo::problem(&bot).unwrap(),
+        "Its repository org/slow-bot is being downloaded to this computer"
+    );
+
+    // It ends by itself, asks for a heartbeat, and its answer is the bot's readiness problem.
+    drop((call, silent));
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !runner.events.take("heartbeat") {
+        assert!(std::time::Instant::now() < by, "no heartbeat was asked for");
+        tokio::task::yield_now().await;
+    }
+    assert!(runner.fetching.lock().unwrap().is_empty());
+    let problem = fetchrepo::problem(&bot).unwrap();
+    assert!(
+        problem.starts_with("Cannot fetch org/slow-bot"),
+        "{problem}"
+    );
 }
 
 #[tokio::test]

@@ -27,6 +27,7 @@ from backend import area_hooks
 from backend import hubdb as H
 from backend.access import PUBLIC_MAIL
 from backend.entities import visible as V
+from backend.hubdb_history import forget_task_history
 from backend.slugs import slugify
 
 SELF_ID = "company/self"  # our company's id; the self row keeps it
@@ -1760,6 +1761,7 @@ def erase_rows(c: sqlite3.Connection, actor: str, entity_id: str, reason: str) -
     if "history_events" in tables:
         scrubbed = c.execute(TASK_HISTORY_OF_ERASED, params).rowcount
         if scrubbed:
+            forget_task_history(c)
             removed["task_history"] = scrubbed
     return {"type": root["type"], "removed": removed, "suppressed": suppressed}
 
@@ -2091,7 +2093,7 @@ def _list_detail(c: sqlite3.Connection, r: V.Reader, rows: Sequence[Row], shown:
 
 def type_counts(c: sqlite3.Connection, who: str) -> list[Row]:
     """How many entities of each contact type the reader sees, each stopping at COUNT_CAP and saying so: the Contacts
-    tabs and Settings › Contacts' types read it."""
+    tabs read it."""
     r = V.reader(c, who, need_sensitive=False)
     cl, cparams = V.clause(r)
     out: list[Row] = []

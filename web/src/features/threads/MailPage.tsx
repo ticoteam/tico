@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQueries, useQuery, useSuspenseQuery } from '@tanst
 import { defaultStringifySearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { ApiError } from '@/api/client';
-import { ChatFault, clock, dayKey, dayLabel, MessageBones, stamp } from '@/conversation';
+import { ChatFault, clock, dayKey, dayLabel, MessageBones, useToday } from '@/conversation';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -16,6 +16,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { VirtualList } from '@/kit/VirtualList';
+import { fmtStamp } from '@/lib';
 import { faultHides, faultReason, ItemHead, type ItemHeadProps, ListAndItem, PageMore, ReadFault } from '@/pagekinds';
 import { contactsOf, letterAt, letterRows, letterUnread, senderName, type Letter, type LetterRow, type Text } from './model';
 import { ChatWith, press } from './people';
@@ -119,7 +120,7 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
             label="Mail"
             items={rows}
             getKey={(r) => r.letter.thread_id}
-            estimateSize={35}
+            estimateSize={55}
             measure
             onReachEnd={more}
             renderItem={(r) => <MailRow r={r} box={current} keep={keep} selected={!reading && r.letter.thread_id === letterId} />}
@@ -158,6 +159,19 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
 }
 
 
+/** An address too long for its row breaks after its @, not inside a word. */
+function breakAt(from: string) {
+  const at = from.indexOf('@') + 1;
+  if (!at) return from;
+  return (
+    <>
+      {from.slice(0, at)}
+      <wbr />
+      {from.slice(at)}
+    </>
+  );
+}
+
 function MailRow({ r, box, keep, selected }: { r: LetterRow; box: string; keep: Record<string, string>; selected: boolean }) {
   const l = r.letter;
   const from = senderName(l);
@@ -174,13 +188,12 @@ function MailRow({ r, box, keep, selected }: { r: LetterRow; box: string; keep: 
     >
       <Avatar kind="person" name={from} className="is-out" decorative />
       <span className="ml-main">
-        <span className="ml-from">{from}</span>
+        <span className="ml-from">{breakAt(from)}</span>
         {r.count > 1 && <Count n={r.count} label={`${r.count} letters`} />}
         <span className="ml-sub">{subject}</span>
         {l.has_attachment && <Icon name="attach" label="Attachment" />}
       </span>
       {at ? <Ago at={at} className="row-age" /> : <span />}
-      <span className="ml-mark" />
     </Row>
   );
 }
@@ -277,8 +290,12 @@ function LetterPart({ l }: { l: Letter }) {
       <div className="msg-meta">
         <Avatar kind="person" name={from} className="is-out" size={16} decorative />
         <b>{from}</b>
-        {!!l.to?.length && <span className="lt-to">to {l.to.join(', ')}</span>}
-        {draft ? <Pill>Draft</Pill> : at && <time dateTime={at.toISOString()}>{stamp(at)}</time>}
+        {!!l.to?.length && (
+          <span className="lt-to" title={l.to.join(', ')}>
+            to {l.to.join(', ')}
+          </span>
+        )}
+        {draft ? <Pill>Draft</Pill> : at && <time dateTime={at.toISOString()}>{fmtStamp(at)}</time>}
       </div>
       <div className="lt-body">{l.body ?? l.snippet}</div>
       {l.attachments?.map((f, i) => (
@@ -382,17 +399,17 @@ function PageFailure({ what, error }: { what: string; error: unknown }) {
 function ContactRow({ t, selected }: { t: Text; selected: boolean }) {
   const from = t.from || 'Unknown';
   return (
-    <Row className="tl-row" title={from} href={`/threads/messaging${defaultStringifySearch({ open: from })}`} selected={selected} target={`contact:${from}`}>
+    <Row className="tl-row is-contact" title={from} href={`/threads/messaging${defaultStringifySearch({ open: from })}`} selected={selected} target={`contact:${from}`}>
       <Avatar kind="person" name={from} className="is-out" decorative />
       <span className="row-title">{from}</span>
       <Ago at={t.received_at} className="row-age" />
-      <span className="tl-slot" />
     </Row>
   );
 }
 
 /** One contact's texts, oldest first, with a break at each day; each text in full. */
 function Texts({ from }: { from: string }) {
+  const today = useToday();
   const list = useInfiniteQuery(textsBySenderQuery(from));
   const texts = (list.data?.pages.flatMap((p) => p.messages.filter((t) => t.from === from)) ?? []).reverse();
   const full = useQueries({ queries: texts.map((t) => textQuery(t.message_id)) });
@@ -413,7 +430,7 @@ function Texts({ from }: { from: string }) {
           <div key={t.message_id}>
             {brk && (
               <div className="day">
-                <span>{dayLabel(t.received_at)}</span>
+                <span>{dayLabel(t.received_at, today)}</span>
               </div>
             )}
             <div className="msg">

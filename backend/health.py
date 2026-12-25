@@ -34,6 +34,7 @@ from . import (
     read_cache,
     releases,
     replication as replication,
+    roster_clock,
     runner_versions,
     runs,
     setup_stuck,
@@ -53,6 +54,8 @@ def _harness_name(runtime):
     return HARNESS_NAMES.get(runtime) or str(runtime).title()
 
 
+from .plain_time import counted as _plural
+from .plain_time import day_time, minutes_words
 from .store import H, Problem
 from .views import ops_health_reader, roster, team_services
 from . import bot_settings as BS
@@ -231,15 +234,21 @@ def _diagnostic_summary(summary, items):
     return summary + (" " + lines if lines else "") + (f"; and {len(items) - 5} more." if len(items) > 5 else "")
 
 
-def _plural(n, one, many=None):
-    return f"{n} {one if n == 1 else many or one + 's'}"
-
-
 # Each active, placed bot's computer and configuration: the login and gateway checks both read it, once a snapshot.
 ACTIVE_CONFIGS_SQL = (
     f"SELECT a.runner_id,a.bot,{BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
     f"AND b.state='active' LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
 )
+ACTIVE_BOTS_SQL = "SELECT a.runner_id,a.bot FROM assignments a JOIN bots b ON b.id=a.bot AND b.state='active'"
+
+
+def active_configs(c):
+    """ACTIVE_CONFIGS_SQL's rows, with each declaration from the roster's shared map where the connection has it."""
+    configs = roster_clock.configs(c)
+    if configs is None:
+        return read_cache.rows(c, ACTIVE_CONFIGS_SQL)
+    # A bot with no bot_config row reads as an empty declaration, as the LEFT JOIN answers.
+    return [{**dict(row), "config": configs.get(row["bot"], "{}")} for row in read_cache.rows(c, ACTIVE_BOTS_SQL)]
 
 
 RUNNER_READINESS_SQL = "SELECT readiness FROM runners_with_state WHERE id=?"
@@ -263,7 +272,7 @@ def prime_runner_documents(c, runner_ids):
         part = wanted[start : start + 500]
         marks = ",".join("?" for _ in part)
         for row in c.execute(f"SELECT id,readiness FROM runners_with_state WHERE id IN ({marks})", part):
-            found[(str(row["id"]),)] = row
+            found[(str(row["id"]),)] = read_cache.one_col("readiness", row["readiness"])
     read_cache.prime(c, RUNNER_READINESS_SQL, found)
 
 
@@ -467,12 +476,6 @@ def _clock(at):
         return str(at or "")
     day = "" if when.date() == datetime.now(timezone.utc).date() else f"{when:%b} {when.day} "
     return f"{day}{when:%H:%M} UTC"
-
-
-def _dated(at):
-    """A stored time with its day always: "Nov 22, 14:02 UTC", for a reading whose age matters."""
-    when = datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone(timezone.utc)
-    return f"{when:%b} {when.day}, {when:%H:%M} UTC"
 
 
 def _tokens_words(n):
@@ -1004,9 +1007,9 @@ def _never_stuck_check(c, task_sql, *, full, filing):
     # Two hourly runs missed: its numbers say nothing about now, so it cannot tell.
     stale = bool(at) and at < H.shift(H.now(), minutes=-NEVER_STUCK_STALE_MINUTES)
     if stale:
-        summary = f"The hourly reading last ran {_dated(at)}. " + summary
+        summary = f"The hourly reading last ran {day_time(at)}. " + summary
     elif at and at < H.shift(H.now(), minutes=-NEVER_STUCK_FRESH_MINUTES):
-        summary += f" Read at {_dated(at)}; tasks closed since are left out."
+        summary += f" Read on {day_time(at)}; tasks closed since are left out."
     if counts["idle_bot"]:
         summary += f" {_plural(counts['idle_bot'], 'task waits', 'tasks wait')} for an idle agent with no queued work."
     if counts["no_one"]:
@@ -1105,13 +1108,17 @@ def _payer_waits(c, who, auth, loads, settings):
     from .execution import waiting_payers
     from .shared_bots import follow
 
+    configs = roster_clock.configs(c)
+    declared, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
     rows = c.execute(
-        f"SELECT DISTINCT b.id,b.slug,b.display_name,a.runner_id,{BS.CONFIG} AS config "
-        f"FROM bots b JOIN bot_config bc ON bc.bot=b.id {BS.JOIN} JOIN assignments a ON a.bot=b.id "
+        f"SELECT DISTINCT b.id,b.slug,b.display_name,a.runner_id,{declared} AS config "
+        f"FROM bots b JOIN bot_config bc ON bc.bot=b.id {join} JOIN assignments a ON a.bot=b.id "
         "WHERE b.state='active' AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=b.id) "
         "AND EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=b.id AND j.state='queued' AND j.held=0) "
         "ORDER BY b.slug"
     ).fetchall()
+    if configs is not None:
+        rows = [{**dict(r), "config": configs[r["id"]]} for r in rows if r["id"] in configs]
     access = auth.bot_accesses(c, who, [r["id"] for r in rows]) if rows else {}
     items: list[IssueItem] = []
     for r in rows:
@@ -1591,7 +1598,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             def age(since):
                 now = datetime.now(timezone.utc)
                 minutes = int(max(0, (now - (H.parse_ts(since) or now)).total_seconds()) // 60)
-                return f'{minutes} min' if minutes < 120 else f'{minutes // 60} h'
+                return minutes_words(minutes)
 
             checks.append(
                 _check(
@@ -1720,7 +1727,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         )
         more = (
             f"Tico stopped {_listing(stopped_names)} because the "
-            f"company is out of credit. {_plural(len(credit_bots), 'bot')} waiting. Add credit and they start again; "
+            f"company is out of credit. {_plural(len(credit_bots), 'agent')} waiting. Add credit and they start again; "
             "restarting them does not help."
         )
         computer_fixes = [_fix("Open Computers", "#/settings", "devices")] if full and down else []
@@ -2073,7 +2080,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "computer_plan_held",
                 "Computer plans at their limit",
                 "bad",
-                f"{len(held)} computer(s) wait for a model plan at its usage limit. "
+                f"{_plural(len(held), 'computer waits', 'computers wait')} for a model plan at its usage limit. "
                 "Ask an owner or admin to check Settings > Providers.",
                 [_fix("Open Providers", "#/settings/providers")],
             )
@@ -2135,7 +2142,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             )
             + (f"; and {len(logins) - 5} more." if len(logins) > 5 else "")
             if full
-            else f"{len(logins)} computer login(s) used by agents need attention. Ask a computer operator to check an agent’s Computer tab."
+            else f"{_plural(len(logins), 'computer login')} used by agents {'needs' if len(logins) == 1 else 'need'} attention. Ask a computer operator to check an agent’s Computer tab."
         )
         checks.append(
             _check(
@@ -2206,20 +2213,19 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     waiting_status, waiting_reasons = "ok", []
     if credit_bots:
         waiting_status = "bad"
-        waiting_reasons.append(f"{_plural(len(credit_bots), 'bot')} waiting: out of credit.")
+        waiting_reasons.append(f"{_plural(len(credit_bots), 'agent')} waiting: out of credit.")
     if waiting_here:
         names = ", ".join(w["name"] for w in waiting_here[:5])
         # Work piling up behind a computer that stopped checking in is an outage even while another computer is up.
         stopped = "".join(
-            f" {x['label'] if full else 'A computer'} has not checked in for {x['minutes']} minutes "
+            f" {x['label'] if full else 'A computer'} has not checked in for {minutes_words(x['minutes'])} "
             f"with {_silent_words(x)}."
             for x in silent_here[:3]
         )
         waiting_status = "bad" if silent_here or not online or credit_bots else "warn"
         waiting_reasons.append(
-            f"{_plural(len(waiting_here), 'bot')} cannot run because their computer is offline"
-            + (f": {names}." if full else ".")
-            + stopped
+            f"{_plural(len(waiting_here), 'agent')} cannot run because {'its' if len(waiting_here) == 1 else 'their'} "
+            "computer is offline" + (f": {names}." if full else ".") + stopped
         )
     if cloud:
         waiting_status = "bad" if "bad" in (waiting_status, cloud["status"]) else cloud["status"]
@@ -2237,7 +2243,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     # An offline computer (or none) is "Bots waiting"; this check is everything else, so one cause is one item.
     held = {w["bot"] for w in waiting}
     # A bot stuck in onboarding has its own check below ("Onboarding not finished"). A quarantined bot is Agent Ops's to
-    # review, so it has its own check (after this one): Settings > Health lists it, the person's status dot does not.
+    # review, so it has its own check (after this one): Settings > Status > Health lists it, the person's status dot does not.
     quarantined = [s for s in blocked if s["bot"] not in held and s["reason"] == "quarantined"]
     blocking = [s for s in blocked if s["bot"] not in held and s["reason"] not in ("setup", "quarantined")]
     busy = [row for row in slow if row["reason"] == "busy"]
@@ -2275,7 +2281,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "queue",
                 "Stuck agents",
                 "bad" if bad else "warn",
-                _diagnostic_summary(f"{_plural(len(blocking), 'bot')} with work that is not starting.", items),
+                _diagnostic_summary(f"{_plural(len(blocking), 'agent')} with work that is not starting.", items),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],
                 items=items,
             )
@@ -2310,7 +2316,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "queue",
                 "Work queueing",
                 "warn",
-                f"{_plural(len(slow), 'bot')} with work waiting more than {QUEUE_MINUTES} minutes"
+                f"{_plural(len(slow), 'agent')} with work waiting more than {QUEUE_MINUTES} minutes"
                 + (": " + ", ".join(s["name"] for s in slow[:5]) + "." if full else "."),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],
             )
@@ -2325,7 +2331,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "Quarantined agents",
                 "bad",
                 _diagnostic_summary(
-                    f"{_plural(len(quarantined), 'bot')} quarantined; queued work waits until the quarantine clears.",
+                    f"{_plural(len(quarantined), 'agent')} quarantined; queued work waits until the quarantine clears.",
                     items,
                 ),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],
@@ -2338,7 +2344,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "setup:" + slug,
                 "Onboarding not finished",
                 "warn",
-                f"{name} is still onboarding; {_plural(count, what)} waiting since {oldest[:10]}.",
+                f"{name} is still onboarding; {_plural(count, what)} waiting since {day_time(oldest)}.",
                 [_fix("Open its page", "#/bot/" + slug)],
             )
         )

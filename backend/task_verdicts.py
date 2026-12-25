@@ -340,7 +340,11 @@ def waiting(conn: "sqlite3.Connection") -> tuple[Owing, Owing]:
     it goes over every open visit and builds the snapshot of each ready task, which no write should wait for."""
     from . import stage_skips
 
-    checks = fair(conn, "checks", CHECK_TASKS_SQL, (), lambda task_id: _owe_checks(conn, task_id, write=False))
+    # With no live check anywhere, no open visit can owe one: skip the walk over all of them.
+    if conn.execute("SELECT 1 FROM requirements WHERE kind='check' AND withdrawn_at IS NULL LIMIT 1").fetchone():
+        checks = fair(conn, "checks", CHECK_TASKS_SQL, (), lambda task_id: _owe_checks(conn, task_id, write=False))
+    else:
+        checks = Owing([])
     return checks, stage_skips.waiting(conn, SCAN_AT_MOST)
 
 

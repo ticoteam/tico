@@ -28,7 +28,7 @@ def test_assignments_by_runner_matches_per_computer_lookups(api):
         assert "assistant" not in active.get(a["runner_id"], set())
         assert placed[b["runner_id"]] == ["cpo"]
         assert active[b["runner_id"]] == {"cpo"}
-    machines = {m["id"]: m for m in get(api, "operations")["machines"]}
+    machines = {m["id"]: m for m in get(api, "operations")["computers"]}
     assert "assistant" in machines[a["runner_id"]]["bots"]  # archived still listed on the computer
     assert "cpo" in machines[b["runner_id"]]["bots"]
     assert "assistant" not in machines[a["runner_id"]]["readiness"].get("bots", {})

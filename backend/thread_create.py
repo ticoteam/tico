@@ -338,15 +338,19 @@ def _find_dm(c: Any, actor: Any, resolved: Any, legacy: Any):
     """`_open_dm`'s match, the most recently active first."""
     T = _T()
     want = set(resolved) | {actor}
-    for r in c.execute(
-        "SELECT c.id FROM conversations c JOIN thread_members m ON m.thread_id=c.id "
+    # One statement, since it runs under the write lock: of the actor's 500 most recent, the first whose members are
+    # exactly `want`. A thread holds an actor once (UNIQUE(thread_id, actor)), so equal counts mean equal sets.
+    found = c.execute(
+        "SELECT d.id FROM (SELECT c.id, c.last_seq FROM conversations c JOIN thread_members m ON m.thread_id=c.id "
         "WHERE c.audience='personal' AND c.parent_id IS NULL AND c.closed_at IS NULL "
-        "AND c.archived_at IS NULL AND m.actor=? ORDER BY c.last_seq DESC LIMIT 500",
-        (actor,),
-    ):
-        have = {x[0] for x in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (r[0],))}
-        if have == want:
-            return r[0]
+        "AND c.archived_at IS NULL AND m.actor=? ORDER BY c.last_seq DESC LIMIT 500) d "
+        "JOIN thread_members tm ON tm.thread_id=d.id GROUP BY d.id "
+        f"HAVING COUNT(*)=? AND SUM(tm.actor IN ({','.join('?' * len(want))}))=? "
+        "ORDER BY d.last_seq DESC, d.id LIMIT 1",
+        (actor, len(want), *want, len(want)),
+    ).fetchone()
+    if found:
+        return found[0]
     if not legacy:
         return None
     # A legacy direct DM (`audience='participants'`) or keyed personal bot chat (`audience='personal'` with no

@@ -53,6 +53,7 @@ from . import tico_notices
 from . import webhook_hooks
 from .auth import validate_identity
 from .models import Contract, Empty
+from .plain_time import counted
 from .deps import Injected
 from .store import Problem
 from .store_hooks import NotRegistered
@@ -672,7 +673,7 @@ class HookRelay:
         return Periodic("hook_relay", self.one_pass, every=lambda: self.interval)
 
     def one_pass(self):
-        from . import system_routines as SR  # each pull is one run of Gateway webhooks (Settings > Routines)
+        from . import system_routines as SR  # each pull is one run of Gateway webhooks (Automations > Routines)
 
         SR.pass_of(self.store, "gateway_webhooks", self.tick)
 
@@ -934,8 +935,8 @@ def health(c, settings=None):
         if waited and at - waited.timestamp() >= OLD_PENDING:
             return {
                 "status": "warn",
-                "summary": f"{current['pending']} webhook(s) have waited over an hour at Tico Gateway "
-                "and are not coming through.",
+                "summary": f"{counted(current['pending'], 'webhook has', 'webhooks have')} waited over an hour at Tico Gateway "
+                f"and {'is' if current['pending'] == 1 else 'are'} not coming through.",
             }
     return None
 

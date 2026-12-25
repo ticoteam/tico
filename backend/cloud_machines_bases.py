@@ -16,6 +16,7 @@ BASE_MOVE_GAP = 3600  # seconds between two moves off the same nearly full Base
 CRITICAL_MOVE_GAP = 5 * 60  # allow a fresh disk report between emergency moves
 MOVED_KEY = "cloud-machine-base-moved:"  # + Base key: when a bot last moved off it for room (`rebalance`)
 GENTLE_GAP = 6 * 3600  # seconds between two gentle moves off the same Base, and after the count changed
+EVEN_GAP = 30 * 60  # the same where every computer costs the same however its load is spread (`spread`'s `always`)
 GENTLE_KEY = "cloud-machine-base-gentle:"  # + Base key: when a bot last moved off it gently (`gentle_rebalance`)
 SETTLED_KEY = "cloud-machine-base-settled:"  # + bot: when it last moved gently, or onto a new Base
 SETTLED_FOR = 7 * 86400  # a bot moved gently is not moved gently again this long
@@ -333,9 +334,9 @@ def making(c: Any, keys: Any):
     return bool(extra(c))
 
 
-def _gapped(c: Any, key: Any, at: Any):
+def _gapped(c: Any, key: Any, at: Any, gap: float = GENTLE_GAP):
     last = _CM().meta_float(c, GENTLE_KEY + key)
-    return last is not None and at - last < GENTLE_GAP
+    return last is not None and at - last < gap
 
 
 def _pct(disk: Any):
@@ -368,7 +369,10 @@ def gentle_moves(c: Any, at: Any):
     )
 
 
-def spread(c, at, made, disks, candidates, load, pid):
+def spread(c, at, made, disks, candidates, load, pid, always=False):
+    """The gentle moves among computers `made`. Turn time is evened only when turns waited for a place in the last day,
+    or `always`: a disk slows everyone on a computer long before a turn waits, so there it is also done every EVEN_GAP,
+    not GENTLE_GAP. Each agent still moves once per SETTLED_FOR at most."""
     from . import cloud_machines_pressure as pressure
 
     CM = _CM()
@@ -389,12 +393,14 @@ def spread(c, at, made, disks, candidates, load, pid):
         if targets and (bots := candidates(source)):
             found.append((bots[0], source, targets[0], "disk_spread"))
     hour = int(at // 3600)
-    if len(made) < 2 or not any(b["sat"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24):
+    waited = always or any(b["sat"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24)
+    if len(made) < 2 or not waited:
         return found
     busy = {k: load(k) for k in made}
     source = max(made, key=lambda k: (busy[k], -made.index(k)))
-    targets = [k for k in made if k != source and not CM.low_disk(disks[k])]
-    if CM.low_disk(disks[source]) or not targets or _gapped(c, source, at):
+    # At the faster pace a computer short of room would soon be full, and then have to give the agents away again.
+    targets = [k for k in made if k != source and (CM.roomy(disks[k]) if always else not CM.low_disk(disks[k]))]
+    if CM.low_disk(disks[source]) or not targets or _gapped(c, source, at, EVEN_GAP if always else GENTLE_GAP):
         return found
     target = min(targets, key=lambda k: (busy[k], made.index(k)))
     gap = busy[source] - busy[target]

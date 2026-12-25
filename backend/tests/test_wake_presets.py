@@ -414,20 +414,18 @@ def test_run_now_wakes_the_bot_while_a_notice_on_the_task_is_held(api):
     assert (run["state"], run["held"]) == ("queued", 0)
 
 
-def test_duplicate_notice_looks_in_its_room_even_when_replies_look_selective(api):
-    # A few messages per (reply, kind) on average can hide a company full of notices with no reply.
+def test_the_duplicate_check_starts_from_the_agents_live_jobs_and_never_reads_its_room(api):
+    # A room keeps every notice the agent was ever sent, so what one more job costs must not grow with it.
     with api.app.state.store.transaction() as c:
         c.execute("ANALYZE messages")
         c.execute("DELETE FROM sqlite_stat1 WHERE tbl='messages'")
         c.executemany(
             "INSERT INTO sqlite_stat1 VALUES('messages',?,?)",
-            [
-                ("sqlite_autoindex_messages_1", "100000 1"),
-                ("messages_reply_kind", "100000 3 3"),
-                ("messages_room_rowid", "100000 100"),
-            ],
+            [("messages_reply_kind", "100000 3 3"), ("messages_room_rowid", "100000 2")],
         )
         c.execute("ANALYZE sqlite_schema")
         plan = c.execute(f"EXPLAIN QUERY PLAN SELECT {W._DUPLICATE} FROM jobs AS new WHERE id='job'")
         steps = [row[3] for row in plan]
-    assert any("SEARCH om USING INDEX messages_room_rowid (conversation_id=? AND rowid<?)" in s for s in steps), steps
+    assert not [s for s in steps if s.startswith("SCAN") and s not in ("SCAN k", "SCAN new")], steps
+    assert "SEARCH o USING INDEX jobs_wake_carrier (wake_carrier=?)" in steps, steps
+    assert "SEARCH om USING INDEX sqlite_autoindex_messages_1 (id=?)" in steps, steps

@@ -1,4 +1,3 @@
-import type { RefObject } from 'react';
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
 import { Icon } from '@/kit/Icon';
 import { measureMenu, MenuItemBody } from '@/kit/Menu';
@@ -27,8 +26,6 @@ export type SelectProps<V extends string = string> = {
   look?: 'field' | 'quiet';
   disabled?: boolean;
   error?: boolean;
-  /** A native modal dialog makes portals outside it inert. */
-  container?: RefObject<HTMLElement | null>;
 };
 
 /** A button that shows the chosen value and opens the list; on a phone the list is a sheet from the bottom edge. */
@@ -42,7 +39,6 @@ export function Select<V extends string>({
   look = 'field',
   disabled = false,
   error = false,
-  container,
 }: SelectProps<V>) {
   const at = usePlacement();
   const chosen = options.find((o) => o.value === value);
@@ -83,10 +79,10 @@ export function Select<V extends string>({
           {trigger}
         </div>
       )}
-      <BaseCombobox.Portal container={container}>
+      <BaseCombobox.Portal>
         {at.sheet && <BaseCombobox.Backdrop className={sheetScrim} />}
         <BaseCombobox.Positioner className={at.layer} style={at.style} align="start" sideOffset={6}>
-          <BaseCombobox.Popup ref={sheetRef} className={`menu is-select has-search ${at.look}`}>
+          <BaseCombobox.Popup ref={sheetRef} className={`menu is-select has-search ${at.look}`} aria-label={label}>
             <label className="search menu-search">
               <Icon name="search" />
               <BaseCombobox.Input ref={measureMenu} aria-label={`Search ${label}`} placeholder="Search" />

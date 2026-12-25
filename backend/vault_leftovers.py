@@ -3,7 +3,7 @@ warm (`settle`, from backend/app.py). The upgrade that made each store moved wha
 not (KMS unreachable, the key file missing) stayed where it was, still read there by its owner, and is logged by name,
 never by value.
 
-- A Settings > Models subscription's value, sealed in its own row (`model_subscriptions.sealed`, context
+- A Settings > Providers subscription's value, sealed in its own row (`model_subscriptions.sealed`, context
   `model_subscription:<id>`), becomes the service row `model-subscription-<id>`; the subscription points at it
   (`credential_id`) and `sealed` is emptied.
 - The Tico AI Gateway key and the install's secret, sealed in the `registry_metadata` record `gateway-connection`,

@@ -299,26 +299,21 @@ def task_taking_refusal(
         return
     from .harnesses import SYNCED_HARNESSES, resolve_harness  # pyright: ignore[reportUnknownVariableType]
 
-    row = H._one(
-        conn,
-        f"SELECT b.display_name,{H.BS.CONFIG} AS config FROM bots b JOIN bot_config bc ON bc.bot=b.id {H.BS.JOIN} "
-        "WHERE b.id=?",
-        (actor_id(target),),
-    )
-    if row and cast(Any, resolve_harness)(H._json(row["config"], {}) or {}) in SYNCED_HARNESSES:
+    row = H.bot(conn, target)
+    declared = H._one(conn, H.BS.ONE_SQL, (actor_id(target),)) if row else None  # read as BS.one shares it
+    if not row or not declared:
+        return
+    config = H._json(declared["config"], {}) or {}
+    if cast(Any, resolve_harness)(config) in SYNCED_HARNESSES:
         name = row["display_name"] or actor_id(target)
         return (
             "external-bot",
             f"{name} works on another platform and only syncs its chat here, so it "
             "never sees tasks. Write to it in its chat, or give this task to a bot that runs in Tico.",
         )
-    if row:
-        from . import profiles
+    from . import profiles
 
-        return cast(Any, profiles).refusal(
-            row["display_name"] or actor_id(target),
-            H._json(row["config"], {}) or {},
-        )
+    return cast(Any, profiles).refusal(row["display_name"] or actor_id(target), config)
 
 
 def _takes_tasks(
@@ -420,7 +415,7 @@ def _agent_ops_only(conn: Any, actor: Any, target: Any):
         actor,
         "agent-ops-only",
         "The Health Monitor gives its fixes to Agent Ops, not to a person: file it with "
-        "`tico task create --owner botops` (or hand a task to it with `tico task update <id> --owner botops`), and "
+        "`tico task create --owner botops` (or hand a task to it with `tico task reassign <id> botops`), and "
         "Agent Ops decides who to ask",
     )
 

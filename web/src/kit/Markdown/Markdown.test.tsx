@@ -20,6 +20,11 @@ describe('Markdown', () => {
   it('joins a paragraph in a doc and keeps line breaks in a chat', () => {
     expect(draw('one\ntwo').querySelector('p')?.textContent).toBe('one two');
     expect(draw('one\ntwo', true).querySelectorAll('br')).toHaveLength(1);
+    // an instruction written in a file: its wrapped lines run on, and a list stays a list
+    const flow = render(<Markdown text={'one\ntwo\n- three'} compact flow />).container;
+    expect(flow.querySelectorAll('br')).toHaveLength(0);
+    expect(flow.querySelector('p')?.textContent).toBe('one\ntwo');
+    expect(flow.querySelectorAll('li')).toHaveLength(1);
   });
 
   it('draws lists with a level inside, ordered and not', () => {
@@ -81,6 +86,34 @@ describe('Markdown', () => {
     expect(draw('<div>\n\n**inside**\n\n</div>').querySelector('div')).toBeNull();
   });
 
+  it('puts a table column on the side its rule names, and breaks a cell line at <br>', () => {
+    const el = draw('| Item | Fee | Set |\n|---|---:|:-:|\n| One<br>two | 1,200 | yes |');
+    expect([...el.querySelectorAll('th')].map((t) => t.className)).toEqual(['', 'num', 'md-mid']);
+    expect([...el.querySelectorAll('td')].map((t) => t.className)).toEqual(['', 'num', 'md-mid']);
+    expect(el.querySelector('td br')).not.toBeNull();
+    expect(el.querySelector('td')?.textContent).toBe('Onetwo');
+    expect(draw('Write `<br>` there').querySelector('code')?.textContent).toBe('<br>');
+  });
+
+  it('draws a checklist as boxes, tight or spaced', () => {
+    for (const text of ['- [x] Ship it\n- [ ] Tell **Ana**\n- a plain one', '- [x] Ship it\n\n- [ ] Tell **Ana**\n\n- a plain one'])
+      for (const compact of [false, true]) {
+        const el = render(<Markdown text={text} compact={compact} />).container;
+        expect([...el.querySelectorAll('.md-task')].map((li) => li.textContent)).toEqual(['Ship it', 'Tell Ana']);
+        expect([...el.querySelectorAll('.md-box')].map((b) => b.getAttribute('aria-label'))).toEqual(['Done', 'Not done']);
+      }
+  });
+
+  it('shows the values a doc opens with as a block, not as a heading', () => {
+    const text = '---\nstatus: draft\nowner: Ana\n---\n\n# Plan\n\nWords.';
+    const el = draw(text);
+    expect(el.querySelector('.md-code code')?.textContent).toBe('status: draft\nowner: Ana');
+    expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Plan']);
+    expect(headings(text).map((h) => h.text)).toEqual(['Plan']);
+    // a rule, words and a rule are what they were
+    expect(draw('---\n\nWords.\n\n---').querySelectorAll('hr')).toHaveLength(2);
+  });
+
   it('draws a table the way agents write one: inline marks, pipes in code, a short row', () => {
     const el = draw(
       ['| Check | Result | Notes |', '|:--|:-:|--:|', '| `a \\| b` | **pass** | see [run](/runs/7) |', '| lint | ~~fail~~ fixed |'].join('\n'),
@@ -115,7 +148,7 @@ describe('Markdown', () => {
     expect(ol?.children).toHaveLength(2);
     expect(ol?.querySelector('li > ul > li > ul > li > ol > li')?.textContent).toBe('then backfill');
     expect(ol?.querySelector('li pre code')?.textContent).toBe('make migrate');
-    expect(el.querySelector('ol + ul li')?.textContent).toBe('[ ] not ordered');
+    expect(el.querySelector('ol + ul li')?.textContent).toBe('not ordered');
   });
 
   it('keeps an ordered list\'s first number', () => {

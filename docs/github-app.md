@@ -115,7 +115,7 @@ puts one **Connect GitHub** row in the company owner's Needs you, linked to this
 the same row: its bot shows Paused on "Connect GitHub", and no bot is woken or asked to snooze it meanwhile. Once the
 app is installed the row goes by itself, and each task's bot is woken once to carry on. Installed with no product
 repository In use is no row for a person: the task's bot is woken and told there is nowhere to build yet, and Health's
-GitHub line (**Choose a repository**, linked to Settings > General › Repositories) files it for Agent Ops.
+GitHub line (**Choose a repository**, linked to Settings > General > Repositories) files it for Agent Ops.
 
 1. As the owner, open Tools, GitHub. Under **Create the app in**, choose where GitHub makes the app:
    - **My GitHub account** (the default): nothing to type. GitHub makes the app for whoever is signed in to GitHub
@@ -132,7 +132,7 @@ GitHub line (**Choose a repository**, linked to Settings > General › Repositor
 3. On the install page, choose **All repositories** (recommended). Bots then get new repositories
    automatically, with nothing to add each time a bot is created. Each bot's token names its own repository
    plus its repository access (below), and nothing else. Then put the repositories the team works on In use in
-   Settings > General › Repositories; a product repository created after connecting starts In use.
+   Settings > General > Repositories; a product repository created after connecting starts In use.
    Choosing selected repositories works too, and the product repositories you pick there are put In use for
    you. Tico then makes no bot repositories (GitHub would not let the App reach them): bots work from their
    computers as usual, their history is not backed up to GitHub, and Health says so in one line. Settings
@@ -648,7 +648,7 @@ Tico's bots as that new bot. A CI workflow that filters on the old bot's login, 
 old App ID (as above), or a bypass list naming it, keeps naming the old one: workflows skip agents' pull requests and
 rules block them, with nothing failing loudly. The Disconnect question says so before it happens.
 
-Tools > GitHub and `tico github status` show the bot always (login, App ID, and user id when GitHub gave it at connect).
+Library > Apps > GitHub and `tico github status` show the bot always (login, App ID, and user id when GitHub gave it at connect).
 For 30 days after a connect whose App ID differs from the previous connect's, both also name the old bot and the new
 one and say to update CI workflows, rulesets and branch rules. The previous app is read from the last
 `github.app_connected` event, which now records the bot and, on a change, the previous App ID, slug and bot; a connect

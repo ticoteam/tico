@@ -14,7 +14,9 @@ import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { EmptyRow, GroupRow, Table } from '@/kit/Table';
 import { VirtualList } from '@/kit/VirtualList';
+import '@/kit/Chart/Chart.css'; // By age's bars
 import { Segmented } from '@/kit/Segmented';
+import { idWords } from '@/lib/actors';
 import { FilterRow, List, PageMore, Section } from '@/pagekinds';
 import { AddBillDialog, EntryDialog, NewInvoiceDialog } from './BillForms';
 import { CardPanel, DocPanel, useBookSearch } from './BookPanels';
@@ -260,7 +262,7 @@ function Transactions() {
               <col />
               <col className="t-line" />
               <col className="t-src" />
-              <col className="t-col" />
+              <col className="t-sum" />
               {share && <col className="t-act" />}
             </colgroup>
             <thead>
@@ -390,12 +392,13 @@ function TxName({ t, edit }: { t: Tx; edit: Editing }) {
   );
 }
 
-function TxRow({ t, first, onShare, edit }: { t: Tx; first: boolean; onShare?: (line: string) => void; edit: Editing }) {
+/** `at` and `measure`: its place among drawn rows, and what reads its height (its words may take two lines). */
+function TxRow({ t, first, onShare, edit, at, measure }: { t: Tx; first: boolean; onShare?: (line: string) => void; edit: Editing; at?: number; measure?: (el: HTMLElement | null) => void }) {
   const lines = onShare ? linesOf(t) : [];
   const on = edit.open === t.id && edit.settable(t);
   return (
     <>
-      <tr className={[t.pending && 'is-quiet', on && 'is-selected'].filter(Boolean).join(' ') || undefined}>
+      <tr ref={measure} data-index={at} className={[t.pending && 'is-quiet', on && 'is-selected'].filter(Boolean).join(' ') || undefined}>
         <td className="t-words">{first ? dayHead(t.date) : ''}</td>
         <td className="t-name">
           {/* the words give way to the pill, which is never cut */}
@@ -469,7 +472,7 @@ function TxBody({ rows, onEnd, onShare, edit }: { rows: readonly Tx[]; onEnd?: (
       {before > 0 && <tr aria-hidden="true" style={{ height: before } as CSSProperties} />}
       {items.map((it) => {
         const t = rows[it.index]!;
-        return <TxRow key={t.id} t={t} first={first(it.index)} onShare={onShare} edit={edit} />;
+        return <TxRow key={t.id} t={t} first={first(it.index)} onShare={onShare} edit={edit} at={it.index} measure={v.measureElement} />;
       })}
       {after > 0 && <tr aria-hidden="true" style={{ height: after } as CSSProperties} />}
     </tbody>
@@ -683,7 +686,6 @@ function Receivables() {
                   <i style={{ '--w': `${((aging[k] / max) * 100).toFixed(1)}%` } as CSSProperties} />
                 </span>
                 <span className="row-fig">{cash(aging[k])}</span>
-                <span className="count" />
               </div>
             ))}
           </div>
@@ -875,7 +877,7 @@ function Cards() {
         )
       }
       empty={none ? { title: 'No cards yet', action: add || undefined } : undefined}
-      panel={open && <CardPanel id={open} />}
+      panel={open && <CardPanel key={open} id={open} />}
     >
       {phone ? (
         <PhoneRows
@@ -1030,7 +1032,7 @@ function Tax() {
 
 function SplitTo({ team, teammate, share }: { team: string; teammate: string; share: number }) {
   const who = useActorIdentity(teammate || null);
-  const name = teammate ? (who?.name ?? teammate.slice(teammate.indexOf(':') + 1)) : team;
+  const name = teammate ? (who?.name ?? idWords(teammate)) : team;
   return <>{share < 10_000 ? `${name} ${Math.round(share / 100)}%` : name}</>;
 }
 
@@ -1064,7 +1066,7 @@ function Attribution() {
     >
       <Section name="Rules" count={rules.length}>
         {rules.map((r) => (
-          <div key={r.id} className={['row rule', !r.enabled && 'is-quiet', can && 'has-act'].filter(Boolean).join(' ')} data-target={`rule:${r.id}`}>
+          <div key={r.id} className={['row mrule', !r.enabled && 'is-quiet', can && 'has-act'].filter(Boolean).join(' ')} data-target={`rule:${r.id}`}>
             <span className="row-title">{r.match.label || r.name}</span>
             <Icon name="arrow" />
             <span className="rule-to">

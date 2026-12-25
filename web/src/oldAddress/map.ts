@@ -247,6 +247,7 @@ export const ROWS: readonly Row[] = [
       const t = dec(tab);
       if (t === 'due' || t === 'automations') return '/company/routines';
       if (t === 'suggested') return at('/rules', { suggested: 1 });
+      if (t === 'defaults') return at('/rules', { panel: 'defaults' });
       return at('/rules', { scope: RULES_SCOPE[t] || null });
     },
   },
@@ -348,8 +349,9 @@ export const ROWS: readonly Row[] = [
     to: (_m, q) => at('/alignment', { open: q.get('update') }),
   },
   { page: 'Settings', path: /^#\/settings$/, to: () => '/settings' },
-  // Help was the Support pop-up over Company: the Support chat beside Company.
-  { page: 'Help', path: /^#\/help$/, to: () => at('/company', { chat: 'support' }) },
+  // Help was the Support pop-up over Company: Tico support's chat, over Company. The Assistant links to it as `#/support`
+  // and `#/support?manage`.
+  { page: 'Help', path: /^#\/(?:help|support(?:\/manage)?)$/, to: () => at('/company', { chat: 'support' }) },
   { page: 'Getting started (retired)', path: /^#\/getting-started$/, to: () => '/tasks' },
   { page: 'Repositories', path: /^#\/repositories$/, to: () => '/settings/general' },
   // Webhooks (it was Triggers): incoming ones are Routines' Webhooks tab, outgoing ones tools, the Gateway's on Models.

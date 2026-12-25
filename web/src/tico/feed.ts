@@ -5,7 +5,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { operation, type OperationAnswer } from '@/api/client';
-import { dayLabel, type ChatMessage, type FeedGroup, type FeedLine } from '@/conversation';
+import { dayLabel, useToday, type ChatMessage, type FeedGroup, type FeedLine } from '@/conversation';
 import { queryClient } from '@/data';
 import { onRefetch, statusOnly, type TaskEvent } from '@/live';
 
@@ -149,6 +149,7 @@ const MAX_TIMEOUT = 2_147_483_647;
 /** Tico's feed as chat lines for `on` (the person's own chat, while it shows); read again when a hold clears by itself. */
 export function useFeedLines(on: boolean): FeedDrawn {
   const feed = useQuery({ ...ticoFeedQuery, enabled: on });
+  const today = useToday();
   const until = on
     ? feed.data?.blockers
         .map((b) => Date.parse(b.until))
@@ -172,5 +173,5 @@ export function useFeedLines(on: boolean): FeedDrawn {
     timer = setTimeout(fire, Math.min(Math.max(0, until - Date.now()) + 1000, MAX_TIMEOUT));
     return () => clearTimeout(timer);
   }, [until]);
-  return on ? feedLines(feed.data) : NONE;
+  return on ? feedLines(feed.data, today) : NONE;
 }

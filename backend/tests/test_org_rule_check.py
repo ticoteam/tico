@@ -604,7 +604,8 @@ def test_a_held_write_nobody_decides_for_a_day_is_kept_unsent_and_its_bot_is_tol
     assert bodies(api, "gold") == []  # the held text is written nowhere
     # The bot that wrote it is told, not the person it was for.
     told = sql(api, "SELECT body FROM notes WHERE to_actor='bot:ops' AND from_actor=?", (H.TICO_ACTOR,))
-    assert len(told) == 1 and "was not sent" in told[0]["body"] and "24 hours" in told[0]["body"]
+    assert len(told) == 1 and "24 hours" in told[0]["body"]
+    assert told[0]["body"].startswith("Your held chat message was not sent")
     assert sweep_holds(api) == []  # decided once
 
 

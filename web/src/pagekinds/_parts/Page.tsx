@@ -1,6 +1,6 @@
 import { useMatch } from '@tanstack/react-router';
 import { type ReactNode, use } from 'react';
-import { Button, FillContext } from '@/kit/Button';
+import { FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { useCards } from '@/kit/Popover';
 import { InViewer } from '@/kit/Viewer';
@@ -13,7 +13,7 @@ import { PageTabs } from './PageTabs';
 import { needsRetry, ReadFault } from './ReadFault';
 
 export interface StateBodyProps extends StateProps {
-  /** The page's name, for "<title> did not load". */
+  /** The page's name, for "<title> didn't load". */
   title: string;
   /** The kind's grey bars: a whole body in the kind's own shape. */
   skeleton: ReactNode;
@@ -22,23 +22,15 @@ export interface StateBodyProps extends StateProps {
 }
 
 /** The body for each state: the slots when ready, the kind's bars while loading, one line and one action otherwise. */
-export function StateBody({ state = 'ready', title, empty, reads, onRetry, noAccess, skeleton, children }: StateBodyProps) {
+export function StateBody({ state = 'ready', title, empty, reads = [], noAccess, skeleton, children }: StateBodyProps) {
   if (state === 'loading') return <Loading>{skeleton}</Loading>;
   if (state === 'ready') return children;
   return (
     <PageBody className="is-empty">
       {state === 'empty' ? (
         <Empty title={empty?.title ?? 'Nothing here yet'}>{empty?.action}</Empty>
-      ) : state === 'fault' && reads ? (
-        <ReadFault what={title} reads={reads} onRetry={onRetry} variant="primary" />
       ) : state === 'fault' ? (
-        <Empty icon="alert" title={`${title} did not load`} text="Check your connection and try again.">
-          {onRetry && (
-            <Button variant="primary" onClick={onRetry}>
-              Try again
-            </Button>
-          )}
-        </Empty>
+        <ReadFault what={title} reads={reads} variant="primary" />
       ) : (
         <Empty icon="lock" title="You don't have access to this page" text={noAccess?.text}>
           {noAccess?.actions}
@@ -52,8 +44,8 @@ export function StateBody({ state = 'ready', title, empty, reads, onRetry, noAcc
  * Whether the head may hold the filled button. An empty page's action and a fault's Try again are the page's one
  * filled button, so while either shows, the head's own filled button draws plain.
  */
-export function headFills({ state = 'ready', empty, reads, onRetry }: StateProps) {
-  return !((state === 'empty' && !!empty?.action) || (state === 'fault' && (reads ? needsRetry(reads) : !!onRetry)));
+export function headFills({ state = 'ready', empty, reads = [] }: StateProps) {
+  return !((state === 'empty' && !!empty?.action) || (state === 'fault' && needsRetry(reads)));
 }
 
 /** A read faster than 150 ms never shows bars (architecture.md 8). No spinner, ever. A route's waiting page shows them at
@@ -100,7 +92,7 @@ export interface PageProps extends PageBaseProps {
 }
 
 /** The page sheet every kind but the centered card stands in: head, tab row, the state's body. */
-export function Page({ kind, className, tabs, tabsAfter, under, skeleton, over, children, state, empty, reads, onRetry, noAccess, search, ...head }: PageProps) {
+export function Page({ kind, className, tabs, tabsAfter, under, skeleton, over, children, state, empty, reads, noAccess, search, ...head }: PageProps) {
   // A phone's head keeps two controls: the search gets its own line under the head.
   const cards = useCards();
   const cls = `pane page pk pk-${kind}${className ? ` ${className}` : ''}`;
@@ -118,13 +110,13 @@ export function Page({ kind, className, tabs, tabsAfter, under, skeleton, over, 
   }
   return (
     <Main className={cls} aria-label={head.title}>
-      <FillContext value={headFills({ state, empty, reads, onRetry })}>
+      <FillContext value={headFills({ state, empty, reads })}>
         <PageHead {...head} scopeClass={className} search={cards ? undefined : search} />
         {tabs && tabs.length > 0 && <PageTabs tabs={tabs} label={`${head.title} pages`} after={tabsAfter} />}
       </FillContext>
       {cards && search && <div className="pk-find">{search}</div>}
       {(state ?? 'ready') === 'ready' && under}
-      <StateBody state={state} title={head.title} empty={empty} reads={reads} onRetry={onRetry} skeleton={skeleton}>
+      <StateBody state={state} title={head.title} empty={empty} reads={reads} skeleton={skeleton}>
         {children}
       </StateBody>
       {over}

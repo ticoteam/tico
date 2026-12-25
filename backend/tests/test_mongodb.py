@@ -228,30 +228,43 @@ def test_redaction_removes_a_mongodb_srv_password_from_any_message():
 
 # ----------------------------------------------------------------------------- MongoDB, when Docker can run one
 @pytest.fixture(scope="module")
-def mongo():
+def mongo(request):
     docker = shutil.which("docker")
     if not docker:
         pytest.skip("docker is not installed")
     if subprocess.run([docker, "info"], capture_output=True, timeout=30).returncode:
         pytest.skip("docker is installed but its daemon is not answering (`docker info` failed)")
     pymongo = pytest.importorskip("pymongo")
-    name = "tico-mongo-test-" + uuid.uuid4().hex[:8]
+    name = "tico-mongo-test-" + uuid.uuid4().hex
+
+    def remove():
+        subprocess.run([docker, "rm", "-f", "-v", name], capture_output=True, timeout=30)
+
+    def running():
+        result = subprocess.run(
+            [docker, "inspect", "--type=container", name], capture_output=True, check=True, text=True, timeout=30
+        )
+        info = json.loads(result.stdout)[0]
+        state = info["State"]
+        if not state["Running"]:
+            pytest.fail(f"MongoDB exited during startup (exit={state['ExitCode']}, OOM={state['OOMKilled']})")
+        return info["NetworkSettings"]["Ports"].get("27017/tcp")
+
+    request.addfinalizer(remove)
     try:
         started = subprocess.run(
             [
                 docker,
                 "run",
                 "-d",
-                "--rm",
                 "--name",
                 name,
-                "-e",
-                "MONGO_INITDB_ROOT_USERNAME=root",
-                "-e",
-                "MONGO_INITDB_ROOT_PASSWORD=admin-pw",
                 "-p",
                 "127.0.0.1::27017",
                 "mongo:7",
+                "mongod",
+                "--auth",
+                "--bind_ip_all",
             ],
             capture_output=True,
             text=True,
@@ -261,59 +274,66 @@ def mongo():
             pytest.fail("docker refused to start a mongo container: " + started.stderr.strip()[:300])
     except subprocess.TimeoutExpired:
         pytest.fail("docker did not answer a run of mongo within 180 s")
-    try:
-        port = (
-            subprocess.run([docker, "port", name, "27017/tcp"], capture_output=True, text=True)
-            .stdout.splitlines()[0]
-            .split(":")[-1]
-            .strip()
-        )
+    bindings = running()
+    if not bindings or bindings[0]["HostIp"] != "127.0.0.1":
+        pytest.fail("MongoDB has no loopback port")
+    port = bindings[0]["HostPort"]
+    # Start one authenticated server. The image's init credentials would start a temporary
+    # server, stop it, then start a second one. Bootstrap the first user inside the container
+    # on the same server that the tests use. Only a transport failure can mean "still starting".
+    with pymongo.MongoClient("127.0.0.1", int(port), serverSelectionTimeoutMS=1500) as probe:
 
         def answering():
-            """A client whose ping was answered, in a list; one that was not is closed here, not left to the garbage
-            collector."""
-            candidate = pymongo.MongoClient(
-                f"mongodb://root:admin-pw@127.0.0.1:{port}/?authSource=admin", serverSelectionTimeoutMS=1500
-            )
             try:
-                candidate.admin.command("ping")
-            except pymongo.errors.PyMongoError:
-                candidate.close()
+                return probe.admin.command("ping")
+            except pymongo.errors.ConnectionFailure:
+                running()
                 return None
-            return [candidate]
 
-        (admin,) = wait_for(
-            answering,
-            f"mongo answering a ping (container {name})",
-            seconds=180,
-            every=1,
-            ignoring=(pymongo.errors.PyMongoError,),
-        )
-        app = admin["app"]
-        app.orders.insert_many(
-            [
-                {
-                    "n": i,
-                    "status": "paid" if i % 2 else "pending",
-                    "email": f"user{i}@example.com",
-                    "at": datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(days=i),
-                }
-                for i in range(1000)
-            ]
-        )
-        app.one.insert_one({"a": 1})
-        admin["other"].secrets.insert_one({"s": 1})
-        for user, roles in (
-            ("tico_ro", [{"role": "read", "db": "app"}]),
-            ("tico_rw", [{"role": "readWrite", "db": "app"}]),
-            ("tico_wide", [{"role": "read", "db": "app"}, {"role": "read", "db": "other"}]),
-        ):
-            admin.admin.command("createUser", user, pwd=user + "-secret-pw", roles=roles)
-        url = lambda user: f"mongodb://{user}:{user}-secret-pw@127.0.0.1:{port}/app?authSource=admin"  # noqa: E731
-        yield {"ro": url("tico_ro"), "rw": url("tico_rw"), "wide": url("tico_wide"), "admin": admin, "port": port}
-        admin.close()
-    finally:
-        subprocess.run([docker, "rm", "-f", name], capture_output=True)
+        wait_for(answering, f"MongoDB listening on loopback port {port}", seconds=180, every=1)
+    subprocess.run(
+        [
+            docker,
+            "exec",
+            name,
+            "mongosh",
+            "--quiet",
+            "--host",
+            "127.0.0.1",
+            "admin",
+            "--eval",
+            'db.createUser({user:"root",pwd:"admin-pw",roles:["root"]})',
+        ],
+        check=True,
+        timeout=30,
+    )
+    admin = pymongo.MongoClient(
+        f"mongodb://root:admin-pw@127.0.0.1:{port}/?authSource=admin", serverSelectionTimeoutMS=1500
+    )
+    request.addfinalizer(admin.close)
+    admin.admin.command("ping")
+    app = admin["app"]
+    app.orders.insert_many(
+        [
+            {
+                "n": i,
+                "status": "paid" if i % 2 else "pending",
+                "email": f"user{i}@example.com",
+                "at": datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(days=i),
+            }
+            for i in range(1000)
+        ]
+    )
+    app.one.insert_one({"a": 1})
+    admin["other"].secrets.insert_one({"s": 1})
+    for user, roles in (
+        ("tico_ro", [{"role": "read", "db": "app"}]),
+        ("tico_rw", [{"role": "readWrite", "db": "app"}]),
+        ("tico_wide", [{"role": "read", "db": "app"}, {"role": "read", "db": "other"}]),
+    ):
+        admin.admin.command("createUser", user, pwd=user + "-secret-pw", roles=roles)
+    url = lambda user: f"mongodb://{user}:{user}-secret-pw@127.0.0.1:{port}/app?authSource=admin"  # noqa: E731
+    yield {"ro": url("tico_ro"), "rw": url("tico_rw"), "wide": url("tico_wide"), "admin": admin, "port": port}
 
 
 def go(url, verb, *rest, max_rows=None, timeout=None, **kw):

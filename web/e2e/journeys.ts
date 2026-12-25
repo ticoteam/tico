@@ -813,7 +813,7 @@ test("Health: a check's reason and fix stay whole inside its card at every width
   }
 });
 
-test("An agent's Tools: Remove never covers the uses count, and each tool stays one line inside its row", async ({ browser, hub }) => {
+test("An agent's Tools: Remove never covers the uses count, and each tool's parts stay inside its row", async ({ browser, hub }) => {
   // The page's own tools answer is replaced: a long note, a very long name, no uses, and one never listed (no Remove).
   const tool = (slug: string, name: string, note: string, access: string, uses: number, listed = true) => ({ slug, name, note, access, uses, listed, origin: 'vendor', category: '', last_used_at: null, built: false });
   const note = 'Reads each campaign and drafts the weekly spend report for the marketing lead to check';
@@ -960,6 +960,24 @@ test('Library: an app page opens from Files and Back returns to the Pages filter
   await page.goBack();
   await expect(page).toHaveURL(`${hub.url}${listPath}`);
   await expect(row).toBeVisible();
+  clean(page);
+});
+
+test('a side panel opens at its top, not where the one before it was left; Back finds that one where it was', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/company/routines', { viewport: { width: 1280, height: 420 } });
+  const opened = (name: string) => page.getByRole('complementary', { name });
+  const place = (name: string) => opened(name).locator('.rail-body').evaluate((e) => e.scrollTop);
+  await page.getByText('Morning message', { exact: true }).click();
+  await expect(opened('Morning message')).toBeVisible();
+  await opened('Morning message').locator('.rail-body').hover();
+  await page.mouse.wheel(0, 150);
+  await expect.poll(() => place('Morning message')).toBe(150);
+  await page.getByText('System jobs', { exact: true }).click();
+  await expect(opened('System jobs')).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await place('System jobs')).toBe(0);
+  await page.goBack();
+  await expect.poll(() => place('Morning message')).toBe(150);
   clean(page);
 });
 
@@ -1273,7 +1291,7 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   for (const view of [page, phone]) {
     const pool = view.getByRole('region', { name: 'Production' });
     await expect(target(pool, key!)).toBeVisible();
-    await expect(pool.getByRole('button', { name: /Settings/ })).toHaveCount(0);
+    await expect(pool.getByRole('button', { name: /Settings/ })).toBeVisible();
     expect(await pool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     clean(view);
   }
@@ -1319,6 +1337,27 @@ test('phone: one Assistant call control and reachable mute and hang-up while the
   await bar.getByRole('button', { name: 'End' }).tap();
   await expect(bar).toHaveCount(0);
   await expect(call).toHaveCount(1);
+  clean(page);
+});
+
+test('phone: the bar comes back from typing with its words', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/fleet', PHONE);
+  const box = page.getByRole('button', { name: 'Message Tico', exact: true });
+  const find = page.getByRole('main', { name: 'Home' }).getByRole('searchbox');
+  await expect(find).toBeVisible();
+  const clear = 'rgba(0, 0, 0, 0)';
+  await expect.poll(() => box.evaluate((el) => getComputedStyle(el).color)).not.toBe(clear);
+  await find.focus();
+  await expect(page.locator('.tab-box')).toBeHidden();
+  // read as it is first drawn again
+  const back = await page.locator('.tab-box').evaluate((el) => {
+    (document.activeElement as HTMLElement).blur();
+    return new Promise<string>((done) => {
+      const look = () => (el.getClientRects().length ? done(getComputedStyle(el).color) : requestAnimationFrame(look));
+      look();
+    });
+  });
+  expect(back).not.toBe(clear);
   clean(page);
 });
 

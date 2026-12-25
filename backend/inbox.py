@@ -50,6 +50,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
+from . import flight
 from . import gateway_connection
 from . import gateway_tiers
 from . import inbox_marks
@@ -299,12 +300,10 @@ def _hold_title(operation: Any, target: str, role: Any, to: Any = None) -> str:
     """ "Held reply · Launch plan": what was held and where it would land, else who it was for ("Held reply to Dana")."""
     from . import org_rule_check
 
-    raw = HOLD_NOUNS.get(str(operation or "")) or str(org_rule_check.OPERATIONS.get(str(operation or ""), "") or "")
-    raw = raw.strip()
-    for art in ("an ", "a "):
-        if raw.lower().startswith(art):
-            raw = raw[len(art) :]
-            break
+    operation = str(operation or "")
+    raw = HOLD_NOUNS.get(operation) or (
+        org_rule_check.written(operation) if operation in org_rule_check.OPERATIONS else ""
+    )
     prefix = f"Held {raw}" if raw else HOLD_LINES.get(str(role), "A write is held for review")
     names = [str(n) for n in (to or []) if n]
     if target:
@@ -736,6 +735,8 @@ def build(
             snoozes=snoozes,
             held=lambda root, version: rank_.held(_mark(held.get("thread:" + root)), version, now),
             need_cards=need_cards,
+            # All that `marked` and `held` read: a root in neither has no mark to keep it.
+            marked_roots={ref.partition(":")[2] for ref in (*held, *passed_thread_refs) if ref.startswith("thread:")},
         )
         out.quiet = inbox_tidy.quiet_agent_threads(c, found, held, passed_thread_refs, now)
         cards += [cd for cd in found if cd["item_ref"] not in out.quiet] if out.quiet else found
@@ -1432,6 +1433,22 @@ def _page_rows(
     return rows, rows[:limit], reset
 
 
+MATCHING_MIN_CHARS = 100
+
+
+def _matching_key(cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> tuple[str, str] | None:
+    """A Main Threads card's (known human sender, full request text) when the text is long enough that a second card
+    with the same pair is the same ask sent to another thread. The pair stays in memory and never reaches the answer."""
+    if pinned or r.section != "main" or not cd.get("_matchable") or cd.get("passed_from"):
+        return None
+    text = cd.get("_clarity_text")
+    sender = cd.get("sender")
+    if not isinstance(text, str) or not isinstance(sender, str) or not sender.startswith("human:"):
+        return None
+    body = text.strip()
+    return (sender, body) if len(body) >= MATCHING_MIN_CHARS else None
+
+
 def _render_page(
     c: Any,
     built: Built,
@@ -1441,21 +1458,29 @@ def _render_page(
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
+    first_refs: dict[tuple[str, str], str] = {}
     for cd, r in shown:
         into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
+        pinned = built.pins.get(cd["item_ref"], False)
         item = _public(
             c,
             cd,
             r,
-            built.pins.get(cd["item_ref"], False),
+            pinned,
             str((into or {}).get("title") or ""),
             built.now,
             built.rewrites.get(cd["item_ref"]),
         )
+        key = _matching_key(cd, r, pinned)
+        first = first_refs.get(key) if key else None
+        if first:
+            item["matching_thread_ref"] = first
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
         items.append(item)
+        if key and not first:
+            first_refs[key] = cd["item_ref"]
     last = shown[len(items) - 1][1] if items else None
     more = last is not None and len(items) < len(rows)
     return {"items": items, "next_cursor": _cursor(last, built.order) if more else None, "reset": reset}
@@ -1765,7 +1790,8 @@ def get_inbox(
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
     if quick and cursor is None and not refresh:
         return _quick(store, auth, who, me, lane, section, size, vault=vault)
-    prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
+    with flight.part("mail_fetch"):
+        prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
     asked_clarity: list[inbox_cache.Wanted] = []
     pre_cands: list[inbox_rewrite.Candidate] = []
     cand_by_ref: dict[str, inbox_rewrite.Candidate] = {}
@@ -1846,9 +1872,8 @@ def get_inbox(
                     store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault, budget=rewrite_budget
                 )
 
-        apply(
-            built,
-            inbox_cache.rank(
+        with flight.part("decide_wait"):
+            ranking = inbox_cache.rank(
                 store,
                 me,
                 rules["rules"],
@@ -1857,8 +1882,8 @@ def get_inbox(
                 check=check,
                 on_verdict=on_verdict,
                 include_clarity=rewrite_on,
-            ),
-        )
+            )
+        apply(built, ranking)
         fold(store, auth, who, me, built, engine)
         clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
         with store.read_transaction() as c:

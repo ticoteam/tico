@@ -93,7 +93,7 @@ export function AddComputer() {
             </Button>
           ) : (
             <>
-              <Button variant="quiet" onClick={close}>
+              <Button onClick={close}>
                 Cancel
               </Button>
               <Button variant="primary" busy={busy} disabled={!label.trim()} onClick={() => start()}>
@@ -129,8 +129,8 @@ export function AddComputer() {
 const HOSTED_KINDS: Record<string, string> = { tico: 'Tico server', bot_computer: 'Agent computer' };
 
 function Hosted() {
-  const hosted = useQuery({ ...hostedQuery, retry: false });
   const admin = useAdmin();
+  const hosted = useQuery({ ...hostedQuery, retry: false, enabled: admin });
   const [said, setSaid] = useState<Record<string, string>>({});
   // A start refused for want of credit: where to ask Tico support for more (old settings-hosted.ts).
   const [credit, setCredit] = useState<Record<string, string>>({});
@@ -179,6 +179,7 @@ const AWAKE: Record<string, string> = {
   run_in_progress: 'A run is going',
   task_session: 'A task is waiting',
   runner_job: 'A computer job is running',
+  computer_online: 'A computer is online',
   send_pending: 'A send is waiting',
   routine_due: 'A routine is due soon',
 };
@@ -245,7 +246,7 @@ function Defaults() {
   const model = v.default.model ?? '';
   const meeting = v.meeting_model ?? '';
   const known = (id: string) =>
-    id && !names.some((n) => n.value === id) ? [{ value: id, label: modelName(catalog.data?.models.find((m) => m.id === id)?.label) || id }] : [];
+    id && !names.some((n) => n.value === id) ? [{ value: id, label: modelName(catalog.data?.models.find((m) => m.id === id)?.label) || (catalog.isPending ? '\u00a0' : id) }] : [];
   return (
     <Section name="Defaults" target="setting:defaults">
       <Facts label="Defaults">

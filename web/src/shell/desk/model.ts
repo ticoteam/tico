@@ -132,14 +132,15 @@ export type Ping = 'ask' | 'work' | 'done';
 const RANK: Record<Ping, number> = { done: 0, work: 1, ask: 2 };
 
 /** Each owner's ping from the thread's tasks: the strongest of their tasks (waits on you, then open, then done). A
-    closed task (cancelled) and a task with no owner ping no one. */
+    closed task (cancelled), a task with no owner and one of your own (`me`) ping no one. */
 export function pingsOf(
   tasks: readonly { id: string; owner_id?: string | null; status: string }[],
   needs: ReadonlySet<string> | undefined,
+  me?: string,
 ): Map<string, Ping> {
   const out = new Map<string, Ping>();
   for (const t of tasks) {
-    if (!t.owner_id) continue;
+    if (!t.owner_id || t.owner_id === me) continue;
     const p: Ping | null = needs?.has(t.id) ? 'ask' : t.status === 'open' ? 'work' : t.status === 'done' ? 'done' : null;
     if (!p) continue;
     const had = out.get(t.owner_id);

@@ -105,7 +105,7 @@ def test_overload_holds_only_new_starts_and_calm_load_resumes_them(api, cpu, mem
     sent_by(api, post(api, 'chat/finance', {'text': 'New work'})['id'], 'bot:ops')
     overload(api, computer, cpu=cpu, mem=mem)
     assert claim(api, computer, 'finance') is None
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == computer['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == computer['runner_id'])
     assert any(w['reason'] == 'computer busy' for w in machine['turn_counts']['waits'])
     with api.app.state.store.read() as c:
         assert c.execute("SELECT state,stop_requested_at FROM attempts WHERE id='attempt-0'").fetchone()[:] == (
@@ -430,7 +430,7 @@ def test_a_persons_thread_message_to_a_bot_starts_before_the_bots_older_queued_w
 
 
 def waits_of(api, computer):
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == computer['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == computer['runner_id'])
     return machine['turn_counts']['waits']
 
 
@@ -634,7 +634,7 @@ def test_a_computer_whose_sample_is_stale_refuses_bot_starts_and_admits_a_person
     computer = bot_waiting_for_finance(api)
     memory(api, computer, 0.3, at=int(time.time()) // 60 * 60 - 300)
     assert claim(api, computer, 'finance') is None
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == computer['runner_id'])
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == computer['runner_id'])
     assert any(w['reason'] == 'computer not reporting' for w in machine['turn_counts']['waits'])
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE messages SET sender_id='human:chris' WHERE sender_id='bot:ops'")
@@ -818,7 +818,7 @@ def test_the_fourth_build_waits_on_a_three_build_computer_while_a_repo_free_turn
         'reserved': False,
         'waiting': 'builds at once',
     }
-    machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == rid)
+    machine = next(m for m in get(api, 'operations')['computers'] if m['id'] == rid)
     assert any(w['reason'] == 'builds at once' for w in machine['turn_counts']['waits'])
     assert 'waiting: builds at once' in machine['turn_summary']
     # A turn with no repo work is not held by the builds: it takes a place beside the three builds.

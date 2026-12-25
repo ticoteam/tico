@@ -72,7 +72,7 @@ export class CallWindow {
       title: 'Call',
       alwaysOnTop: true,
       fullscreenable: false,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#0B0B0B' : '#E9E9E9',
+      backgroundColor: company.ground ?? (nativeTheme.shouldUseDarkColors ? '#0B0B0B' : '#E9E9E9'),
       ...(mac ? { titleBarStyle: 'hidden' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
       webPreferences: pageWebPreferences(company.partition, company.url, this.hooks.preloadArgs()),
     });

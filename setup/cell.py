@@ -128,7 +128,7 @@ SERVER_IMAGE = "ghcr.io/ticoteam/tico"
 # The same pinned images compose.yaml uses for the single-company front doors (a test keeps them equal).
 ROUTER_IMAGE = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 TUNNEL_IMAGE = (
-    "cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d"
+    "cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
 )
 # Tico Meet's media server, the same pinned image as compose.yaml's `livekit` (a test keeps them equal).
 MEET_IMAGE = "livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20"
@@ -354,43 +354,57 @@ SNAPSHOT_TIMEOUT_FLOOR = 300
 SNAPSHOT_SECONDS_PER_GB = 60
 ROLLBACK_SPARE = 256 << 20  # free bytes a rollback keeps beyond its staged copy, or it copies in place
 # Runs inside the live server container (`docker compose exec -T server python -c ...`): takes a single-snapshot
-# online SQLite backup (`pages=-1`) without blocking concurrent writers or Litestream replication in WAL mode, and
-# advises the kernel not to retain the written pages so the backup does not evict the live database from page cache.
+# online SQLite backup without blocking concurrent writers or Litestream replication in WAL mode. The read transaction
+# held on the source keeps every step on that one snapshot (without it, a write between two steps starts the copy over).
+# People are using the app meanwhile, so the copy is gentle: each STEP bytes go to disk and leave the page cache at once
+# (gigabytes left unwritten would make every sync of the live database wait for them), and it rests half as long as each
+# step took while it stays on course to finish within half its time and CALM seconds. No longer than that: a rollback
+# puts this copy back, without what was written since it began, and the write-ahead log grows until it ends.
 # It shares the server's memory limit (no swap) and opens the live database read-only. When it fails (an OOM kill is
 # exit 137), `update` takes the stopped server's copy instead.
 ONLINE_SNAPSHOT_SCRIPT = """
 import glob, os, sqlite3, sys, threading, time, urllib.parse
 DB = "/data/hub.sqlite"
+STEP, CALM = 16 << 20, 180
 part, seconds = sys.argv[1], float(sys.argv[2])
-deadline = time.monotonic() + seconds
+began = time.monotonic()
+deadline = began + seconds
 def cleanup():
     for path in glob.glob(part + "*"):
         try:
             os.remove(path)
         except FileNotFoundError:
             pass
+def settle(fd):
+    os.fsync(fd)
+    if hasattr(os, "posix_fadvise"):
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
 err = []
 def run():
-    source = target = None
+    source = target = fd = None
     try:
         source = sqlite3.connect("file:" + urllib.parse.quote(DB) + "?mode=ro", uri=True, timeout=30)
+        source.execute("BEGIN")
+        size = source.execute("PRAGMA page_size").fetchone()[0]
+        source.execute("SELECT count(*) FROM sqlite_master").fetchone()
         target = sqlite3.connect(part)
-        source.backup(target, pages=-1)
+        fd = os.open(part, os.O_RDWR)
+        step = [began]
+        def rest(_status, left, pages):
+            settle(fd)
+            now = time.monotonic()
+            if left and (now - began) * pages < min(seconds / 2, CALM) * (pages - left):
+                time.sleep((now - step[0]) / 2)
+            step[0] = time.monotonic()
+        source.backup(target, pages=max(1, STEP // size), progress=rest)
         target.close()
         target = None
-        source.close()
-        source = None
-        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
-            fd = os.open(part, os.O_RDONLY)
-            try:
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-            except OSError:
-                pass
-            finally:
-                os.close(fd)
-    except (sqlite3.Error, OSError) as exc:
-        err.append(str(exc))
+        settle(fd)
+    except Exception as exc:  # any of them, a MemoryError too: a copy cut short is never kept as a good one
+        err.append(str(exc) or type(exc).__name__)
     finally:
+        if fd is not None:
+            os.close(fd)
         for conn in (target, source):
             if conn is not None:
                 try:
@@ -3305,10 +3319,11 @@ class Cell:
 
     def snapshot(self, slug: str, version: str, *, online: bool = False) -> str:
         """The server's database, before a new release migrates it, in snapshots/<name>; the name, or "" when there is
-        no database yet. When `online` is true, takes a single-snapshot SQLite backup (`pages=-1`) inside the running
-        container before stopping it; when false, copies the stopped server's plain files. The last SNAPSHOTS_KEPT are
-        kept: the oldest is removed once the new copy is made (before it when the disk could not hold one more). A copy that would leave less than
-        SNAPSHOT_SPARE free is refused as disk_full before a byte is copied (`update` has `prune` make room first).
+        no database yet. When `online` is true, takes a single-snapshot SQLite backup inside the running container
+        before stopping it (ONLINE_SNAPSHOT_SCRIPT); when false, copies the stopped server's plain files. The last
+        SNAPSHOTS_KEPT are kept: the oldest is removed once the new copy is made (before it when the disk could not hold
+        one more). A copy that would leave less than SNAPSHOT_SPARE free is refused as disk_full before a byte is copied
+        (`update` has `prune` make room first).
         data/ belongs to the server, and its updater lets the company itself start this, so only plain files are
         copied: a symlink there would have root copy a host file into snapshots/, and a rollback would hand it to the
         server."""

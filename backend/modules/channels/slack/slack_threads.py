@@ -19,7 +19,7 @@ A Slack channel is linked to one Tico thread, and the two talk both ways.
 - Every inbound write goes through the org rule check as the person (`org_rule_check.inbound`, held as that person,
   with its provenance: the Slack channel and ts). A Block holds it; Send anyway can release it (`replay_held`).
 - History is opt-in: the last 30 days, at most 5,000 messages, written with `refs.import`, so nothing wakes.
-- A read-only link (`read_only`) is how bots read a channel (Settings > Tools > Slack, `readers`): the channel's
+- A read-only link (`read_only`) is how bots read a channel (Library > Apps > Slack, `readers`): the channel's
   messages come into a members thread of its readers and the admin who listed it, and nothing goes back to Slack, so
   the channel's members are not mapped and one who is not on the roster suspends nothing (their messages are skipped).
   Each reader follows the thread at `digest`, and the hourly bot digest (`thread_bot_digest`) wakes it.
@@ -47,6 +47,7 @@ from backend import task_text_keys
 from . import slack_errors as SE
 from . import slack_gateway as G
 from backend.auth import Identity
+from backend.plain_time import counted
 from backend.store import Problem
 from backend.api_contract import api_v2
 from backend.deps import Injected
@@ -239,6 +240,23 @@ def failure_item(c, link_id, code):
         c.execute("UPDATE slack_thread_links SET failure_task_id=? WHERE id=?", (created["id"], link_id))
     except H.Refused:
         LOG.warning("Could not file the Needs-you item for a failed Slack send")
+
+
+def _keep_members(c, link_id, persons):
+    """Makes a link's stored members `persons` (person id -> Slack user id), writing only the rows that differ."""
+    now = {(uid, pid) for pid, uid in persons.items()}
+    stored = {
+        (r[0], r[1])
+        for r in c.execute("SELECT slack_user_id, person_id FROM slack_link_members WHERE link_id=?", (link_id,))
+    }
+    c.executemany(
+        "DELETE FROM slack_link_members WHERE link_id=? AND slack_user_id=?",
+        [(link_id, uid) for uid, _ in sorted(stored - now)],
+    )
+    c.executemany(
+        "INSERT INTO slack_link_members (link_id,slack_user_id,person_id,created_at) VALUES (?,?,?,?)",
+        [(link_id, uid, pid, H.now()) for uid, pid in sorted(now - stored)],
+    )
 
 
 def _members(c, link_id):
@@ -760,13 +778,13 @@ class Bridge:
             if problems:
                 return self._refuse(
                     link,
-                    f"{len(problems)} channel member(s) cannot be in a linked channel ({problems[0]})",
+                    f"{counted(len(problems), 'channel member')} cannot be in a linked channel ({problems[0]})",
                 )
             if not managed:
                 with self.store.read() as c:
                     unreadable = [pid for pid in persons if not self.can_read(c, thread, pid)]
                 if unreadable:
-                    return self._refuse(link, f"{len(unreadable)} channel member(s) can't read the thread")
+                    return self._refuse(link, f"{counted(len(unreadable), 'channel member')} can't read the thread")
             return self._activate(link, info, persons, need)
         except (G.SlackError, G.SlackUnreachable) as exc:
             LOG.warning(
@@ -807,12 +825,7 @@ class Bridge:
                 ).rowcount
                 if not moved:
                     return "unlinked"  # it was unlinked while it was being checked
-                c.execute("DELETE FROM slack_link_members WHERE link_id=?", (link["id"],))
-                for pid, uid in persons.items():
-                    c.execute(
-                        "INSERT INTO slack_link_members (link_id,slack_user_id,person_id,created_at) VALUES (?,?,?,?)",
-                        (link["id"], uid, pid, now),
-                    )
+                _keep_members(c, link["id"], persons)
                 if not link.get("read_only"):
                     if link.get("managed"):
                         if need == "company":
@@ -821,8 +834,7 @@ class Bridge:
                                 (now, link["thread_id"]),
                             )
                         else:
-                            for pid in persons:
-                                self.core().add_member(c, H.TICO_ACTOR, link["thread_id"], H.human_actor(pid))
+                            self._join(c, link["thread_id"], persons)
                     for node in _subtree(c, link["thread_id"]):  # the sub-threads made before the link too
                         self.core().add_outside_delivery(c, node, outside_recipient(info["id"]))
                 H.event(
@@ -901,20 +913,22 @@ class Bridge:
         return None, persons
 
     def _snapshot(self, link_id, persons):
-        """Replaces the stored members of a link with the ones a passing check just read from Slack. Restricted messages
-        are decided against this table (`blocked_for`), so it is kept to what Slack says now."""
-        now = H.now()
+        """Keeps the stored members of a link to the ones a passing check just read from Slack. Restricted messages
+        are decided against this table (`blocked_for`), so it is kept to what Slack says now. Checks come every minute
+        while a channel is in use and its members seldom change, so only what changed is written."""
         with self.store.transaction() as c:
             link = _link(c, link_id)
-            c.execute("DELETE FROM slack_link_members WHERE link_id=?", (link_id,))
-            for pid, uid in persons.items():
-                c.execute(
-                    "INSERT INTO slack_link_members (link_id,slack_user_id,person_id,created_at) VALUES (?,?,?,?)",
-                    (link_id, uid, pid, now),
-                )
+            _keep_members(c, link_id, persons)
             if link and link.get("managed") and link.get("audience") == "members":
-                for pid in persons:
-                    self.core().add_member(c, H.TICO_ACTOR, link["thread_id"], H.human_actor(pid))
+                self._join(c, link["thread_id"], persons)
+
+    def _join(self, c, thread_id, persons):
+        """Adds the channel's people to a members thread. One already in it is left as they are: adding them again would
+        make its owner a plain member."""
+        inside = {r[0] for r in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (thread_id,))}
+        for pid in persons:
+            if H.human_actor(pid) not in inside:
+                self.core().add_member(c, H.TICO_ACTOR, thread_id, H.human_actor(pid))
 
     def check_links(self):
         """Every few minutes each active link is checked; a broken one is suspended. A Slack error skips the link."""
@@ -1601,8 +1615,9 @@ class Bridge:
         lines = [f"*{G.slack_escape(self.author_name(c, msg.get('sender_id')))}* · via Tico"]
         if prefix:
             lines.append(G.slack_escape(prefix))
-        lines.append(G.slack_escape(msg.get("body") or ""))
-        return "\n".join(lines)[: G.POST_CHARS]
+        body = G.clip(msg.get("body"))
+        lines.append(G.slack_text(body, G.slack_names(c, body), self.settings.public_url))
+        return "\n".join(lines)
 
     def send_one(self, link, d):
         """One delivery, after the local check: a narrowed audience, a removed member or an inactive link stops it here,

@@ -925,6 +925,8 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
     with api.app.state.store.read() as c:
         rl3 = c.execute("SELECT blocked, task_blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
         assert (rl3["blocked"], rl3["task_blocked"], rl3["per_day"]) == (0, 0, 5)
+    unnamed = api.delete("/api/v2/task-caps?sender=&receiver=human:ana", headers=headers())
+    assert unnamed.status_code == 422
 
 
 def test_sol_r1_website_login_delete_and_tool_key_capability_approvers(api):

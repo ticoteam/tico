@@ -1,0 +1,225 @@
+"""The Library, Files, Pages and page links read a task without the tags none of them shows, decide each search result's
+write right once, and ask whether any of a file's tasks is private in one query, with every answer unchanged."""
+
+import sys
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from backend import file_library, page_links
+from backend.auth import Identity
+from backend.blobs import register
+from backend.files import Files
+from backend.store import H, Problem
+from backend.tests.helpers.api import get, post
+from backend.tests.helpers.company import bot
+from backend.tests.helpers.files import publish, turn
+from backend.tests.helpers.pins import patch
+from backend.tests.helpers.task_privacy_reads import traced
+
+BEN = Identity("human:ben", "human", "ben@acme.example")
+
+
+def tagged_task(c, title, owner="bot:ops", private=False):
+    """A task Ben asked for that carries a tag, so a read of its tags runs a query."""
+    tid = H.task_create(c, BEN.actor, title, "Body", owner, private=private, lint=False)["id"]
+    now = H.now()
+    c.execute(
+        "INSERT INTO tags(id,key,label,created_at,updated_at) VALUES(?,?,?,?,?)", ("tag-" + tid, tid, title, now, now)
+    )
+    c.execute("INSERT INTO task_tags(task_id,tag_id) VALUES(?,?)", (tid, "tag-" + tid))
+    return tid
+
+
+def attachment(c, tasks, name, digest="0" * 64):
+    """An attachment from before versioned files: a blob on these tasks, with no file row."""
+    bid = register(c, BEN, digest, 5, name, "text/plain")["id"]
+    c.executemany("INSERT INTO task_assets VALUES(?,?)", [(tid, bid) for tid in tasks])
+    return bid
+
+
+@contextmanager
+def statements(c):
+    seen = []
+    c.set_trace_callback(seen.append)
+    try:
+        yield seen
+    finally:
+        c.set_trace_callback(None)
+
+
+def tag_reads(seen):
+    assert seen, "nothing was traced"
+    return [s for s in seen if "task_tags" in s]
+
+
+@pytest.fixture
+def shelf(api):
+    """A page of ops's, the Spec of an open task and linked to a private one, and a plain file on the open task."""
+    ops = bot(api, "ops")
+    with api.app.state.store.transaction() as c:
+        shown, hidden = tagged_task(c, "Open plan"), tagged_task(c, "Hidden plan", private=True)
+        c.execute("UPDATE tasks SET number=18463,prefix='D' WHERE id=?", (shown,))
+        c.execute("UPDATE tasks SET number=18464,prefix='D' WHERE id=?", (hidden,))
+    body = {"name": "roadmap.html", "text": "<p>Roadmap</p>", "task": shown, "as": "Spec"}
+    page = post(api, "pages", body, ops)["page"]["file_id"]
+    post(api, f"pages/{page}/links", {"target": "task:" + hidden, "role": "related"}, "ben-test")
+    file = post(api, "files/uploads", {"name": "roadmap.md", "text": "# Roadmap", "task": shown}, ops)["file"]["id"]
+    return page, file, {"task:" + shown: "D-18463 Open plan"}, {"task:" + hidden: "D-18464 Hidden plan"}
+
+
+def test_page_and_file_lists_name_their_tasks_and_read_no_tags(api, shelf):
+    page, _, shown, hidden = shelf
+    bot(api, "cpo")
+    # Ben is on both tasks, Cara may write on the open one, and an agent on neither writes no page of theirs.
+    for token, names, may_write in (
+        ("ben-test", shown | hidden, True),
+        ("cara-test", shown, True),
+        ("cpo-test", shown, False),
+    ):
+        for path, rows, key in (("pages", "pages", "file_id"), ("files", "files", "id")):
+            answer, seen = traced(api, lambda path=path, token=token: get(api, path, token))
+            row = next(r for r in answer[rows] if r[key] == page)
+            linked = {x["target"]: x["name"] for x in row["links"] if x["target"].startswith("task:")}
+            assert (linked, row["may_write"]) == (names, may_write), (token, path)
+            assert tag_reads(seen) == [], (token, path)
+
+
+def test_a_search_decides_each_results_write_right_once(api, shelf, monkeypatch):
+    page, file, shown, _ = shelf
+    asked, may_write = Counter(), page_links.may_write
+
+    def counted(c, auth, who, row):
+        asked[row["id"]] += 1
+        return may_write(c, auth, who, row)
+
+    monkeypatch.setattr(page_links, "may_write", counted)
+    answer, seen = traced(api, lambda: get(api, "files/search?q=roadmap", "cara-test"))
+    found = {r["id"]: r for r in answer["results"]}
+    assert asked == {page: 1, file: 1}
+    assert {fid: r["may_write"] for fid, r in found.items()} == {page: True, file: False}
+    assert {x["target"] for x in found[page]["links"]} >= shown.keys()
+    assert found[page].keys() - found[file].keys() == {"links", "links_more", "writers"}
+    assert tag_reads(seen) == []
+
+
+def test_a_file_with_any_private_task_is_found_in_one_query(api):
+    store = api.app.state.store
+    with store.transaction() as c:
+        first, second = tagged_task(c, "First plan"), tagged_task(c, "Second plan")
+        secret = tagged_task(c, "Secret plan", private=True)
+    for tasks, private in (
+        ([first, None, second], False),
+        ([first, secret, second], True),
+        ([first, "no-such-task"], True),  # a task nobody can find is held private
+        ([None], False),
+    ):
+        with store.read_transaction() as c, statements(c) as seen:
+            assert Files.private_source(c, "no-such-file", tasks) is private, tasks
+        assert sum("FROM tasks" in s for s in seen) == any(tasks), tasks
+        assert tag_reads(seen) == []
+
+
+def test_a_run_that_carries_a_private_task_makes_no_file_bot_wide(api):
+    store, files = api.app.state.store, api.app.state.files
+    _, attempt = turn(api)
+    with store.transaction() as c:
+        first, second = tagged_task(c, "First plan"), tagged_task(c, "Second plan")
+        secret = tagged_task(c, "Secret plan", private=True)
+        for tid in (first, second):
+            note = H.task_comment(c, BEN.actor, tid, "Use these numbers", wake=False)["id"]
+            c.execute("INSERT INTO attempt_inputs(attempt_id,message_id) VALUES(?,?)", (attempt["id"], note))
+    run = Identity("bot:ops", "bot", attempt_id=attempt["id"])
+
+    def bot_wide(tid):
+        with store.read_transaction() as c, statements(c) as seen:
+            try:
+                return files.target(c, run, "ops", {"task": tid, "scope": "bot"})
+            except Problem as exc:
+                return exc.code
+            finally:
+                assert tag_reads(seen) == []
+
+    made = publish(api, attempt, "numbers.md", task=first)
+    assert made.status_code == 200, made.text
+    fid = made.json()["file"]["id"]
+    assert bot_wide(first) == ("bot", first, None, attempt["id"])
+    assert bot_wide(secret) == "privacy"  # the task it names
+    with store.read_transaction() as c:
+        assert Files.private_source(c, fid, [first]) is False
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET private=1 WHERE id=?", (second,))
+    assert bot_wide(first) == "privacy"  # another task the run carries
+    refused = patch(api, "files/" + fid, {"promote": True}, "ben-test", expected=403)
+    assert refused["error"]["code"] == "privacy"
+
+
+@pytest.fixture
+def tagged_reads(monkeypatch):
+    """The module that asked for each task read with its tags, itself or through Auth.task."""
+    seen, read = [], H.task
+
+    def recorded(c, task_id):
+        frame = sys._getframe(1)
+        while frame.f_code.co_filename.endswith("/backend/auth.py"):
+            frame = frame.f_back
+        seen.append(Path(frame.f_code.co_filename).name)
+        return read(c, task_id)
+
+    monkeypatch.setattr(H, "task", recorded)
+    return seen
+
+
+def test_a_task_files_writes_and_listing_ask_for_no_tags(api, tagged_reads):
+    store, files, ops = api.app.state.store, api.app.state.files, bot(api, "ops")
+    with store.transaction() as c:
+        tid, other = tagged_task(c, "Open plan"), tagged_task(c, "Other plan")
+        api.app.state.auth.task(c, BEN, tid)
+    assert Path(__file__).name in tagged_reads  # a read through Auth.task is put down to its caller
+
+    fid = post(api, f"tasks/{tid}/files", {"name": "brief.md", "text": "Draft"})["file_id"]
+    assert patch(api, f"files/{fid}/versions/1", {"note": "Read page 2"})["note"] == "Read page 2"
+    assert patch(api, "files/" + fid, {"archived": True}) == {"file": {"id": fid, "archived": True}}
+    for token, restores in (("ana-test", True), ("cara-test", False)):
+        [listed] = get(api, f"tasks/{tid}/files?all=1", token)["files"]
+        assert (listed["id"], listed["archived"], listed["can_restore"]) == (fid, True, restores)
+    assert patch(api, "files/" + fid, {"archived": False}) == {"file": {"id": fid, "archived": False}}
+
+    def link(name, token, **fields):
+        body = {"url": "https://acme.example/" + name, "title": name, "task": tid, **fields}
+        return post(api, "files/links", body, token)["file"]
+
+    assert link("budget", "ben-test", bot="ops")["scope"] == "bot"  # a manager's link is the bot's
+    report = link("report", ops)
+    assert report["scope"] == "task"
+    patch(api, "files/" + report["id"], {"task": other}, "ben-test")
+    assert patch(api, "files/" + report["id"], {"promote": True}, "ben-test")["file"]["scope"] == "bot"
+
+    digest = api.app.state.blobs.put(b"Notes")
+    with store.transaction() as c:
+        shared = attachment(c, [tid, other], "shared.txt", digest)
+        item = register(c, BEN, digest, 5, "copy.txt", "text/plain")
+        copy = files.publish_task_deliverable(c, BEN, tid, item, digest)
+    assert patch(api, "files/" + shared, {"archived": True}) == {"file": {"id": shared, "archived": True}}
+    page = post(api, "pages", {"name": "plan.html", "text": "<p>Plan</p>", "task": other}, ops)["page"]["file_id"]
+    with store.read() as c:
+        rows = c.execute("SELECT id,bot_id,task_id FROM bot_files WHERE id IN (?,?,?)", (report["id"], copy, page))
+        assert {tuple(r) for r in rows} == {(report["id"], "ops", other), (copy, "ops", tid), (page, "ops", other)}
+        assert c.execute("SELECT 1 FROM task_assets WHERE blob_id=?", (shared,)).fetchone() is None
+
+    assert not {"files.py", "file_library.py", "page_links.py", "task_reads.py"} & set(tagged_reads)
+
+
+def test_an_adopted_attachment_goes_to_its_tasks_agent_and_reads_no_tags(api):
+    store = api.app.state.store
+    with store.transaction() as c:
+        for owner, private in (("ops", False), ("finance", True)):
+            tid = tagged_task(c, "Quotes for " + owner, "bot:" + owner, private)
+            bid = attachment(c, [tid], owner + ".txt")
+            with statements(c) as seen:
+                assert file_library.adopt_attachments(c, store.settings, task_id=tid) == 1
+            assert tag_reads(seen) == []
+            row = c.execute("SELECT bot_id,task_id,scope FROM bot_files WHERE id=?", (bid,)).fetchone()
+            assert tuple(row) == (owner, tid, "task:" + tid)

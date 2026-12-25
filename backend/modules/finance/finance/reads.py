@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 from .... import hubdb as H
+from ....plain_time import counted
 from ....records import reads as RR
 from . import budgeting, limits, tab, tab_ap, tab_hooks, tab_money, usage
 from . import campaigns as CP
@@ -2987,9 +2988,12 @@ def close_blockers(ctx: Ctx, month: str, who: str) -> list[str]:
         if check["ok"]:
             continue
         if check["key"] == "reconciled":
-            why.append(f"{check['count']} money account(s) not reconciled through {row['end']}")
+            why.append(f"{counted(check['count'], 'money account')} not reconciled through {row['end']}")
         elif check["key"] == "suspense":
-            why.append(f"{check['count']}{'+' if check['more'] else ''} settled row(s) still waiting for a category")
+            why.append(
+                f"{check['count']}{'+' if check['more'] else ''} settled "
+                f"{'row' if check['count'] == 1 and not check['more'] else 'rows'} still waiting for a category"
+            )
     return why or [f"{month} is not ready to close"]
 
 

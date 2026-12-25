@@ -22,6 +22,7 @@ from backend.tests.helpers.api import (
     setup_attempt,
     unrelated_task_managers,
 )
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.openapi_v2 import conforms, served
 from backend import bot_settings as BS
@@ -110,8 +111,30 @@ def test_a_demoted_adder_can_remove_a_model_key_but_other_members_cannot(api):
     assert not listed(api, "cara-test")[0]["can_remove"]
     path = f"/api/v2/model-subscriptions/{sid}"
     assert api.delete(path, headers=headers("cara-test")).status_code == 403
-    assert api.delete(path, headers=headers("ben-test")).json()["deleted"]
+    assert api.delete(path + "?confirm=1", headers=headers("ben-test")).json()["deleted"]
     assert listed(api) == []
+
+
+def test_a_tap_on_the_assistants_card_removes_a_provider_agents_use(api):
+    """The card's words say what is cleared, so the tap is the confirmation the route asks for."""
+    setup(api)
+    _, attempt = assistant_turn(api, "ana-test", "Remove Company Max")
+    company(api)
+    sid = add(api)["id"]
+    pick(api, "ops", "claude", sid)
+    path = f"/api/v2/model-subscriptions/{sid}"
+    assert api.delete(path, headers=headers("ana-test")).json()["error"]["code"] == "confirm_restart"
+    asked = {"X-Tico-On-Behalf-Of": "turn", **headers(attempt["token"])}
+    card = api.post(
+        "/api/v2/assistant/actions", json={"method": "DELETE", "path": path, "summary": "Remove it"}, headers=asked
+    ).json()["action"]
+    assert card["description"] == "Remove the provider “Company Max” and clear its agents’ Paid by"
+    assert listed(api) != []  # nothing happens before the tap
+    tapped = post(api, f"assistant/actions/{card['id']}/confirm", {})["action"]
+    assert tapped["status"] == "done", tapped
+    assert listed(api) == []
+    with api.app.state.store.read() as c:
+        assert not agent_subscriptions.picks(c, "ops")
 
 
 def test_an_agent_picks_one_compatible_provider_per_runtime(api):
@@ -317,8 +340,8 @@ def test_removing_a_pick_confirms_and_unsets_every_agent_selecting_it(api):
 @pytest.mark.parametrize(("delivery", "status", "revision"), [("model_exit", 403, 1), ("shell", 200, 2)])
 def test_chatgpt_login_refresh_writeback_depends_on_delivery(api, delivery, status, revision):
     setup(api)
-    sid = add(api, "codex_login", codex_file())["id"]
     m, _, turn = setup_attempt(api)
+    sid = add(api, "codex_login", codex_file())["id"]
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO attempt_subscriptions(attempt_id,runtime,subscription_id,revision,delivery) "
@@ -815,8 +838,8 @@ def test_members_manage_only_their_own_plans_and_ownership_cannot_transfer(api):
     post(api, foreign, {"name": "Rename"}, "cara-test", expected=403)
     post(api, foreign, {"secret": OTHER}, "cara-test", expected=403)
     assert api.delete(f"/api/v2/{foreign}", headers=headers("cara-test")).status_code == 403
-    assert api.delete(f"/api/v2/{plan}", headers=headers("cara-test")).json()["deleted"]
-    assert api.delete(f"/api/v2/{foreign}", headers=headers("ben-test")).json()["deleted"]
+    assert api.delete(f"/api/v2/{plan}?confirm=1", headers=headers("cara-test")).json()["deleted"]
+    assert api.delete(f"/api/v2/{foreign}?confirm=1", headers=headers("ben-test")).json()["deleted"]
 
 
 def test_members_save_and_manage_their_own_api_keys(api):
@@ -1111,8 +1134,8 @@ def test_each_subscription_lists_only_visible_agents_that_pick_it_even_when_brok
     assign(api, m, "cpo")
     plan = add(api, name="Plan A", token="cara-test")["id"]
     spare = add(api, secret=OTHER, name="Plan B", token="cara-test")["id"]
+    pick(api, "ops", "claude", plan)  # before the ChatGPT plan, which starts only agents nobody picked a payer for
     chatgpt = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
-    pick(api, "ops", "claude", plan)
     pick(api, "cpo", "codex", chatgpt)
     with api.app.state.store.read() as c:
         ops, cpo = H.resolve_bot(c, "ops")["id"], H.resolve_bot(c, "cpo")["id"]

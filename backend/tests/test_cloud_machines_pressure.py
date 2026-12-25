@@ -86,6 +86,20 @@ def test_each_minute_adds_saturation_overflow_and_peak_turns_to_its_hour(cloud_s
         ]
 
 
+def test_a_pools_week_sums_its_own_hours_and_keeps_the_highest_peak(cloud_store):  # noqa: F811
+    hour = int(CM.now() // 3600)
+    with cloud_store.store.transaction() as c:
+        for ago, sat, peak in ((P.HOURS, 50, 50), (30, 2, 7), (0, 1, 4)):  # the first is a week old, so out
+            P.record(c, {"sat": sat, "ovf": 2 * sat, "ovb": sat, "peak": peak}, (hour - ago) * 3600)
+        assert P.week(c, "default") == {
+            "waiting_minutes": 3,
+            "overflow_minutes": 6,
+            "overflow_busy_minutes": 3,
+            "peak_turns": 7,
+        }
+        assert not any(P.week(c, "another").values())
+
+
 def test_the_overflow_scalers_own_wait_is_a_saturated_minute(cloud_store):  # noqa: F811
     at = 3600 * 500_000
     cloud_store.manager.burst_waiting = (("job", "attempt", 1), at - CM.BURST_WAIT)

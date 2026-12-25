@@ -600,7 +600,7 @@ def kept(api, thread_id):
 
 def test_the_retention_worker_runs_every_fifteen_minutes_from_its_last_start(api):
     # Its own loop (backend/loops.py) looks every 10 s, as the scheduler's beat did; a run starts once 15 minutes have
-    # passed since the last one started (Settings > Routines' record), as the scheduler's fixed-cadence jobs do.
+    # passed since the last one started (Automations > Routines' record), as the scheduler's fixed-cadence jobs do.
     store = api.app.state.store
     worker = thread_retention.Retention(store)
     periodic = worker.periodic()
@@ -649,7 +649,7 @@ def test_a_failed_retention_run_is_recorded_and_goes_on_the_schedulers_health_ro
             c.execute("ALTER TABLE gone_conversations RENAME TO conversations")
     with store.read() as c:
         failed = c.execute("SELECT result FROM system_runs WHERE job='thread_retention' AND ok=0").fetchall()
-    assert len(failed) == 1, "Settings > Routines shows the failed run"
+    assert len(failed) == 1, "Automations > Routines shows the failed run"
     scheduler = Scheduler(store, api.app.state.execution)
     scheduler.retention = worker
     scheduler.tick()

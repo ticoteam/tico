@@ -659,7 +659,7 @@ def owner_mailboxes(c: Any, owner: Any):
 
 
 def _channel_readable(c: Any, owner: Any, name: Any, settings: Any):
-    """A Slack channel on the team's list (Settings > Tools > Slack); a bot owner must also be one of its readers."""
+    """A Slack channel on the team's list (Library > Apps > Slack); a bot owner must also be one of its readers."""
     AU = _AU()
     from . import channel_hooks
 

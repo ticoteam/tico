@@ -1,14 +1,11 @@
-"""Pins, the thread rail, Browse and Catch up (docs/dev/threads-contract.md §10.1).
+"""Pins, Browse and Catch up (docs/dev/threads-contract.md §10.1).
 
 A reader pins a root for themselves (`thread_pins`, pinned 1) and unpins it for themselves over a manager's pin for
 everyone (`conversations.pinned_for_everyone_at`, pinned 0). Their own row wins; without one the pin for everyone counts.
 
-The rail is the threads a reader is in, by title: company, team and members roots and group DMs (two or more others),
-never a 1:1 DM, a Home, a task's thread or a meeting. `pinned` holds the ones pinned for them, `threads` the rest, paged.
-Browse lists the company and team roots a reader may read and is not in yet; following one (PUT .../follow) puts it in
-the rail. Catch up lists each root with something new for the reader, and each open Needs attention item, with the new
-messages in tree order. The rail's first page also lists, as `unread`, each Catch up item the rail does not hold (a 1:1
-DM, a Home, a task's thread), so every chat the badge counts has a row.
+Browse lists the company and team roots a reader may read and is not in yet; following one (PUT .../follow) takes it off
+Browse. Catch up lists each root with something new for the reader, and each open Needs attention item, with the new
+messages in tree order.
 
 Every row passes the same read check as the sidebar (`threads.readable_sql`, then `thread_readable`), so a thread hidden
 from the reader never shows, nor does its existence. Each list is paged and byte-capped.
@@ -23,8 +20,6 @@ from . import flight, read_cache, task_privacy, thread_views
 from . import threads as T
 from .store import H, Problem
 
-RAIL_LIMIT = 100
-PINNED_MAX = 200
 BROWSE_LIMIT = 50
 CATCH_UP_LIMIT = 20
 CATCH_UP_MAX_LIMIT = 50
@@ -35,13 +30,13 @@ CATCH_UP_CLIP = 500  # a message too big for what is left of the page goes witho
 CATCH_UP_READS = 5  # batches of candidate messages one item reads whole, at most
 CATCH_UP_HIDDEN = 2000  # messages that can hide, read whole in one walk to prove each root has a new one to show
 CATCH_UP_COUNTED = 2000  # messages that can hide, read whole to count the new messages of the items one load shows
+RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
 COUNT_ROUNDS = 4  # rounds `_count_exact` shares CATCH_UP_COUNTED over, at most
 CATCH_UP_SCAN = 1000  # roots one Catch up looks at, over all its pages
 CATCH_UP_BATCH = 100  # roots read and checked together
-CATCH_UP_SHOWN = 99  # `count` stops here (the sidebar badge), and the rail's `unread` with it
+CATCH_UP_SHOWN = 99  # `count` stops here (the sidebar badge)
 ATTENTION_SCAN = 500  # roots with open mentions and asks read for one Catch up, the newest first
 ATTENTION_EACH = CATCH_UP_MESSAGES  # open mentions and asks read of one root, the newest first: what its card shows
-DONE = 0  # a rail cursor's list that has no more rows
 EVERYONE_REFUSED = ("home", "shared", "task", "meeting")
 log = logging.getLogger(__name__)
 
@@ -51,51 +46,41 @@ def _audience():
     return "COALESCE(r.audience,'participants')"
 
 
-def _is_dm():
-    return f"{_audience()} IN ('personal','participants')"
-
-
-def _group_dm():
-    """A DM root that may hold two or more others: Python confirms each (`_others`)."""
-    return (
-        f"({_is_dm()} AND ((SELECT COUNT(*) FROM thread_members gm WHERE gm.thread_id=r.id)>=3 OR "
-        "(CASE WHEN json_valid(r.participants) THEN json_array_length(r.participants) ELSE 0 END)>=3))"
-    )
-
-
 def _in(names_sql):
     """The reader is in root `r`: its starter, a member (or in a member group), following it or any thread under it,
     one of its participants (on non-task threads), or the task's owner or requester (on a task's own thread, where
     legacy `participants` entries can otherwise hold someone a bot once addressed who is not a party to the task).
-    `:me` is the reader."""
+    `:me` is the reader. Their memberships, follows and tasks are each a list built once a statement from the index by
+    actor, never a lookup a root: a statement tests thousands of roots, and a task's row is a wide one to read."""
     return (
-        f"(r.owner_id=:me OR EXISTS (SELECT 1 FROM thread_members im WHERE im.thread_id=r.id AND im.actor IN "
+        f"(r.owner_id=:me OR r.id IN (SELECT im.thread_id FROM thread_members im WHERE im.actor IN "
         f"({names_sql})) OR r.id IN (SELECT COALESCE(s.root_id,s.id) FROM thread_followers f JOIN conversations s ON "
         f"s.id=f.thread_id WHERE f.actor=:me AND f.following=1 AND {T._SUBTREE_OPEN}) OR "
         f"({_audience()}<>'task' AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='r')} WHERE value=:me)) OR "
-        f"({_audience()}='task' AND r.task_id IS NOT NULL AND EXISTS (SELECT 1 FROM tasks pt WHERE pt.id=r.task_id "
-        "AND (pt.owner_id=:me OR pt.requester_id=:me))))"
+        f"({_audience()}='task' AND r.task_id IS NOT NULL AND "
+        "(r.task_id IN (SELECT pt.id FROM tasks pt WHERE pt.owner_id=:me) OR "
+        "r.task_id IN (SELECT pt.id FROM tasks pt WHERE pt.requester_id=:me))))"
     )
 
 
 PINNED_SQL = (
-    "(EXISTS (SELECT 1 FROM thread_pins p WHERE p.thread_id=r.id AND p.actor=:me AND p.pinned=1) OR "
-    "(r.pinned_for_everyone_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_pins p WHERE p.thread_id=r.id "
-    "AND p.actor=:me AND p.pinned=0)))"
+    "(r.id IN (SELECT p.thread_id FROM thread_pins p WHERE p.actor=:me AND p.pinned=1) OR "
+    "(r.pinned_for_everyone_at IS NOT NULL AND "
+    "r.id NOT IN (SELECT p.thread_id FROM thread_pins p WHERE p.actor=:me AND p.pinned=0)))"
 )
 
 
 DM_MATCH_AUDIENCES = f"{_audience()} IN ('company','team','members','personal','participants')"
 OPEN_ROOT = "r.parent_id IS NULL AND r.archived_at IS NULL AND r.closed_at IS NULL"
 # The open roots a thread list can hold, read from the index of exactly these (migration
-# 20261118222618_open_thread_titles) in the rail's title order: a few hundred roots, not every task thread. Its terms
+# 20261118222618_open_thread_titles): a few hundred roots, not every task thread. Its terms
 # are the index's WHERE, so a query naming the index must AND them in.
 OPEN_THREADS = f"{OPEN_ROOT} AND {DM_MATCH_AUDIENCES}"
 OPEN_THREADS_FROM = "conversations r INDEXED BY conversations_open_thread_titles"
 
 
 def root_open(c, v, within=None, args=None):
-    """The roots the rail, Browse and Catch up list for this reader: not archived or closed, and not hidden for a
+    """The roots Browse and Catch up list for this reader: not archived or closed, and not hidden for a
     finished task (T.task_open_sql, which a post the reader reads brings back). `within` (SQL over `r`, with `args`) is
     the rest of the caller's filter, or a looser one: only the finished-task roots it admits have their posts checked
     (T.revived_within), so a query that can return no task thread checks none. Without it, every finished task's."""
@@ -148,10 +133,6 @@ def _viewer(v):
     return T.viewer(None, v) if not isinstance(v, T.Viewer) else v
 
 
-def _others(c, v, root, members):
-    return [a for a in T._dm_members(c, root, rows=members) if a != v.actor]
-
-
 def _fits(rows, budget):
     """The rows that fit `budget` bytes, in order, and whether any were left out. The first row always goes, so a page
     over the budget still moves its cursor on."""
@@ -164,7 +145,7 @@ def _fits(rows, budget):
     return out, False
 
 
-def _views(c, v, rows, *, summaries=None):
+def _views(c, v, rows):
     """Each root row as a list shows it: its whole subtree's unread and activity, its DM title, the reader's pin."""
     ids = [r["id"] for r in rows]
     if v._members is None:
@@ -172,7 +153,7 @@ def _views(c, v, rows, *, summaries=None):
     v._members.update(T._prefetch_members(c, v, ids))
     if not (v.is_person and v.admin(c)):  # an admin manages every thread without the owner check
         T.prime_owners(c, v, rows)
-    summaries = T.subtree_summaries(c, v, ids) if summaries is None else summaries
+    summaries = T.subtree_summaries(c, v, ids)
     followers = T._followers_of(c, v, ids)
     dms = T.dm_with(c, v, rows)
     pins = T.pin_rows(c, v.actor, ids)
@@ -283,177 +264,6 @@ def set_pinned_for_everyone(c, principal, thread_id, value):
     return T.view(c, principal, T.thread_row(c, row["id"]))
 
 
-# ----------------------------------------------------------------------------- the rail
-_TITLE_ORDER = ("CASE WHEN TRIM(COALESCE(r.subject,''))='' THEN 1 ELSE 0 END", "lower(COALESCE(r.subject,''))")
-
-
-def _title_page(c, v, where, args, after, limit, source="conversations r"):
-    """Up to `limit` readable roots in title order (unnamed last) after `after`, and whether more follow. Rows the read
-    check refuses are skipped, so a batch is read again past them."""
-    rows, position = [], after
-    fetch = limit + 20
-    while True:
-        cond, at = "", {}
-        if position:
-            cond = (
-                " WHERE t_blank>:at_blank OR (t_blank=:at_blank AND (t_key>:at_key OR (t_key=:at_key AND id>:at_id)))"
-            )
-            at = {"at_blank": int(position[0]), "at_key": str(position[1]), "at_id": str(position[2])}
-        sql = (
-            f"SELECT * FROM (SELECT r.*, {_TITLE_ORDER[0]} AS t_blank, {_TITLE_ORDER[1]} AS t_key FROM {source} "
-            f"WHERE {where}){cond} ORDER BY t_blank, t_key, id LIMIT :fetch"
-        )
-        page = c.execute(sql, {**args, **at, "fetch": fetch})
-        found = [row for r in page if (row := T.thread_row(c, dict(r))) is not None]  # never None: a stored row
-        T.prime_members(c, v, [r["id"] for r in found], roots=[r["id"] for r in found])
-        task_privacy.prime_rooms(c, [r["id"] for r in found])  # each readable check's room and meeting provenance
-        dms, members = [r["id"] for r in found if T.audience_of(r) in ("personal", "participants")], {}
-        if dms:
-            members = T._member_rows(c, v, dms)
-        for r in found:
-            position = [r["t_blank"], r["t_key"], r["id"]]
-            if not T.thread_readable(c, v, r):
-                continue
-            if r["id"] in members and len(_others(c, v, r, members[r["id"]])) < 2:
-                continue
-            if len(rows) >= limit:
-                return rows, True
-            rows.append(r)
-        if len(found) < fetch:
-            return rows, False
-
-
-def _rail_cursor(cursor):
-    """A rail cursor: where `pinned` and `threads` each go on, or DONE."""
-    position = _decode(cursor, 2)
-    for part in position:
-        if part != DONE and not (isinstance(part, list) and len(part) == 3):
-            raise Problem("cursor", "Unknown cursor", 422)
-    return position
-
-
-def _rail_next(rows, items, more):
-    if not more or not items:
-        return DONE
-    last = rows[len(items) - 1]
-    return [last["t_blank"], last["t_key"], last["id"]]
-
-
-_RAIL_KIND = f"({_audience()} IN ('company','team','members') OR {_group_dm()})"  # a thread or a group DM
-
-
-def _rail_lists(c, v, marks):
-    """(FROM, Pinned's WHERE, Threads' WHERE) for the rail's two title-ordered lists: open threads and group DMs the
-    reader reads, pinned for them or (Threads) not pinned and theirs (`marks`: their member names). Both read the
-    open-thread index (_RAIL_KIND admits only its audiences, so its terms change no answer) and test the finished-task
-    check last, after every cheaper term."""
-    readable = T.readable_sql(c, v, "r", per_row=True)  # the index's few hundred rows, each looked up by id
-    base = [OPEN_THREADS, _RAIL_KIND, readable]
-    open_task = task_open(c, v, " AND ".join(base), source=OPEN_THREADS_FROM, per_row=True)
-    return (
-        OPEN_THREADS_FROM,
-        " AND ".join([*base, PINNED_SQL, open_task]),
-        " AND ".join([*base, _in(marks), f"NOT {PINNED_SQL}", open_task]),
-    )
-
-
-def rail(c, v, *, cursor=None, limit=RAIL_LIMIT):
-    """The reader's threads by title: {"pinned", "threads", "catch_up", "catch_up_ids", "dms", "next_cursor"}.
-    `pinned` holds the ones pinned for them (threads pinned for everyone they read but never joined among them), at most
-    PINNED_MAX a page; `threads` the others they are in. Both go on through `next_cursor` until each is done.
-    `catch_up` is Catch up's count, `catch_up_ids` the roots it counts, `unread` the Catch up items the rail does not
-    hold (`_unread_items`), and `dms` the unread in each one-teammate DM (bots and people), on the first page only (later
-    pages: null, [], [] and {}). Count, ids and `unread` come from one Catch up walk, so they agree."""
-    v = _viewer(v)
-    limit = _limit(limit, RAIL_LIMIT, T.MAX_PAGE)
-    first = not cursor
-    pinned_at, threads_at = (None, None) if first else _rail_cursor(cursor)
-    extra, marks = _names(v, c)
-    args = {"me": v.actor, **extra}
-    source, pinned_where, threads_where = _rail_lists(c, v, marks)
-    v._members = {}
-    try:
-        pinned_rows, pinned_more = (
-            ([], False) if pinned_at == DONE else _title_page(c, v, pinned_where, args, pinned_at, PINNED_MAX, source)
-        )
-        threads_rows, threads_more = (
-            ([], False) if threads_at == DONE else _title_page(c, v, threads_where, args, threads_at, limit, source)
-        )
-        rows = pinned_rows + threads_rows
-        pairs = T._one_dm_pairs(c, v) if first else {}
-        summaries = T.subtree_summaries(c, v, list(dict.fromkeys([r["id"] for r in rows] + list(pairs))))
-        shown = _views(c, v, rows, summaries=summaries)
-    finally:
-        v._members = None
-    pinned_items, pinned_cut = _fits([shown[r["id"]] for r in pinned_rows], T.MAX_PAGE_BYTES // 4)
-    thread_items, threads_cut = _fits([shown[r["id"]] for r in threads_rows], T.MAX_PAGE_BYTES // 2)
-    position = [
-        _rail_next(pinned_rows, pinned_items, pinned_more or pinned_cut),
-        _rail_next(threads_rows, thread_items, threads_more or threads_cut),
-    ]
-    found = _first(_walk(c, v, _flags(c, v)), CATCH_UP_SHOWN) if first else []
-    return {
-        "pinned": pinned_items,
-        "threads": thread_items,
-        "catch_up": len(found) if first else None,
-        "catch_up_ids": [it["row"]["id"] for it in found],
-        "unread": _unread_items(c, v, found, _RAIL_KIND, args, marks),
-        "dms": T.one_dm_unread(c, v, pairs=pairs, summaries=summaries) if first else {},
-        "next_cursor": None if position == [DONE, DONE] else _encode(position),
-    }
-
-
-def _unread_items(c, v, found, kind, args, marks):
-    """The Catch up items (`_walk`'s, in its order: mentions first, then newest activity) that the rail does not hold, as
-    the rail's Unread rows: {id, title, name, audience, dm_with, dm_with_count, home_actor, new_count, mention, task_id,
-    last_message_at}. A root is on the rail when it is a thread or group DM (`kind`) the reader is in or has pinned."""
-    if not found:
-        return []
-    rows = {it["row"]["id"]: it["row"] for it in found}
-    held = set()
-    for part in H.chunks(list(rows)):
-        marks_ids = ",".join(f":id{i}" for i in range(len(part)))
-        held.update(
-            r[0]
-            for r in c.execute(
-                f"SELECT r.id FROM conversations r WHERE r.id IN ({marks_ids}) AND {kind} "
-                f"AND ({_in(marks)} OR {PINNED_SQL})",
-                {**args, **{f"id{i}": rid for i, rid in enumerate(part)}},
-            )
-        )
-    dms = [r for rid, r in rows.items() if rid in held and T.audience_of(r) in ("personal", "participants")]
-    if dms:
-        members = T._member_rows(c, v, [r["id"] for r in dms])
-        held -= {r["id"] for r in dms if len(_others(c, v, r, members[r["id"]])) < 2}
-    off = [it for it in found if it["row"]["id"] not in held]
-    _count_exact(c, v, off)
-    with_dm = T.dm_with(c, v, [it["row"] for it in off])
-    _prime_names(c, v, [it["row"] for it in off])
-    out = []
-    for it in off:
-        r = it["row"]
-        title = T._shown_title(c, v, r)
-        audience = T.audience_of(r)
-        dm = with_dm.get(r["id"]) or {}
-        out.append(
-            {
-                "id": r["id"],
-                "title": title,
-                "name": T._name(c, v, r, title),
-                "audience": audience,
-                "dm_with": dm.get("dm_with") or [],
-                "dm_with_count": int(dm.get("dm_with_count") or 0),
-                "home_actor": T.home_owner(r) if audience in T.HOME_AUDIENCES else None,
-                "new_count": it["new_count"],
-                "new_count_partial": not it.get("exact", True),
-                "mention": it["mention"],
-                "task_id": r.get("task_id"),
-                "last_message_at": r.get("last_message_at"),
-            }
-        )
-    return out
-
-
 def _prime_names(c, v, rows):
     """Read together the names `T._name` gives these rows one at a time: each untitled root's members, or its owner for
     a Home, so naming them reads no bot or person again (names.lookup keeps them for the snapshot). A row named by its
@@ -482,7 +292,7 @@ def _browse_where(c, v, marks):
 
 def browse(c, v, *, q=None, cursor=None, limit=BROWSE_LIMIT):
     """Company and team roots the reader may read and is not in, newest activity first; `q` matches the title. Each row
-    is the thread view and its `member_count` (its members and followers). Following one puts it in the rail."""
+    is the thread view and its `member_count` (its members and followers). Following one takes it off this list."""
     v = _viewer(v)
     limit = _limit(limit, BROWSE_LIMIT, T.MAX_PAGE)
     after = _decode(cursor, 2)
@@ -895,27 +705,59 @@ def _mentioned(c, v, seen, known=(), settled=None):
     return set(_first_readable(c, v, _by_root(rows), seen))
 
 
+# Two reads of `unread` (thread_reads._subtree_unread_sql), in the same columns so one statement can hold both: what
+# each sub-thread holds, and (of `senders` rows) each root's newest RAISER_TRIES of a person's and of anyone else's.
+UNREAD_THREADS = (
+    "SELECT root, thread, plain, n, oldest, NULL AS id, NULL AS sender_id, NULL AS created_at FROM ("
+    "SELECT root, thread, SUM(plain) AS plain, COUNT(*) AS n, "
+    "MIN(CASE WHEN NOT plain OR thread IN (SELECT value FROM json_each(:legacy)) "
+    "THEN printf('%020d',seq)||id END) AS oldest, "
+    "ROW_NUMBER() OVER (PARTITION BY root ORDER BY last_unread_seq DESC) AS k "
+    "FROM unread GROUP BY thread) WHERE k<=:cap"
+)
+UNREAD_RAISERS = (
+    "SELECT root, thread, plain, NULL AS n, NULL AS oldest, id, sender_id, created_at FROM ("
+    "SELECT root, thread, plain, id, sender_id, created_at, ROW_NUMBER() OVER (PARTITION BY root, "
+    "sender_id LIKE 'human:%' ORDER BY created_at DESC, id DESC) AS k FROM unread) WHERE k<=:tries"
+)
+
+
+def raiser_row(r):
+    """One UNREAD_RAISERS row as the read checks take a message (`_readable_rows`)."""
+    return {**{k: r[k] for k in ("root", "id", "plain", "sender_id", "created_at")}, "conversation_id": r["thread"]}
+
+
+def kept_raisers(c, v, keep=False):
+    """{root id: its UNREAD_RAISERS rows} that `_unread_groups` read beside its own in this snapshot, or None when none
+    are kept. `keep` starts keeping them: only the Inbox asks who raised a root, so Catch up never pays for them."""
+    values = read_cache.cache(c)
+    if values is None:
+        return None
+    key = ("rail.unread_raisers", v.actor)
+    return values.setdefault(key, {}) if keep else values.get(key)
+
+
 def _unread_groups(c, v, roots):
     """({root id: new messages the reader surely may read}, {root id: {thread id: messages that can hide}}, {thread id:
     the oldest message in it that can hide}) for these roots' open subtrees: subtree_summaries' unread, through the
     thread check for each sub-thread (at most CATCH_UP_THREADS a root). A plain message counts here in SQL; a restricted
     one, or any in a migrated Home, can hide and waits for the per-message check (`_hidden_window`)."""
     legacy = T._legacy_homes(c)
-    groups = []
+    groups, raisers = [], kept_raisers(c, v)
     for part in H.chunks(list(roots)):
-        unread_sql, args = T._subtree_unread_sql(c, v, part)
-        groups += [
-            dict(r)
-            for r in c.execute(
-                f"WITH unread AS ({unread_sql}) SELECT root, thread, plain, n, oldest FROM ("
-                "SELECT root, thread, SUM(plain) AS plain, COUNT(*) AS n, "
-                "MIN(CASE WHEN NOT plain OR thread IN (SELECT value FROM json_each(:legacy)) "
-                "THEN printf('%020d',seq)||id END) AS oldest, "
-                "ROW_NUMBER() OVER (PARTITION BY root ORDER BY last_unread_seq DESC) AS k "
-                "FROM unread GROUP BY thread) WHERE k<=:cap",
-                {**args, "legacy": json.dumps(sorted(legacy)), "cap": CATCH_UP_THREADS},
-            )
-        ]
+        if raisers is None:
+            unread_sql, args = T._subtree_unread_sql(c, v, part)
+            sql = f"WITH unread AS ({unread_sql}) {UNREAD_THREADS}"
+        else:
+            unread_sql, args = T._subtree_unread_sql(c, v, part, senders=True)
+            sql = f"WITH unread AS MATERIALIZED ({unread_sql}) {UNREAD_THREADS} UNION ALL {UNREAD_RAISERS}"
+            raisers.update({root: [] for root in part})  # a root with nothing unread is answered too
+        args |= {"legacy": json.dumps(sorted(legacy)), "cap": CATCH_UP_THREADS, "tries": RAISER_TRIES}
+        for r in c.execute(sql, args):
+            if r["n"] is None:
+                raisers[r["root"]].append(raiser_row(r))
+            else:
+                groups.append(r)
     found, _ = T.read_threads(c, v, [g["thread"] for g in groups if g["thread"] != g["root"]])
     if found:
         task_privacy.prime_rooms(c, list(found))
@@ -1026,7 +868,7 @@ def _readable_new(c, v, roots, left, later=0):
 
 
 def _count_exact(c, v, items):
-    """Give these Catch up items (the cards on a page, the rail's Unread rows) their whole count: every new message of
+    """Give these Catch up items (the cards on a page) their whole count: every new message of
     the subtree the reader may read, each message that can hide read whole for its check, CATCH_UP_COUNTED in all,
     shared out evenly over the threads. An item whose count stops there keeps what was found and `exact` false."""
     todo = {it["row"]["id"]: it for it in items if not it.get("exact", True)}
@@ -1074,18 +916,17 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     uncounted = (set(mentions) | held) - set(history)
     audience = _audience()
     maybe_new_ids = sorted(set(flagged) | set(T.maybe_unread_roots(c, v)))
-    if settled is not None:
-        maybe_new_ids = sorted(set(maybe_new_ids) - settled(maybe_new_ids))
     if not maybe_new_ids:
         return
+    to_viewer_ids = thread_views.to_viewer_ids(c, v)
     args = {
         "me": v.actor,
         "flagged": json.dumps(flagged),
-        # The roots the first term below can admit, read by id: a few hundred, where the company has tens of thousands.
+        # The roots `new` below can admit, read by id: some thousands, where the company has tens of thousands.
         "maybe_new": json.dumps(maybe_new_ids),
         "mentions": json.dumps(sorted(mentions)),
         "history": json.dumps(history),
-        "to_viewer": json.dumps(sorted(thread_views.to_viewer_ids(c, v))),
+        "to_viewer": json.dumps(sorted(to_viewer_ids)),
         **extra,
     }
     by_person, to_viewer = T.unread_terms(c, v)
@@ -1098,13 +939,22 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     )
     # A muted root shows only for a mention.
     unmuted = (
-        f"({is_mention} OR NOT EXISTS (SELECT 1 FROM thread_followers mf WHERE mf.thread_id=r.id "
-        "AND mf.actor=:me AND mf.notify='muted'))"
+        f"({is_mention} OR r.id NOT IN (SELECT mf.thread_id FROM thread_followers mf WHERE mf.actor=:me "
+        "AND mf.notify='muted'))"
     )
     # The reader's own roots with something new, before the readable check: building it reads what they may see, which a
     # reader with nothing new never needs. Each term is asked once a root here, and never again as the walk orders them.
-    args["maybe_new"] = _passing(c, [new, mine, unmuted], args)
-    if args["maybe_new"] == "[]":
+    # `mine` goes first: most candidates are other people's tasks, and `new` looks for a message in every thread of one.
+    own = set(json.loads(_passing(c, [mine, unmuted], args)))
+    if settled is not None:  # before `new`, which costs far more a root than what it reads
+        own -= settled(sorted(own))
+    # All of `new` but a person's message is already read above: only a root those sets leave open looks for one.
+    passed = own & (to_viewer_ids.difference(history) | set(flagged))
+    unsure = own.difference(passed, history)
+    if unsure:
+        passed.update(json.loads(_passing(c, [new], {**args, "maybe_new": json.dumps(sorted(unsure))})))
+    args["maybe_new"] = json.dumps(sorted(passed))
+    if not passed:
         return
     args["maybe_new"] = _passing(c, [T.readable_sql(c, v, "r", per_row=True)], args)
     if args["maybe_new"] == "[]":

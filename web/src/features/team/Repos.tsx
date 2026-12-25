@@ -36,6 +36,23 @@ export function ReposSection({ slug, name }: { slug: string; name: string }) {
   const q = useQuery({ ...agentReposQuery(slug), retry: false });
   const [editing, setEditing] = useState(false);
   const v = q.data;
+  const permissions = (
+    <LabelValue label="Permissions">
+      <Link to="/permissions" search={{ tab: 'access', actor: `bot:${slug}` }}>
+        Open in Access & Budgets
+      </Link>
+    </LabelValue>
+  );
+  // its lines stand empty while they are read, so the sections under it stay where they are
+  if (q.isPending)
+    return (
+      <Section name="Repositories">
+        <Facts label="Repositories">
+          <LabelValue label="Reaches">{null}</LabelValue>
+          {permissions}
+        </Facts>
+      </Section>
+    );
   // A read that is not this shape (an older server) shows nothing, as a refusal does.
   if (!Array.isArray(v?.effective)) return null;
   return (
@@ -51,11 +68,7 @@ export function ReposSection({ slug, name }: { slug: string; name: string }) {
             {LEVEL[r.access ?? 'write']}
           </LabelValue>
         ))}
-        <LabelValue label="Permissions">
-          <Link to="/permissions" search={{ tab: 'access', actor: `bot:${slug}` }}>
-            Manage in Access & Budgets
-          </Link>
-        </LabelValue>
+        {permissions}
       </Facts>
       {editing && (
         <ReposDialog

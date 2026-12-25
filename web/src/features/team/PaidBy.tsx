@@ -127,12 +127,33 @@ export function PaidBy({ bot, runtime, fleet = false }: { bot: string; runtime?:
   }, [near]);
   const payerQuery = paidByQuery(bot, !fleet);
   useFollow(fleet ? null : { topic: 'runs' }, [payerQuery.queryKey]);
-  const { data } = useQuery({ ...payerQuery, enabled: !fleet || (near && !!active) });
-  const { data: catalog } = useQuery({ ...subscriptionsQuery, enabled: !fleet || !!active });
+  const { data, isPending: reading } = useQuery({ ...payerQuery, enabled: !fleet || (near && !!active) });
+  const { data: catalog, isPending: listing } = useQuery({ ...subscriptionsQuery, enabled: !fleet || !!active });
   const picker = (tool: Tool) => data?.subscriptions && catalog?.subscriptions && (
     <Picker key={tool} bot={bot} tool={tool} payer={data.subscriptions[tool]} pools={poolsOf(catalog.subscriptions, me?.id)} editable={data.can_edit === true} showTool={!fleet} />
   );
-  if (fleet) return <div ref={cell} className="c-paid-by">{active && picker(active)}</div>;
+  // a phone puts it on a line of its own: the line is there while it is read, so no row grows under a thumb
+  const coming = (
+    <span className="paid-by-tool is-coming" aria-hidden="true">
+      <ValueButton label="Paid by" disabled>Not set</ValueButton>
+    </span>
+  );
+  if (fleet) return <div ref={cell} className="c-paid-by">{active && (reading || listing ? coming : picker(active))}</div>;
+  // its lines are there while it is read, so nothing under them moves when it comes
+  if (reading || listing)
+    return (
+      <>
+        <Fact label="Paid by">
+          {['claude', 'codex', 'antigravity'].map((tool) => (
+            <span key={tool} className="paid-by-tool is-coming" aria-hidden="true">
+              <span>{TOOLS[tool as Tool]}</span>
+              <ValueButton label="Paid by" disabled>Not set</ValueButton>
+            </span>
+          ))}
+        </Fact>
+        <Fact label="Last turn">{null}</Fact>
+      </>
+    );
   if (!data?.subscriptions || !catalog?.subscriptions) return null;
   const tools = [...new Set([...(catalog.kinds ?? []).map((k) => k.runtime), ...Object.keys(data.subscriptions)])].filter(isTool);
   return (

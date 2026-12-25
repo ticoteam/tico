@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { Lexer, Tokenizer, type MarkedToken, type Token, type Tokens } from 'marked';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Viewer } from '@/kit/Viewer';
@@ -21,18 +22,24 @@ const SAFE_SRC = /^\/api\//i;
 const OUTSIDE = /^(https?:)?\/\//i;
 const away = { target: '_blank', rel: 'noreferrer' };
 
-/** No HTML: a tag is not read as one, so it stays in the text and shows as written. */
+/** No HTML: a tag is not read as one, so it stays in the text and shows as written. Only `<br>` is read, the one way
+    to break a line inside a table's cell. */
 class NoHtml extends Tokenizer {
   override html() {
     return undefined;
   }
-  override tag() {
-    return undefined;
+  override tag(src: string) {
+    const br = /^<br\s*\/?>/i.exec(src);
+    return br ? ({ type: 'br', raw: br[0] } as unknown as Tokens.Tag) : undefined;
   }
 }
 const DOC = { gfm: true, tokenizer: new NoHtml() };
 const CHAT = { ...DOC, breaks: true, extensions: MATH };
-const lex = (text: string, compact = false) => Lexer.lex(text, compact ? CHAT : DOC) as MarkedToken[];
+const FLOW = { ...CHAT, breaks: false };
+/** The `name: value` lines a doc may open with, between two rules: a block of their own, not a rule and a heading. */
+const FRONT = /^---\r?\n(?=[\w-]+:)([\s\S]*?)\r?\n---[ \t]*(?=\r?\n|$)/;
+const lex = (text: string, compact = false, flow = false) =>
+  (compact ? Lexer.lex(text, flow ? FLOW : CHAT) : Lexer.lex(text.replace(FRONT, '```yaml\n$1\n```'), DOC)) as MarkedToken[];
 
 // ---------------------------------------------------------------- headings
 
@@ -106,6 +113,8 @@ function inline(tokens: Token[] | undefined, k: string, c: Ctx): ReactNode[] {
     const key = `${k}.${i}`;
     const kids = () => inline('tokens' in t ? t.tokens : undefined, key, c);
     switch (t.type) {
+      case 'checkbox':
+        return <Box key={key} on={t.checked} />;
       case 'strong':
         return <b key={key}>{kids()}</b>;
       case 'em':
@@ -194,7 +203,7 @@ function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode
         return (
           <L key={key} start={t.ordered && t.start !== 1 ? Number(t.start) : undefined}>
             {t.items.map((it, n) => (
-              <li key={n} className={read}>
+              <li key={n} className={[read, it.task && 'md-task'].filter(Boolean).join(' ') || undefined}>
                 {blocks(it.tokens, `${key}.${n}`, c)}
               </li>
             ))}
@@ -202,14 +211,14 @@ function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode
         );
       }
       case 'checkbox':
-        return t.raw;
+        return <Box key={key} on={t.checked} />;
       case 'table': {
         const table = (
             <table className="table">
               <thead>
                 <tr>
                   {t.header.map((h, n) => (
-                    <th key={n}>{inline(h.tokens, `${key}.h${n}`, c)}</th>
+                    <th key={n} className={ALIGN[t.align[n] ?? 'left']}>{inline(h.tokens, `${key}.h${n}`, c)}</th>
                   ))}
                 </tr>
               </thead>
@@ -217,7 +226,7 @@ function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode
                 {t.rows.map((r, n) => (
                   <tr key={n}>
                     {r.map((d, j) => (
-                      <td key={j}>{inline(d.tokens, `${key}.${n}.${j}`, c)}</td>
+                      <td key={j} className={ALIGN[t.align[j] ?? 'left']}>{inline(d.tokens, `${key}.${n}.${j}`, c)}</td>
                     ))}
                   </tr>
                 ))}
@@ -237,6 +246,16 @@ function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode
     }
   });
 }
+
+/** A checklist's box, in the place of the item's bullet. It shows what the text says; the text is where it changes. */
+const Box = ({ on }: { on: boolean }) => (
+  <span className={on ? 'md-box is-on' : 'md-box'} role="img" aria-label={on ? 'Done' : 'Not done'}>
+    {on && <Icon name="check" />}
+  </span>
+);
+
+/** A table column's side, as its `---:` row says. */
+const ALIGN = { left: undefined, right: 'num', center: 'md-mid' };
 
 /** A fenced block in a chat, by the language its fence names. */
 function fence(t: Tokens.Code, key: string, c: Ctx) {
@@ -272,6 +291,8 @@ export interface MarkdownProps {
    * headings are the page's h2 and h3 (the page head holds the h1) with ids for the outline.
    */
   compact?: boolean;
+  /** With `compact`: written text (an instruction), whose wrapped lines run on in their paragraph as a doc's do. */
+  flow?: boolean;
   /** Ends the last paragraph (a chat's typing dots). */
   tail?: ReactNode;
   /** Draws each safe link its own way (a chat's chips); a plain link when left out. */
@@ -280,8 +301,8 @@ export interface MarkdownProps {
   streaming?: boolean;
 }
 
-export function Markdown({ text, compact = false, tail, link, streaming = false }: MarkdownProps) {
-  const tokens = lex(text, compact).filter((t) => t.type !== 'space' && t.type !== 'def');
+export function Markdown({ text, compact = false, flow = false, tail, link, streaming = false }: MarkdownProps) {
+  const tokens = lex(text, compact, flow).filter((t) => t.type !== 'space' && t.type !== 'def');
   const tailOwn = tail != null && tokens[tokens.length - 1]?.type !== 'paragraph';
   return (
     <>

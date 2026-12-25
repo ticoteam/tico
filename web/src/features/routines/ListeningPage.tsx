@@ -14,7 +14,7 @@ import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { MenuItem } from '@/kit/Menu';
-import { fmtDate } from '@/lib';
+import { dayOffset, fmtDate } from '@/lib';
 import { List, PageMore, Record as RecordPage, Section, type PageTab } from '@/pagekinds';
 import { LISTENING } from './actions';
 import { Ends, Face, Find, HeadSwitch, press, pressOut, RemoveItem, Rows, RuleRow, useConfirmRemove, Verb, Word } from './parts';
@@ -131,7 +131,7 @@ function AddWatch({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boo
       title="Add watch"
       actions={
         <>
-          <Button variant="quiet" onClick={() => onOpenChange(false)}>
+          <Button onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!name.trim()} onClick={() => save()}>
@@ -215,12 +215,9 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
   );
 }
 
-const DAY = 86_400_000;
 function dayOf(iso: string): 'Today' | 'Yesterday' | 'Earlier' {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const t = Date.parse(iso);
-  return t >= start.getTime() ? 'Today' : t >= start.getTime() - DAY ? 'Yesterday' : 'Earlier';
+  const off = dayOffset(new Date(iso), new Date());
+  return off >= 0 ? 'Today' : off === -1 ? 'Yesterday' : 'Earlier';
 }
 
 type MatchesRead = Pick<UseInfiniteQueryResult<InfiniteData<MatchPage>>, 'data' | 'hasNextPage' | 'isFetching' | 'isFetchingNextPage' | 'isFetchNextPageError' | 'fetchNextPage'>;
@@ -384,7 +381,7 @@ function AddSource({ watch, open, onOpenChange }: { watch: string; open: boolean
         title="Add source"
         actions={
           <>
-            <Button variant="quiet" onClick={() => onOpenChange(false)}>
+            <Button onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>
@@ -472,7 +469,7 @@ function WatchSettings({ w, onClose }: { w: Routine; onClose: () => void }) {
       title="Edit watch"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>

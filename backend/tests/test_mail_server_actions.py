@@ -10,11 +10,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend import automation_actions as A, automations as M, egress, gmail_watch
+from backend import automation_actions as A, automations as M, egress, gmail_live, gmail_watch
 from backend.modules.channels.mail import email_sending as S
 from backend.modules.channels.mail import mail_unsubscribe as U
 from backend.modules.channels.mail import mailbox_access as MA
-from backend.store import H
+from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.automation_mail_actions import BOX, automate, later, owned_by_ana
@@ -76,8 +76,8 @@ def lose_the_lease(api, mid):
             "UPDATE automation_mail_actions SET state='claimed',claimed_by=?,claimed_at=? WHERE id=?",
             (M.SERVER_MAIL, H.shift(H.now(), minutes=-M.MAIL_LEASE_MINUTES - 1), mid),
         )
-    with later(M.MAIL_LEASE_MINUTES + 1):
-        M.tick(api.app.state.store, drain=False)
+    with later(M.MAIL_LEASE_MINUTES + 1) as at:
+        M.tick(api.app.state.store, at=at, drain=False)
         M.drain_workspace_mail(api.app.state.store)
 
 
@@ -312,6 +312,65 @@ def test_a_bots_draft_meets_the_lint_first(api, box):
     assert post(api, "mail/drafts", body, token)["created"]
 
 
+def test_a_mail_read_waits_on_gmail_with_no_database_connection_open(api, box, monkeypatch):
+    """Gmail can take seconds: a read that keeps its connection meanwhile takes it from everyone else."""
+    with_invoice(box)
+    draft = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})["draft"]
+    bot = as_bot(api, "ops")
+    grant(api, "ops", "read")
+    store, lent, waits = api.app.state.store, [], []
+    take, give = store._take, store._give
+
+    def taken():
+        lent.append(take())
+        return lent[-1]
+
+    def given(c):
+        lent[:] = [one for one in lent if one is not c]
+        return give(c)
+
+    def gmail(url, **sent):
+        waits.append(len(lent))
+        return box(url, **sent)
+
+    monkeypatch.setattr(store, "_take", taken)
+    monkeypatch.setattr(store, "_give", given)
+    monkeypatch.setattr(gmail_live, "gmail_call", gmail)
+    held = {}
+    for path in (
+        "messages",
+        "messages/m1",
+        "threads/t1",
+        "drafts",
+        "drafts/" + draft,
+        "messages/m1/attachments",
+        "messages/m1/attachments/a1",
+        "messages/m1/original",
+        "labels",
+    ):
+        waits.clear()
+        answer = api.get("/api/v2/mail/" + path, params={"mailbox": BOX}, headers=headers("ana-test"))
+        assert answer.status_code == 200, answer.text
+        held[path] = max(waits)  # each of them asks Gmail
+    waits.clear()
+    post(api, "mail/messages/m1/attachments/a1/file", {"mailbox": BOX, "scope": "bot"}, bot)
+    held["file"] = max(waits)
+    assert held == dict.fromkeys(held, 0)
+
+
+def test_the_gmail_access_of_a_read_opens_one_mailbox_and_changes_nothing(api, box):
+    with api.app.state.store.read() as c:
+        access = gmail_live.Held(c, BOX)
+    assert gmail_live.message(access, BOX, "m1")["id"] == "m1"
+    for refused in (
+        lambda: gmail_live.message(access, "ben@acme.example", "m1"),
+        lambda: gmail_live._token(access, BOX, write=True),
+    ):
+        with pytest.raises(Problem) as error:
+            refused()
+        assert error.value.code == "scope"
+
+
 def test_external_links_pass_lint_and_queue_without_a_link_approval(api, box):
     token = as_bot(api, "ops")
     grant(api, "ops", "read_write")
@@ -374,7 +433,7 @@ def test_the_email_commands_run_against_the_server(api, box, monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("inline", [False, True])
 def test_cli_downloads_a_gmail_attachment_over_25_mib(api, box, monkeypatch, tmp_path, capsys, inline):
-    from backend import gmail_live, outbound_http
+    from backend import outbound_http
     from backend.tests.helpers.automation_cli import Client
     from clients import hubcli, remotecli
 

@@ -1104,9 +1104,10 @@ TOOL_AFTER_CALL = (
 
 REPO = (
     Group("repo", "team repositories"),
-    Command("repo list", example="tico repo list"),
+    Command("repo list", "the company's repositories, and which ones bots may use", example="tico repo list"),
     Command(
         "repo tick",
+        "let bots use a repository",
         tool="tico_repo_update",
         fixed=(("enabled", True),),
         omit=("setup_command",),
@@ -1115,6 +1116,7 @@ REPO = (
     ),
     Command(
         "repo untick",
+        "stop bots using a repository",
         tool="tico_repo_update",
         fixed=(("enabled", False),),
         omit=("setup_command",),

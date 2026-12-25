@@ -6,7 +6,7 @@ import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
-import { Icon, type IconName } from '@/kit/Icon';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Select } from '@/kit/Select';
@@ -23,7 +23,6 @@ const TITLE: Record<AddStep, string> = {
   person: 'Invite a person',
   cloud: 'Cloud agents',
 };
-const PICKS: [AddStep, IconName, string][] = [['new', 'spark', 'New agent']];
 
 /**
  * Add teammate (mates.js ADD): a new agent made from scratch, an invite for a person, or a cloud agent (the mock's
@@ -70,14 +69,10 @@ export function AddTeammate({
     >
       {step === 'pick' && (
         <>
-          <div className="add-picks">
-            {PICKS.map(([s, icon, label]) => (
-              <button key={s} type="button" className="add-pick" onClick={() => to(s)}>
-                <Icon name={icon} />
-                <b>{label}</b>
-              </button>
-            ))}
-          </div>
+          <button type="button" className="add-pick" onClick={() => to('new')}>
+            <Icon name="spark" />
+            <b>New agent</b>
+          </button>
           <button type="button" className="add-person" onClick={() => to('person')}>
             <Icon name="people" />
             <span>Invite a person</span>

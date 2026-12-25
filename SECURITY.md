@@ -132,6 +132,9 @@ work of any bot assigned to that computer, so code a bot runs must not be able t
     repository's config.
   - Shared base clones (`workspace/repos/<base>`), which every computer task worktree of that base uses.
   - Watchers and repository setup commands, which run as `bot`.
+  - Commands agents send to their Pool (`tico compute run`), which run as `bot` with a bare environment: no Tico token
+    and no granted credential. They reach what any turn that runs as `bot` can, on any computer of the agent's Pool.
+    An agent whose turns run as a leased user cannot send one.
   The follow-up that closes the sign-in item gives each turn its own sign-in: Claude Code through
   `CLAUDE_CODE_OAUTH_TOKEN` and a per-turn `CLAUDE_CONFIG_DIR`, Codex through a per-turn `CODEX_HOME` whose
   refreshed login is written back under a lock.

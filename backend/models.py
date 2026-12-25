@@ -881,6 +881,7 @@ class Heartbeat(Contract):
             "attempt_credentials_v1",
             "burst_preparation_v1",
             "burst_lease_v1",
+            "compute_jobs_v1",  # runs commands agents send to their Pool (backend/compute_jobs.py)
             "plan_usage_v1",
             "browser_exit_v1",
             "model_exit_v1",
@@ -1891,6 +1892,8 @@ class PerformanceSample(_Sampled):
     mem_used: Bytes | None = None
     # Linux PSI memory pressure (`some avg10`, 0..100); absent on macOS and older runners.
     mem_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    # Linux PSI disk pressure (`full avg300`, 0..100): how much of five minutes all work waited for the disk.
+    io_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     swap_total: Bytes | None = None
     swap_used: Bytes | None = None
     # Raw swap for the simple load reading; macOS omits diagnostic swap because its total grows with use.
@@ -1931,7 +1934,7 @@ class RemovalStart(Contract):
 
 class SharedKeyUse(Contract):
     """Use the shared key again on a signed-out login. `credential` (attaching a shared key from Add connection) is
-    refused: keys are given to computers in Settings > Models now (backend/model_login.py MOVED)."""
+    refused: keys are given to computers in Settings > Providers now (backend/model_login.py MOVED)."""
 
     runtime: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]
     credential: str = Field(default="", max_length=100)
@@ -2040,10 +2043,11 @@ class SetupHandoff(Contract):
 class ServiceKeyCreate(Contract):
     """A service key (backend/service_keys.py): the label names the system that holds it, on every
     task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install;
-    `availability` reads slots and books on the availability endpoints that list it."""
+    `availability` reads slots and books on the availability endpoints that list it; `bookings` only lists the
+    bookings of those that list it."""
 
     label: str = Field(min_length=1, max_length=80)
-    scope: Literal["tasks", "update", "availability"] = "tasks"
+    scope: Literal["tasks", "update", "availability", "bookings"] = "tasks"
 
 
 class InboundTask(Contract):

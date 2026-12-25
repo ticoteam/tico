@@ -1,10 +1,10 @@
 export { Frame, foldSheet } from './Frame';
-export type { FrameProps, AgentBar } from './Frame';
-export { pageAt, fromPage, useBarFold, barFolded, type PageAt, type FromPage } from './pageOwner';
+export type { FrameProps } from './Frame';
+export { pageAt, fromPage, type PageAt, type FromPage } from './pageOwner';
 export { Sheet, SheetHead, StripSlotContext, useSheet, useSheetOpen, useStripSlot } from './Sheet';
 export { PageFault } from './PageFault';
 export { tabTitle, useTabTitle } from './title';
-export { TrailContext, trailOf, upOf, useTrail, type TrailPart, type TrailNames } from './Trail';
+export { TrailContext, TrailWaits, trailOf, trailWaits, upOf, useTrail, type TrailPart, type TrailNames } from './Trail';
 export { openRecentViews } from './Recent';
 export type { SheetProps, SheetHeadProps, SheetControls, StripSlot } from './Sheet';
 export { Menu, MateLive, MateRecent } from './Menu';

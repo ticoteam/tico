@@ -86,7 +86,7 @@ def prime_metadata(c: Any, keys: Iterable[str]) -> None:
     for row in c.execute(
         'SELECT value,key FROM registry_metadata WHERE key IN (' + ','.join('?' * len(wanted)) + ')', wanted
     ):
-        found[(row[1],)].append(row)
+        found[(row[1],)].append(one_col('value', row[0]))
     prime_rows(c, METADATA, found)
 
 
@@ -159,6 +159,47 @@ def one_dict(c: Any, statement: str, args: Iterable[Any] = ()) -> Any:  # dict |
     if kept is None or kept[0] is not row:  # the row this dict was made from, not one read since
         kept = values[("one_dict", *key[1:])] = (row, dict(row))
     return dict(kept[1])
+
+
+class _OneColumn(tuple[Any, ...]):
+    name: str
+
+    def __getitem__(self, key: Any) -> Any:
+        return tuple.__getitem__(self, 0 if key == self.name else key)
+
+    def keys(self) -> list[str]:
+        return [self.name]
+
+
+def one_col(name: str, value: Any) -> Any:
+    """The row SQLite answers for a one-column SELECT, to `prime` with a value read another way: `row[0]` and
+    `row[name]` are the value and dict(row) is {name: value}. Callers of one statement share its row and may read it
+    either way, so a bare tuple or a wider row breaks one of them."""
+    row = _OneColumn((value,))
+    row.name = name
+    return row
+
+
+class _ProjectedRow(tuple[Any, ...]):
+    cols: tuple[str, ...]
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, str):
+            if key not in self.cols:
+                raise IndexError("No item with that key")  # as sqlite3.Row answers
+            key = self.cols.index(key)
+        return tuple.__getitem__(self, key)
+
+    def keys(self) -> list[str]:
+        return list(self.cols)
+
+
+def projected(row: Any, cols: tuple[str, ...]) -> Any:
+    """The row SQLite answers for a SELECT of just `cols`, to `prime` from a batch's wider row (one_col for several
+    columns). A batch also selects the key it groups by, which would move every column a caller reads by place."""
+    kept = _ProjectedRow(row[col] for col in cols)
+    kept.cols = cols
+    return kept
 
 
 def prime(c: Any, statement: str, found: Mapping[tuple[Any, ...], Any]) -> None:

@@ -175,9 +175,10 @@ def _session_target(auth, c, who, row, body):
     return agent
 
 
-def _needs_action_owner(c, who, row, body, session, replied, conv):
+def _needs_action_owner(c, who, row, body, session, replied, conv, *, mentions=None):
     """When `needs_action` is set without an explicit target (@mention, session, or reply), target the task's
-    owner bot if it is a readable bot other than the commenter."""
+    owner bot if it is a readable bot other than the commenter. `mentions` is whom the text @mentions, when the
+    caller has read them already."""
     from . import threads
 
     if not body.needs_action or session or replied:
@@ -185,42 +186,46 @@ def _needs_action_owner(c, who, row, body, session, replied, conv):
     owner = row["owner_id"]
     if not (H.is_bot(owner) and owner != who.actor and H.task_private_readable(c, owner, row)):
         return None
-    if conv and body.text and threads.mentions(c, conv, body.text, author=who.actor):
-        return None
-    return owner
+    if mentions is None:
+        mentions = threads.mentions(c, conv, body.text, author=who.actor) if conv and body.text else []
+    return None if mentions else owner
 
 
-def _recipients(c, who, row, body, session, replied):
+def _recipients(c, who, row, body, session, replied, *, conv=None, mentions=None):
     """Everyone a comment is written to, once its `to` (`session`) and Reply (`replied`) are checked: that agent, the
     author it answers, whom its text @mentions, and (with needs_action and no other target) the task's owner bot.
     The org rule check's audience reads this one list (`comment_audience`) in the preflight, the
-    write and Send anyway's replay."""
+    write and Send anyway's replay. `conv` and `mentions` are the task's thread and whom the text @mentions, when the
+    caller has read them already."""
     from . import threads
 
     out = [session]
     if replied and str(replied.get("sender_id") or "").startswith(("human:", "bot:")):
         out.append(replied["sender_id"])
-    conv = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
-    if conv and body.text:
-        out += [a for a, _ in threads.mentions(c, conv, body.text, author=who.actor)]
-    if owner := _needs_action_owner(c, who, row, body, session, replied, conv):
+    if mentions is None:
+        conv = conv or (H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None)
+        mentions = threads.mentions(c, conv, body.text, author=who.actor) if conv and body.text else []
+    out += [a for a, _ in mentions]
+    if owner := _needs_action_owner(c, who, row, body, session, replied, conv, mentions=mentions):
         out.append(owner)
     return [a for a in dict.fromkeys(out) if a and a != who.actor]
 
 
-def _addressed_bot(c, who, row, text, replied):
+def _addressed_bot(c, who, row, text, replied, *, conv=None, mentions=None):
     """The first bot a comment addresses (threads.plan): one it @mentions that reads the task, or the bot a
     person's Reply answers. A plain comment addresses nobody. On a task with no thread of its own (filed into a shared
-    chat) every comment goes to its holder bot (hubdb.task_comment)."""
+    chat) every comment goes to its holder bot (hubdb.task_comment). `conv` and `mentions` as in `_recipients`."""
     from . import task_followers, threads
 
-    conv = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
+    conv = conv or (H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None)
     if not conv:
         return None
     if not task_followers.thread_id(c, row):
         owner = row["owner_id"]
         return owner if H.is_bot(owner) and owner != who.actor else None
-    found = threads.with_reply_mention(c, conv, who.actor, replied, threads.mentions(c, conv, text, author=who.actor))
+    if mentions is None:
+        mentions = threads.mentions(c, conv, text, author=who.actor)
+    found = threads.with_reply_mention(c, conv, who.actor, replied, mentions)
     return next((a for a, _ in found if H.is_bot(a) and H.task_private_readable(c, a, row)), None)
 
 
@@ -229,16 +234,26 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     reader = reader or who
     mark = H.jobs_mark(c)
     task_id = auth.resolve_task(c, who, tid)
-    row = auth.task(c, who, task_id)
+    row = auth.task(c, who, task_id, tags=False)
+    from . import threads
     from .chat_goals import may_direct, own_room, set_goal
-    from .task_reads import comment_rights
+    from .task_reads import refuse_comment
 
-    comment_rights(c, auth, who, task_id)
+    refuse_comment(c, auth, who, row)
     session = _session_target(auth, c, who, row, body)
     replied = _reply_target(c, who, row, body)
+    # Whom the text @mentions is read once, for the rule check's audience and for the bot it wakes: nothing between the
+    # two changes it. A goal or a session message names its bot itself, so only a rule check needs it there.
+    conv, mentions = None, []
+    if rc is not None or not (session or body.delivery == "goal"):
+        conv = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
+        if conv and body.text:
+            mentions = threads.mentions(c, conv, body.text, author=who.actor)
     # The org rule check (backend/org_rule_check.py), applied before anything is written: held, nothing is.
-    also = _recipients(c, who, row, body, session, replied)
-    audience = s.rule_comment_audience(c, who, row, body.text, *also) if rc is not None else None
+    audience = None
+    if rc is not None:
+        also = _recipients(c, who, row, body, session, replied, conv=conv, mentions=mentions)
+        audience = s.rule_comment_audience(c, who, row, body.text, *also)
     replay = {"task": task_id, "body": body.model_dump(mode="json", by_alias=True)}
     if uploads:
         replay.update(body={"text": body.text, "to": body.to}, uploads=uploads)
@@ -266,13 +281,13 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
         bot = s.comment_bot(c, row)
         wake_owner = None
     else:
-        conv_row = H.conversation(c, row["conversation_id"]) if row.get("conversation_id") else None
-        wake_owner = _needs_action_owner(c, who, row, body, session, replied, conv_row)
-        bot = session or _addressed_bot(c, who, row, body.text, replied and replied["id"]) or wake_owner
+        wake_owner = _needs_action_owner(c, who, row, body, session, replied, conv, mentions=mentions)
+        answers = replied and replied["id"]
+        bot = session or _addressed_bot(c, who, row, body.text, answers, conv=conv, mentions=mentions) or wake_owner
     directs = who.role == "bot" or may_direct(c, who, row)
     if body.delivery in ("steer", "queue") and bot and not directs:
         raise Problem("delivery", "Only someone on this task can wake its bots: send it with defer", 403)
-    if body.delivery == "goal" and who.role != "bot" and not may_direct(c, who, row):
+    if body.delivery == "goal" and not directs:
         raise Problem("delivery", "Only someone on this task can set its goal: send it with defer", 403)
     # A goal is set in the task's own room only. In a chat the task was filed into, the goal is the chat's
     # (chat_goals.own_room), so nothing is saved and no control is queued or canceled there.
@@ -367,7 +382,7 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     msg = next(m for m in comments if m.get("id") == msg["id"])
     held = H.held_note(c, msg.get("recipient_id"), msg)
     waits = bot_to_bot.held_reason(msg)
-    if bot_to_bot.held_reason(msg):
+    if waits:
         way, due = "defer", None  # a bot's plain comment to a bot waits for its next run
     if body.delivery == "goal":
         way = None
@@ -389,9 +404,11 @@ def _own_turn(auth, c, who, tid):
     """Refuse a bot's comment on an open task from its turn on that task, whoever holds it: what it says goes in
     its reply, posted once at the end of the turn."""
     task_id = auth.resolve_task(c, who, tid)
-    row = H.task(c, task_id)
     found = c.execute("SELECT task_id FROM attempts WHERE id=?", (who.attempt_id,)).fetchone()
-    if row and found and found[0] == task_id and row["status"] == "open":
+    if not found or found[0] != task_id:
+        return
+    row = H.task_untagged(c, task_id)
+    if row and row["status"] == "open":
         raise Problem("own_turn", OWN_TURN, 409)
 
 
@@ -399,7 +416,7 @@ def _comment_audience(auth, rule_comment_audience, c, who, tid, body):
     """A comment's audience as the org rules read it, in the preflight and in Send anyway's replay; `comment_write`
     counts the same at the write. Its `to` and Reply are checked first, so a refused one is refused before any rule
     reads who it names."""
-    row = auth.task(c, who, auth.resolve_task(c, who, tid))
+    row = auth.task(c, who, auth.resolve_task(c, who, tid), tags=False)
     session = _session_target(auth, c, who, row, body)
     replied = _reply_target(c, who, row, body)
     found = _recipients(c, who, row, body, session, replied)
@@ -409,7 +426,7 @@ def _comment_audience(auth, rule_comment_audience, c, who, tid, body):
 def _asks_person(auth, c, who, tid, body):
     """Whether a comment @mentions a person (`org_rule_check.addresses_person`): a bot's such comment is its question
     to them, which a `kind:ask` org rule checks."""
-    row = auth.task(c, who, auth.resolve_task(c, who, tid))
+    row = auth.task(c, who, auth.resolve_task(c, who, tid), tags=False)
     return org_rule_check.addresses_person(c, who.actor, row.get("conversation_id"), body.text)
 
 
@@ -424,10 +441,11 @@ def task_comments(request: Request, tid: str, deps: Injected, session: str | Non
     store = deps.store
     auth = deps.auth
     visual_view = _services(request).visual_view
-    with store.read() as c:
+    # One snapshot: the task, the reader's checks, the comments and their visuals share read_cache's rows.
+    with store.read_transaction() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        auth.task(c, who, task_id, tags=False)
         agent = H.resolve_actor(c, session) if session else None
         if session and (not H.is_bot(agent) or teammate_access.Known(c, who, auth).unseen_of([agent])):
             raise Problem("validation", "No agent by that name", 422)  # the same answer whether or not it exists
@@ -547,10 +565,9 @@ async def upload_task_session_comment(request: Request, tid: str, deps: Injected
         if body.text:
             reject_probe(who, body.text)
         counsel.no_attachments(who, files)
-        with store.read() as c:
-            task_id = auth.resolve_task(c, who, tid)
-            comment_rights(c, auth, who, task_id)
-            _session_target(auth, c, who, auth.task(c, who, task_id), body.comment())
+        with store.read_transaction() as c:
+            row = comment_rights(c, auth, who, auth.resolve_task(c, who, tid))
+            _session_target(auth, c, who, row, body.comment())
         judged = checked["judged"] = message_rule_text(body.text, files)
         checked["rule"] = _check_comment(auth, s, who, tid, body.comment(), judged)
 
@@ -579,10 +596,10 @@ async def upload_task_session_comment(request: Request, tid: str, deps: Injected
 def task_tree(request: Request, tid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
+        auth.task(c, who, task_id, tags=False)
         ids = [r["id"] for r in H.descendants(c, task_id)]
         if not ids:
             return []
@@ -598,14 +615,15 @@ def task_tree(request: Request, tid: str, deps: Injected):
 def get_task_links(request: Request, tid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         task_id = auth.resolve_task(c, request.state.identity, tid)
-        auth.task(c, request.state.identity, task_id)
+        auth.task(c, request.state.identity, task_id, tags=False)
         return {"links": H.task_links(c, task_id)}
 
 
-def _readers_answer(auth, c, who, task_id):
-    row = H.task(c, task_id)
+def _readers_answer(auth, c, who, task_id, row=None):
+    """Who can see the task. `row`: the task as it is now, when the caller has read it since any change."""
+    row = H.task_untagged(c, task_id) if row is None else row
     private = H.task_private(c, row)
     view = teammate_access.Known(c, who, auth).task({**row, "readers": H.task_readers(row) if private else []})
     assignee = view.get("assignee_id")
@@ -625,11 +643,10 @@ def get_task_readers(request: Request, tid: str, deps: Injected):
     """Who can see the task: on a private one its requester, owner, person assignee and readers (docs/tasks.md)."""
     store = deps.store
     auth = deps.auth
-    with store.read() as c:
+    with store.read_transaction() as c:
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        auth.task(c, who, task_id)
-        return _readers_answer(auth, c, who, task_id)
+        return _readers_answer(auth, c, who, task_id, auth.task(c, who, task_id, tags=False))
 
 
 def _change_readers(deps: Deps, request, tid, body, what, **change):
@@ -640,9 +657,9 @@ def _change_readers(deps: Deps, request, tid, body, what, **change):
     def work(c):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if not H.task_private(c, row):
-            return {**_readers_answer(auth, c, who, task_id), "note": COMPANY_READERS_NOTE}
+            return {**_readers_answer(auth, c, who, task_id, row), "note": COMPANY_READERS_NOTE}
         if delegated_unconfirmed(who):
             # Agent Ops acting for a person changes who sees a task only on that person's own tap (a Confirm card).
             return request.app.state.agent_ops_propose(
@@ -651,7 +668,7 @@ def _change_readers(deps: Deps, request, tid, body, what, **change):
                 request.method,
                 f"/api/v2/tasks/{tid}/readers",
                 body.model_dump(exclude_none=True),
-                what + " “" + H.task(c, task_id)["title"] + "”",
+                what + " “" + row["title"] + "”",
             )
         H.set_task_readers(
             c,

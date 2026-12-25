@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { timelineKey } from '@/conversation';
 import { queryClient } from '@/data';
@@ -102,6 +102,40 @@ beforeEach(() => {
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
+
+describe('matching threads', () => {
+  const ask = (n: number, anchor?: string) => ({ ...item(n, 10 - n), sender: 'human:ana', ...(anchor ? { matching_thread_ref: anchor } : {}) }) as InboxItem;
+  const cards = () => screen.getAllByTestId('card').map((c) => c.textContent);
+  const group = () => within(screen.getByText('2 matching threads').closest('details')!);
+
+  it('keeps the remaining request in front after reading one matching thread', async () => {
+    answer = page([ask(1), ask(3), ask(2, 'thread:t1')]);
+    draw();
+    await screen.findByText('2 matching threads');
+    act(() => drawnWith.get('Thread 1')!.hold(ask(1), 'read'));
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+  });
+
+  it('shows one card for matching threads, names the reply destination, and keeps a picked sibling when its anchor goes', async () => {
+    answer = page([ask(1), ask(2, 'thread:t1'), ask(3)]);
+    const client = draw();
+    fireEvent.click(await screen.findByText('2 matching threads'));
+    expect(cards()).toContain('Thread 1');
+    expect(cards()).not.toContain('Thread 2');
+    expect(group().getByText('Replying to Thread 1')).toBeTruthy();
+    fireEvent.click(group().getByRole('button', { name: 'Thread 2' }));
+    await waitFor(() => expect(cards()).toContain('Thread 2'));
+    expect(group().getByText('Replying to Thread 2')).toBeTruthy();
+    expect(group().getByRole('button', { name: 'Thread 2' }).getAttribute('aria-current')).toBe('true');
+    expect(group().getByRole('button', { name: 'Thread 1' }).getAttribute('aria-current')).toBeNull();
+    answer = page([ask(2, 'thread:t1'), ask(3)]);
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(screen.queryByText('2 matching threads')).toBeNull());
+    expect(cards()).toContain('Thread 2');
+  });
+});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -121,6 +155,21 @@ function draw(open: Parameters<typeof InboxPage>[0] = {}) {
 }
 
 describe('the Inbox page', () => {
+  it('draws no card before the names it says are read, so none is first an id', async () => {
+    answer = page([item(1, 0.5)]);
+    let named = () => {};
+    const read = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+      if (pathname === '/api/v2/org') await new Promise<void>((r) => (named = r));
+      return read(input, init);
+    });
+    const client = draw();
+    await waitFor(() => expect(client.getQueryCache().findAll({ queryKey: ['inbox'] }).some((q) => q.state.status === 'success')).toBe(true));
+    expect(screen.queryByTestId('card')).toBeNull();
+    act(() => named());
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+  });
   it('says how many items the daily tidy cleared, in one line that opens the list, and nothing when none', async () => {
     answer = page([item(1, 0.5)]);
     tidied = {
@@ -138,6 +187,17 @@ describe('the Inbox page', () => {
     draw();
     await screen.findByTestId('card');
     expect(screen.queryByRole('button', { name: /^Tidied/ })).toBeNull();
+  });
+
+  it('leads to the Google sign-in when Gmail refused the mail, and only says so when Gmail did not answer', async () => {
+    answer = page([item(1, 0.5)], { mail_status: 'refused' });
+    draw();
+    expect((await screen.findByRole('link', { name: 'Reconnect Google' })).getAttribute('href')).toBe('/library/tools?tool=mailbox');
+    cleanup();
+    answer = page([item(1, 0.5)], { mail_status: 'unavailable' });
+    draw();
+    expect(await screen.findByText(/^Gmail didn't answer/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Reconnect Google' })).toBeNull();
   });
 
   it('keeps the card on screen when answers land and reorder the list, and says when it is still sorting', async () => {
@@ -166,9 +226,12 @@ describe('the Inbox page', () => {
     });
     draw();
     expect((await screen.findByTestId('card')).textContent).toBe('Thread 3');
+    // the queue beside it waits, to be drawn once in the full read's order
+    expect(screen.queryByRole('list', { name: 'Queue items' })).toBeNull();
     full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
     // Still on the first card: the full read's top card (a thread the quick read could not draw) takes its place.
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
+    expect(screen.getByRole('list', { name: 'Queue items' }).children).toHaveLength(4);
     expect(screen.getByText(/1 of 4/)).toBeTruthy();
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');

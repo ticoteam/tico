@@ -9,10 +9,11 @@ import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
+import { fmtWhen } from '@/lib';
 import { Section } from '@/pagekinds';
 import { Confirm, DateTimeField, More, OutsideLink, ReadBody } from './parts';
 import { actionQuery, actionsQuery, cancelAction, deletePost, postsQuery, refreshDelivery, reschedulePost } from './queries';
-import { dateLabel, decodeHtmlEntities, displayState, errorMessage, futureDate, inputDate, platformName, rows, text, timezone } from './values';
+import { decodeHtmlEntities, displayState, errorMessage, futureDate, inputDate, platformName, rows, text, timezone } from './values';
 
 type Post = { id: string; content: string; state: string; scheduled: string; platforms: Record<string, unknown>[]; error: string };
 function postOf(value: Record<string, unknown>): Post {
@@ -38,7 +39,7 @@ function PostRow({ post, admin, onDelete, onReschedule }: { post: Post; admin: b
             <OutsideLink url={target.platform_post_url ?? target.url}>{platformName(text(target.platform))}</OutsideLink>
           </Pill>
         ))}
-        {post.scheduled && <time dateTime={post.scheduled}>{dateLabel(post.scheduled)}</time>}
+        {post.scheduled && <time dateTime={post.scheduled}>{fmtWhen(post.scheduled)}</time>}
       </div>
       {post.error && <div className="social-muted">{post.error}</div>}
       {post.platforms.map((target) => target.error_message && target.error_message !== post.error

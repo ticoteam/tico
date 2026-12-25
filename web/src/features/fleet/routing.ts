@@ -1,4 +1,10 @@
-/* What /fleet reads for its address: no components here (the route tree imports this file). */
+import type { QueryClient } from '@tanstack/react-query';
+import { directoryQuery, meQuery } from '@/data';
+import { allPlansQuery } from '@/features/alignment/routing';
+import { goalsTreeQuery } from '@/features/company/routing';
+import { latestUpdatesQuery } from '@/features/threads/routing';
+
+/* What /fleet reads before it is drawn, and its address: no components here (the route tree imports this file). */
 
 export interface FleetSearch {
   /** Group by goals; Org when left out. */
@@ -34,3 +40,8 @@ export function validateFleetSearch(raw: Record<string, unknown>): FleetSearch {
   if (q) out.q = q;
   return out;
 }
+
+/** Home is drawn once, on the person's own card, with its teammates, goals, updates and plans: each changes the height of the cards. A read that
+    failed does not hold the page: it has a Retry for each. */
+export const loadHome = (qc: QueryClient) =>
+  Promise.allSettled([qc.ensureQueryData(directoryQuery), qc.ensureQueryData(meQuery), qc.ensureQueryData(goalsTreeQuery), qc.ensureQueryData(latestUpdatesQuery), qc.ensureQueryData(allPlansQuery)]);

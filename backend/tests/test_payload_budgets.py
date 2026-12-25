@@ -392,7 +392,7 @@ def test_company_floor_stays_under_its_budget_with_many_holders(api):
 
 
 def test_monitor_activity_page_is_byte_capped_and_drops_tool_output(api):
-    """Settings › Monitor lists stay under LIST_BYTES and never carry raw tool stdout."""
+    """Settings > Status > Monitor lists stay under LIST_BYTES and never carry raw tool stdout."""
     from backend import debug_monitor
 
     store = api.app.state.store

@@ -11,7 +11,7 @@
 .lnk:hover{text-decoration-color:var(--ink)}
 .fold{display:flex;align-items:center;gap:var(--s-1h);height:22px;margin:0 0 var(--s-0);padding:0;border:0;background:none;color:var(--muted);font-size:var(--t-sm);position:relative}
 .fold .ico{width:12px;height:12px}
-.fold time{color:var(--faint);font-variant-numeric:tabular-nums}
+.fold time{color:var(--muted);font-variant-numeric:tabular-nums}
 .day.is-new{color:var(--ink);font-weight:var(--w-strong)}
 .day.is-new::before,.day.is-new::after{background:var(--line-strong)}
 
@@ -52,10 +52,12 @@
 
 /* a message being written wraps in its box; it is never cut */
 .composer.is-typing{align-items:flex-end;padding-bottom:var(--s-1h);padding-top:var(--s-1h)}
-.composer.is-typing .composer-text{white-space:normal;overflow:visible;line-height:1.4;padding:var(--s-1h) 0;align-self:center}
+/* pre-wrap: Safari shows no line break in a textarea whose white-space is normal */
+.composer.is-typing .composer-text{white-space:pre-wrap;overflow:visible;line-height:1.4;padding:var(--s-1h) 0;align-self:center}
 
-/* the message box is a textarea that grows with what is typed (the mock draws it as text) */
-textarea.composer-text{border:0;outline:0;background:none;padding:0;font-family:inherit;font-size:var(--t-chat);font-weight:inherit;font-feature-settings:inherit;line-height:inherit;color:var(--ink);resize:none;field-sizing:content;max-height:40dvh;overflow-y:auto;scrollbar-width:none}
+/* the message box is a textarea that grows with what is typed (the mock draws it as text), to a share of what a phone's
+   keyboard (--kb) leaves in sight, so its Send stays above the keys */
+textarea.composer-text{border:0;outline:0;background:none;padding:0;font-family:inherit;font-size:var(--t-chat);font-weight:inherit;font-feature-settings:inherit;line-height:inherit;color:var(--ink);resize:none;field-sizing:content;max-height:calc((100dvh - var(--kb,0px))*.4);overflow-y:auto;scrollbar-width:none}
 textarea.composer-text::placeholder{color:var(--muted)}
 .composer.is-typing textarea.composer-text{overflow-y:auto}
 /* iPhone Safari zooms into a field under 16px (platforms.md 2) */
@@ -64,7 +66,7 @@ textarea.composer-text::placeholder{color:var(--muted)}
 html[data-layout="cards"] textarea.composer-text{padding-block:var(--s-3)}
 /* the names after an @: a menu over the box, from its left edge, as wide as a menu and never wider than the box */
 .composer{position:relative}
-.menu.mention-pop{position:absolute;left:0;bottom:calc(100% + var(--s-1h));z-index:var(--z-overlay);width:min(320px,100%);max-height:min(320px,40dvh);overflow-y:auto}
+.menu.mention-pop{position:absolute;left:0;bottom:calc(100% + var(--s-1h));z-index:var(--z-overlay);width:min(320px,100%);max-height:min(320px,(100dvh - var(--kb,0px))*.5);overflow-y:auto}
 .composer input[type=file]{display:none}
 /* the files waiting to go: a picture or video as its own small tile, any other file as its name; a press removes it */
 .composer-drop{display:contents}
@@ -74,7 +76,7 @@ html[data-layout="cards"] textarea.composer-text{padding-block:var(--s-3)}
    still opens, and 26px (--reach) past it above and to the right. The tray keeps that much room above, to the right
    and between tiles, so no picture paints over another's X and no X over the next picture. A full tray (25 files)
    scrolls inside at most two rows and a peek of the third, so the box and Send stay on a short phone's screen. */
-.composer-tray{--reach:calc(var(--s-6) + var(--s-0));display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--reach));max-width:100%;padding:calc(var(--reach)) calc(var(--reach)) 0 0;max-height:min(calc(var(--reach) * 3 + 56px * 2 + var(--s-5)),30dvh);overflow-y:auto;overscroll-behavior:contain}
+.composer-tray{--reach:calc(var(--s-6) + var(--s-0));display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--reach));max-width:100%;padding:calc(var(--reach)) calc(var(--reach)) 0 0;max-height:min(calc(var(--reach) * 3 + 56px * 2 + var(--s-5)),(100dvh - var(--kb,0px))*.3);overflow-y:auto;overscroll-behavior:contain}
 .composer-tray .file{margin-top:0;border:0}
 .composer-file{max-width:100%;padding-right:var(--s-1)}
 .composer-file .ico{flex:none}
@@ -158,7 +160,7 @@ html[data-layout="cards"] :is(.head-face,a.head-name)::before{content:"";positio
 html[data-layout="cards"] a.head-name::before{inset:-12px 0}
 html[data-layout="cards"] .head-who>b:only-child:has(>a.head-name){padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
-button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+button.head-name:focus-visible{outline-offset:var(--focus-gap-in)}
 
 /* Copy and Reply on the message under the pointer, at its top corner; a phone has the long press instead. On a
    same-sender message with no author row it may cover the end of the first line while shown, as Reply always has: no
@@ -195,7 +197,6 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .lchip{display:inline;margin:0 calc(var(--s-0) / 2);padding:var(--s-0) var(--s-1h);border-radius:var(--r-chip);background:var(--well);color:var(--ink);font-size:var(--t-sm);text-decoration:none;-webkit-box-decoration-break:clone;box-decoration-break:clone;transition:background var(--dur-fast) var(--ease)}
 .lchip:hover{background:var(--well-2)}
 .lchip .ico{display:inline-block;width:13px;height:13px;margin-right:var(--s-1);vertical-align:-2px;color:var(--muted)}
-.lchip:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 .bubble .lchip{background:var(--well-2)}
 
 /* under the words: pictures, files, and pages small and live */
@@ -215,7 +216,6 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .pics:not(.is-1) .pic{aspect-ratio:4/3}
 .pics.is-3 .pic:first-child{grid-row:span 2;aspect-ratio:auto}
 .pic-more{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim);color:var(--on-scrim);font-size:var(--t-md);font-weight:var(--w-strong)}
-.pic:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 
 /* a page small and live: its own drawing at a quarter, in a sandbox, under a one-line foot */
 .pcard{position:relative;display:grid;grid-template-columns:minmax(0,1fr);width:min(100%,360px);border-radius:var(--r-card);overflow:hidden;box-shadow:inset 0 0 0 1px var(--line-strong);background:var(--surface)}
@@ -231,7 +231,7 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .pcard-hit{position:absolute;inset:0;padding:0;border:0;background:none;cursor:zoom-in;border-radius:var(--r-card)}
 .pcard:hover .pcard-foot{background:var(--hover)}
 .pcard:hover .pcard-foot .ico.end{opacity:1}
-.pcard-hit:focus-visible{outline:var(--focus-ring);outline-offset:calc(var(--focus-gap) * -1)}
+.pcard-hit:focus-visible{outline-offset:var(--focus-gap-in)}
 @media (hover:none){.pcard-foot .ico.end{opacity:1}}
 /* a PDF: the top of its first page fills the card; a video: its frame letterboxed on the dim, a play mark over it, and
    the player in the same place once tapped */
@@ -242,7 +242,7 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .pcard.is-video .pcard-view{aspect-ratio:16/9;background:var(--scrim);border-bottom:0}
 .pcard.is-video .pcard-view>video,.pcard-play img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .pcard-play{position:absolute;inset:0;display:grid;place-items:center;padding:0;border:0;background:none;cursor:pointer}
-.pcard-play:focus-visible{outline:var(--focus-ring);outline-offset:calc(var(--focus-gap) * -1)}
+.pcard-play:focus-visible{outline-offset:var(--focus-gap-in)}
 .pcard-mark{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:var(--scrim);color:var(--on-scrim);transition:transform var(--dur-fast) var(--ease)}
 .pcard-mark .ico{width:22px;height:22px}
 .pcard-play:hover .pcard-mark{transform:scale(1.08)}
@@ -311,12 +311,19 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .msg-meta .msg-rpl{align-self:center;margin:calc(-1 * var(--s-1)) 0;color:var(--muted)}
 /* a phone draws Reply 44 tall: it stays out of the line's height, so the face, name and time share a centre */
 html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
+/* with a pointer, a narrow column keeps room at the row's end for Copy (and Read or Withdraw), so they never land on ↩ */
+@media (hover:hover){
+  .msg:not(.is-mine) .msg-meta:has(.msg-rpl){padding-right:calc(var(--ctl-sm) - var(--s-1h))}
+  .msg:not(.is-mine):has(.msg-meta .msg-rpl)>.msg-acts{right:calc(-1 * var(--s-1h))}
+  .msg:not(.is-mine) .msg-meta .msg-rpl{margin-left:calc(-1 * var(--s-2h))}
+  .msg:not(.is-mine):has(> .msg-acts > .ib ~ .ib) .msg-meta:has(.msg-rpl){padding-right:calc(2 * (var(--ctl-sm) + var(--s-0)))}
+}
 .msg-meta .msg-turn{align-self:center}
 /* a long message folds at about forty lines with a soft bottom fade (overridable via --msg-fold-lines); Read all opens it full screen */
 .msg-body.is-folded{max-height:calc(var(--msg-fold-lines,40) * 1lh);overflow:hidden;-webkit-mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent);mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent)} /* stylelint-disable-line color-no-hex -- mask */
 .msg-readall{display:inline-flex;align-items:center;margin-top:var(--s-1);padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-sm);font-weight:var(--w-strong);position:relative;transition:color var(--dur-fast) var(--ease)}
 .msg-readall:hover{color:var(--ink)}
-.msg-readall:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap);border-radius:var(--r-chip)}
+.msg-readall:focus-visible{border-radius:var(--r-chip)}
 :where(html[data-layout="cards"]){
   .msg-readall::before{content:"";position:absolute;inset:-10px -8px}
 }
@@ -325,20 +332,18 @@ html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 .stream-ev-ico{flex:none;display:grid;place-items:center;width:22px;color:var(--faint)}
 .stream-ev-ico>.ico{width:12px;height:12px;transition:transform var(--dur) var(--ease)}
 .stream-ev[aria-expanded="true"]>.stream-ev-ico>.ico{transform:rotate(90deg)}
-/* who, what and when stand apart by the gap, never a middle dot; what happened gives way first, the time stays */
-.stream-ev-text{display:flex;align-items:baseline;gap:var(--s-1h);min-width:0;white-space:nowrap}
-.stream-ev-text>*{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.stream-ev-text>.stream-ev-what{flex:0 1 auto}
-.stream-ev-text>b{flex:0 2 auto}
-.stream-ev-text>.stream-ev-at{flex:none;color:var(--faint)}
-.stream-ev-text>.stream-ev-via{flex:none;color:var(--faint)}
+/* who, what and when stand apart by the gap, never a middle dot; in a narrow column they take a second line whole */
+.stream-ev-text{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s-1h);min-width:0}
+.stream-ev-text>*{min-width:0;overflow-wrap:break-word}
+.stream-ev-text>.stream-ev-at{flex:none;color:var(--muted)}
+.stream-ev-text>.stream-ev-via{flex:none;color:var(--muted)}
 .stream-ev-text>.stream-ev-to{flex:none;align-self:center;width:12px;height:12px;color:var(--faint)}
 .stream-ev-text b{font-weight:var(--w-strong);color:var(--ink-2)}
 .stream-ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 /* a bundle's rows on a rule of their own under its text, as a feed's rows (feedLines.css .feed-rows) */
-/* why the line above happened, under its words: never cut mid-word sideways, two lines at most (the whole on hover) */
-.stream-ev-detail{margin:var(--s-1) 0 0 calc(22px + var(--s-2h));color:var(--faint);font-size:var(--t-sm);line-height:1.4;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* why the line above happened, under its words: never cut mid-word sideways, four lines at most (the whole on hover) */
+.stream-ev-detail{margin:var(--s-1) 0 0 calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);line-height:1.4;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0 calc(22px + var(--s-2h));padding-left:var(--s-2h);border-left:2px solid var(--line);color:var(--muted);font-size:var(--t-sm);list-style:none}
 .stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
@@ -350,9 +355,11 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 [data-motion="off"] .vl-item.is-lit{animation:none;background:var(--well)}
 
 /* whom a task's Comments box writes to: a chip at the start of the box, × takes it away (paradigms v3.2 composer token) */
-.composer-aim{flex:none;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}
+.composer-aim{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;min-height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm)}
 .composer.is-typing .composer-aim{align-self:center}
-.composer-aim-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* a narrow box wraps the name on the chip, inside the box's own height, before it cuts the box's hint */
+.composer-aim+textarea.composer-text{min-width:8ch}
+.composer-aim-text{min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:break-word;line-height:1.15}
 .composer-aim.is-at .composer-aim-text{font-weight:var(--w-strong)}
 .composer-aim-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--r-pill);background:none;color:var(--muted);cursor:pointer;position:relative}
 .composer-aim-x .ico{width:12px;height:12px}

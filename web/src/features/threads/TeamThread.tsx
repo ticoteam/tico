@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Conversation, MessageBones, type ChatMessage } from '@/conversation';
+import { ChatBones, Conversation, type ChatMessage } from '@/conversation';
 import { useDirectory } from '@/data';
 import { callCard } from '@/features/calls/exports';
 import { groupsQuery, teamSlug } from '@/features/team/routing';
@@ -79,7 +79,7 @@ export function TeamThread({ who, message }: TeamThreadProps) {
       <ReadFault what="This thread" reads={[groups, thread]} />
     );
   if (groups.data && !group) return <Empty icon="people" title="No such team" />;
-  if (!thread.data) return <MessageBones />;
+  if (!thread.data) return <ChatBones page />;
   const t = thread.data;
   return <Conversation key={t.id} id={t.id} variant="page" focus={message} title={group?.name} card={teamCard} canPost={t.me?.can_post !== false} readOnly={readOnlyOf(t)} extra={extra} />;
 }

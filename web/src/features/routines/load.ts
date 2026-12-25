@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { firstRead, inTime } from '@/data';
 import { ROUTINE_STATES, RULE_ACTIONS, RULE_SCOPES, RULE_TABS, RUNS_RANGE, type RuleScope } from './addresses';
 import type { ListeningSearch } from './ListeningPage';
 import {
@@ -113,9 +114,7 @@ export function loadRules(qc: QueryClient, search: RulesSearch): Promise<unknown
   void qc.prefetchQuery(teamsQuery);
   void qc.prefetchQuery(orgRulesQuery('active'));
   void qc.prefetchQuery(stageRulesQuery('active'));
-  void qc.prefetchQuery(orgRulesQuery('suggested'));
-  void qc.prefetchQuery(stageRulesQuery('suggested'));
-  return qc.ensureInfiniteQueryData(
+  const rules = qc.ensureInfiniteQueryData(
     monitorsInventoryInfiniteQuery({
       scope: search.scope ?? 'all',
       action: search.action ?? '',
@@ -123,6 +122,9 @@ export function loadRules(qc: QueryClient, search: RulesSearch): Promise<unknown
       who: search.who ?? '',
     }),
   );
+  // the bar of suggested rules stands over the table: read with it, so it never pushes the table down
+  const suggested = Promise.all([firstRead(qc, orgRulesQuery('suggested')), firstRead(qc, stageRulesQuery('suggested'))]);
+  return Promise.all([rules, inTime(suggested, 1500)]);
 }
 
 export function loadListening(qc: QueryClient, search: ListeningSearch): Promise<unknown> {

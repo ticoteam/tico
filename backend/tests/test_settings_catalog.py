@@ -5,6 +5,7 @@ Ana owns the company, Ben is an admin, Cara is a member (the base fixture).
 """
 
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,8 @@ from backend.store import H, Problem
 from backend.tests.helpers.api import get, post  # noqa: F401  (fixture)
 from backend.tests.helpers.mcp import call as mcp
 from backend.tests.helpers.member_bots import agent_ops, finish, turn  # noqa: F401  (fixtures)
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_every_team_rule_has_an_entry_and_every_entry_is_well_formed():
@@ -33,6 +36,37 @@ def test_every_team_rule_has_an_entry_and_every_entry_is_well_formed():
             path = settings_catalog.probe(e)
             assert valid_operation(e.method, path, None, "botops"), e.key
     assert agent_ops_act  # the classifier the confirm check leans on stays importable
+
+
+def _places():
+    """{menu word: the pages under it}, as the app's own menu and Settings list them."""
+    menu, places = (ROOT / "web/src/shell/desk/model.ts").read_text(), {}
+    for group in re.split(r"\n  \{", menu)[1:]:
+        labels = re.findall(r"label: '([^']+)'", group)
+        if "pages: [" in group and labels:
+            places[labels[0]] = labels[1:]
+    places["Settings"] = re.findall(
+        r"\['[a-z-]+', '([^']+)'\]", (ROOT / "web/src/features/settings/sections.ts").read_text()
+    )
+    return places
+
+
+def test_every_place_the_server_and_tico_name_is_on_the_screen():
+    """ "Add one in Library > Apps" is no help once Apps goes by another name: a renamed page fails here."""
+    places = _places()
+    assert {"Alignment", "Automations", "Library", "Company", "Settings"} <= set(places)
+    named = re.compile(
+        r"\b(" + "|".join([*places, "Tools", "Usage", "Limits"]) + r") (?:>|›|&gt;) ([A-Z][\w&;]*(?: [\w&;]+)*)"
+    )
+    wrong = [
+        f"{path.relative_to(ROOT)}: {found[0]}"
+        for base in ("backend", "clients")
+        for path in sorted((ROOT / base).rglob("*.py"))
+        if "tests" not in path.parts
+        for found in named.finditer(path.read_text())
+        if not found[2].startswith(tuple(places.get(found[1], ())) or ("-",))
+    ]
+    assert not wrong, "\n".join(wrong)
 
 
 def _owner(via="botops"):
@@ -77,7 +111,7 @@ def test_the_theme_is_found_but_has_no_request_to_plan():
 def test_find_lists_members_add_bots_and_keys_with_its_place_and_class(api):
     found = get(api, "settings/catalog?q=keys")["settings"]
     rule = next(s for s in found if s["key"] == "team.rules.members_add_bots_and_keys")
-    assert rule["class"] == "confirm" and rule["where"].startswith("Settings >")
+    assert rule["class"] == "confirm" and rule["where"].startswith("Alignment >")
     assert rule["card"].endswith(ENTRY("team.rules.members_add_bots_and_keys").card)
     # Retired rules and old names are not settings to find or set any more (cleared in Settings, not set).
     sql_keys = {s["key"] for s in get(api, "settings/catalog?q=sql")["settings"]}
@@ -93,8 +127,7 @@ def test_a_cloud_machine_size_is_found_by_its_words_and_named_for_a_bot_opens_th
     for words in ("size", "xlarge", "bigger machine", "more room"):
         keys = [s["key"] for s in get(api, "settings/catalog?q=" + words)["settings"]]
         assert {"bot.cloud_machine", "cloud.shared_machine"} <= set(keys), words
-    # Named for a bot (its Size row is on the bot's own Settings, Computer), the link opens that page; a search with no
-    # bot named opens Settings > Bots, whose bot editor holds the same rows.
+    # Named for an agent, the link opens that agent's own Settings; a search with none named opens the list of them.
     own = get(api, "settings/catalog/bot.cloud_machine?bot=ops")["setting"]
     assert own["card"].endswith("#/bot/ops/settings")
     assert get(api, "settings/catalog/bot.cloud_machine")["setting"]["card"].endswith("#/settings/bots")
@@ -151,16 +184,26 @@ def test_a_person_only_setting_gets_the_reason_and_the_cards_link(api, agent_ops
 def test_someone_without_the_rights_is_told_who_can(api, agent_ops):
     cara = turn(api, agent_ops, person="cara-test", text="Set the release to 09:30")
     err, refused = mcp(api, "tico_settings_set", {"key": "release.times", "value": "09:30"}, cara["token"])
-    assert err and "owner or an admin" in str(refused), refused
+    assert err and 'Only the owner or an admin can change "Release times"' in str(refused), refused
     err, shown = mcp(api, "tico_settings_show", {"key": "release.times"}, cara["token"])
     assert not err and shown["you_may"] is False and "admin" in shown["setting"]["who_may"], shown
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: e.key)
+def test_every_refusal_reads_as_one_sentence_with_the_settings_name_quoted(entry):
+    said = settings_catalog.refusal(entry, "https://tico.example", {"bot": "botops"}).detail
+    if entry.who == "self":
+        assert said.startswith(f'Each person changes "{entry.name}" for themselves (')
+    else:
+        assert said.startswith("Only ") and f' can change "{entry.name}" (' in said, said
+    assert "https://tico.example/#/" in said
 
 
 def test_show_a_bots_spend_limit_and_who_may_change_it_and_a_member_changes_a_direct_setting(api, agent_ops):
     ana = turn(api, agent_ops, person="ana-test", text="What are Agent Ops' spend limits?")
     err, shown = mcp(api, "tico_settings_show", {"key": "bot.limit.usd", "bot": "botops"}, ana["token"])
     assert not err and "value_error" not in shown and isinstance(shown["value"], dict), shown
-    assert shown["setting"]["who_may"].startswith("The bot's owners") and shown["you_may"] is True, shown
+    assert shown["setting"]["who_may"].startswith("The agent's owners") and shown["you_may"] is True, shown
     finish(api, agent_ops, ana)
     cara = turn(api, agent_ops, person="cara-test", text="Make a task tag called Orders")
     err, done = mcp(

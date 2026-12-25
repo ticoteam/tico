@@ -8,6 +8,7 @@ list. Health splits the same queue over every job (`health.queue_counts`)."""
 from . import task_privacy as privacy
 from . import read_cache
 from . import providers
+from . import task_models
 from .harnesses import is_external, resolve_harness
 from .shared_bots import _json, source_of
 from .store import H
@@ -165,6 +166,12 @@ def task_flow(c, tasks_by_bot, who=None):
     another task or room counts in neither. What a task waits on is read only for the tasks it decides: the readable
     ones with no live run, on the engine (one off it waits on nothing, waiting_on_many), which a snooze or a bot that
     cannot run does not settle already (`_never_its_turn`), not every open task."""
+    from . import counsel
+
+    # A person acting as themselves reads every company task but a copied page's (hubdb.task_private_readable), so only
+    # their private tasks and those copies are checked one by one. A run or a bot is checked on every task.
+    plain = who is not None and H.is_human(who.actor) and not (who.attempt_id or who.task_actor)
+    copies = counsel.page_copies(c) if plain else {}
     live = _live_runs(c, list(tasks_by_bot))
     snoozed, stopped = _never_its_turn(c, tasks_by_bot)
     going, pending = {}, {}
@@ -172,7 +179,8 @@ def task_flow(c, tasks_by_bot, who=None):
         running, rooms = live.get(bot, (set(), set()))
         going[bot], pending[bot] = 0, []
         for row in tasks:
-            if who is not None and not privacy.task_readable(c, who, row):
+            company = plain and row["private"] == 0 and row["id"] not in copies
+            if who is not None and not company and not privacy.task_readable(c, who, row):
                 continue
             if row["id"] in running or (row.get("conversation_id") and row["conversation_id"] in rooms):
                 going[bot] += 1
@@ -192,12 +200,13 @@ def task_flow(c, tasks_by_bot, who=None):
 
 
 class BotRows:
-    def __init__(self, c, who, slugs, readable, activity=True, fields=None):
+    def __init__(self, c, who, slugs, readable, activity=True, fields=None, visible_sql=None):
         """`slugs`: the bots shown; `readable`: those the caller may read, whose activity is read too unless
         `activity` is False. `fields`: the activity fields the answer keeps (GET /api/v2/bots?fields=), None for all;
-        only what those need is read."""
+        only what those need is read. `visible_sql`: `who`'s task rule (Auth.task_sql), which leaves the private tasks
+        they may not read out of the query for `task_flow`."""
         privacy.snapshot(c)
-        slugs = list(dict.fromkeys(slugs))
+        self.slugs = slugs = list(dict.fromkeys(slugs))
         read = [slug for slug in slugs if slug in readable]
         wanted = None if fields is None else set(fields)
         self.wants = lambda *names: wanted is None or any(name in wanted for name in names)
@@ -246,12 +255,16 @@ class BotRows:
             if self.wants("task_flow"):
                 from . import waiting_on as W
 
+                # The rule narrows private tasks alone: it also hides a company task a bot they may not read asked for,
+                # which counts here. `task_flow` still checks each private task it leaves.
+                rule = f" AND (coalesce(private,1)=0 OR ({visible_sql}))" if visible_sql else ""
                 stored = []
                 for part in H.chunks(read):
                     stored += c.execute(
                         f"SELECT {W.SLIM_TASK_COLUMNS} FROM tasks WHERE owner_id IN ("
                         + ",".join("?" * len(part))
-                        + ") AND status='open'",
+                        + ") AND status='open'"
+                        + rule,
                         ["bot:" + slug for slug in part],
                     ).fetchall()
                 tasks = {}
@@ -292,6 +305,13 @@ class BotRows:
         if not hasattr(self, "_providers"):
             self._providers = providers.load(c, settings)
         return self._providers
+
+    def ok_askers(self, c):
+        """The bots of the answer that have asked a person for an OK (task_models.ok_askers), read once, when first
+        asked for."""
+        if not hasattr(self, "_ok_askers"):
+            self._ok_askers = task_models.ok_askers(c, self.slugs)
+        return self._ok_askers
 
     def model(self, c, settings, declared):
         """The model a bot with config `declared` runs on (providers.bot_choice), the company's choice read once."""

@@ -49,6 +49,15 @@ def goal(conn, goal_id):
     return H._one(conn, "SELECT * FROM goals WHERE id=?", (goal_id,))
 
 
+def goals_by_ids(conn, ids):
+    """{goal id: its row} for those of `ids` there are, read together."""
+    out = {}
+    for part in H.chunks(sorted({i for i in ids if i})):
+        rows = conn.execute(f"SELECT * FROM goals WHERE id IN ({','.join('?' * len(part))})", part)
+        out.update((row["id"], row) for row in H._rows(rows))
+    return out
+
+
 def restricted_owner(conn, owner_id):
     """Whether a goal belongs to a bot not everyone may Read: its goals are its work, shown only to its readers
     (goal_routes.readable_goals). People's and the company's goals are the team's."""
@@ -179,11 +188,17 @@ def for_actor(conn, actor, roster=None, entries=None, archived=()):
             if parent["id"] not in seen:
                 seen.add(parent["id"])
                 above.append(parent)
-    below = []
-    for report in reports_of(actor, roster, entries, archived, True):
-        below.extend(goals(conn, owner=report, live_only=True))
+    below = {report: [] for report in reports_of(actor, roster, entries, archived, True)}
+    for part in H.chunks(below):
+        rows = conn.execute(
+            f"SELECT * FROM goals WHERE owner_id IN ({','.join('?' * len(part))}) "
+            "AND (status IS NULL OR status NOT IN ('done','dropped')) ORDER BY owner_id, rank, created_at",
+            part,
+        )
+        for row in H._rows(rows):
+            below[row["owner_id"]].append(row)
     company = goals(conn, owner=COMPANY, live_only=True) if not mine and not above else []
-    return {"owner": actor, "goals": mine, "chain": above, "reports": below, "company": company}
+    return {"owner": actor, "goals": mine, "chain": above, "reports": sum(below.values(), []), "company": company}
 
 
 # ----------------------------------------------------------------------------- the org chart
@@ -753,13 +768,14 @@ def _payload_error(conn, kind, goal_id, payload):
     return None
 
 
-def card(conn, p, hidden):
+def card(conn, p, hidden, known=None):
     """What a goal suggestion card says beside the payload: the goal's title, and Now / Proposed for new wording.
     `hidden`: owners whose goals the reader may not read (backend/goal_routes.py hidden_owners); nothing of theirs is
-    read in."""
+    read in. `known`: {id: goal} holding the suggestion's goal if there is one, for a caller that read many together."""
     pl, kind = p.get("payload") or {}, p["kind"]
     seen = lambda record: record if record and record["owner_id"] not in hidden else None
-    row = seen(goal(conn, p["goal_id"]) if p.get("goal_id") else None)
+    gid = p.get("goal_id")
+    row = seen(known.get(gid) if known is not None else goal(conn, gid) if gid else None)
     out = {"goal_title": row and row["title"]}
     if kind == "goal_wording" and row:
         # Every field yes writes (update writes any that is not None): an empty body clears the description.

@@ -413,10 +413,10 @@ describe('tasks', () => {
     expect(syncable()).toBe(true);
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
-    // a link change the task's view shows also writes the task: that one reads both again
+    // a link change the task's view shows also writes the task: that one reads the task again, and moves no list
     FakeEventSource.last.feed(frame(903, 'tasks', { seq: 903, actor: 'human:p1', at: AT, id: 't2', kind: 'update', kinds: ['link', 'update'], task: task('t2', { links: moved, version: 4 }) }));
     flushFrame();
-    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
     expect(syncable()).toBe(true);
   });
 
@@ -453,6 +453,62 @@ describe('tasks', () => {
     FakeEventSource.last.feed(taskFrame(960, task('t1', { version: 4, status_line: 'paused' }), 'status'));
     flushFrame();
     expect(queryClient.getQueryData(open)).toBe(held);
+  });
+
+  describe('an edit that moves no task', () => {
+    const board = ['tasks', 'list', { pipeline: 'p1', status: 'open', per_stage_limit: 2, counts: 'stage', brief: true }];
+    const at = (id: string, over: Record<string, unknown> = {}) => task(id, { pipeline_id: 'p1', stage_id: 's1', created_at: '2026-09-01T00:00:00Z', ...over });
+    const held = () => ({ tasks: [at('t1', { rank: 1 }), at('t2', { rank: 2 }), at('t5', { stage_id: 's2', rank: 1 })], counts: { total: 9, stage: { s1: 8, s2: 1 } } });
+    let seq = 900;
+    /** Whether the board, read at change `cursor`, is read again after one change. */
+    const reads = (t: ReturnType<typeof task>, kinds = ['update'], key: unknown[] = board, cursor = 900) => {
+      seq++;
+      resetPatchState();
+      queryClient.setQueryData(key, { ...held(), cursor: `${cursor}.x` });
+      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: t.id, kind: kinds.at(-1), kinds, task: t }));
+      flushFrame();
+      return queryClient.getQueryState(key)?.isInvalidated;
+    };
+    beforeEach(() => void (seq = 900));
+    const row = (id: string) => queryClient.getQueryData<TaskList<ReturnType<typeof task>>>(board)?.tasks.find((t) => t.id === id);
+
+    it('goes on its card and reads no list again', () => {
+      expect(reads(at('t2', { rank: 2, version: 2, note: 'Halfway' }))).toBe(false);
+      expect(row('t2')).toMatchObject({ note: 'Halfway', version: 2 });
+      for (const kinds of [['files'], ['tags', 'update'], ['update', 'visit'], ['answer']]) expect(reads(at('t2', { rank: 2, version: 2 }), kinds), kinds.join()).toBe(false);
+    });
+
+    it('reads the list again when the card may move, or the change is to more than its own row', () => {
+      for (const over of [{ stage_id: 's2' }, { rank: 0.5 }, { status: 'done' }, { owner_id: 'bot:b9' }, { snoozed: true }, { title: 'Renamed' }])
+        expect(reads(at('t2', { rank: 2, version: 2, ...over })), JSON.stringify(over)).toBe(true);
+      for (const kind of ['relation', 'snooze', 'insert', 'roles']) expect(reads(at('t2', { rank: 2, version: 2 }), ['update', kind]), kind).toBe(true);
+      // a list narrowed by more than its columns: only the server knows whether an edit still matches it
+      expect(reads(at('t2', { rank: 2, version: 2 }), ['update'], ['tasks', 'list', { pipeline: 'p1', status: 'open', search: 'ship' }])).toBe(true);
+    });
+
+    it('reads nothing for a task the list leaves out: past the rows read of its stage, or snoozed', () => {
+      expect(reads(at('t9', { rank: 7 })), 'past the end').toBe(false);
+      expect(reads(at('t9', { rank: null })), 'unranked, after every ranked one').toBe(false);
+      expect(reads(at('t9', { rank: 1.5 })), 'among the rows read').toBe(true);
+      expect(reads(at('t9', { rank: 7 }), ['update', 'visit']), 'maybe moved here').toBe(true);
+      expect(reads(at('t9', { rank: 7, stage_id: 's2' })), 'a stage read whole').toBe(true);
+      expect(reads(at('t9', { rank: 7, stage_id: 's2', snoozed: true })), 'snoozed').toBe(false);
+      expect(row('t9')).toBeUndefined();
+    });
+
+    it('reads nothing for a change the list was read after', () => {
+      expect(reads(at('t2', { stage_id: 's2', rank: 1 }), ['update', 'visit'], board, seq + 1)).toBe(false);
+      expect(row('t2')).toMatchObject({ stage_id: 's1' });
+    });
+
+    it.each([
+      ['newest', '2026-08-01T00:00:00Z', '2026-10-01T00:00:00Z'],
+      ['oldest', '2026-10-01T00:00:00Z', '2026-08-01T00:00:00Z'],
+    ])('tells the end of a list by when each task was made (%s)', (sort, past, before) => {
+      const key = ['tasks', 'list', { pipeline: 'p1', status: 'open', per_stage_limit: 2, counts: 'stage', brief: true, sort }];
+      expect(reads(at('t9', { created_at: past }), ['update'], key)).toBe(false);
+      expect(reads(at('t9', { created_at: before }), ['update'], key)).toBe(true);
+    });
   });
 
   it('take a task the reader lost out of every list at once, and read them again', () => {

@@ -67,7 +67,9 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
       {!row && !(flat && whole) && (
         <div className="askcard-top">
           {asked ? <i className="hollow" /> : <FlowMark />}
-          <b className="an-name">{name}</b>
+          <b className="an-name" title={typeof name === 'string' ? name : undefined}>
+            {name}
+          </b>
           {where === 'top' && noted}
           <span className="grow" />
           {pill}
@@ -80,7 +82,7 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
       ) : actions ? (
         <div className="an-row">
           {!row && where === 'row' && noted}
-          {actions}
+          <div className="askcard-acts">{actions}</div>
         </div>
       ) : null}
       {error && (

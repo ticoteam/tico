@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, MessageBones, useDoneLines } from '@/conversation';
-import { meQuery, useActorIdentity } from '@/data';
-import { approvalCard, useApprovalCards } from '@/features/task/exports';
+import { ChatBones, Conversation, useDoneLines, useDoneReading } from '@/conversation';
+import { meQuery, useActorIdentity, useMyId } from '@/data';
+import { approvalCard, useApprovals } from '@/features/task/exports';
 import { Avatar } from '@/kit/Avatar';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
@@ -27,6 +27,7 @@ export function TeammateChat({ who }: { who: string }) {
   const byPerson = useActorIdentity(`human:${who}`);
   const actor = byKey ?? byPerson;
   const me = useQuery(meQuery);
+  const myId = useMyId();
   // Until I know who I am, any teammate could be me: the server refuses a DM with yourself (422).
   const other = !!actor && !!me.data && actor.id !== me.data.id;
   const dm = useQuery({ ...dmQuery(actor?.id ?? ''), enabled: other });
@@ -34,13 +35,14 @@ export function TeammateChat({ who }: { who: string }) {
   const agent = other && actor.kind === 'agent' ? actor.id : undefined;
   const voice = useQuery({ ...ticoInfoQuery, enabled: !!agent, staleTime: 60_000 }).data?.live_voice;
   const chat = agent && chatAddress(agent, 'agent');
-  const approvals = useApprovalCards({ agent }, chat);
+  const approvals = useApprovals({ agent }, chat);
   // its finished tasks as ✓ lines among its messages (its open ones are the head's dots), a run of them as one line
   const done = useDoneLines(agent);
-  // an agent is never me, so its chat shows as loading at once; a person could be, until I know who I am
-  if (!other) return actor?.kind === 'agent' && me.isPending ? <MessageBones /> : null;
+  const doneReading = useDoneReading(agent);
+  // a chat shows as loading at once, but on the page this device knows as mine
+  if (!other) return actor && me.isPending && actor.id !== myId ? <ChatBones page /> : null;
   if (dm.isError) return <ReadFault what="The chat" reads={[dm]} />;
-  if (!dm.data) return <MessageBones />;
+  if (!dm.data) return <ChatBones page />;
   // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them. With an
   // agent there is none: every message reaches it.
   return (
@@ -58,7 +60,8 @@ export function TeammateChat({ who }: { who: string }) {
       ) : undefined}
       actor={actor.id}
       card={approvalCard}
-      extra={done.length ? [...approvals, ...done] : approvals}
+      extra={done.length ? [...approvals.cards, ...done] : approvals.cards}
+      extraPending={approvals.pending || doneReading}
       foldDone
       starters={agent ? startersFor(actor.template) : undefined}
       mentionOnly={[actor.id]}

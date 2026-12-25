@@ -6,15 +6,16 @@ import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Markdown, parseDiff } from '@/kit/Markdown';
 import { Viewer } from '@/kit/Viewer';
-import { csvRows, delimiterOf, firstLines, isFolder, parseEml, parseIcs, parseVcf, stripAnsi, type FileKind } from '@/lib';
+import { csvRows, delimiterOf, firstLines, fmtCount, isFolder, parseEml, parseIcs, parseVcf, stripAnsi, type FileKind } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import './cards.css';
 
 /* A chat's file that shows what it holds: the first rows of a sheet, the first lines of a text, a diff, an invite, a
    contact, an email's header, a zip's names. Each card reads only the start of its file (a zip, its end) through a
    ranged read, and draws it as text. A press opens it in the full-screen layer, read further but still bounded (2 MB,
-   2,000 rows of 200 cells, 5,000 lines, 1,000 names), with a line and Download wherever a bound cuts it. Office files
-   are the plain chip with Download. */
+   2,000 rows of 200 cells, 5,000 lines, 1,000 names), with a line and Download wherever a bound cuts it. A file opened
+   anywhere else (features/library/FileViewer) shows the same view, FileFull. Office files are the plain chip with
+   Download. */
 
 export type CardKind = Extract<FileKind, 'csv' | 'tsv' | 'text' | 'markdown' | 'diff' | 'ics' | 'vcf' | 'eml' | 'zip'>;
 const CARDS = new Set<FileKind>(['csv', 'tsv', 'text', 'markdown', 'diff', 'ics', 'vcf', 'eml', 'zip']);
@@ -49,7 +50,6 @@ function bytesWord(n: number) {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
-const count = (n: number) => n.toLocaleString();
 
 const typeWord = (name: string) => /\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toUpperCase() ?? '';
 
@@ -106,7 +106,7 @@ function Face(p: FileCardProps) {
     if (!z) return <Lines text={p.size ? bytesWord(p.size) : ''} />;
     return (
       <div className="fcard-zip">
-        <b>{z.count === null ? bytesWord(z.total) : `${count(z.count)} ${z.count === 1 ? 'file' : 'files'}`}</b>
+        <b>{z.count === null ? bytesWord(z.total) : `${fmtCount(z.count)} ${z.count === 1 ? 'file' : 'files'}`}</b>
         {z.entries.slice(0, CARD_NAMES).map((e, i) => (
           <span key={i} className={isFolder(e) ? 'is-folder' : undefined}>
             {e.name}
@@ -232,7 +232,7 @@ function Full(p: FileCardProps & { onClose: () => void }) {
         </>
       }
     >
-      {p.kind === 'zip' ? <ZipFull {...p} /> : <TextFull {...p} wrap={wrap} />}
+      <FileFull {...p} wrap={wrap} />
     </Viewer>
   );
 }
@@ -259,8 +259,24 @@ function upTo(text: string, n: number): [string, boolean] {
   return at + 1 < text.length ? [text.slice(0, at + 1), true] : [text, false];
 }
 
+export interface FileFullProps {
+  kind: CardKind;
+  url: string;
+  name: string;
+  size?: number | null;
+  /** A diff's long lines wrap. */
+  wrap?: boolean;
+  /** The scroller's own class, where the view is not the full-screen layer's. */
+  className?: string;
+}
+
+/** What a file holds, filling the place it is given. */
+export function FileFull(p: FileFullProps) {
+  return p.kind === 'zip' ? <ZipFull {...p} /> : <TextFull {...p} />;
+}
+
 /** The card's read again when it held the whole file (the same query), else up to 2 MB. */
-function TextFull(p: FileCardProps & { wrap: boolean }) {
+function TextFull(p: FileFullProps) {
   const empty = p.size === 0;
   const card = useQuery({ ...rangeTextQuery(p.url, READ[p.kind] || 1), enabled: !empty });
   const whole = card.data && !card.data.truncated;
@@ -269,19 +285,23 @@ function TextFull(p: FileCardProps & { wrap: boolean }) {
   if (empty) return <Empty title={p.name} icon="file" text="0 B" />;
   if (read.isError || card.isError) return <ReadFault what="This file" reads={[card, read]} />;
   if (!read.data) return null;
-  const { text, truncated, total } = read.data;
+  return <FileWords {...p} {...read.data} />;
+}
+
+/** A file's words, already read. */
+export function FileWords({ text, truncated, total, ...p }: FileFullProps & Text) {
   let body: ReactNode;
   let cut = truncated ? `First ${bytesWord(FULL)} of ${bytesWord(total)}` : '';
   if (p.kind === 'csv' || p.kind === 'tsv') {
     const all = csvRows(text, delimiterOf(p.kind), { max: FULL_ROWS + 2, partial: truncated });
     const rows = all.slice(0, FULL_ROWS + 1).map((r) => r.slice(0, FULL_CELLS));
-    if (all.length > FULL_ROWS + 1) cut = `First ${count(FULL_ROWS)} rows`;
+    if (all.length > FULL_ROWS + 1) cut = `First ${fmtCount(FULL_ROWS)} rows`;
     else if (all.some((r) => r.length > FULL_CELLS)) cut = `First ${FULL_CELLS} columns`;
     body = <Table rows={rows} className="fcard-full-table" />;
   } else {
     const [lines, more] = upTo(text, FULL_LINES);
-    if (more) cut = `First ${count(FULL_LINES)} lines`;
-    if (p.kind === 'diff') body = <Diff text={lines} wrap={p.wrap} />;
+    if (more) cut = `First ${fmtCount(FULL_LINES)} lines`;
+    if (p.kind === 'diff') body = <Diff text={lines} wrap={p.wrap ?? false} />;
     else if (p.kind === 'markdown')
       body = (
         <article className="fcard-paper read">
@@ -291,14 +311,14 @@ function TextFull(p: FileCardProps & { wrap: boolean }) {
     else body = <pre className="fcard-paper fcard-text">{stripAnsi(lines)}</pre>;
   }
   return (
-    <div className={`vw-scroll fcard-full is-${p.kind}`}>
+    <div className={`${p.className ?? 'vw-scroll'} fcard-full is-${p.kind}`}>
       {body}
       {cut && <Cut shown={cut} url={p.url} name={p.name} />}
     </div>
   );
 }
 
-function ZipFull(p: FileCardProps) {
+function ZipFull(p: FileFullProps) {
   const z = useQuery({ ...zipListQuery(p.url), enabled: p.size !== 0 });
   if (z.isError) return <ReadFault what="This file" reads={[z]} />;
   if (z.isPending && p.size !== 0) return null;
@@ -306,7 +326,7 @@ function ZipFull(p: FileCardProps) {
   const { count: n, entries, total } = z.data;
   if (n === null) return <Empty title={p.name} icon="archive" text={bytesWord(total)} />;
   return (
-    <div className="vw-scroll fcard-full">
+    <div className={`${p.className ?? 'vw-scroll'} fcard-full`}>
       <ul className="fcard-names">
         {entries.map((e, i) => (
           <li key={i} className={isFolder(e) ? 'is-folder' : undefined}>
@@ -315,7 +335,7 @@ function ZipFull(p: FileCardProps) {
           </li>
         ))}
       </ul>
-      {n > entries.length && <Cut shown={`First ${count(entries.length)} of ${count(n)}`} url={p.url} name={p.name} />}
+      {n > entries.length && <Cut shown={`First ${fmtCount(entries.length)} of ${fmtCount(n)}`} url={p.url} name={p.name} />}
     </div>
   );
 }

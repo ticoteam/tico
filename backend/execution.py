@@ -715,15 +715,17 @@ def checkpoint_safe(c, aid, task):
     run, so it holds nothing from these other tasks, and a stale starting point beats none."""
     return not any(
         other and H.task_private(c, other)
-        for other in (H.task(c, tid) for tid in privacy.attempt_tasks(c, aid) if tid != task["id"])
+        for other in (H.task_untagged(c, tid) for tid in privacy.attempt_tasks(c, aid) if tid != task["id"])
     )
 
 
 # A drained bot (a deploy finishing its running turns, or a person's pause) is given no new work: 1. Nor is a bot
-# waiting for its running turns to end to move to its cloud machine's computer (cloud_machines.moving): 2.
+# waiting for its running turns to end to move to its cloud machine's computer (cloud_machines.moving) or to one with
+# the room it asked for (compute_jobs.shift): 2.
 DRAINING_SQL = (
     "CASE WHEN EXISTS(SELECT 1 FROM bot_control ctl WHERE ctl.bot=a.bot AND ctl.draining=1) THEN 1 "
     "WHEN EXISTS(SELECT 1 FROM cloud_machines cmv WHERE cmv.bot=a.bot AND cmv.move_drain IS NOT NULL) THEN 2 "
+    "WHEN EXISTS(SELECT 1 FROM compute_jobs mv WHERE mv.bot=a.bot AND mv.leaving=1 AND mv.state='queued') THEN 2 "
     "ELSE 0 END"
 )
 
@@ -936,6 +938,41 @@ _CLAIM_PROMPT_CTX: contextvars.ContextVar[dict[str, object] | None] = contextvar
 )
 
 
+ASK_LEFT_OUT = (
+    "[Tico left these words out: they link something you cannot open. Ask whoever wrote them to say it without the "
+    "link, or to share what it links.]"
+)
+
+
+def leave_out_unreadable_ask(c, who, answer, reader):
+    """A task whose opening message or standing instructions link something its agent cannot open still starts: those
+    words alone are left out, and the agent is told so. Refused whole, the task's every claim would be refused for good.
+    The rest of the answer is still checked whole (privacy.require_payload)."""
+    from .task_wakes import INSTRUCTIONS_HEAD
+
+    attempt = answer["attempt"]
+
+    def readable(words):
+        try:
+            privacy.require_payload(c, who, {"attempt_id": attempt["id"], "words": words}, reader)
+        except Problem:
+            return False
+        return True
+
+    task, message = attempt.get("task") or {}, attempt.get("message") or {}
+    if (asked := task.get("request")) and not readable(asked):
+        task["request"] = {**asked, "text": ASK_LEFT_OUT}
+    if (told := task.get("instructions")) and not readable(told):
+        task["instructions"] = ASK_LEFT_OUT
+    # A task's first wake carries its instructions itself. Only they go: a claim may have put more after them (what was
+    # queued behind this run, a note on what a stopped run already did), so they are found as they were sent.
+    if INSTRUCTIONS_HEAD in str(message.get("body") or ""):
+        sent = H.message(c, message["id"], include_deleted=True) or {}
+        _, head, told = str(sent.get("body") or "").partition(INSTRUCTIONS_HEAD + "\n")
+        if told and not readable(told):
+            message["body"] = message["body"].replace(head + told, head + ASK_LEFT_OUT, 1)
+
+
 class Execution:
     def __init__(self, store, auth):
         self.store, self.auth = store, auth
@@ -960,13 +997,15 @@ class Execution:
                 "rehearsal", what + " are off in a rehearsal: this server is a copy of real data and runs no bots", 409
             )
 
-    def runner(self, c, who):
+    def require_runner(self, who):
         self.refuse_in_rehearsal()
         if who.role != "runner":
             raise Problem("identity", "A registered runner is required", 403)
+
+    def runner(self, c, who):
+        self.require_runner(who)
         from .read_cache import one
 
-        # Once a snapshot: validate_identity reads the same row (a write's SAVEPOINT in between reads it again).
         return one(c, H.RUNNER_SQL, (who.runner_id,))
 
     # In backend/execution_machines.py since task 4997 (M-2b): the same functions, bound here.
@@ -1406,11 +1445,10 @@ class Execution:
                     return answer
                 continue
             if answer.get("attempt"):
-                # The run is handed out: a retry that starts clears its hold, and its bot's check back-off and Health
-                # finding, from what the claim read (no statement when there are none).
+                # The run is handed out: its bot's check back-off and Health finding are cleared from what the claim read
+                # (no statement when there are none). The job's own hold waits for its start (`started`): the prompt is
+                # still to be built and read, and a refusal there counts on from it.
                 bot = row["bot_id"]
-                if hold := failed.open_holds.get((holds.CLAIM_ERROR, "job", row["id"], bot)):
-                    bot_stops.clear_job(c, hold, "Its held run started.", how="probe_passed")
                 if failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)):
                     holds.release(c, holds.CLAIM_ERROR, "bot", bot, actor=H.TICO_ACTOR, how="probe_passed")
                 if finance_for is not None and finance_reader and not (payer_wait or burst_wait or finance_refused):
@@ -1479,7 +1517,8 @@ class Execution:
             if meeting_claim["status"] != "claimed":
                 return {"attempt": None}
         conv = H.conversation(c, msg["conversation_id"])
-        task = H.task(c, work_task_id(msg, conv)) if work_task_id(msg, conv) else None
+        work_tid = work_task_id(msg, conv)
+        task = H.task(c, work_tid) if work_tid else None
         if task and task["owner_id"] == "bot:" + row["bot_id"] and row["bot_id"] != self.store.settings.assistant_bot:
             # A bot's task filed before task rooms moves to its own room now; this turn's message stays put.
             # The Assistant's stay in the person's own room, where its turns act for that person.
@@ -1495,12 +1534,14 @@ class Execution:
         )
         # What really runs this turn: the task's or check's model, or the bot's own after a fallback. A change to
         # the bot's model while the turn is out is told from an effort change by these (ran_another_model).
-        handed = providers.bot_choice(c, self.store.settings, followed)
         record = providers.load(c, self.store.settings)
+        handed = providers.bot_choice(c, self.store.settings, followed, record)
         config = providers.fill(record, followed)
         bot = row["bot_id"]
         paid_tools = agent_subscriptions.picks(c, bot) if bot != relationship_runs.BOT else {}
         source = source_continuation(c, row["id"])
+        # Read beside `source`, in the snapshot that already holds it: this claim's own attempt never continues itself.
+        prior = continuation_run(c, row["id"])
         if paid_tools and (held := continuation_payer(c, runner, bot, source, row["id"])):
             return {"attempt": None, "payer_wait": held.reason}
         payment = (
@@ -1570,6 +1611,8 @@ class Execution:
         token = secrets.token_urlsafe(32)
         until = H.shift(H.now(), seconds=self.store.settings.lease_seconds)
         woke, trigger_source = run_triggers.of_message(msg)
+        # What woke the job and how the release policy let it go: starting the turn changes none of these.
+        job = c.execute("SELECT wake_class,hold_until,release,released FROM jobs WHERE id=?", (row["id"],)).fetchone()
         turn = H.turn_start(
             c,
             H.TICO_ACTOR,
@@ -1583,9 +1626,7 @@ class Execution:
             trigger_kind=woke,
             trigger_source=trigger_source,
             purpose=run_triggers.purpose_of(msg, row["bot_id"], woke),
-            rule_id=wake_rule_engine.claimed_rule(
-                msg, c.execute("SELECT wake_class FROM jobs WHERE id=?", (row["id"],)).fetchone()
-            ),
+            rule_id=wake_rule_engine.claimed_rule(msg, job),
             lease={
                 "job_id": row["id"],
                 "runner_id": who.runner_id,
@@ -1622,7 +1663,6 @@ class Execution:
         org_turns.observe(c, self.store.settings, detailed=False)
         # What woke this turn, the bot's profile and how the release policy let it go, for its run record
         # (backend/wake_presets.py). A job released to fork the bot's latest session names it to a runner that can.
-        job = c.execute("SELECT wake_class,hold_until,release,released FROM jobs WHERE id=?", (row["id"],)).fetchone()
         fresh_recovery = compute_pool.fresh_recovery(job)
         fork = (
             wake_presets.fork_source(c, row["id"], row["bot_id"], runner["id"])
@@ -1682,7 +1722,8 @@ class Execution:
             )
         # The company's models choice: the Gateway while the bot's subscription is not signed in here, and the
         # Gateway as its last fallback, on a computer that can run it (backend/models_preset.py).
-        here = runner_readiness.local_sign_ins(readiness_document(runner["readiness"]))
+        readiness = readiness_document(runner["readiness"])
+        here = runner_readiness.local_sign_ins(readiness)
         if relationship:
             here = relationship_readiness(here)
         here = model_subscriptions.covered(here, [x["runtime"] for x in subscribed])
@@ -1695,7 +1736,7 @@ class Execution:
         # The Gateway when its plans here run out only where this computer falls back to it (its own switch).
         plans_out = False
         # First, so the paid-by and Gateway fallbacks below see only fallbacks this computer's runner can run.
-        config = without_unknown_fallback(config, readiness_document(runner["readiness"]))
+        config = without_unknown_fallback(config, readiness)
         if payment is None and not voice_reply:
             config = models_preset.main_config(record, here, config, tier, plans_out)
             if paid_tools:
@@ -1823,7 +1864,7 @@ class Execution:
                 task["goal"] = goal
             # The task whose session and worktree this turn continues (H.session_root); the runner keys on it.
             task["session_task_id"] = session_task_id(c, row["bot_id"], followed, task["id"])
-            root = H.task(c, task["session_task_id"]) if task["session_task_id"] != task["id"] else None
+            root = H.task_untagged(c, task["session_task_id"]) if task["session_task_id"] != task["id"] else None
             if root and readable(root):
                 # The checkpoint lives on the root: a fresh session starts from where the root stood.
                 kept = root.get("checkpoint") if not root.get("checkpoint_blocked") else None
@@ -1854,10 +1895,14 @@ class Execution:
                 native = task_goal_row(c, self.auth, conv, row["bot_id"], task, goal["objective"])
                 if native:
                     task["goal"] = {**goal, "goal_id": native["id"]}
-        recovery = c.execute(
-            "SELECT * FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='resume'",
-            (row['id'], row['attempt_id']),
-        ).fetchone()
+        recovery = (
+            c.execute(
+                "SELECT * FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='resume'",
+                (row['id'], row['attempt_id']),
+            ).fetchone()
+            if row['attempt_id']
+            else None
+        )
         if recovery:
             msg = {
                 **msg,
@@ -1871,7 +1916,10 @@ class Execution:
             msg = self.fold_behind(c, row, aid, msg, task["id"], followed, lane)
         # The model's capacity stopped this job's turn after it acted: the runner continues that same thread, or holds
         # the run for review when it no longer has it (runner-rs/src/execute.rs CONTINUE_LOST).
-        continue_thread = continuation_thread(c, row['id']) if not (source and payment is not None) else ""
+        if source:
+            continue_thread = "" if payment is not None else source["thread_id"]
+        else:
+            continue_thread = prior["thread_id"] if prior else None
         if continue_thread:
             msg = {
                 **msg,
@@ -1945,8 +1993,10 @@ class Execution:
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
         # resident voice, is pinned to them first, so the whole claim (mail, Finance, its snapshot) reads as them.
         call_pinned = bool(live_ref and rooms.pin_call_lease(c, aid, row["id"]))
-        attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
-        acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
+        acting = None
+        if row["bot_id"] == self.store.settings.assistant_bot:  # no other bot's turn acts for a person
+            attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
+            acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
         if making_page and acting is None:
             raise Problem("forbidden", "The person can no longer run this page request", 403)
         if making_page:
@@ -1965,8 +2015,8 @@ class Execution:
         from . import pipeline_notes
 
         make_page_task = self.auth.task(c, acting or bot_who, making_page["task"]) if making_page else None
-        chat_goal = current(c, conv["id"])
-        if chat_goal and (making_page or relationship or chat_goal["bot"] != row["bot_id"]):
+        chat_goal = None if making_page or relationship else current(c, conv["id"])
+        if chat_goal and chat_goal["bot"] != row["bot_id"]:
             # Another bot's turn in the room (the requester answering) works without the owner's goal.
             chat_goal = None
         # A command's turn is only what the person wrote (runner-rs/src/prompt.rs build), and a goal control sends the
@@ -2326,9 +2376,9 @@ class Execution:
             try:
                 privacy.require_payload(c, check_who, answer, reader)
             except Problem:
-                privacy.require_payload(
-                    c, check_who, privacy.drop_unreadable_history(c, check_who, answer, reader), reader
-                )
+                privacy.drop_unreadable_history(c, check_who, answer, reader)
+                leave_out_unreadable_ask(c, check_who, answer, reader)
+                privacy.require_payload(c, check_who, answer, reader)
         except Problem as refused:
             return answer, refused
         if replaying:
@@ -2438,24 +2488,34 @@ class Execution:
             bot, exc = failed.new_bots.pop(0)
             bot_stops.check_failed(c, bot, exc, failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)))
 
-    def attempt(self, c, who, aid, active=True, final=False, arrived=None, voice_control=False, reading=False):
+    _ATTEMPT_SQL = (
+        "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation,"
+        "j.message_id AS job_message_id,j.slot AS job_slot,b.state AS bot_state "
+        "FROM attempts a JOIN assignments x ON x.bot=a.bot_id LEFT JOIN jobs j ON j.id=a.job_id "
+        "LEFT JOIN bots b ON b.id=a.bot_id WHERE a.id=?"
+    )
+
+    @staticmethod
+    def _attempt_row(c, aid, *, reading=False):
+        if reading:
+            from . import read_cache
+
+            return read_cache.one(c, Execution._ATTEMPT_SQL, (aid,))
+        return c.execute(Execution._ATTEMPT_SQL, (aid,)).fetchone()
+
+    def attempt(
+        self, c, who, aid, active=True, final=False, arrived=None, voice_control=False, reading=False, prefetched=None
+    ):
         """`final` is a runner handing in the result of a turn it has finished. That result
         exists nowhere else, so a lapsed lease must not be grounds for refusing it: ownership
         still decides, the clock does not. `arrived` is when a renewal reached the server: a
         lease that was live then lapsed only while the renewal waited for the lock. `reading` is a caller on a read
         connection: a quarantine's Stop, or a lapsed lease's return, is on the row it gets and is not recorded. The
         next call that writes records it."""
-        self.runner(c, who)
-        self.record_contact(H.now())
-
-        def read():
-            return c.execute(
-                "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation "
-                "FROM attempts a JOIN assignments x ON x.bot=a.bot_id WHERE a.id=?",
-                (aid,),
-            ).fetchone()
-
-        row = read()
+        if prefetched is None:
+            self.require_runner(who)
+            self.record_contact(H.now())
+        row = self._attempt_row(c, aid, reading=reading) if prefetched is None else prefetched
         if not row or row["runner_id"] != who.runner_id:
             raise Problem("forbidden", "This execution attempt is not yours", 403)
         if voice_control and row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
@@ -2470,8 +2530,8 @@ class Execution:
             # its result is settled or filed below like any late one rather than refused with the lease. A turn that
             # never started has no result worth that: the sweep requeues or fails it as before.
             self.expire(c, attempt_ids=[aid], completing=True)
-            row = read()
-        origin = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0])
+            row = self._attempt_row(c, aid, reading=reading)
+        origin = H.message(c, row["job_message_id"])
         principal = self._attempt_read_principal(c, row["bot_id"], origin, aid)
         if not privacy.attempt_readable(c, principal, aid):
             raise Problem("stale_lease", "Task access expired; stop this attempt", 409)
@@ -2481,26 +2541,29 @@ class Execution:
             and row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
             and (
-                H.bot(c, row["bot_id"])["state"] == "quarantined"
+                self._bot_state(c, row) == "quarantined"
                 and not task_quarantine.human_turn(c, row["id"], H.quarantine_hold(c, row["bot_id"]))
                 or task_quarantine.for_attempt(c, row)
             )
         ):
             # A quarantine stops this turn the way a person's Stop does, rather than refusing its runner as if the
             # computer were lost (Dev 573): the renewal answers stop, and the turn ends with the quarantine's reason.
+            # Laid over the row: the Stop, like the return below, reads the attempt again without its job and bot, and
+            # changes neither the job's message and slot nor the bot's state.
             row = (
                 {**row, "stop_requested_at": row["stop_requested_at"] or H.TICO_ACTOR}
                 if reading
-                else quarantine_stops.stop(c, row)
+                else {**row, **quarantine_stops.stop(c, row)}
             )
-        current = self.current_owner(c, who, row)
-        if active and current and row["state"] == "expired":
-            row = self.restore(c, row, reading) or row
+        current = active and self.current_owner(c, who, row)  # read only for a call that needs the lease
+        if current and row["state"] == "expired":
+            row = {**row, **(self.restore(c, row, reading) or {})}
         if final and row["state"] == "expired":
             return row
-        place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
-        if active and row["state"] == "leased" and place and place[0] and place[0] <= H.now():
-            raise Problem("stale_lease", "Start reservation expired; this work returns to the queue", 409)
+        if active and row["state"] == "leased":
+            place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
+            if place and place[0] and place[0] <= H.now():
+                raise Problem("stale_lease", "Start reservation expired; this work returns to the queue", 409)
         if active and (
             row["state"] not in ("leased", "running") or row["lease_until"] <= (arrived or H.now()) or not current
         ):
@@ -2508,12 +2571,18 @@ class Execution:
         return row
 
     @staticmethod
+    def _bot_state(c, row):
+        """The bot's state as `attempt` joined it, or read here for a row that came without it."""
+        joined = row["bot_state"] if "bot_state" in row.keys() else None
+        return joined if joined is not None else H.bot(c, row["bot_id"])["state"]
+
+    @staticmethod
     def current_owner(c, who, row):
         """Whether this runner still owns this bot's work: the assignment names it, at the same
         generation, and the bot is active. A transfer to another Mac ends ownership, and with it
         any say over the job. A quarantined bot's runner still speaks for a turn with a Stop on it, so the turn
         ends stopped with its reason rather than lapsing (Dev 573)."""
-        state = H.bot(c, row["bot_id"])["state"]
+        state = Execution._bot_state(c, row)
         return bool(
             row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
@@ -2620,12 +2689,34 @@ class Execution:
         cancel_for_attempt(c, row["id"], benched or f"Stopped by {stopper(c, person)}")
 
     def renew(self, c, who, aid, *, if_fresh=False, arrived=None):
+        prefetched = None
         if if_fresh:
-            lease = c.execute("SELECT lease_until,stop_requested_at FROM attempts WHERE id=?", (aid,)).fetchone()
-            if not lease or lease[0] < H.shift(H.now(), seconds=max(20, self.store.settings.lease_seconds * 2 / 3)):
+            self.require_runner(who)
+            self.record_contact(H.now())
+            lease = self._attempt_row(c, aid, reading=True)
+            # What `attempt` refuses for good is refused here, from the read: nothing brings back a finished turn or
+            # gives it to another runner, so its renewal never waits for the write lock. An expired one may come back.
+            if not lease or lease["runner_id"] != who.runner_id:
+                raise Problem("forbidden", "This execution attempt is not yours", 403)
+            seconds = self.store.settings.lease_seconds
+            if lease["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
+                return {"lease_until": lease["lease_until"], "lease_seconds": seconds, "stop": True}
+            if lease["state"] not in ("leased", "running", "expired"):
+                raise Problem("stale_lease", "Execution ownership expired; stop this attempt", 409)
+            if lease["state"] == "expired" or lease["lease_until"] < H.shift(H.now(), seconds=max(20, seconds * 2 / 3)):
                 return None
-        row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True, reading=if_fresh)
-        if if_fresh and row["stop_requested_at"] != lease[1]:
+            prefetched = lease
+        row = self.attempt(
+            c,
+            who,
+            aid,
+            active=not if_fresh,
+            arrived=arrived,
+            voice_control=True,
+            reading=if_fresh,
+            prefetched=prefetched,
+        )
+        if prefetched is not None and row["stop_requested_at"] != prefetched["stop_requested_at"]:
             return None  # a quarantine's Stop that is not recorded yet: the renewal that writes records it
         now = H.now()
         seconds = self.store.settings.lease_seconds
@@ -2668,9 +2759,7 @@ class Execution:
                 {"stop": True}
                 if row["stop_requested_at"]
                 or row["state"] == "leased"
-                and start_refused(c, aid)
-                or start_places.is_waiting(c, aid)
-                and held_before_start(c, row)
+                and (start_refused(c, aid) or start_places.is_waiting(c, aid) and held_before_start(c, row))
                 else {}
             ),
             **({"stop_reason": benched} if benched else {}),
@@ -2789,7 +2878,9 @@ class Execution:
             and payer
             and (reason := model_subscriptions.payer_refusal(c, row["runner_id"], aid, payer["delivery"]))
         ):
-            self.return_payer_claim(c, row["runner_id"], aid)
+            # A dropped exit link is said as itself, and its return starts the run at once (the claim waits on the link).
+            dropped_link = reason if reason != model_subscriptions.PAYER_UNAVAILABLE else None
+            self.return_payer_claim(c, row["runner_id"], aid, why=dropped_link)
             return {
                 "started": False,
                 "refused": {"code": "payer_wait", "detail": reason},
@@ -2841,6 +2932,8 @@ class Execution:
             "THEN json_remove(release,'$.burst_fresh_session') ELSE release END WHERE id=?",
             (row["job_id"],),
         )
+        if held := c.execute(holds.OPEN_SQL, (holds.CLAIM_ERROR, "job", row["job_id"], row["bot_id"])).fetchone():
+            bot_stops.clear_job(c, held, "Its held run started.", how="probe_passed")
         msg = self.record_thread(c, who, row, body.thread_id)
         H.mark_delivered(c, H.TICO_ACTOR, msg)
         settle_status(
@@ -2961,10 +3054,9 @@ class Execution:
         from . import run_triggers
         from .watchers import defang, live
 
-        job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        origin = H.message(c, job["message_id"]) if job else None
+        origin = H.message(c, _inputs.job_message(c, row))
         room = H.conversation(c, origin["conversation_id"]) if origin else None
-        task = H.task(c, work_task_id(origin, room) or "") if origin else None
+        task = H.task_untagged(c, work_task_id(origin, room) or "") if origin else None
         # As the claim decides (obsolete_notices_sql): a Tico notice on a finished task is cancelled, so no turn comes.
         woke = bool(origin) and (task is None or (live(task) and task["status"] != "done"))
         if woke:

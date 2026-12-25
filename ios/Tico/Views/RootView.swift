@@ -20,7 +20,7 @@ struct RootView: View {
                 CompanyWebContainer(activeId: app.pool.activeId, revision: app.pool.revision, pool: app.pool)
                     .ignoresSafeArea(.keyboard)
                 if let failure = app.pool.activeFailure {
-                    UnreachableView(name: Companies.displayName(app.store.active?.name ?? ""), message: failure) {
+                    UnreachableView(name: Companies.displayName(app.store.active?.name ?? ""), failure: failure) {
                         app.pool.session(app.pool.activeId)?.reload()
                     } switchCompany: {
                         app.sheet = .switcher

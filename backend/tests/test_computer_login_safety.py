@@ -69,7 +69,7 @@ def test_api_login_warns_across_readiness_connections_and_health_without_inventi
     connection = get(api, 'bots/ops/subscription')
     assert connection['warning'] == warning
     assert conforms(connection, warning_contract, document) is None
-    computer = next(m for m in get(api, 'operations')['machines'] if m['id'] == machine['runner_id'])
+    computer = next(m for m in get(api, 'operations')['computers'] if m['id'] == machine['runner_id'])
     assert computer['bot_connections'][0]['warning'] == warning
     assert checks(api)['computer_logins']['status'] == 'warn'
     member = checks(api, 'cara-test')['computer_logins']

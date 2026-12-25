@@ -3,9 +3,10 @@ import { isComposing } from '@/lib/keyboard';
 import { act } from './parts';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
 
-/** The company's name, written in place (the mock's General › Name): press it, type, and Enter or leaving the field
+/** `waits`: whose it is to change is not known yet, so it only reads.
+    The company's name, written in place (the mock's General › Name): press it, type, and Enter or leaving the field
     saves; Escape puts it back. The owner's only (the server lets only the owner save setup). */
-export function CompanyName({ name }: { name: string }) {
+export function CompanyName({ name, waits = false }: { name: string; waits?: boolean }) {
   const [open, setOpen] = useState(false);
   const { hold, release } = useKeyboardHold();
   const done = useRef(false);
@@ -23,6 +24,7 @@ export function CompanyName({ name }: { name: string }) {
         className="fact is-edit"
         data-target="setting:companyName"
         aria-label={`Company name, ${name}`}
+        disabled={waits}
         onClick={() => {
           done.current = false;
           setOpen(true);

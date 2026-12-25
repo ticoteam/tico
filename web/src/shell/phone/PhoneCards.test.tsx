@@ -54,7 +54,7 @@ const cards = (more: Partial<PhoneCardsProps> = {}) => (
       </>
     } tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} labels={{ chat: 'Finance Owner' }} {...more} />
 );
-/** The page's own chat (its owner's): the key the frame gives only to it, which puts it at the top of ≡. */
+/** The page's own chat: the key the frame gives only to it. */
 const OWNER = '/company/finance';
 const SPLIT = { name: 'Legal Owner', settings: false, onDetails: () => {}, onSettings: () => {} };
 const bar = () => screen.getByRole('navigation', { name: 'Bar' });
@@ -64,8 +64,7 @@ const current = () => within(bar()).getAllByRole('button').filter((b) => b.getAt
 const up = () => document.querySelector('.phone')?.getAttribute('data-card');
 const phone = () => document.querySelector('.phone') as HTMLElement;
 const menuCard = () => screen.getByRole('dialog', { name: 'Menu' });
-/** The page owner's chat, from its row at the top of ≡. */
-/** What raises the page owner's chat on a phone now that ≡ has no row for it (the page's own Agent bar). */
+/** A control on the page that raises its chat. */
 function RaiseChat() {
   const phone = usePhoneCards();
   return (
@@ -571,6 +570,30 @@ describe('phone: the bar while typing', () => {
     }
   });
 
+  it('a button pressed while typing stays where it is until the press is over', () => {
+    vi.useFakeTimers();
+    try {
+      render(cards({ page: <><input aria-label="Name" /><button type="button">Save</button></> }));
+      act(() => screen.getByRole('textbox', { name: 'Name' }).focus());
+      expect(typing()).toBe('page');
+      const save = screen.getByRole('button', { name: 'Save' });
+      fireEvent.pointerDown(save);
+      act(() => save.focus());
+      act(() => {
+        vi.advanceTimersByTime(1000); // a slow press
+      });
+      expect(typing()).toBe('page');
+      fireEvent.pointerUp(save);
+      expect(typing()).toBe('page'); // the click comes right after
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(typing()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the iPhone app closing the keyboard with a drag brings the bar back, though the page is not told of the blur', () => {
     vi.useFakeTimers();
     try {
@@ -820,8 +843,8 @@ describe('phone: the frame', () => {
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
-  it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
-    width(820);
+  it('keeps useCards() and html[data-layout] the same', () => {
+    width(390);
     delete document.documentElement.dataset.layout;
     const seen: boolean[] = [];
     const Page = () => {
@@ -834,8 +857,7 @@ describe('phone: the frame', () => {
         tico={<p>Tico</p>}
         menu={<p>Menu</p>}
         page={<Page />}
-        chat={<p>Owner chat</p>}
-        bar={{ page: 'tasks', address: '/tasks/eng', name: 'QA Owner', face: <i />, fold: false, ask: false, onFold: () => {} }}
+        chat={<p>A chat</p>}
       />,
     );
     expect(document.documentElement.dataset.layout).toBe('cards');

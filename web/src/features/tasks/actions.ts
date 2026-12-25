@@ -212,6 +212,15 @@ function tell(left: Skipped, total: number) {
   return left;
 }
 
+/** Undo of a bulk close. It is the toast's own button, so it says here what did not come back. */
+async function reopen(closed: readonly string[]) {
+  try {
+    tell((await moveMany(closed, 'reopen', true)).skipped, closed.length);
+  } catch (e) {
+    toast(refusalFor(e, "Couldn't reopen the tasks"));
+  }
+}
+
 export const moveAll = defineAction({
   id: 'tasks.moveMany',
   title: 'Move tasks to a stage',
@@ -225,7 +234,7 @@ export const moveAll = defineAction({
     if (to === 'closed' && closed > 0)
       toast({
         text: `Closed ${plural(closed)}`,
-        action: moved.length ? { label: 'Undo', run: () => void moveMany(moved, 'reopen') } : undefined,
+        action: moved.length ? { label: 'Undo', run: () => void reopen(moved) } : undefined,
       });
     return left;
   },

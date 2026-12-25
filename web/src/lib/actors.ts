@@ -20,3 +20,6 @@ export const agentWords = (actor: string): string => {
 /** An actor nothing names: an agent's or Tico's words (`agentWords`), else `person` ("Person", "Someone"). */
 export const unnamedWords = (actor: string, person: string): string =>
   isTico(actor) || actor.startsWith('bot:') ? agentWords(actor) : person;
+
+/** An actor nothing names, where only its id is at hand: an agent's or Tico's words, or a person's id bare of its kind. */
+export const idWords = (actor: string): string => unnamedWords(actor, actor.slice(actor.indexOf(':') + 1));

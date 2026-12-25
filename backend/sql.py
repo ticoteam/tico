@@ -556,7 +556,8 @@ GRANTED_SOURCES = {
 }
 # FTS5 reads these as main.<virtual>_* with no view context; they are not a public API.
 FTS_SHADOWS = ("_data", "_idx", "_content", "_docsize", "_config")
-STATEMENT = re.compile(r"^\s*(?:(?:--[^\n]*\n?|/\*.*?\*/)\s*)*(select|with|explain\s+query\s+plan)\b", re.I | re.S)
+# Possessive and atomic: a comment is read one way only. Without them a line of 60 dashes had 2^30 readings to try.
+STATEMENT = re.compile(r"^\s*+(?:(?>--[^\n]*\n?|/\*.*?\*/)\s*+)*+(select|with|explain\s+query\s+plan)\b", re.I | re.S)
 _SQL_TOKEN = re.compile(
     r"""
       --[^\n]*
@@ -1305,7 +1306,8 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "meeting_comments": by_meeting,
         "import_refs": by_meeting,
         "docs": "id IS NOT NULL",
-        "doc_versions": "doc_id IN (SELECT id FROM docs)",
+        # A version asks about its own doc: a list of every doc the reader sees checks every doc's text for one page.
+        "doc_versions": "EXISTS (SELECT 1 FROM docs WHERE docs.id=doc_id)",
         "linked_docs": "id IS NOT NULL",
         "bot_files": (
             f"CASE WHEN id IN ({own_pages_sql}) THEN " + function("file") + "(id) ELSE ("

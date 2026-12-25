@@ -6,6 +6,12 @@
 .set-body .stage-head{padding-left:var(--s-2)}
 /* so do Billing's figures and History's tools, which stand on a whole page's edge elsewhere */
 .set-body :is(.pk-figs,.u-tools){padding-left:var(--s-2)}
+html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
+/* beside the section list each figure is as wide as its words, so a balance is never cut */
+@container page (min-width:481px) and (max-width:640px){
+  .pk .set-body .pk-figs{grid-template-columns:auto auto minmax(0,1fr);padding-right:var(--s-2)}
+  .set-body .pk-figs>.widget{container-type:normal}
+}
 
 /* the thin line between groups of sections */
 .set-gap{height:1px;margin:calc(var(--s-2) - 1px) var(--s-2);background:var(--line)}
@@ -17,26 +23,20 @@
 .facts .fact.set-sw{grid-template-columns:minmax(0,1fr)}
 .set-sw .opt{min-height:30px;display:grid;grid-template-columns:176px auto;justify-content:start;align-items:center;gap:0;color:var(--muted)}
 .set-sw .opt>.switch{margin-left:0}
-.set-sw .opt>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
-.set-sw.is-wrap .opt>span:first-child{white-space:normal;overflow:visible;line-height:18px}
+.set-sw .opt>span:first-child{padding-right:var(--s-3);line-height:18px} /* never cut: its words are the setting */
+/* in a side panel the switch stands at the right edge, as the other values do */
+:is(.pnl,.pk-rec-side) .set-sw .opt{grid-template-columns:minmax(0,1fr) auto}
+.set-sw.is-pending{visibility:hidden}
 .set-sw-detail{margin:0 0 var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 /* the section list: 30px lines, the open one on a grey wash (settings.css .set-link.is-selected) */
 .row.set-link{height:30px;min-height:30px}
 .row.set-link[aria-current="page"]{background:var(--selected)}
 
-/* a mark and a word. Something is wrong, said in ink and weight: no red, no amber. Fine is the same shape, quiet. */
-.word{display:inline-flex;align-items:center;gap:var(--s-1h);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
-.word .ico{width:14px;height:14px;stroke-width:2;flex:none}
-.word.is-fine{font-weight:var(--w-text);color:var(--muted)}
-.word.is-fine .ico{stroke-width:1.8}
-
-/* a quiet verb: an action that is not a button until you point at it */
-.verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
-.verb:hover{background:var(--well-2)}
-.verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
-.fact-v .verb{margin-left:var(--s-1h)}
-.fact-v .word{margin-right:var(--s-1)}
 .fact-dim{color:var(--muted);white-space:nowrap}
+/* the setting an address landed on, lit for a moment as a chat's row is (conversation.css) */
+[data-target].is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
+[data-motion="off"] [data-target].is-lit{animation:none;background:var(--well)}
+[data-target].is-lit .stage-head{background:none} /* a whole section is lit with its name */
 /* a sentence, not a value: it wraps */
 [data-target="setting:payg"] .facts .fact{align-items:start;padding-block:var(--s-1h)}
 [data-target="setting:payg"] .facts .fact>span{line-height:1.4}
@@ -44,23 +44,22 @@
 
 /* dense rows: one line each, cells on the section's grid (--g) */
 .pk-settings .row[class*="g-"],.pk-dashboard .row[class*="g-"]{column-gap:var(--s-3);grid-template-columns:var(--g)}
-.row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
+/* rows of words alone: their two sizes share one baseline */
+.pk-settings :is(.g-hl,.row.g-computer){align-content:center;align-items:baseline}
+.g-computer>.ico{align-self:center}
 .row-cell{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2);font-size:var(--t-sm)}
 .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
 .row-fig.is-strong{color:var(--ink);font-weight:var(--w-strong)}
 .row-state{display:flex;align-items:center}
-.row.is-off .row-title{color:var(--muted)}
-.row.is-bad .row-title{font-weight:var(--w-strong)}
-.row.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
-.row.is-total:hover{background:none}
-.row-title .pill{margin-left:var(--s-2)}
-button.row{width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-button.row:hover{background:var(--hover)}
-div.row{cursor:default}
-.l-of{color:var(--muted)}
+:is(.g-hl,.g-bots).is-bad .row-title{font-weight:var(--w-strong)}
+.g-use.is-total{margin-top:var(--s-1);border-top:1px solid var(--line);border-radius:0;font-weight:var(--w-strong)}
+.g-use.is-total:hover{background:none}
 .g-hl .row-title{grid-area:name}
 .g-hl .row-sub{grid-area:sub}
 .g-hl .row-state{grid-area:word}
+/* the word, not its icon, stands on the name's line */
+.g-hl :is(.row-state,.word){align-items:baseline}
+.g-hl .word>.ico{align-self:center}
 .hl-act{display:flex;justify-content:flex-end}
 .g-hl .hl-act{grid-area:fixes;min-width:0;flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
 .g-hl .hl-act>.verb{height:auto;min-height:var(--ctl-sm);max-width:100%;white-space:normal;overflow-wrap:anywhere}
@@ -69,10 +68,22 @@ div.row{cursor:default}
 .tbl-head{height:var(--ctl);display:grid;grid-template-columns:var(--g);column-gap:var(--s-3);align-items:center;padding:0 var(--s-2);box-shadow:inset 0 -1px 0 var(--line);font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .tbl-head .is-num{text-align:right}
 
-.g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
+/* the last column holds only Invited, or Restore for someone who left; the email takes the room */
+.g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.6fr) 62px 48px}
+.g-person:where(:has(.row-age>.verb)){--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
+/* a narrow pane gives the email its own line, as a phone does */
+@container page (max-width:640px){
+  .tbl-head.g-person{display:none}
+  .row.g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen";height:var(--row-2);align-content:center}
+  .g-person>:first-child{grid-area:av}
+  .g-person .row-title{grid-area:name}
+  .g-person .row-sub{grid-area:sub}
+  .g-person .row-cell{grid-area:role;text-align:right}
+  .g-person .row-age{grid-area:seen}
+}
 .g-tok{--g:minmax(0,1fr) 96px 120px 68px}
 .g-chg{--g:var(--av-sm) minmax(0,1fr) 160px}
-.g-hl{--g:120px minmax(0,1fr) auto 92px;grid-template-areas:"name sub fixes word"}
+.g-hl{--g:120px minmax(0,1fr) auto auto;grid-template-areas:"name sub fixes word"}
 /* Needs a look rows (and any check with a fix) stack as on a phone so neither the name nor the reason is cut to one line;
    Fine rows without a fix stay on their single line. */
 .g-hl:where(.is-bad),.g-hl:where(:has(.hl-act)){--g:minmax(0,1fr) auto;grid-template-areas:"name word" "sub sub";height:auto;min-height:var(--row);padding-block:var(--s-2);row-gap:var(--s-0)}
@@ -80,24 +91,30 @@ div.row{cursor:default}
 .g-hl:where(.is-bad) .row-title,.g-hl:where(:has(.hl-act)) .row-title{white-space:normal;overflow-wrap:anywhere}
 .g-hl:where(.is-bad) .row-sub,.g-hl:where(:has(.hl-act)) .row-sub{white-space:normal;line-height:1.35;overflow-wrap:anywhere}
 .g-hl:where(:has(.hl-act)) .hl-act{justify-content:flex-start}
+/* a check's words read whole beside a chat: the row grows instead of cutting them */
+@container page (max-width:640px){
+  .row.g-hl{height:auto;min-height:var(--row);padding-block:var(--s-1h)}
+  .g-hl .row-sub{white-space:normal;line-height:1.35;overflow-wrap:anywhere}
+}
 .g-door{--g:minmax(0,1fr) 120px}
 .g-cred{--g:minmax(0,1fr) 96px 96px 96px}
+/* a narrow pane gives the credit's name the room its figures leave */
+@container page (max-width:640px){
+  .g-cred{--g:minmax(0,1fr) 76px 76px 84px}
+}
 .g-bots{--g:16px var(--av-sm) minmax(96px,1fr) 176px 124px 44px 140px 48px}
 .g-ret{--g:minmax(0,1fr) auto}
 .g-host{--g:minmax(0,1fr) 118px 72px}
-.g-use{--g:var(--av-sm) minmax(0,1fr) 112px 44px 44px 76px 52px}
+.g-use{--g:var(--av-sm) minmax(0,1fr) 124px 44px 44px 76px 52px}
+@container page (max-width:640px){
+  .g-use{--g:var(--av-sm) minmax(0,1fr) 124px 44px 44px 36px 52px}
+  .row.g-use{height:auto;min-height:var(--row);padding-block:var(--s-1)}
+  .g-use .row-title{white-space:normal;line-height:1.35;overflow-wrap:break-word}
+}
 .g-mod{--g:minmax(0,1fr) 136px 44px 44px 76px 52px}
-.g-lim{--g:var(--av-sm) minmax(0,1fr) 150px 60px 60px 48px}
-.g-lim .row-title{padding-inline-start:calc(var(--depth, 0) * var(--s-3h))}
-/* the company and a team have no face: the name starts on the face's edge (t-limits) */
-.g-lim.is-pool .row-title{grid-column:1 / 3}
-/* Used, Limit, Per over the rows' last three columns, on the Company head */
-.lim-cols{display:grid;grid-template-columns:60px 60px 48px;column-gap:var(--s-3);padding-right:var(--s-2);font-size:var(--t-xs);font-weight:var(--w-text);color:var(--muted)}
-.lim-cols>span:not(:last-child){text-align:right}
 .g-utask{--g:minmax(0,1fr) 40px 56px 44px 56px 44px}
 .g-ctype{--g:minmax(0,1fr) 96px}
 .g-cfield{--g:minmax(0,1fr) 120px 150px}
-.g-line{--g:minmax(0,1fr) var(--ctl-sm)}
 .row.g-ctype[aria-current="true"]{background:var(--selected)}
 .g-cfield .row-cell .icon{margin-left:var(--s-1)}
 
@@ -105,7 +122,6 @@ div.row{cursor:default}
 .open{--surface:var(--selected);margin:var(--s-0) 0 var(--s-2);padding-bottom:var(--s-1);border-radius:var(--r-row);background:var(--selected)}
 .open>.row:hover{background:none}
 .open>.row .row-title{font-weight:var(--w-strong)}
-.open-group{margin-top:var(--s-1);padding-top:var(--s-0);box-shadow:inset 0 1px 0 var(--line-strong)}
 .open-foot{display:flex;gap:calc(var(--s-6) + var(--s-0));margin-top:var(--s-1h);padding:var(--s-1h) var(--s-2) var(--s-0);box-shadow:inset 0 1px 0 var(--line-strong)}
 /* on the open row's grey wash --line all but vanishes and --hover reads as a hole: one step up instead */
 .open :is(.fact.is-edit,.verb):hover{--surface:var(--raised-hover);background:var(--raised-hover)}
@@ -127,7 +143,16 @@ div.row{cursor:default}
 /* Add computer: a command, its note above, its copy button at the right */
 .set-cmd{display:grid;gap:var(--s-1)}
 .set-cmd-note{font-size:var(--t-sm);color:var(--ink-2)}
+/* a link in the sentence: its press reaches over the lines around it, and pushes none of them away */
+.set-cmd-note>a.verb{display:inline;padding-block:var(--s-1)}
+html[data-layout="cards"] .set-cmd-note>a.verb{padding-block:var(--s-3)}
+/* straight under a section's name it starts where the name does */
+.stage-head+p.set-cmd-note,.pk-sec>div>p.set-cmd-note{padding:0 var(--s-2) var(--s-2)}
+html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .set-version{display:grid;gap:var(--s-1);padding-block:var(--s-1)}
+/* the label stands by the version, the first of its lines */
+.facts .fact:has(.set-version){align-items:start}
+.facts .fact:has(.set-version)>span:first-child{padding-top:var(--s-1h)}
 .set-version-actions{display:flex;align-items:center;flex-wrap:wrap;min-height:var(--ctl);gap:var(--s-1)}
 /* alone, its words start where the values do */
 .set-version-actions>.btn-quiet:first-child{margin-left:calc(var(--s-3) * -1)}
@@ -138,6 +163,8 @@ div.row{cursor:default}
 
 /* Usage (more.css): the range, the sum of an opened row, its token bar and key */
 .usage-page .pk-widgets{grid-template-columns:minmax(0,1fr)}
+/* the last answer, while another range or filter is read */
+.usage-page.is-reading :is(.pk-figs,.pk-sec>div:last-child),.usage-page:not(.is-reading) .open.is-reading{opacity:.5}
 .chart-sec{padding:var(--s-0) var(--s-2) var(--s-2h)}
 /* the bars keep one height, before their days are read and before their width is known: the table under them stays put */
 .usage-page .chart-sec{box-sizing:content-box;height:136px}
@@ -198,6 +225,11 @@ div.row{cursor:default}
 .fl-tools .search{flex:0 1 300px;max-width:none}
 .fl-by{margin-left:auto;display:flex;align-items:center;gap:var(--s-2);flex:none;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 .g-fleet .row-cell{color:var(--ink-2)}
+/* a long name wraps, the row growing with it */
+html:not([data-layout="cards"]) .row.g-fleet{height:auto;min-height:var(--row);padding-block:var(--s-0)}
+html:not([data-layout="cards"]) .row.g-fleet>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
+html:not([data-layout="cards"]) .row.g-fleet .dd{height:auto;min-height:var(--ctl-sm);line-height:1.15}
+html:not([data-layout="cards"]) .row.g-fleet .dd>span{white-space:normal}
 /* a limit, a link to where it is changed */
 .fl-lim{display:flex;align-items:center;justify-self:end;height:var(--ctl-sm);margin:0 calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
 .fl-lim:hover{background:var(--well-2);color:var(--ink)}
@@ -210,12 +242,21 @@ div.row{cursor:default}
    rather than push the row past the edge. */
 /* every column at 1440 with the menu open, as t-settings-fleet: the name, the model, the model for tasks, the owner's
    face, the third column, the limit */
-.g-bots.g-fleet{--g:16px var(--av-sm) minmax(96px,1fr) minmax(96px,144px) minmax(76px,136px) minmax(50px,78px) 44px minmax(72px,108px) 44px}
+/* the words' columns grow with a wide list: a model's name is not cut beside empty space */
+.g-bots.g-fleet{--g:16px var(--av-sm) minmax(96px,1fr) minmax(96px,clamp(124px,17cqi,220px)) minmax(76px,clamp(136px,14cqi,180px)) minmax(50px,clamp(78px,11cqi,160px)) 44px minmax(72px,clamp(108px,14cqi,200px)) 44px}
 /* the model for tasks is the model alone; its effort is in the picker */
 .g-fleet .c-tasks .dd-more{display:none}
 @container fleet (max-width:640px){
   .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1fr) minmax(76px,136px) minmax(72px,124px) minmax(56px,112px) 34px}
   .g-fleet .c-tasks,.g-fleet .c-own{display:none}
+}
+.fl .fact:is(.fl-paid,.fl-computer){display:none}
+/* beside the section list on a small window: who pays and the third column give way too (the agent's open row has
+   both), so its name and model are read whole */
+@container fleet (max-width:480px){
+  html:not([data-layout="cards"]) .g-bots.g-fleet{--g:16px var(--av-sm) minmax(80px,1fr) minmax(76px,124px) 40px}
+  html:not([data-layout="cards"]) .g-fleet :is(.c-paid-by,.c-third){display:none}
+  html:not([data-layout="cards"]) .fl .fact:is(.fl-computer,.fl-paid:not(:has(.c-paid-by:empty))){display:grid}
 }
 /* a row's ⋯: only on a phone, where the model, tasks and limit cells give way */
 .g-fleet>.fl-more{display:none}
@@ -306,7 +347,6 @@ html[data-layout="cards"] .g-cpool-base .row-fig{grid-column:2;grid-row:2}
 html[data-layout="cards"] .g-cpool-base>.ico{grid-column:3;grid-row:1 / span 2}
 /* The owner’s Change button needs this height even while access is loading. */
 html[data-layout="cards"] .facts [data-target="setting:icon"]{min-height:var(--ctl)}
-html[data-layout="cards"] .verb{min-height:var(--ctl)}
 html[data-layout="cards"] .open-foot{flex-wrap:wrap;gap:0 calc(var(--s-6) + var(--s-0))}
 html[data-layout="cards"] .g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen"}
 html[data-layout="cards"] .g-person>:first-child{grid-area:av}
@@ -330,18 +370,12 @@ html[data-layout="cards"] .g-tok>:nth-child(2),html[data-layout="cards"] .g-tok>
 html[data-layout="cards"] .g-use{--g:var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
-html[data-layout="cards"] .g-bots>:nth-child(n+4):not(:last-child,.c-paid-by){display:none}
+html[data-layout="cards"] .g-bots>:nth-child(n+4):not(.fl-more,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
-html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-block:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}
 html[data-layout="cards"] .g-mod{--g:minmax(0,1fr) auto}
 html[data-layout="cards"] .g-mod>:nth-child(n+2):not(.is-strong){display:none}
-html[data-layout="cards"] .g-lim{--g:var(--av-sm) minmax(0,1fr) auto auto;grid-template-areas:"av name used of" "bar bar bar per"}
-html[data-layout="cards"] .g-lim>:first-child{grid-area:av}
-html[data-layout="cards"] .g-lim .row-title{grid-area:name}
-html[data-layout="cards"] .g-lim .u-bar{grid-area:bar;padding:var(--s-1) 0}
-html[data-layout="cards"] .g-lim .u-used{grid-area:used}
-html[data-layout="cards"] .g-lim .l-of{grid-area:of}
-html[data-layout="cards"] .g-lim .u-per{grid-area:per;text-align:right}
 html[data-layout="cards"] .g-utask{--g:minmax(0,1fr) 56px 44px}
 html[data-layout="cards"] .g-utask>:nth-child(2),html[data-layout="cards"] .g-utask>:nth-child(4),html[data-layout="cards"] .g-utask>:nth-child(5){display:none}
 html[data-layout="cards"] .cl-list li{grid-template-columns:48px minmax(0,1fr)}
@@ -352,19 +386,8 @@ html[data-layout="cards"] .fl-tools .search{flex:1 1 100%}
 html[data-layout="cards"] .g-fleet>.fl-more{margin-right:calc(var(--s-3) * -1)}
 .set-leaves{margin:0;white-space:normal;overflow-wrap:anywhere;font-size:var(--t-sm)}
 .row.set-link.is-selected{background:var(--selected)}
-.set-link .set-out{display:grid;margin-left:auto;color:var(--faint)}
-.set-link .set-out .ico{width:13px;height:13px;stroke-width:2}
-/* gap wave (Usage, History, Billing): runs, changes, billing days, the limit panel's figure and lines, the filter */
-.u-fig p{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2);margin:0}
-.u-fig b{font-size:var(--t-lg);font-weight:var(--w-strong)}
-.u-fig span{color:var(--muted)}
-.u-line{justify-content:space-between;min-width:0}
-.u-line .row-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.u-more{margin:0;padding:var(--s-1) 0;color:var(--muted);font-size:var(--t-sm)}
 .u-filter{display:grid;gap:var(--s-2);min-width:220px;max-width:calc(100vw - 32px)}
-html[data-layout="cards"] .g-line .row-title{white-space:normal;line-height:1.35}
 html[data-layout="cards"] .pk-settings .facts .fact:not(.set-sw),html[data-layout="cards"] .usage-page .facts .fact:not(.set-sw){grid-template-columns:132px minmax(0,1fr)}
-html[data-layout="cards"] .lim-cols{display:none}
 html[data-layout="cards"] .set-sw .opt{min-height:var(--tap);grid-template-columns:minmax(0,1fr) auto}
 html[data-layout="cards"] .set-sw-detail{margin-top:calc(var(--s-1h) * -1)}
 /* Page owners: the pages left on their defaults are one line that opens them */
@@ -374,9 +397,10 @@ html[data-layout="cards"] .set-sw-detail{margin-top:calc(var(--s-1h) * -1)}
 .set-defaults .fact-v{color:var(--muted)}
 /* a verb first on its line keeps the value column's edge */
 .fact-v>.verb:first-child{margin-left:calc(var(--s-2) * -1)}
-html[data-layout="cards"] .g-lim.is-pool .row-title{grid-area:av / av / name / name}
 /* a small number on a facts line: the field is as wide as the number (t-settings-people) */
 .set-num .field{width:72px}
+/* a line holding a control as tall as itself keeps a little air, so two in a row never touch */
+.pk-settings .facts .fact:has(.field,.seg,.btn){padding-block:var(--s-0)}
 /* Usage: the chart's section stands on the page's edge, as the figures and the table do (more.js) */
 .usage-page .pk-chart{padding-left:0;padding-right:0}
 
@@ -390,11 +414,15 @@ html[data-layout="cards"] .g-lim.is-pool .row-title{grid-area:av / av / name / n
 .provider-group-head{margin:0;padding:var(--s-1h) var(--s-2) var(--s-1);border-top:1px solid var(--line);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
 .pk-settings .row.g-provider{--g:minmax(0,1.4fr) minmax(140px,1.2fr) minmax(90px,auto) 28px;height:auto;min-height:var(--row);padding:var(--s-2);border-top:1px solid var(--line);border-radius:0;align-items:center}
 .pk-settings .provider-group-head+.row.g-provider{border-top:0}
+/* no usage to draw: the name has its room too */
+html:not([data-layout="cards"]) .pk-settings .row.g-provider:not(.has-kind):has(>.provider-usage:empty)>.provider-name{grid-column:1 / 3}
+html:not([data-layout="cards"]) .pk-settings .row.g-provider:not(.has-kind)>.provider-usage:empty{display:none}
 .pk-settings .row.g-provider.has-agents{--g:minmax(0,1.3fr) minmax(120px,1.1fr) minmax(86px,auto) 96px 28px}
 .pk-settings .row.g-provider.has-kind{--g:minmax(0,1.3fr) 72px minmax(110px,1fr) minmax(86px,auto) 28px}
 .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1.25fr) 72px minmax(90px,1fr) minmax(86px,auto) 96px 28px}
 .provider-kind,.provider-usage,.provider-agents{font-size:var(--t-sm);color:var(--ink-2)}
 .provider-name,.provider-usage{display:grid;gap:var(--s-0);min-width:0}
+.provider-name>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
 .provider-usage-missing{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
 .provider-usage-missing .verb{height:auto;margin:0;padding:0 var(--s-1);font-size:var(--t-xs)}
 .provider-name small,.provider-usage small{font-size:var(--t-xs);color:var(--muted)}
@@ -407,6 +435,9 @@ html[data-layout="cards"] .pk-settings .row.g-provider{--g:minmax(0,1fr) auto va
 html[data-layout="cards"] .pk-settings .row.g-provider.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "use agents more"}
 html[data-layout="cards"] .pk-settings .row.g-provider.has-kind{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind use more"}
 html[data-layout="cards"] .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind agents more" "use use more"}
+/* a plan with no use to show is one line */
+html[data-layout="cards"] .pk-settings .row.g-provider:not(.has-kind,.has-agents):has(>.provider-usage:empty){grid-template-areas:"name badge more";align-items:center}
+html[data-layout="cards"] .provider-usage:empty{display:none}
 html[data-layout="cards"] .provider-name{grid-area:name}
 html[data-layout="cards"] .provider-kind{grid-area:kind}
 html[data-layout="cards"] .provider-usage{grid-area:use}
@@ -419,6 +450,7 @@ html[data-layout="cards"] .provider-more{grid-area:more}
 .hl-rule-main{display:grid;gap:var(--s-0);min-width:0}
 .hl-rule-top{font-weight:var(--w-strong);color:var(--ink)}
 .hl-rule-if{color:var(--muted);overflow-wrap:anywhere}
-.hl-rule-if.is-free{color:var(--faint)}
 .hl-rule-edit{display:grid;gap:var(--s-2);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
 .hl-rule-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}
+.set-act{display:contents}
+.set-act.is-waiting{visibility:hidden}

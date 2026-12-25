@@ -2,20 +2,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { SocialQueueSlots } from '@/api/schema';
 import { Button } from '@/kit/Button';
+import { Combobox } from '@/kit/Combobox';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
-import { Field } from '@/kit/Field';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
+import { fmtCount, fmtWhen } from '@/lib';
 import { newId } from '@/lib/ids';
+import { zones } from '@/lib/zones';
 import { Section } from '@/pagekinds';
 import { OutsideLink, ReadBody } from './parts';
 import { analyticsQuery, saveSlots, slotsQuery } from './queries';
-import { dateLabel, decodeHtmlEntities, errorMessage, obj, platformName, rows, text, timezone } from './values';
+import { decodeHtmlEntities, errorMessage, obj, platformName, rows, text, timezone } from './values';
 
-const number = new Intl.NumberFormat();
-const metric = (value: unknown) => typeof value === 'number' ? number.format(value) : '—';
+const metric = (value: unknown) => typeof value === 'number' ? fmtCount(value) : '—';
 
 function Metrics() {
   const read = useQuery(analyticsQuery);
@@ -75,7 +76,7 @@ function SlotsDialog({ data, onClose }: { data: SocialQueueSlots; onClose: () =>
       <Button variant="primary" busy={save.isPending} disabled={!complete} onClick={() => save.mutate()}>Save slots</Button>
     </>}>
     <fieldset className="social-form" disabled={save.isPending}>
-      <Field label="Time zone" placeholder="America/Los_Angeles" value={zone} onValueChange={setZone} />
+      <Combobox label="Time zone" items={zones(zone)} value={zone} onValueChange={(next) => next && setZone(next)} />
       {slots.map((slot, index) => <div key={slot.id} className="social-inline-field">
         <Select label={`Day for slot ${index + 1}`} options={DAYS} value={String(slot.day_of_week)}
           onValueChange={(day) => setSlots((prev) => prev.map((row) => row.id === slot.id ? { ...row, day_of_week: Number(day) } : row))} />
@@ -106,7 +107,7 @@ function WeeklySchedule({ admin }: { admin: boolean }) {
         <span className="row-title social-grow">{DAYS[slot.day_of_week]?.label}</span>
         <span>{slot.time}</span>
       </Row>) : <Empty title="No weekly slots set" />}
-      {!!read.data?.next_slots.length && <p className="social-muted">Next slot {dateLabel(read.data.next_slots[0] ?? '')}</p>}
+      {!!read.data?.next_slots.length && <p className="social-muted">Next slot {fmtWhen(read.data.next_slots[0] ?? '')}</p>}
     </ReadBody>
     {editing && read.data && <SlotsDialog data={read.data} onClose={() => setEditing(false)} />}
   </Section>;

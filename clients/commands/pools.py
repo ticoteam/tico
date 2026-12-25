@@ -25,7 +25,12 @@ def pool_list(api, args):
     return _as_person(api).get("pools", offset=args.get("offset", 0))
 
 
-@tool("tico_pool_show", "Show a Pool, its computers and assigned bots.", POOL, required=("pool",))
+@tool(
+    "tico_pool_show",
+    "Show a Pool, its computers, assigned bots and how busy the last week was.",
+    POOL,
+    required=("pool",),
+)
 def pool_show(api, args):
     return _as_person(api).get(path(args))
 
@@ -51,6 +56,7 @@ SETTINGS = {
     "pause_minutes": {"type": "integer", "minimum": 5, "maximum": 1440, "description": "Idle minutes before pausing"},
     "grow_storage": {"type": "boolean", "description": "Grow storage when nearly full"},
     "burst": {"type": "boolean", "description": "Allow overflow machines"},
+    "guidance": _s("Where agents should run, in plain English; empty clears it"),
 }
 FIELDS = {
     "tico_machines": "tico_machines_mode",

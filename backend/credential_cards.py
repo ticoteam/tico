@@ -146,6 +146,26 @@ def scrub_answer(attempt_id, answer):
     return clean(answer)
 
 
+# Where a run writes words people read, and the fields that hold them. An id, a tool call's arguments and a file never
+# change: a short value could be part of one, and a tool may need the value itself.
+_WORDS_AT = ("/api/v2/tasks", "/api/v2/threads", "/api/v2/messages", "/api/v2/conversations")
+_WORDS = ("title", "subject", "body", "text", "note", "why", "public_title", "public_summary", "acceptance_criteria")
+
+
+def scrub_words(attempt_id, path, body):
+    """A message, comment or task (`body`, a write to `path`) from a run that saved a key: the key is taken out of its
+    words before they are stored, in place, so the route's own `body` holds none."""
+    entry = _recent.get(attempt_id) if attempt_id else None
+    if not entry or entry[0] < time.monotonic() or not path.startswith(_WORDS_AT):
+        return
+    for name in _WORDS:
+        said = getattr(body, name, None)
+        if isinstance(said, str):
+            setattr(body, name, scrub(said, entry[1]))
+        elif isinstance(said, list):
+            setattr(body, name, [scrub(line, entry[1]) if isinstance(line, str) else line for line in said])
+
+
 def check_format(hint, value):
     """The value as it will be stored, or a refusal that says what it should look like and never repeats it."""
     value = str(value or "").strip()
@@ -243,6 +263,8 @@ def store_for_bot(c, vault, who, env, bot, value, name="", kind="api_key", usern
 def redact_value(c, person, value, env, conversation_id="", attempt_id="", message_id=""):
     """Take a pasted secret out of what was stored: the person's own messages that hold it (in this conversation, or the one
     named), and what the current run recorded. Later events of the run are scrubbed as they arrive."""
+    from .turns import forget_step_counts
+
     label = f"{MASK} saved as {env}"
     forms = {value, json.dumps(value)[1:-1]}
     count = 0
@@ -270,6 +292,7 @@ def redact_value(c, person, value, env, conversation_id="", attempt_id="", messa
                 c.execute(
                     "UPDATE attempt_events SET payload=? WHERE id=?", (scrub(row["payload"], [value], label), row["id"])
                 )
+                forget_step_counts(c)
         row = c.execute("SELECT final_text FROM attempts WHERE id=?", (attempt_id,)).fetchone()
         if row and row["final_text"] and value in row["final_text"]:
             c.execute(

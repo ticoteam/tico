@@ -141,7 +141,7 @@ function isPayAsYouGo(cloud: BillingMonth['cloud']): boolean {
 
 /** Label for the third billing figure: pay-as-you-go on Tico Cloud unless HQ names a priced or custom plan. */
 function billingPlan(b: BillingMonth): string {
-  if (!b.cloud) return 'Your own servers';
+  if (!b.cloud) return 'Self-hosted';
   if (isPayAsYouGo(b.cloud)) return 'Pay as you go';
   return b.cloud.plan?.trim() || 'Tico Cloud';
 }
@@ -173,7 +173,7 @@ export function Billing() {
     return (
       <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'}>
         {b.state === 'no_gateway' && selfHosted(config) && (
-          <To className="verb" href="/settings/general">
+          <To className="verb" href="/settings/general?open=setting:tico-company">
             Link company
           </To>
         )}
@@ -216,7 +216,7 @@ export function Billing() {
                 <span className="row-title">{c.label}</span>
                 <span className="row-fig">{micros(c.amount_micros)}</span>
                 <span className="row-fig is-strong">{micros(c.left_micros)}</span>
-                <span className="row-fig">{c.expires ? new Date(c.expires).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Never'}</span>
+                <span className="row-fig">{c.expires ? fmtDate(c.expires) : 'Never'}</span>
               </div>
             ))}
           </>
@@ -432,7 +432,7 @@ function HealthRules() {
         <div className="hl-rule">
           <div className="hl-rule-main">
             <span className="hl-rule-top">On a health warning → Create task for Agent Ops</span>
-            <span className={shownAsk ? 'hl-rule-if' : 'hl-rule-if is-free'}>{shownAsk || 'Always runs'}</span>
+            <span className="hl-rule-if">{shownAsk || 'Always runs'}</span>
           </div>
           {rule.can_edit && <IconButton icon="edit" size="sm" quiet label="Edit rule" onClick={startEdit} />}
         </div>
@@ -504,7 +504,7 @@ function AddUpdate() {
         title="Product update"
         actions={
           <>
-            <Button variant="quiet" onClick={() => setOpen(false)}>
+            <Button onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => publish()}>

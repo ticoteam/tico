@@ -383,7 +383,7 @@ def test_the_old_private_and_routing_lists_are_retired_with_one_note_for_the_own
             assert (
                 len(notes) == 1
                 and "no longer used" in notes[0]["summary"]
-                and "Settings > Agents" in notes[0]["summary"]
+                and "each agent's Settings" in notes[0]["summary"]
             )
             assert all(k["id"] != "bot_access" for k in get(client, "health", "ben-test")["checks"])  # the owner's note
             assert call(client, "post", "health/bot-access/dismiss", "ben-test", {}).status_code == 403

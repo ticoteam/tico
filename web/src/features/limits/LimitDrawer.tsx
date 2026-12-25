@@ -255,14 +255,14 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   const previewText = (() => {
     if (edit.kind === 'money') {
       const pmeta = PERIOD_META[period] ?? { label: period, reset: '' };
-      if (noLimit) return `${edit.row.title} will have no ${pmeta.label.toLowerCase()} limit.`;
+      if (noLimit) return `${edit.row.title} will have no limit per ${pmeta.label.toLowerCase()}.`;
       if (isAlerts && numAmount === 0) return 'Paid phone alerts will be disabled.';
       if (isLetters && numAmount === 0) return 'Physical letters will be blocked ($0 monthly postage budget).';
       return `${edit.row.title} may spend up to $${numAmount ?? 0} per ${pmeta.label.toLowerCase()}. At the limit, it ${edit.row.behavior}. ${pmeta.reset}`;
     }
     if (edit.kind === 'pace') {
       const wlabel = (currentPaceWin?.label ?? paceWindow).toLowerCase();
-      if (noLimitPace) return `${edit.row.title} will have no ${wlabel} limit. Any deferred runs waiting on it re-enter the queue.`;
+      if (noLimitPace) return `${edit.row.title} will have no limit per ${wlabel}. Any deferred runs waiting on it re-enter the queue.`;
       return `${edit.row.title} allows up to ${paceCount || '0'} per ${wlabel}. Over the limit, it ${edit.row.behavior_label}.`;
     }
     if (edit.kind === 'runaway') {
@@ -296,7 +296,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               Use default
             </Button>
           )}
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!canSave} onClick={() => void handleSave(false)}>
@@ -309,10 +309,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         {edit.kind === 'money' && (
           <>
             {edit.row.supported_periods.length > 1 && (
-              <div>
-                <div className="lim-meta" style={{ marginBottom: 6 }}>
-                  Window (UTC calendar)
-                </div>
+              <div className="f">
+                <span className="f-label">Window (UTC calendar)</span>
                 <Segmented
                   label="Window"
                   options={edit.row.supported_periods.map((p) => ({
@@ -356,10 +354,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         {edit.kind === 'pace' && (
           <>
             {paceWindows.length > 1 && (
-              <div>
-                <div className="lim-meta" style={{ marginBottom: 6 }}>
-                  Window (sliding)
-                </div>
+              <div className="f">
+                <span className="f-label">Window (sliding)</span>
                 <Segmented
                   label="Window"
                   options={paceWindows.map((w) => ({ value: w.window, label: w.label }))}

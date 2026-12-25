@@ -66,11 +66,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from . import api_routing
+from . import org_chain
 from . import runs
 from . import read_cache
 from . import visuals as V
 from . import web_routes
-from .store import H, Problem, encode
+from .store import H, Problem, delete_where, encode
 from .api_answers.conversations import RunStepPage
 from .api_contract import api_v2, error, ref as schema_ref
 from .deps import Injected
@@ -86,6 +87,7 @@ from .events_triggers import (
     _ASKED as _ASKED,
     _task_parties as _task_parties,
     _ANY_COLUMN as _ANY_COLUMN,
+    _NEWS as _NEWS,
     FAN_CAP as FAN_CAP,
     _NOT_CARRIER as _NOT_CARRIER,
     _fan as _fan,
@@ -212,9 +214,8 @@ TABLE = [
     "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
     "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS changes_at ON changes(created_at)",
-    # A task list's version and its delta read only the tasks rows (backend/task_reads.py), among
-    # far more run output.
-    "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
+    # RUNNER_NEWS names this one, so it is here too. The table's other indexes are the migrations' alone.
+    "CREATE INDEX IF NOT EXISTS changes_runner_seq ON changes(seq, subject_id) WHERE topic='runner'",
 ]
 
 
@@ -333,8 +334,9 @@ def ensure(c):
         if table not in tables or not all(has(need) for need in NEEDS.get(name, ())):
             continue
         wanted.add(name)
-        if when and _ANY_COLUMN in when:
-            when = when.replace(_ANY_COLUMN, _changed(*sorted(table_columns(table))))
+        for marker, unsaid in ((_ANY_COLUMN, set()), (_NEWS, {"updated_at"})):
+            if when and marker in when:
+                when = when.replace(marker, _changed(*sorted(table_columns(table) - unsaid)))
         sql = _trigger_sql(name, event, table, when, body)
         if installed.get(name) == sql:
             continue
@@ -370,10 +372,10 @@ def claim(c, since, actor):
 
 
 # The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
-# process wrote since the last look (RunnerDoorbell). On changes_topic, so it reads only the rows past that number: the
-# planner would otherwise walk all of changes_runner for the grouping it is ordered by.
+# process wrote since the last look (RunnerDoorbell). On changes_runner_seq, so it reads only the entries past that
+# number and never the table: the planner would otherwise walk all of changes_runner for the grouping it is ordered by.
 RUNNER_NEWS = (
-    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_topic WHERE topic='runner' AND seq>? "
+    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_runner_seq WHERE topic='runner' AND seq>? "
     "GROUP BY subject_id"
 )
 
@@ -416,18 +418,9 @@ def oldest(c):
     return row[0] if row and row[0] is not None else None
 
 
-def sweep(store, now=None, batch=5000):
-    """Drop changes older than the log keeps, in short transactions."""
-    cutoff = H.shift(now or H.now(), hours=-KEEP_HOURS)
-    deleted = 0
-    while True:
-        with store.transaction() as c:
-            removed = c.execute(
-                "DELETE FROM changes WHERE seq IN (SELECT seq FROM changes WHERE created_at<? LIMIT ?)", (cutoff, batch)
-            ).rowcount
-        deleted += removed
-        if removed < batch:
-            return deleted
+def sweep(store, now=None):
+    """Drop changes older than the log keeps."""
+    return delete_where(store, "changes", "created_at<?", (H.shift(now or H.now(), hours=-KEEP_HOURS),))
 
 
 _polls, _polls_lock = None, threading.Lock()
@@ -696,7 +689,8 @@ class RunnerDoorbell(Doorbell):
     def _news(self, c):
         found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
         if found:
-            self._looked = max(self._looked, *found.values())
+            with self._lock:  # a ring meanwhile may have moved it further
+                self._looked = max(self._looked, *found.values())
         return found
 
     def _prune_subjects(self):
@@ -725,6 +719,9 @@ class RunnerDoorbell(Doorbell):
         with self._lock:
             if seq is not None and seq > self._everyone:
                 self._everyone = seq
+            # Every stream behind `seq` is due now, so the shared reader has nothing to find up to it.
+            if seq is not None and seq > self._looked:
+                self._looked = seq
         super().ring(seq)
 
     def ring_for(self, newest):
@@ -826,8 +823,9 @@ def prime_bot_rows(c, slugs):
 def prime_status_lines(c, slugs):
     """Read what status_line reads for each of these bots one table at a time (one query per 500 bots each), so a page
     of status lines makes a few dozen statements instead of seven or more per bot. Every statement holds the GIL for
-    its turn, and on a busy server each costs milliseconds of waiting; outside a snapshot nothing is kept."""
-    from .read_cache import cache, prime, prime_rows
+    its turn, and on a busy server each costs milliseconds of waiting; outside a snapshot nothing is kept. A batch also
+    selects the key it groups by, so each row is primed as its own statement answers it."""
+    from .read_cache import cache, one_col, prime, prime_rows, projected
     from .execution import HELD_ATTEMPT_SQL, HELD_RUN_SQL, HELD_SQL, LAST_STOP, STOP_ATTEMPT_SQL, STOP_JOB_SQL
 
     if cache(c) is None:
@@ -839,9 +837,11 @@ def prime_status_lines(c, slugs):
         found = {
             row["key"]: row
             for row in c.execute(f"SELECT value,key FROM registry_metadata WHERE key IN ({marks})", keys)
-        }  # metadata reads row[0]
+        }
         prime_rows(
-            c, "SELECT value FROM registry_metadata WHERE key=?", {(k,): [found[k]] if k in found else [] for k in keys}
+            c,
+            "SELECT value FROM registry_metadata WHERE key=?",
+            {(k,): [one_col("value", found[k]["value"])] if k in found else [] for k in keys},
         )
         # The run each mark names, its job, and a crashed bot's newest held job and run (execution.last_stop).
         stops = {}
@@ -853,7 +853,9 @@ def prime_status_lines(c, slugs):
         prime(c, STOP_ATTEMPT_SQL, {(aid,): runs.get(aid) for aid in stops.values()})
         job_ids = {row["job_id"] for row in runs.values() if row["job_id"]}
         jobs = _rows_by_id(c, STOP_JOB_SQL.replace("SELECT state", "SELECT state,id"), job_ids)
-        prime(c, STOP_JOB_SQL, {(jid,): jobs.get(jid) for jid in job_ids})
+        prime(
+            c, STOP_JOB_SQL, {(jid,): one_col("state", jobs[jid]["state"]) if jid in jobs else None for jid in job_ids}
+        )
         newest, newest_of = {}, {}
         for row in c.execute(
             f"SELECT id,attempt_id,bot_id FROM jobs WHERE state='uncertain' AND bot_id IN ({marks}) "
@@ -862,11 +864,17 @@ def prime_status_lines(c, slugs):
         ):
             newest[row["bot_id"]] = row  # the newest, as ORDER BY created DESC LIMIT 1 picks it
             newest_of[(row["bot_id"], row["attempt_id"])] = row
-        prime(c, HELD_SQL, {(s,): newest.get(s) for s in part})
-        prime(c, HELD_RUN_SQL, {(s, aid): newest_of.get((s, aid)) for s, aid in stops.items()})
+        job = ("id", "attempt_id")
+        prime(c, HELD_SQL, {(s,): projected(newest[s], job) if s in newest else None for s in part})
+        prime(c, HELD_RUN_SQL, {k: projected(newest_of[k], job) if k in newest_of else None for k in stops.items()})
         held = {row["attempt_id"] for row in (*newest.values(), *newest_of.values()) if row["attempt_id"]}
         found_runs = _rows_by_id(c, HELD_ATTEMPT_SQL.replace("SELECT state", "SELECT state,id"), held)
-        prime(c, HELD_ATTEMPT_SQL, {(aid,): found_runs.get(aid) for aid in held})
+        run = ("state", "started_at", "finished_at")
+        prime(
+            c,
+            HELD_ATTEMPT_SQL,
+            {(aid,): projected(found_runs[aid], run) if aid in found_runs else None for aid in held},
+        )
 
 
 def _rows_by_id(c, statement, ids):
@@ -901,7 +909,7 @@ def status_line(c, who, slug, default=None, inputs=None, auth=None):
         row["quarantine"]["builder_notice"] = H.builder_notice(row["quarantine"])
         if manages and H.quarantine_is_escape(c, row["bot"]):
             review = dict(H.quarantine_review(c, row["bot"]) or {})
-            task = H.task(c, review["task"]) if review.get("task") else None
+            task = H.task_untagged(c, review["task"]) if review.get("task") else None
             # The task is named only to someone who may read it; the refused words are theirs to review.
             review["task"] = (
                 {"id": task["id"], "title": task["title"]} if task and privacy.task_readable(c, who, task) else None
@@ -1034,7 +1042,7 @@ class _Viewer:
         ):
             return True
         if "topic" in keys and row["topic"] == "tasks" and row["subject_id"]:
-            task = H.task(self.c, row["subject_id"])
+            task = H.task_untagged(self.c, row["subject_id"])
             return bool(task) and self.who.actor in (task.get("owner_id"), task.get("requester_id"))
         return False
 
@@ -2479,7 +2487,7 @@ def _within_budget(c, rows, sizes=None):
 
 def _between_viewers(c):
     """Before the next stream of a round reads in this snapshot: of what the last one left in the connection's read
-    cache, only stored rows named here stay, and no one's answers: threads' rows and the roster, read for everyone."""
+    cache, only what `_neutral` names stays, and no one's answers: stored rows, and what is the same for every reader."""
     values = read_cache.cache(c)
     if values:
         for key in [key for key in values if key != "changes" and not _neutral(key)]:
@@ -2506,15 +2514,87 @@ def _status_statements():
     )
 
 
+@functools.cache
+def _task_statements():
+    """The one-row statements a task's waits are worked out from (task_engine.task, waiting_on.prime): rows as stored,
+    read with no condition on who may open the task. Each reader's own check of them is never kept."""
+    from . import task_asks, task_depends, task_engine, waiting_on
+
+    return frozenset(
+        {
+            H.TASK_SQL,
+            H.TASK_ROW_SQL,
+            *(one for one, _many, _column in waiting_on._TASK_READS),
+            waiting_on.SLIM_TASK_SQL,
+            waiting_on._OWNER_SQL,
+            task_engine.STAGE_SQL,
+            task_engine.PIPELINE_SQL,
+            task_engine.FILED_SQL,
+            task_asks.BOUND_SQL,
+            task_asks.GRANT_SQL,
+            task_depends._NAMED,
+        }
+    )
+
+
+# The other values a snapshot keeps that are the same for every reader: the roster, the bots and the chart as stored,
+# the shared tables' counts and what is built from them (row_clock, roster_clock), whether a usage limit holds a
+# bot's next turn, and a task's stored parties, dependencies, conflicting PRs, links, dependents, last main stage, paid
+# shots, live runs, cloud computer, requirements and answers with what the engine makes of them, and what a whole row
+# adds as stored (task_list_routes.whole_parts: requesters, roles, files, routine, origin, filer). The markers of what a
+# snapshot has primed (waiting_on._PRIMED, task_wakes._PRIMED) stay out: they also stand for values wiped here, which
+# the next stream would then read one row at a time.
+_NEUTRAL_VALUES = frozenset(
+    {
+        "threads_legacy_homes",
+        "threads_legacy_slugs",
+        org_chain.CHART[0],
+        "roster",
+        "view_entries",
+        "archived_bots",
+        "row_clock",
+        "row_clock_val",
+        "roster_clock_val",
+        "holds.cooling_off",
+        "email_sends_active",
+        "visibility_meeting_task_index",
+        "visibility_linked_private_meetings",
+        "task_cover",
+        "task_privacy_rows",
+        "depends_on",  # task_depends.KIND
+        "pr_conflicts",
+        "stages",
+        "requirements_on_stage",
+        "requirements_on_visit",
+        "answers_on_visit",
+        "standings",
+        "filed_open",
+        "active_people",
+        "company_person",
+        "admin_person",
+        "bots_can_run",
+        "page_key_now",
+        "judge_fingerprint",
+        "paid_renders.cards",
+        "task_came_from",
+        "bot_live_runs",
+        "blocking",
+        "task_links",
+        "cloud_machine_state",
+        "task_whole_neutral",
+    }
+)
+
+
 def _neutral(key):
     from .execution import LAST_STOP
 
     return (
-        key[0] == "one"
-        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements())
+        key[0] in _NEUTRAL_VALUES
+        or key[0] == "one"
+        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements() or key[1] in _task_statements())
         or key[0] == read_cache.METADATA
         and str(key[1][0]).startswith(LAST_STOP)
-        or key[0] in ("threads_legacy_homes", "threads_legacy_slugs")
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
     )
 
@@ -2802,7 +2882,7 @@ def _calendar_shown(view, row):
         return False
     subject = str(row["subject_id"] or "")
     if kind == "due" and subject.startswith("matter:"):
-        task = H.task(c, subject[7:])
+        task = H.task_untagged(c, subject[7:])
         if not task or not view.privacy.task_readable(c, view.who, task):
             return False
     return True

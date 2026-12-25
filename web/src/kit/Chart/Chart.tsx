@@ -62,6 +62,8 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
   const y = (v: number) => T + (1 - v / safeMax) * (H - T - B);
   const cx = (i: number) => L + i * step + step / 2;
   const endLabel = (i: number) => !each && i === n - 1;
+  // A date sits under the middle of its bar; only one wider than its bar's share of the chart ends with the last bar.
+  const endDate = (i: number, text: string) => endLabel(i) && text.length * 6.5 > step;
   // An unnamed run ends in one label, flush with its bar's right edge: lift it clear of the bars it reaches back over,
   // and of none when it does not.
   const labelY = (v: number) => {
@@ -117,8 +119,8 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
           key={i}
           x={f1(cx(i))}
           y={H - 5}
-          textAnchor={endLabel(i) ? 'end' : 'middle'}
-          dx={endLabel(i) ? f1(bw / 2) : undefined}
+          textAnchor={endDate(i, text) ? 'end' : 'middle'}
+          dx={endDate(i, text) ? f1(bw / 2) : undefined}
         >
           {text}
         </text>

@@ -74,19 +74,24 @@ def _heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
     with store.read() as snapshot:
         snapshot.execute("BEGIN")
         try:
-            # Inside the read transaction, so the two share one read of the computer's row (read_cache).
             validate_identity(snapshot, request.state.identity)
-            execution.runner(snapshot, request.state.identity)
+            execution.require_runner(request.state.identity)
             selected = live_turn_cache(snapshot, request.state.identity.runner_id)
         finally:
             snapshot.rollback()
+
+    from .execution_machines import prepare_heartbeat
+
+    prepared = prepare_heartbeat(body)
 
     def work(c):
         from . import provenance_clock
 
         clock = selected.get(("provenance_clock",))
         unchanged = clock is not None and provenance_clock.current(c) == clock
-        return execution.heartbeat(c, request.state.identity, body, live_tasks=selected if unchanged else None)
+        return execution.heartbeat(
+            c, request.state.identity, body, live_tasks=selected if unchanged else None, prepared=prepared
+        )
 
     result = mutate(request, body, work)
     # Idempotent heartbeat replays also need the remaining time at this read.
@@ -327,7 +332,7 @@ def start_removal(request: Request, deps: Injected, rid: str, body: M.RemovalSta
 
 
 # A signed-out computer login takes the key it is given again. Attaching a shared key (`credential`) is refused:
-# keys are given to computers in Settings > Models now.
+# keys are given to computers in Settings > Providers now.
 @router.post("/api/v2/computers/{rid}/shared-key")
 def use_shared_key(request: Request, deps: Injected, rid: str, body: M.SharedKeyUse):
     auth = deps.auth
@@ -391,13 +396,13 @@ def runner_logins(request: Request, deps: Injected):
     execution: Execution = request.app.state.execution
     who = request.state.identity
     with store.read_plan_upkeep() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         if not model_login.sweep_due(c, who.runner_id):
             answer = model_login.pending(c, who.runner_id, swept=False)
             if store.plan_exit_current(c):
                 return {"logins": answer}
     with store.transaction() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         return {"logins": model_login.pending(c, who.runner_id)}
 
 
@@ -410,7 +415,7 @@ def report_login(request: Request, deps: Injected, lid: str, body: M.LoginReport
     return mutate(
         request,
         body,
-        lambda c: (execution.runner(c, who), model_login.report(c, who.runner_id, lid, body, store.settings))[1],
+        lambda c: (execution.require_runner(who), model_login.report(c, who.runner_id, lid, body, store.settings))[1],
     )
 
 
@@ -439,14 +444,14 @@ def runner_harness_actions(request: Request, deps: Injected):
     execution: Execution = request.app.state.execution
     who = request.state.identity
     with store.read() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         if not harness_actions.sweep_due(c):
             return {
                 "actions": harness_actions.pending(c, who.runner_id, swept=False),
                 "choices": harness_actions.choices(c, who.runner_id),
             }
     with store.transaction() as c:
-        execution.runner(c, who)
+        execution.require_runner(who)
         return {
             "actions": harness_actions.pending(c, who.runner_id),
             "choices": harness_actions.choices(c, who.runner_id),
@@ -459,7 +464,7 @@ def report_harness_action(request: Request, deps: Injected, aid: str, body: M.Ha
     execution: Execution = request.app.state.execution
     who = request.state.identity
     return mutate(
-        request, body, lambda c: (execution.runner(c, who), harness_actions.report(c, who.runner_id, aid, body))[1]
+        request, body, lambda c: (execution.require_runner(who), harness_actions.report(c, who.runner_id, aid, body))[1]
     )
 
 

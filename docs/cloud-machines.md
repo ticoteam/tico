@@ -35,16 +35,18 @@ settings behind it.
 ### Using your computers with cloud capacity
 
 For a new Pool assignment, Tico looks for compatible online machines with disk space and room to start work.
-It prefers your computers when they have room. If they are busy, a Tico machine that is already running can
-take the assignment. When all online choices are busy, Tico queues on one of them before waking a sleeping
-machine. With no suitable online machine, it can wake a configured Tico machine.
+It prefers your computers when they have room. A Tico machine that is running and **Always on** counts as one of
+them: it runs, and costs the same, as long as any agent lives there. While one has at least twice the turn time of
+another with room, an idle agent moves over, at most one every six hours from each. If your computers are busy, a
+Tico machine that is already running can take the assignment. When all online choices are busy, Tico queues on one of
+them before waking a sleeping machine. With no suitable online machine, it can wake a configured Tico machine.
 
 For agents that already have a home, [overflow](#overflow-computers) checks each home separately. Work that
 can run at home can prepare on an idle worker, but it cannot trigger a launch or hide a busy home’s queue.
 If capacity returns before the launch, the wait resets. A disconnected computer follows a different rule.
 After ten minutes offline, a published agent with eligible queued work can move to another machine in its
-Pool. On recovery, Tico moves eligible idle agents back from paid machines at most once per receiving
-computer every 30 minutes, subject to disk space and capacity.
+Pool. On recovery, Tico moves eligible idle agents back from paid machines that can pause at most once per
+receiving computer every 30 minutes, subject to disk space and capacity.
 
 ## Machine status
 
@@ -118,8 +120,7 @@ this.
     `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
-    quiet or create_failed; `by`). Each change is a
-    `cloud_machine.bases_changed` event.
+    job, quiet or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
   - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
     Each Pool shows working and assigned agents, machine status and free disk where reported.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
@@ -129,8 +130,10 @@ this.
     company is open: when no Base has room to take another bot and one has been under 15% or 10 GB free for 6 hours
     (disk) or under 8% or 8 GB free for 2 hours (disk_critical). It can also add capacity
     when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
-    (load, from the pool pressure ledger, `cloud-pool-pressure`). One idle bot from the fullest or busiest Base moves to it at once, so its
-    machine is made now.
+    (load, from the pool pressure ledger, `cloud-pool-pressure`). A Pool on Automatic also adds one when a compute job
+    has waited 15 minutes for room that no computer has and a new machine would (job); the 6 hours then count only from
+    the last machine added for a job. Before that, a paused machine with the room is woken for it. One idle bot
+    from the fullest or busiest Base moves to a new Base at once, so its machine is made now.
   - **Auto removes a Base** above the floor 7 days after an add and 72 hours after any change, when each of the last 3
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk, and
     their turn places would have held those days' busiest hour at 60%. The highest Base is emptied as below. A Base
@@ -146,14 +149,15 @@ this.
     under a hard floor: less than 5% or 5 GiB free (`HOLD_FREE_PCT`, `HOLD_FREE_GB`), well under the 15% or
     10 GiB placement and grow line, so a full Large machine that cannot grow still runs the work that frees space.
     Running turns finish. Queued jobs can be claimed once space recovers. The newest recent disk sample since boot
-    takes priority over the readiness report. A missing reading alone does not hold work. The old computer also checks for
+    takes priority over the readiness report. A missing reading alone does not hold work. Health, the chat and
+    the Turns line name the hold (`disk_full` in `backend/wait_reasons.py`). The old computer also checks for
     [generated files left after moves](worktrees.md#low-disk).
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
-    turns waited in the last day, gives it the bot that best evens them (never flipping which is busier). A bot moved
+    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days; nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
     Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
@@ -221,7 +225,9 @@ under it when picked. `GET /api/v2/cloud-machines` gives every size `recommended
 setting it (Settings, `tico cloud set`, `tico settings set`, the API) works and the answer carries the same `note`.
 When a machine needs more room, give its busiest bots their own Large machine (the bot's Settings, Computer: Own cloud
 machine, Size: Large) rather than a bigger one. A shared machine's Performance page says which bots: the one or two
-that ran in every overload in the window ("Give A its own Large machine."). A disk cannot shrink, so a size with less disk than the machine has now is refused (422 `too_small`) and is off
+that ran in every overload in the window ("Give A its own Large machine."). In a Pool it says to run their heavy
+commands on the Pool instead ([`tico compute run`](computers.md#run-a-command-on-a-pool)), which costs nothing more.
+A disk cannot shrink, so a size with less disk than the machine has now is refused (422 `too_small`) and is off
 in Settings; replace the machine to start smaller. HQ resizes a machine only when it starts it, so a size chosen while
 the machine runs (by a person, or by growing) drains it first: its runner takes no new turn ("restarts at a new size
 once its turns finish"), and once no turn is out and no update is under way it stops, Always on too, and starts again

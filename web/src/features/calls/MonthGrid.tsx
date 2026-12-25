@@ -24,11 +24,11 @@ export function MonthGrid({ days, month, list, now, today, at, look, onAdd, coun
           const evs = found.length ? found : all;
           const runs = counts.get(dayKey(d)) ?? 0;
           const cut = evs.length > LINES || runs ? LINES - 1 : LINES;
-          const cls = ['mc', d.getTime() === today.getTime() && 'is-today', d < today && 'is-past', d.getMonth() !== month && 'is-out'];
+          const cls = ['cv-c', d.getTime() === today.getTime() && 'is-today', d < today && 'is-past', d.getMonth() !== month && 'is-out'];
           return (
             <div key={d.getTime()} className={cls.filter(Boolean).join(' ')}>
-              <button type="button" className="mc-add" aria-label={`Add an event on ${dl(d)}`} onClick={() => onAdd({ start: dayStart(d, now, today) })} />
-              <span className="mc-n">{d.getDate()}</span>
+              <button type="button" className="cv-c-add" aria-label={`Add an event on ${dl(d)}`} onClick={() => onAdd({ start: dayStart(d, now, today) })} />
+              <span className="cv-c-n">{d.getDate()}</span>
               {evs.slice(0, cut).map((p) => (
                 <Chip key={p.o.occurrence_id} o={p.o} now={now} at={at} look={look} />
               ))}

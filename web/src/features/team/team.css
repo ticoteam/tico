@@ -3,8 +3,8 @@
 
 /* ---------- foot: a page's rare verbs as one quiet line, never red ---------- */
 .rec .foot{display:flex;gap:calc(var(--s-6) + var(--s-0));margin:var(--s-1h) 0 var(--s-3h);padding:var(--s-2h) var(--s-2) 0 var(--s-8);border-top:1px solid var(--line)}
-.rec .foot .verb{height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(-1 * var(--s-2));flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-weight:var(--w-text);white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
-.rec .foot .verb:hover{background:var(--well-2);color:var(--ink)}
+.rec .foot .verb{color:var(--ink-2);font-weight:var(--w-text)}
+.rec .foot .verb:hover{color:var(--ink)}
 .stage-fold button{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer}
 .stage-fold button:hover{color:var(--ink)}
 
@@ -20,8 +20,8 @@
 
 /* ---------- history row ---------- */
 .hist{grid-template-columns:24px minmax(0,1fr) auto 64px 60px 168px}
-.line{grid-template-columns:24px minmax(0,1fr) auto}
-.line .row-age{padding-left:var(--s-4)}
+.row.line{grid-template-columns:24px minmax(0,1fr) auto}
+.row.line .row-age{padding-left:var(--s-4)}
 .hist-kind{display:grid;color:var(--muted)}
 .hist-kind .ico{width:15px;height:15px;stroke-width:1.8}
 .hist.is-bad .hist-kind{color:var(--ink)}
@@ -36,7 +36,6 @@
 .rule-marks{display:flex;align-items:center;gap:var(--s-2h);padding-left:var(--s-3);color:var(--muted)}
 .rule-marks .ico{width:14px;height:14px;stroke-width:1.8}
 .rule-marks>span{display:grid}
-.rule.is-off .row-title{color:var(--muted)}
 
 /* ---------- a task's stage beside its pills ---------- */
 .row-stage{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -74,13 +73,13 @@
 
 /* ---------- Add teammate ---------- */
 .modal.add{--pad-t:var(--s-4);width:520px;gap:var(--s-4)}
-/* the cards share the row: two fill it, three take a third each; no empty slot */
-.add-picks{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:var(--s-2)}
-.add-pick{height:104px;display:flex;flex-direction:column;justify-content:space-between;padding:var(--s-3h);border-radius:var(--r-block);box-shadow:inset 0 0 0 1px var(--line-strong);
+/* a step's way back, in its title's line */
+.modal.add>.ib:first-child{grid-area:1/1;z-index:var(--z-page);justify-self:start;margin:calc(-1 * var(--s-1)) 0 calc(-1 * var(--s-1)) calc(-1 * var(--s-1h))}
+.modal.add>.ib:first-child+h2{grid-area:1/1;align-self:center;padding-left:calc(var(--ctl-sm) - var(--s-0))}
+.add-pick{height:56px;display:flex;align-items:center;gap:var(--s-3);padding:var(--s-3h);border-radius:var(--r-block);box-shadow:inset 0 0 0 1px var(--line-strong);
   transition:background var(--dur-fast) var(--ease)}
 .add-pick .ico{width:22px;height:22px;stroke-width:1.5;color:var(--ink-2)}
 .add-pick b{font-weight:var(--w-strong)}
-.add-pick:hover{background:var(--raised-hover)}
 .add-person{height:var(--ctl-lg);display:flex;align-items:center;gap:var(--s-2h);margin:0 calc(var(--s-2h)*-1) calc(var(--s-2)*-1);padding:0 var(--s-2h);border-radius:var(--r-ctl);color:var(--ink-2)}
 .add-person>.ico{color:var(--muted)}
 .add-person span{flex:1}
@@ -121,8 +120,8 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .rec.is-col .copy-pick{height:var(--ctl-sm);margin:0 0 0 var(--s-1)}
 
 /* ---------- a secret shown once; who can reach a teammate ---------- */
-.once{display:block;padding:var(--s-2h) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-family:var(--font-code);font-size:var(--t-sm);overflow-wrap:anywhere;user-select:all}
-.lvl{display:grid;gap:var(--s-1h);margin:0;padding:0;border:0;min-width:0}
+:is(code,a).once{display:block;padding:var(--s-2h) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-family:var(--font-code);font-size:var(--t-sm);overflow-wrap:anywhere;user-select:all}
+fieldset.lvl{display:grid;gap:var(--s-1h);margin:0;padding:0;border:0;min-width:0}
 
 /* ---------- sign-ins on a computer (mates.css .plan) ---------- */
 .plan{grid-template-columns:24px 184px minmax(0,1fr) auto 168px 36px;column-gap:0}
@@ -131,8 +130,8 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .plan .row-pills{padding:0 var(--s-3)}
 .plan-use{display:flex;align-items:center;gap:var(--s-2h);min-width:0}
 .plan-use .num{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.meter{width:52px;height:4px;flex:none;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden}
-.meter i{display:block;height:100%;border-radius:var(--r-pill);background:var(--ink-2)}
+.plan .meter{width:52px;height:4px;flex:none;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden}
+.plan .meter i{display:block;height:100%;border-radius:var(--r-pill);background:var(--ink-2)}
 .plan.is-off .plan-name,.plan.is-off .plan-use{color:var(--muted);opacity:.6}
 
 /* ---------- the page answers to its own width, not the window's ----------
@@ -146,7 +145,6 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 
 /* Last run: the pill beside the name is the button that opens what happened */
 .last-stop{display:inline-flex;padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;border-radius:var(--r-chip)}
-.last-stop:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* The name keeps the head: what follows it gives way first (the title shrinks at a tenth of their rate), and on a
    narrow page the pill leaves for ⋯, which opens the same dialog. */
 .rec .pk-head>.pk-title{flex-shrink:.1}
@@ -154,15 +152,8 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 .last-stop .pill{display:block;overflow:hidden;text-overflow:ellipsis}
 @container rec (width < 520px){.last-stop{display:none}}
 /* its dialog's labels and values wrap; nothing is cut */
-.lr-facts .fact>span:first-child,.lr-facts .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.lr-facts .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .lr-facts .fact{align-items:start;padding-top:var(--s-1h);padding-bottom:var(--s-1h);line-height:var(--lh-read)}
-
-/* A list's filter: one row per line, its field, its value, then remove */
-.list-rows{display:grid;gap:var(--s-2);margin-top:var(--s-3)}
-.list-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:var(--s-2);align-items:center}
-.list-value{display:flex;flex-wrap:wrap;gap:var(--s-2);align-items:center;font-size:var(--t-sm);color:var(--ink-2)}
-.list-old{font-size:var(--t-sm);color:var(--muted)}
-.list-rows>.btn{justify-self:start}
 
 /* ---------- a computer's mark: a plain tile ---------- */
 .comp-av{width:var(--a);height:var(--a);flex:none;display:grid;place-items:center;border-radius:var(--r-block);background:var(--well-2);color:var(--ink-2)}
@@ -202,7 +193,7 @@ button.add-pick:hover,button.add-person:hover{background:var(--raised-hover)}
 /* the first section under that line is ruled off from it, as each later one is from the one before (parts.css) */
 .rec.is-col:has(>.pk-head>.col-runs) .pk-rec-secs>:first-child{margin-top:var(--s-1h);padding-top:var(--s-2h);border-top:1px solid var(--line)}
 /* a phone: a task on its owner's page has no face, so its title takes the face's room up to the date */
-html[data-layout="cards"] .rec.is-col .task:has(>.av-gap){grid-template-columns:20px minmax(0,1fr) 0 46px}
+html[data-layout="cards"] .rec.is-col .task:has(>.av-gap){grid-template-columns:20px minmax(0,1fr) 0 minmax(46px,max-content)}
 html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 
 /* ---------- what an agent owns: "Owns", then a filled square per pipeline and an outlined circle per stage ---------- */
@@ -210,7 +201,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .col-owns-label{margin-right:var(--s-1);font-size:var(--t-sm);color:var(--muted)}
 .own{display:inline-flex;flex:none;border-radius:var(--r-bot);text-decoration:none}
 .own.is-stage{border-radius:50%}
-.own:focus-visible,.own-pill:focus-visible,.own-more:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.own:focus-visible,.own-pill:focus-visible,.own-more:focus-visible{outline-offset:var(--focus-gap-in)}
 .own:hover .av{opacity:.85}
 .av.own-stage{--bg:var(--surface,var(--sheet));box-shadow:inset 0 0 0 1.5px var(--fg)}
 .own-pill{display:inline-flex;align-items:center;gap:var(--s-1h);min-width:0;max-width:100%;padding:var(--s-0) var(--s-2) var(--s-0) var(--s-0);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2);text-decoration:none}
@@ -218,7 +209,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .own-pill>span:last-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .own-more{border:0;background:none;font:inherit;font-size:var(--t-xs);cursor:pointer}
 .own-more:hover{color:var(--ink)}
-.menu.own-pop{width:auto;min-width:200px;max-width:280px;max-height:min(var(--available-height,320px),320px);overflow-y:auto;overscroll-behavior:contain}
+.menu.own-pop{width:auto;min-width:200px;max-width:280px;max-height:min(var(--available-height,320px),320px)}
 
 /* Settings, Info: a value that is a sentence wraps, with no chevron; a person or agent's line starts with their face */
 .fact-wrap .fact{align-items:start}
@@ -228,11 +219,12 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .facts .paid-by-fact{align-items:start;padding-block:var(--s-1)}
 .paid-by-values{min-width:0;display:grid;gap:var(--s-1)}
 .paid-by-tool{min-width:0;display:flex;align-items:center;gap:var(--s-2)}
+.paid-by-tool.is-coming{visibility:hidden}
 .paid-by-values .paid-by-tool{display:grid;grid-template-columns:5.5em minmax(0,1fr)}
 .paid-by-tool>span{color:var(--ink-2);font-size:var(--t-sm)}
 .paid-by-turn{display:grid;gap:var(--s-0);overflow-wrap:anywhere}
 .paid-by-turn small{color:var(--muted)}
-.paid-by-menu:not(.is-sheet){width:min(320px,var(--available-width));max-height:var(--available-height);overflow:auto;overscroll-behavior:contain}
+.paid-by-menu:not(.is-sheet){width:min(320px,var(--available-width));max-height:var(--available-height)}
 :where(html[data-layout="cards"]) .paid-by-values .paid-by-tool{grid-template-columns:minmax(0,1fr);gap:0}
 .fact-face{display:inline-flex;align-items:center;gap:var(--s-2);min-width:0}
 
@@ -240,6 +232,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .ins{margin:var(--s-2) 0 var(--s-0);padding:var(--s-1h) var(--s-2) var(--s-1) var(--s-4);border-top:1px solid var(--line)}
 .ins-head{display:flex;align-items:center;min-height:30px;color:var(--muted)}
 .ins-text{display:block;max-height:118px;overflow:hidden;line-height:var(--lh-read);color:var(--ink-2);-webkit-mask-image:linear-gradient(#000 calc(100% - 40px),transparent);mask-image:linear-gradient(#000 calc(100% - 40px),transparent)} /* stylelint-disable-line color-no-hex -- mask */
+.ins-text.is-coming{height:118px}
 .ins-text:hover{color:var(--ink)}
 .ins-text p+p{margin-top:var(--s-2)}
 .ins-by{margin-top:var(--s-2);font-size:var(--t-sm);color:var(--muted)}
@@ -247,7 +240,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .ins-bar{display:flex;align-items:center;gap:var(--s-1h);height:36px;margin:0 var(--s-1) var(--s-2h);color:var(--ink)}
 .ins-bar .ib{color:var(--muted)}
 /* a person's Slack, not connected (mates.css) */
-.line.is-quiet .row-title{color:var(--muted)}
+.row.line.is-quiet .row-title{color:var(--muted)}
 .rule-from{display:block;margin-top:calc(var(--s-0) / 2);font-size:var(--t-xs);line-height:1.3;color:var(--muted)}
 .rec.is-col .read{padding:0 var(--s-2)}   /* the instructions: in line with the sections beside them */
 .rec.is-col .hist{grid-template-columns:16px minmax(0,1fr) auto;column-gap:var(--s-2h);padding-left:var(--s-1h)}
@@ -313,7 +306,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
     .plan .ib{grid-area:sw}
     .upd{padding-left:calc(var(--s-8) + var(--s-0))}
     .row-mark{width:12px}
-    .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) var(--av-sm) 34px;grid-template-areas:"mark title av age" ". pills pills pills";padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0;row-gap:calc(var(--s-1) + 1px)}
+    .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) var(--av-sm) minmax(34px,max-content);grid-template-areas:"mark title av age" ". pills pills pills";padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0;row-gap:calc(var(--s-1) + 1px)}
     .task .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;padding-right:var(--s-2h)}
     .task .row-mark{grid-area:mark;align-self:start;height:calc(var(--t-base)*1.35)}
     .task .av,.task .av-gap{grid-area:av;align-self:start}
@@ -328,14 +321,15 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
     .mate-now:empty{display:none}
     .mate .row-pills{grid-area:pills;padding:0}
     .mate .count{grid-area:n}
-    .hist,.line{grid-template-columns:16px minmax(0,1fr) auto;padding-left:0}
-    .line{height:auto;min-height:var(--row);padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0}
-    .line .row-title{white-space:normal;line-height:1.35}
+    .hist,.row.line{grid-template-columns:16px minmax(0,1fr) auto;padding-left:0}
+    .row.line{height:auto;min-height:var(--row);padding:calc(var(--s-1h) + 1px) var(--s-2) calc(var(--s-1h) + 1px) 0}
+    .row.line .row-title{white-space:normal;line-height:1.35}
   }
 }
 
 /* ---------- phone ---------- */
 :where(html[data-layout="cards"]){
+  .ins{padding-left:var(--s-2)} /* on the edge of the sections around it */
   .mate{height:auto;min-height:var(--row);grid-template-columns:20px var(--av-sm) minmax(0,1fr) auto 26px;grid-template-areas:"mark av name pills n" ". . now now now";padding:calc(var(--s-2) + 1px) var(--s-2);row-gap:calc(var(--s-0) + 1px)}
   .mate .row-mark{grid-area:mark}
   .mate .av{grid-area:av}
@@ -344,6 +338,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .mate-now:empty{display:none}
   .mate .row-pills{grid-area:pills;padding:0}
   .mate .count{grid-area:n}
+  .row.line{grid-template-columns:20px minmax(0,1fr) auto}
   .hist{height:auto;min-height:var(--row);grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"kind title pills" ". meta meta";padding:calc(var(--s-2) + 1px) var(--s-2);row-gap:var(--s-1)}
   .hist-kind{grid-area:kind;align-self:start;height:19px;align-content:center}
   .hist .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -358,11 +353,9 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .upd{padding:0 var(--s-2) var(--s-2h) calc(var(--s-6) + var(--s-0))}
   .side-page,.side-made{padding:0 var(--s-2) var(--s-2h)}
   .rec .foot{flex-wrap:wrap;gap:0 calc(var(--s-6) + var(--s-0));padding:var(--s-1h) var(--s-2) 0}
-  .rec .foot .verb{height:auto;min-height:var(--ctl);display:inline-flex;align-items:center}
   .mp-list .radio{min-height:var(--ctl)}
   .modal.add{--pad-t:var(--s-5);width:auto}
-  .add-picks{grid-template-columns:minmax(0,1fr);grid-auto-flow:row;gap:var(--s-2)}
-  .add-pick{height:56px;flex-direction:row;justify-content:flex-start;align-items:center;gap:var(--s-3);border-radius:var(--r-pane)}
+  .add-pick{border-radius:var(--r-pane)}
   .add-person{height:52px;margin:0 0 calc(var(--s-1)*-1);padding:0 var(--s-3h)}
   .tpl{height:auto;min-height:56px;grid-template-columns:var(--av-md) minmax(0,1fr) 16px;grid-template-areas:"av name check" "av line check";row-gap:calc(var(--s-0) / 2);padding:var(--s-2) var(--s-2h) var(--s-2) var(--s-2);align-content:center}
   .tpl .av{grid-area:av}
@@ -394,9 +387,8 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
   .rec.is-col .widget{border-left:0;padding-left:0}
   .rec.is-col .widget-sub:empty{display:none}
 }
-/* a pick on a facts line reads as its value: ink, the body size (mates.css .fact.is-edit) */
-.rec .facts .fact-v>.dd{font-size:var(--t-base);color:var(--ink)}
-.rec .facts .fact-v>.dd>.ico{width:14px;height:14px;stroke-width:1.8}
+/* a pick on a facts line reads as its value, set or not (LabelValue.css has its size and chevron) */
+.rec .facts .fact-v>.dd{color:var(--ink)}
 
 /* the column stands on one axis, 28px in: the face, the figures, the section names, the facts' labels (mates.css
    .rec.is-col: 12 + 16). Rows start 12px in, so a row's mark hangs to the left of that axis. */
@@ -406,10 +398,16 @@ html:not([data-layout="cards"]) .rec.is-col :is(.stage-head,.read){padding-left:
 html:not([data-layout="cards"]) .rec.is-col .pk-sec>div:not(.pcard){padding-left:var(--s-3)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts{padding-left:var(--s-2)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts .fact{grid-template-columns:132px minmax(0,1fr)}
-/* a task on its owner's column: one line, no face; the title is cut, its pills and age stay (mates.css .task.is-own) */
-html:not([data-layout="cards"]) .rec.is-col .task{height:var(--row);min-height:0;grid-template-columns:16px minmax(0,1fr) auto 0 auto;grid-template-areas:none;padding:0 var(--s-2) 0 0;row-gap:0}
+/* a task on its owner's column: no face; a long title wraps, its pills and age stay (mates.css .task.is-own) */
+html:not([data-layout="cards"]) .rec.is-col .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) auto 0 auto;grid-template-areas:none;padding:var(--s-1) var(--s-2) var(--s-1) 0;row-gap:0}
 html:not([data-layout="cards"]) .rec.is-col .task>*{grid-area:auto}
-html:not([data-layout="cards"]) .rec.is-col .task .row-title{display:block;white-space:nowrap;line-height:inherit;padding-right:0}
+/* a goal, a teammate and a quiet line start where the tasks do: words under the heading, a mark in the gutter */
+@container rec (min-width:541px){
+  html:not([data-layout="cards"]) .rec.is-col :is(.mate,.row.line){padding-left:0}
+  html:not([data-layout="cards"]) .rec.is-col .mate{grid-template-columns:16px var(--av-sm) minmax(0,216px) minmax(0,1fr) auto 28px}
+  html:not([data-layout="cards"]) .rec.is-col .row.line{grid-template-columns:16px minmax(0,1fr) auto}
+}
+html:not([data-layout="cards"]) .rec.is-col .task .row-title{white-space:normal;overflow-wrap:anywhere;line-height:1.35;padding-right:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 html:not([data-layout="cards"]) .rec.is-col .task .row-mark{align-self:center;height:auto}
 /* a file's icon is the size of a task's mark, so its name keeps the same gap */
 html:not([data-layout="cards"]) .rec.is-col .task .row-mark>.ico{width:12px;height:12px;color:var(--muted)}
@@ -417,7 +415,6 @@ html:not([data-layout="cards"]) .rec.is-col .task .row-mark>.ico{width:12px;heig
 html:not([data-layout="cards"]) .rec.is-col .task .row-age{align-self:center;line-height:inherit;padding-left:var(--s-3);text-align:right}
 html:not([data-layout="cards"]) .rec.is-col .task .row-pills,html:not([data-layout="cards"]) .rec.is-col .task .row-pills:empty{display:flex;align-items:center;gap:var(--s-2);padding:0 0 0 var(--s-2h)}
 html:not([data-layout="cards"]) .rec.is-col .task .av-gap{width:0}
-
 
 /* An agent's repositories editor: a chosen repository and its level on one line (Repos.tsx). */
 .repo-pick{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2)}
@@ -427,8 +424,8 @@ html:not([data-layout="cards"]) .rec.is-col .task .av-gap{width:0}
 .tool-row .row-mark .ico,.tool-row .tool-access .ico{width:14px;height:14px;color:var(--muted)}
 .tool-row .tool-access{display:inline-grid;place-items:center;flex:none}
 .tool-row .row-age{font-variant-numeric:tabular-nums}
-/* one line like a task: the name takes its width first, the note gets what is left and is cut (a wrapped note ran
-   out of the fixed-height row onto the next one, and squeezed the name to nothing); the note's own width is 0 so the
+/* the name takes its width first, wrapping like a task's when it is long; the note stays on one line, gets what is
+   left and is cut (a wrapped note squeezed the name to nothing); the note's own width is 0 so the
    pills' minimum is only the access mark, which never shrinks; Remove's column is as wide as the button, and 0 where
    there is none (.av-gap), so it never covers the uses */
 .tool-row .row-ctx{flex:1;width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
@@ -447,18 +444,20 @@ html:not([data-layout="cards"]) .rec.is-col .task.tool-row .row-ctx{text-align:e
 .fact-links{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
 .fact-links>.verb{flex:0 1 auto;min-width:0;height:auto;white-space:normal;overflow-wrap:anywhere}
 .wake-calm{margin:0 0 var(--s-2);font-size:var(--t-sm);color:var(--muted)}
-.wake-none{margin:0;font-size:var(--t-sm);color:var(--faint)}
+.wake-none{margin:0;font-size:var(--t-sm);color:var(--muted)}
+/* words with no mark start where the section's name does */
+.wake-calm,.wake-none,.trigger-row{padding-left:var(--page-x)}
+html:not([data-layout="cards"]) .rec.is-col :is(.wake-calm,.wake-none,.trigger-row){padding-left:var(--s-4)}
 .wake-list{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr)}
 .wake-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:start;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line);font-size:var(--t-sm)}
 .wake-card.is-off{opacity:.55}
 .wake-main{display:grid;gap:var(--s-0);min-width:0}
 .wake-top{font-weight:var(--w-strong);color:var(--ink)}
 .wake-if{color:var(--muted);overflow-wrap:anywhere}
-.wake-if.is-free{color:var(--faint)}
 .wake-tools{display:inline-flex;align-items:center}
 .wake-edit{display:grid;gap:var(--s-2);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
 .wake-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);color:var(--ink-2);font-weight:var(--w-strong)}
 .wake-acts{display:flex;align-items:center;gap:var(--s-2)}
-.trigger-row{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1h) 0;font-size:var(--t-sm);color:var(--muted)}
+.trigger-row{display:flex;align-items:center;gap:var(--s-2);padding-block:var(--s-1h);font-size:var(--t-sm);color:var(--muted)}
 .trigger-row .ico{width:var(--ico-sm);height:var(--ico-sm);flex:none;color:var(--faint)}
 .trigger-row b{font-weight:var(--w-strong);color:var(--ink-2)}

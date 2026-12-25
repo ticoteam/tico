@@ -27,7 +27,7 @@ import {
   mailboxQuery,
   mailboxSendsQuery,
   servicePageQuery,
-  servicesQuery,
+  serviceQuery,
   teamsQuery,
   vaultQuery,
   webhookQuery,
@@ -54,7 +54,7 @@ async function check(id: string, input: unknown) {
 
 /* ---------------------------------------------------------------- a stored key no tool holds */
 
-export const KEY_KIND: Record<string, string> = { api_key: 'API key', password: 'Password', token: 'Token', file: 'File', connection: 'Connection' };
+export const KEY_KIND: Record<string, string> = { api_key: 'API key', password: 'Password', token: 'Token', file: 'File', connection: 'Connection', login: 'Sign-in' };
 
 /** A grant's subject as a name: a person or an agent the vault or the directory knows, or every computer. */
 function subjectName(subject: string, vault: Vault | undefined, known: ReturnType<typeof idsAndNames> | undefined): string {
@@ -200,12 +200,12 @@ const RANK: Record<string, number> = { never: 0, approval: 1, allowed: 2 };
 
 export function ServiceView({ row }: { row: ToolIndexRow }) {
   const service = row.service ?? row.id.slice(row.id.indexOf(':') + 1);
-  const list = useQuery(servicesQuery);
+  const tool = useQuery(serviceQuery(service));
   const page = useQuery(servicePageQuery(service));
   const vault = useQuery(vaultQuery).data;
   const known = useDirectory(idsAndNames);
   const [storing, setStoring] = useState<string | null>(null);
-  const s = list.data?.find((x) => x.service === service);
+  const s = tool.data;
   const live = s && s.status !== 'removed' ? s : undefined;
   const keys = live ? keysOf(live, vault?.credentials ?? []) : [];
   const held = new Set(keys.map((k) => k.env).filter(Boolean));
@@ -227,7 +227,7 @@ export function ServiceView({ row }: { row: ToolIndexRow }) {
       kind={row.kind}
       row={row}
       problem={bad(row)}
-      q={list}
+      q={tool}
       target={`tool:${row.id}`}
       about={(s?.summary || row.detail) && <LabelValue label="About">{s?.summary || row.detail}</LabelValue>}
       connects={
@@ -309,6 +309,7 @@ const SEND_STATE: Record<string, string> = {
   pending: 'Waiting',
   dispatching: 'Sending',
   unknown: 'Unknown',
+  failed: 'Failed',
   blocked: 'Refused',
   canceled: 'Canceled',
 };

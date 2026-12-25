@@ -33,8 +33,10 @@ or a traced runner-rs file (`fv_trace.rs`, `follow`, `keeper.rs`, `hosts/codex`)
 with an everystate already on the computer: it never downloads one, and says "skipped" otherwise. It passes
 `--skip-missing`: a live run whose tools are not in the checkout (the web runs without `web/node_modules`, the backend
 runs without pytest, the runner runs without cargo) is a SKIP line under the job, and the other runs still go. GitHub
-CI runs the full `formal` job (all models, fixtures, and live conform traces) on every ready pull request from this
-repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
+CI runs the `formal` job (all models, fixtures, and live conform traces) on every ready pull request from this
+repository and on every merge queue group whose change it reads (`.github/workflows/pr-checks.yml`). It leaves out the
+runner-rs traces, which compile the runner's tests, when nothing they read changed (`formal_rust` in
+`scripts/pr_checks.py`).
 
 Each model has two configs, and the script checks both:
 
@@ -58,6 +60,7 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `RunnerUpdateDrain` | `runner-rs/src/follow.rs` decide, blocks_claims | NoDoubleUpdaterLaunch, NoClaimWhileUpdating, FollowerStateConsistent |
 | `TicoMeetCallAccess` | `backend/modules/channels/calls/calls.py` | RevokedParticipantIsEjected, NoEjectOfAllowedMember, NoZombieRecorder, AtMostOneRecorder |
 | `TicoWebCallLifecycle` | `web/src/features/calls/session.ts` | NoCallAfterSignOut, NoLeakedMicTrack, NoGhostOnServer, NoPoisonedLoader |
+| `ComputeReservations` | `backend/compute_ledger.py` work and operate, `backend/compute_service.py` reserve and reconcile | NoConcurrentExecution, NoDoubleDebit, LateArrivalQuarantined |
 | `TurnAdmissionAndProbes` | `backend/start_places.py` reserve, `execution_lapses.py` expire and return_payer_claim, `execution.py` start_claimed | OrgTurnsStopRespected, GatewayMetaParity, FailingProbeNotBurned, LoginProbeLiveness |
 | `DesktopShellAndCallLifecycle` | `desktop/src/main/shell.ts`, `callWindow.ts`, `web/src/desktop/index.ts` | NoZombieCallWindow, RendererCallIdParity, NoUnsolicitedReloadOfLiveCompany, CancelledAddNeverCommits, NoLatchedQuitWithLiveCall |
 | `MergeQueueSourceActions` | `backend/source_actions.py` run, `backend/item_sources/github.py` carry_out, recorded, gave_up, tracked; `backend/task_engine.py` on_delete; `backend/merge_order.py` | NoMergeOfUnapprovedOrDeletedTask, NoStaleMergeOkGreen, NoStrandedActiveVisit, MergeOrderPreserved |
@@ -216,7 +219,7 @@ handed between owners. Keep it to the steps that interleave, at small bounds (tw
 bugs show at depth 10 or less.
 
 Write a normal test for everything else: one input and its output, a branch, a format, a permission check, an edge case
-of one function. And when a model finds a bug, the fix still gets a test that fails on the old code (CLAUDE.md): the
+of one function. And when a model finds a bug, the fix still gets a test that fails on the old code (AGENTS.md): the
 model shows the order, the test pins it in the code.
 
 A model is not a proof of the code: it covers the model, at its bounds, under its assumptions. Say which in the pull

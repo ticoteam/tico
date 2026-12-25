@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useState, type Ref } from 'react';
 import { refusal, run } from '@/actions';
-import { meQuery, useDirectory, type Directory } from '@/data';
+import { meQuery, useDirectory, useDirectoryFault, type Directory } from '@/data';
 import { ModelPicker, PaidBy } from '@/features/team/exports';
 import { agentsQuery, computersQuery, effortLabel, modelName, pickable, startEffort, type AgentRow } from '@/features/team/routing';
 import { Avatar } from '@/kit/Avatar';
@@ -21,10 +21,10 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { ValueButton } from '@/kit/ValueButton';
-import { Section } from '@/pagekinds';
+import { ReadFault, Section, SkRows } from '@/pagekinds';
 import { ComputerPanel, computerState } from './ComputerPanel';
 import { CurrentSetup } from './MailSetup';
-import { Foot, Line, SwitchLine, Verb, Word, act, agentsWord, useAgentFaces, useFaces, usd, type Face } from './parts';
+import { Foot, Line, PendingSwitch, SwitchLine, Verb, Word, act, agentsWord, useAgentFaces, useFaces, usd, type Face } from './parts';
 import {
   SAFE_RETRY,
   accessQuery,
@@ -114,7 +114,7 @@ function ModelsDialog({ agents, onClose, onDone }: { agents: string[]; onClose: 
       description={agentsWord(agents.length)}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!model} onClick={() => apply()}>
@@ -180,7 +180,7 @@ function OwnersDialog({ bot, name, listed, onClose }: { bot: BotListed; name: st
       title={`Who owns ${name}`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!add.length && !remove.length} onClick={() => save()}>
@@ -287,7 +287,7 @@ function AccessDialog({ bot, name, now, onClose }: { bot: string; name: string; 
       title={`Who can use ${name}`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => save()}>
@@ -340,7 +340,7 @@ function StoppedDialog({ bot, jobs, onClose }: { bot: string; jobs: StoppedRun[]
       onOpenChange={(o) => !o && onClose()}
       title="Stopped runs"
       actions={
-        <Button variant="quiet" onClick={onClose}>
+        <Button onClick={onClose}>
           Close
         </Button>
       }
@@ -380,7 +380,9 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
   const agents = useQuery(agentsQuery);
   const row = agents.data?.find((r) => r.slug === slug);
   const bot = row?.id ?? slug;
-  // Each read is refused (403) to someone who does not manage the agent: its line is then left out.
+  // Each read is refused (403) to someone who does not manage the agent: its line is then left out. While it is read the
+  // line stands empty, so nothing under it moves.
+  const bots = useQuery({ ...botsQuery, retry: false });
   const access = useQuery({ ...botAccessQuery(bot), retry: false });
   const mail = useQuery({ ...botMailQuery(bot), retry: false });
   const stopped = useQuery({ ...stoppedRunsQuery(bot), retry: false });
@@ -402,18 +404,30 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
           {modelName(row?.resolved_model_label ?? row?.resolved_model ?? row?.model) || 'None'}
           {manage && row && <Verb onClick={() => setEditing('model')}>Change</Verb>}
         </Line>
-        {listed && (
+        {/* shown where the row has no room for it (settings.css) */}
+        <div className="fact fl-paid">
+          <span>Paid by</span>
+          <span className="fact-v">
+            <PaidBy bot={bot} runtime={row?.resolved_runtime} fleet />
+          </span>
+        </div>
+        <div className="fact fl-computer">
+          <span>Computer</span>
+          <span className="fact-v">{row?.machine?.label ?? 'No computer'}</span>
+        </div>
+        {(listed || bots.isPending) && (
           <Line label="Owners">
-            {owners.map(ownerName).join(', ') || 'None'}
-            {manage && <Verb onClick={() => setEditing('owners')}>Edit</Verb>}
+            {listed && (owners.map(ownerName).join(', ') || 'None')}
+            {listed && manage && <Verb onClick={() => setEditing('owners')}>Edit</Verb>}
           </Line>
         )}
-        {access.data && (
+        {(access.data || access.isPending) && (
           <Line label="Access">
-            {ACCESS_WORD[presetOf(access.data)]}
-            {manage && <Verb onClick={() => setEditing('access')}>Edit</Verb>}
+            {access.data && ACCESS_WORD[presetOf(access.data)]}
+            {access.data && manage && <Verb onClick={() => setEditing('access')}>Edit</Verb>}
           </Line>
         )}
+        {mail.isPending && <PendingSwitch label="Send mail without asking" />}
         {mail.data && (
           <SwitchLine
             label="Send mail without asking"
@@ -498,6 +512,7 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
   const v = models.data;
   const { models: usable } = pickable(v, { managed: true, model: now?.model ?? undefined });
   const efforts = usable.find((m) => m.id === model)?.efforts ?? [];
+  const same = model ? model === now?.model && effort === (now.reasoning_effort ?? '') : !now?.model && !now?.reasoning_effort;
   const save = async () => {
     setBusy(true);
     const r = await run('settings.taskModel', { agent: slug, model, ...(model && effort ? { effort } : {}) }, { via: 'click' });
@@ -513,10 +528,10 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
       title={`${name}'s tasks`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" busy={busy} onClick={() => save()}>
+          <Button variant="primary" busy={busy} disabled={same} onClick={() => save()}>
             Save
           </Button>
         </>
@@ -599,7 +614,7 @@ function FleetLine({ a, slug, r, by, picked, open, owner, machines, limit, onPic
         <Menu
           align="start"
           trigger={
-            <ValueButton label={`${a.name}'s computer`} muted={!computer} disabled={!manage}>
+            <ValueButton label={`${a.name}'s computer`} className="c-third" muted={!computer} disabled={!manage}>
               {computer ?? 'No computer'}
             </ValueButton>
           }
@@ -615,7 +630,7 @@ function FleetLine({ a, slug, r, by, picked, open, owner, machines, limit, onPic
           ))}
         </Menu>
       ) : (
-        <span className="row-cell">{computer ?? 'No computer'}</span>
+        <span className="row-cell c-third">{computer ?? 'No computer'}</span>
       )}
       <Link to="/limits" search={{ scope: `bot:${slug}` }} className="fl-lim" title="Manage limits" aria-label={`${a.name}'s limits`}>
         {limit?.monthly_usd != null ? usd(limit.monthly_usd) : 'Limits'}
@@ -637,6 +652,9 @@ interface Group {
 export function AgentList({ open }: { open?: string }) {
   const navigate = useNavigate();
   const all = useAgentFaces();
+  // the page waits for the directory's first answer: none listed is a company with no agents, or a read that failed
+  const fault = useDirectoryFault();
+  const read = useDirectory(() => true);
   const faces = useFaces();
   const limits = useQuery(limitsQuery);
   const bots = useQuery({ ...botsQuery, retry: false });
@@ -746,7 +764,7 @@ export function AgentList({ open }: { open?: string }) {
   return (
     <>
       {all.length === 0 ? (
-        <Empty title="No agents yet" />
+        fault ? <ReadFault what="Your agents" reads={[fault]} /> : read ? <Empty title="No agents yet" /> : <SkRows rows={4} />
       ) : (
         <div className="fl">
           <div className="list-tools fl-tools" data-target="setting:agents">
@@ -784,7 +802,7 @@ export function AgentList({ open }: { open?: string }) {
             <span className="c-paid-by">Paid by</span>
             <span className="c-tasks">Tasks</span>
             <span className="c-own is-mid">Owner</span>
-            <span>Computer</span>
+            <span className="c-third">Computer</span>
             <span className="is-num">Limit</span>
           </div>
           {groups.map((g) => {
@@ -826,7 +844,7 @@ export function AgentList({ open }: { open?: string }) {
           })}
         </div>
       )}
-      {opened && <ComputerPanel id={opened} onClose={() => void navigate({ to: '/settings/$section', params: { section: 'agents' }, search: {} })} />}
+      {opened && <ComputerPanel key={opened} id={opened} onClose={() => void navigate({ to: '/settings/$section', params: { section: 'agents' }, search: {} })} />}
       {retired.length > 0 && (
         <Section name="Retired" count={retired.length} defaultOpen={false} target="setting:retired">
           {retired.map((b) => {

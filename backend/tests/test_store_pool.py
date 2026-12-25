@@ -406,7 +406,7 @@ def test_sweep_deltas_drops_a_finished_runs_text_pieces_after_a_day_only(tmp_pat
                     "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)",
                     (aid, seq, kind, payload, created),
                 )
-    assert sweep_deltas(s, now, batch=1) == 4  # batch=1: one row per transaction, the pass still drains
+    assert sweep_deltas(s, now, batch=1) == 4  # batch=1: found one row at a time, the pass still drains
     with s.read() as c:
         left = {(r[0], r[1]) for r in c.execute("SELECT attempt_id,seq FROM attempt_events")}
     everything = {(a, n) for a in runs for n in range(1, 6)}
@@ -478,15 +478,17 @@ def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_pat
     assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
 
 
-def test_sweep_events_deletes_at_most_a_hundred_rows_per_write(tmp_path, monkeypatch):
-    """Every save waits while one of its writes holds the lock: 500 rows held it for 1-2 s on a busy host."""
+def test_sweep_events_lets_waiting_saves_in_once_a_write_has_held_the_lock_long_enough(tmp_path, monkeypatch):
+    """Every save waits while one of its writes holds the lock, so each write is bounded by time: with none left after
+    the first few rows it commits, and the pass goes on in the next one."""
+    from backend import store as store_module
     from backend.store import EVENT_NOISE_ACTIONS, H, sweep_events
 
     s = store(tmp_path)
     old = H.shift(H.now(), days=-400)
     with s.transaction() as c:
         c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, action TEXT)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         c.executemany("INSERT INTO events VALUES(?,?,?)", [(str(n), old, EVENT_NOISE_ACTIONS[0]) for n in range(450)])
     left, transaction = [450], s.transaction
@@ -498,8 +500,34 @@ def test_sweep_events_deletes_at_most_a_hundred_rows_per_write(tmp_path, monkeyp
             left.append(c.execute("SELECT count(*) FROM events").fetchone()[0])
 
     monkeypatch.setattr(s, "transaction", counted)
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
     assert sweep_events(s) == 450 and left[-1] == 0
-    assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= 100
+    assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= store_module.SWEEP_STEP
+
+
+def test_a_clean_up_rests_after_each_write_with_the_lock_free(tmp_path, monkeypatch):
+    """The backup checkpoints between a clean-up's writes, or the pages they changed pile up into one long checkpoint."""
+    from backend import store as store_module
+    from backend.store import delete_rows
+
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE old(id INTEGER PRIMARY KEY)")
+        c.execute("CREATE TABLE saved(left_over INTEGER)")
+        c.executemany("INSERT INTO old VALUES(?)", [(n,) for n in range(25)])
+    rests = []
+
+    def another_save(seconds):
+        rests.append(seconds)
+        with s.transaction() as c:
+            c.execute("INSERT INTO saved SELECT count(*) FROM old")
+
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
+    monkeypatch.setattr(store_module, "_sleep", another_save)
+    assert delete_rows(s, "old", list(range(25))) == 25
+    assert all(0 < rest <= store_module.SWEEP_REST_MAX for rest in rests)
+    with s.read() as c:
+        assert [row[0] for row in c.execute("SELECT left_over FROM saved ORDER BY rowid")] == [15, 5, 0]
 
 
 def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):
@@ -543,7 +571,7 @@ def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):
             "detail TEXT)"
         )
         c.execute("CREATE INDEX events_ts ON events(created_at)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         seen = {}
         for action, age in rows:
@@ -590,7 +618,7 @@ def test_sweep_events_merges_its_actions_in_time_order_and_resumes_inside_one_ti
     ]
     with s.transaction() as c:
         c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, actor TEXT, action TEXT, detail TEXT)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         for n, (action, at) in enumerate(rows):
             c.execute("INSERT INTO events VALUES(?,?,?,?,?)", (f"e{n}", at, "keeper", action, None))

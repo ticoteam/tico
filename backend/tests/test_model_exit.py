@@ -380,6 +380,9 @@ def test_claude_waits_for_the_link_and_only_the_exit_receives_the_credential(
     store.screen_sessions.tick()
     resumed = claim_reply(api, bot)["attempt"]
     assert resumed["job_id"] == attempt["job_id"] and resumed["id"] != attempt["id"]
+    with store.read() as c:
+        said = c.execute("SELECT final_text FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+    assert said == "Waiting for Owner exit"
 
 
 def test_old_runner_skips_the_routed_plan_and_can_claim_a_key(api, relay):

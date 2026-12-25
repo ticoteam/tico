@@ -8,7 +8,7 @@ Guards:
 - GET /api/v2/inbox/count shares `needs_share` builds with `/needs-you`, runs `count_only=True` even with Inbox
   Rules enabled (applying cached verdicts by ref), skips chain-read audit writes on counts, and uses a mark-keyed
   cache that invalidates immediately on writes.
-- `maybe_unread_roots` skips unrevived finished tasks while keeping revived ones, and paginated `catch_up` walks
+- Catch up leaves out unrevived finished tasks while keeping revived ones, and paginated `catch_up` walks
   only once.
 - POST /api/v2/tasks/{tid}/done replays the original task after edits and refuses replay after ACL revocation;
   `task_engine._closed_with` seeks `INTEGER PRIMARY KEY (rowid>?)`.
@@ -199,7 +199,7 @@ def test_inbox_count_shares_needs_build_and_stays_fast_with_rules(api, monkeypat
     IC.CACHE.clear()
 
 
-def test_maybe_unread_roots_skips_unrevived_finished_tasks_and_paginated_catch_up_walks_once(api, monkeypatch):
+def test_catch_up_lists_a_finished_task_only_when_someone_posts_after_and_a_later_page_walks_once(api, monkeypatch):
     store = api.app.state.store
     with store.transaction() as c:
         quiet = H.task_create(c, "human:ana", "Quiet done", "x", "human:ben", lint=False)
@@ -212,7 +212,7 @@ def test_maybe_unread_roots_skips_unrevived_finished_tasks_and_paginated_catch_u
 
     with store.read_transaction() as c:
         ben = threads.actor_viewer(c, "human:ben")
-        roots = set(threads.maybe_unread_roots(c, ben))
+        roots = {item["thread"]["id"] for item in thread_rail.catch_up(c, ben)["items"]}
     assert quiet["conversation_id"] not in roots
     assert revived["conversation_id"] in roots
 

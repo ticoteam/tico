@@ -8,7 +8,8 @@ import { Toasts } from '@/kit/Toast';
 import { FinancePage } from './Finance';
 import { loadFinance } from './load';
 import { pnlRange } from './model';
-import { pnlQuery, type Pnl } from './queries';
+import { Who } from './parts';
+import { accessQuery, pnlQuery, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -86,18 +87,38 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Finance @s398 @s403 @s399', () => {
-  it('warms access and the landing P&L range without waiting for either read', async () => {
-    let finishPnl: (reply: Reply) => void = () => {};
-    const pendingPnl = new Promise<Reply>((resolve) => (finishPnl = resolve));
-    const reads = vi.fn((url: string) => (url.includes('/finance/pnl') ? pendingPnl : ok(OWNER)));
+  it('reads who may see what, the counts and the landing P&L at once, and waits for all but the P&L', async () => {
+    const reads = vi.fn((url: string) => (url.includes('/finance/pnl') ? new Promise<Reply>(() => {}) : ok(OWNER)));
     serve(reads);
 
     const loaded = loadFinance(queryClient, {});
-    finishPnl(ok(PNL([], [])));
+    expect(reads.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v2/finance/access',
+      expect.stringMatching(/^\/api\/v2\/finance\/inbox/),
+      expect.stringMatching(/^\/api\/v2\/finance\/pnl\?/),
+    ]);
+    // the tabs are known when the page opens; its figures, still out here, never hold it
+    await loaded;
+    expect(queryClient.getQueryData(accessQuery.queryKey)).toEqual(OWNER);
+  });
 
-    expect(loaded).toBeUndefined();
-    expect(reads.mock.calls.map(([url]) => url)).toEqual(['/api/v2/finance/access', expect.stringMatching(/^\/api\/v2\/finance\/pnl\?/)]);
-    await pendingPnl;
+  it('waits for who everyone is, and leaves a name blank until then, never its id’s words', async () => {
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    let answer = (_: Reply) => {};
+    serve((url) => (url === '/api/v2/org' ? new Promise<Reply>((go) => (answer = go)) : ok(OWNER)));
+    let open = false;
+    const loaded = loadFinance(queryClient, { tab: 'access' }).then(() => (open = true));
+    await waitFor(() => expect(queryClient.getQueryData(accessQuery.queryKey)).toEqual(OWNER));
+    expect(open).toBe(false);
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <Who id="bot:finance-owner" />
+      </QueryClientProvider>,
+    );
+    expect(container.textContent).not.toMatch(/finance/i);
+    answer(ok({ people: [], bots: [], teams: [] }));
+    await loaded;
+    await waitFor(() => expect(container.textContent).toMatch(/finance owner/i));
   });
 
   it('a P&L line opens beside at its own address, keeping the period', async () => {

@@ -1,4 +1,4 @@
-"""Settings > History > Log: what every teammate did, asked and was stopped from doing, newest first
+"""Settings > Status > History: what every teammate did, asked and was stopped from doing, newest first
 (`GET /api/v2/history`), and the same list as CSV for the owner and the Admins (`GET /api/v2/history.csv`).
 
 Nothing new is recorded. Each kind is read from where Tico already keeps it: runs from `attempts`, task status changes
@@ -51,12 +51,12 @@ CHANGES = {
     "docs.linked": ("Linked doc", "linked", "#/docs"),
     "page.edit": ("Page", "updated", "#/page/"),
     "page.converted": ("Page", "converted", "#/page/"),
-    "org_rule.added": ("Rule", "added", "#/company/rules"),
-    "org_rule.edited": ("Rule", "edited", "#/company/rules"),
-    "org_rule.accepted": ("Rule", "accepted", "#/company/rules"),
-    "org_rule.skipped": ("Rule", "skipped", "#/company/rules"),
-    "org_rule.retired": ("Rule", "retired", "#/company/rules"),
-    "org_rule.replaced": ("Rule", "replaced", "#/company/rules"),
+    "org_rule.added": ("Rule", "added", "#/rules"),
+    "org_rule.edited": ("Rule", "edited", "#/rules"),
+    "org_rule.accepted": ("Rule", "accepted", "#/rules"),
+    "org_rule.skipped": ("Rule", "skipped", "#/rules"),
+    "org_rule.retired": ("Rule", "retired", "#/rules"),
+    "org_rule.replaced": ("Rule", "replaced", "#/rules"),
     "routine.updated": ("Automation", "updated", "#/automations/"),
     "goal.create": ("Goal", "created", "#/goals/"),
     "goal.update": ("Goal", "updated", "#/goals/"),
@@ -291,7 +291,14 @@ def _query(source, actors, first, last, before, limit, people, hidden=(), *, ide
         where.append(f"{column}<=:at AND ({column}<:at OR rid<:rid)")
     if actors is not None:
         match = f"{actor} IN (SELECT value FROM json_each(:actors))"
-        if about:
+        if kind == "task":
+            # Their tasks as one list, not each move's task joined first: the scope is then two columns of the index
+            # that orders the moves, so only their moves are checked for who may read them.
+            match += (
+                " OR e.subject_id IN (SELECT id FROM tasks WHERE owner_id IN (SELECT value FROM json_each(:actors)))"
+            )
+            match = f"({match})"
+        elif about:
             match = f"({match} OR {about} IN (SELECT value FROM json_each(:actors)))"
         elif len(actors) == 1:
             # One actor by equality, through an index that starts with it: nobody else's rows are read and checked for

@@ -43,7 +43,7 @@ WHO = {
     "owner": "the owner",
     "admin": "the owner or an admin",
     "mover": "the owner and people on a team that moves tasks",
-    "bot": "the bot's owners, its operator, the people above it, an admin or the owner",
+    "bot": "the agent's owners, its operator, the people above it, an admin or the owner",
     "self": "each person, for themselves",
     "creator": "the person who made it, an admin or the owner",
     "maker": "the person who made it",
@@ -55,13 +55,25 @@ WHO = {
 TARGETS = ("bot", "computer", "person", "id")
 # Who acts for a person through the catalogue, with exactly their rights: Agent Ops, and the person's own Assistant.
 ACTING_FOR = ("botops", "assistant")
+# Where an agent's own settings are; `link_for` opens the named agent's.
+AGENT_PAGE = "The agent's page > Settings"
+# Words people still say for a place that goes by another name now (`find`).
+ALSO_SAID = {
+    "agent": "agents editor connect",
+    "apps": "tools",
+    "budgets": "usage limits",
+    "gateway": "webhooks",
+    "letter": "letters",
+    "number": "texts",
+    "people": "humans",
+}
 
 
 @dataclass(frozen=True)
 class Setting:
     key: str  # stable: `area.thing.setting`, lowercase, dots
     name: str  # the control's label in Settings
-    where: str  # Settings > Section > Card
+    where: str  # menu > page > section, in the words on the screen
     who: str  # a WHO key
     kind: str  # a CLASSES value
     method: str
@@ -75,7 +87,6 @@ class Setting:
     why: str = ""  # person-only: the one-line reason
     confirm_when: tuple = ()  # ((dotted body place, values), ...): a direct entry whose body holds one is `when_held`
     when_held: str = "confirm"
-    bot_card: str = ""  # (last: entries pass the fields before it by position) the link once the bot is named, `{bot}` filled (its own page's row): else `card`
 
     @property
     def target(self):
@@ -109,9 +120,12 @@ def find(words, limit=20, extra=None):
     extra = extra or {}
     rows = []
     for e in _entries():
+        also = " ".join(ALSO_SAID.get(word, "") for word in _tokens(e.where))
         name, rest = (
             _tokens(e.name),
-            _tokens(" ".join((e.where, e.key.replace(".", " ").replace("_", " "), e.words, extra.get(e.key, "")))),
+            _tokens(
+                " ".join((e.where, also, e.key.replace(".", " ").replace("_", " "), e.words, extra.get(e.key, "")))
+            ),
         )
         hits = len(wanted & (name | rest))
         if wanted and not hits:
@@ -149,12 +163,12 @@ def body_shape(e):
 
 
 def link_for(e, base="", target=None):
-    """The card's link: the bot's own page (`bot_card`) when the entry has one and `target` names the bot, else `card`;
-    with the server's public URL `base` in front when there is one."""
+    """The card's link: the agent's own Settings when the control is there and `target` names the agent, else `card`; with
+    the server's public URL `base` in front when there is one."""
     from urllib.parse import quote
 
     bot = (target or {}).get("bot")
-    card = e.bot_card.replace("{bot}", quote(str(bot), safe="")) if e.bot_card and bot else e.card
+    card = f"#/bot/{quote(str(bot), safe='')}/settings" if e.where == AGENT_PAGE and bot else e.card
     return (base.rstrip("/") + "/" + card) if base else card
 
 
@@ -368,10 +382,14 @@ def may(c, auth, who, e, target=None):
 
 def refusal(e, base="", target=None):
     link = link_for(e, base, target)
+    if e.who == "self":
+        said = f'Each person changes "{e.name}" for themselves ({e.where}): {link}'
+    else:
+        ask = "them" if e.who in ("owner", "maker") else "one of them"
+        said = f'Only {WHO[e.who]} can change "{e.name}" ({e.where}): ask {ask}, or open {link}'
     return Problem(
         "forbidden",
-        f"Only {WHO[e.who]} {'changes' if e.who != 'self' else 'change'} {e.name} "
-        f"({e.where}): ask one of them, or open {link}",
+        said,
         403,
         extra={"link": link, "who_may": who_text(e)},
     )

@@ -2,17 +2,11 @@
    the scale. Everything sits under .rr: the page sheet and each of its panels (drawn in the shell's place) carry it. Type comes from type.css classes (t-read) in the markup. Rows here hang no mark in the
    margin, so their padding puts the title on the section name's edge (--s-8). */
 
-/* ---------- shared: a word, a quiet verb, a muted line, the setting line ---------- */
-.rr .word{display:inline-flex;align-items:center;gap:calc(var(--s-1) + 1px);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink);white-space:nowrap}
-.rr .word .ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:2;flex:none}
-.rr .verb{height:var(--ctl-sm);display:inline-flex;align-items:center;padding:0 var(--s-2);margin:0 calc(-1 * var(--s-1));border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;text-decoration:none}
-.rr .verb:hover{background:var(--well-2)}
-.rr .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
+/* ---------- shared: a quiet verb, a mark, a figure ---------- */
+.rr .verb{min-height:0;margin:0 calc(-1 * var(--s-1))} /* a phone's taller target is its ::before */
 .rr .row-state{display:flex;justify-content:flex-end;align-items:center;color:var(--muted)}
 .rr .row-state .ico{width:var(--ico-sm);height:var(--ico-sm)}
 .rr .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
-.rr .is-off .row-title{color:var(--muted)}
-.rr .set-name{width:var(--set-w,calc(var(--s-18) + var(--s-5)));flex:none;color:var(--muted);font-size:var(--t-sm)}
 .rr .rr-none{padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 .rr .rr-more{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1h) 0 var(--s-2) var(--s-8)}
 
@@ -25,7 +19,6 @@
 .rr .rule-marks>span{display:grid}
 .rr .rule .ib{color:var(--faint)}
 .rr .rule:hover .ib{color:var(--muted)}
-.rr .rule.is-off .row-title{color:var(--muted)}
 /* the sentence is the link; it covers the row, the marks and "⋯" stay pressable over it */
 .rr .rule.is-link .row-title::before{content:"";position:absolute;inset:0;border-radius:inherit}
 .rr .rule.is-link .rule-marks>*,.rr .rule.is-link>.ib,.rr .rule.is-link>[aria-haspopup]{position:relative;z-index:var(--z-page)}
@@ -41,31 +34,33 @@
 /* ---------- Company: who on the left, what applies to them on the right ---------- */
 .rr .split{flex:none;min-height:auto;grid-template-columns:calc(var(--s-18) * 3 + var(--s-3)) minmax(0,1fr);box-shadow:none}
 .rr .split>*{overflow:visible}
-.rr .sets{--set-w:calc(var(--s-18) + var(--s-10) + var(--s-1));padding-bottom:var(--s-1h)}
 .rr .set{min-height:var(--s-10);display:flex;align-items:center;gap:var(--s-2h);padding:0 var(--s-2) 0 var(--s-8)}
-.rr .set-from{margin-left:auto;color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
 .rr .field.is-num{width:calc(var(--s-8) * 2);height:var(--ctl-sm)}
 .rr .field.is-num input{font-variant-numeric:tabular-nums}
 
 /* ---------- routine, webhook, watch and match rows ---------- */
-.rr .auto{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .auto{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--tap);column-gap:var(--s-3);height:auto;min-height:var(--row);padding-block:var(--s-1);padding-left:var(--s-8)}
+/* a long name or time wraps, the row growing with it */
+.rr .auto :is(.row-title,.row-sub){white-space:normal;overflow-wrap:break-word;line-height:1.35}
+/* a run's outcome can be a long error: two lines of it, the rest on the run */
+.rr .auto .row-sub{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .rr .auto-lock{justify-content:center;color:var(--faint)}
 .rr .hook{grid-template-columns:minmax(0,.9fr) minmax(0,1fr) calc(var(--s-18) + var(--s-3)) var(--s-18) var(--tap) var(--ctl-sm);column-gap:var(--s-3);padding:0 var(--s-0) 0 var(--s-8)}
 .rr .hook .row-title{color:inherit;text-decoration:none}
 .rr .hook .row-title::before{content:"";position:absolute;inset:0;border-radius:inherit}
 .rr .hook .ib{position:relative;z-index:var(--z-page)}
-.rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-18) + var(--s-4)) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-18) + var(--s-6)) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--tap);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .watch .ib{margin:0 calc(-1 * var(--s-1h))}
-.rr .match{height:calc(var(--row) - var(--s-1));grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) auto var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .match{height:calc(var(--row) - var(--s-1));grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) auto var(--tap);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .match .pill{margin-left:var(--s-1)}
-.rr .match-open{display:grid;grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) var(--av-lg);column-gap:var(--s-3);align-items:start;margin:var(--s-0) 0 var(--s-1h);padding:calc(var(--s-2) + 1px) var(--s-2) var(--s-1h) var(--s-8);border-radius:var(--r-row);background:var(--selected)}
+.rr .match-open{display:grid;grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) var(--tap);column-gap:var(--s-3);align-items:start;margin:var(--s-0) 0 var(--s-1h);padding:calc(var(--s-2) + 1px) var(--s-2) var(--s-1h) var(--s-8);border-radius:var(--r-row);background:var(--selected)}
 .rr .match-open .row-sub,.rr .match-open .row-age{line-height:var(--av-sm)}
 .rr .match-text{max-width:var(--measure);color:var(--ink)}
 .rr .match-foot{grid-column:2/-1;display:flex;align-items:center;gap:var(--s-3h);min-height:var(--s-8);margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
 .rr .match-foot .pill{color:var(--ink-2)}
 
 /* ---------- a panel: facts, then short lists ---------- */
-.rr .inst{max-width:var(--measure);margin-bottom:var(--s-2);color:var(--ink-2);white-space:pre-wrap}
+.rr .inst{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-2);max-width:var(--measure);margin-bottom:var(--s-2);color:var(--ink-2);overflow-wrap:anywhere}
 .rr .made{margin:var(--s-2) 0 0;color:var(--ink-2)}
 .rr :is(.prun,.pjob,.hold){margin:0 calc(-1 * var(--s-2))}
 .rr .prun{grid-template-columns:calc(var(--s-18) + var(--s-3)) minmax(0,1fr) auto;column-gap:var(--s-2h)}
@@ -79,7 +74,7 @@
 .rr .fact-t:has(>.rr-addr){white-space:normal}
 .rr .fact-t>.av{margin-right:var(--s-1h);vertical-align:middle}
 .rr .rr-once{display:grid;gap:var(--s-2);justify-items:start}
-.rr-form{display:grid;gap:var(--s-3)}
+.rr-form{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3)}
 /* an Only if: its pickers on one line under When, wrapping on a phone */
 .rr-only{display:flex;flex-wrap:wrap;align-items:end;gap:var(--s-2)}
 /* a run its Only if skipped: dim, its reason on hover */
@@ -120,17 +115,6 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr-dests>li{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:var(--s-2)}
 .rr-dest{color:var(--ink)}
 
-/* ---------- a stage's rules in the pipeline editor: a moment, its rules, a rule being written (pages/1-tasks/more.css) ---------- */
-.ps-moments .ph{margin-top:var(--s-2h)}
-.ps-moments .ph-head{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-2);margin:0 calc(var(--s-1h) * -1) 0 calc(var(--s-2) * -1);padding:0 0 0 var(--s-2);color:var(--muted)}
-.ps-moments .ph-head>.ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:1.8}
-.ps-moments .ph-head h3{flex:1;font-weight:var(--w-strong);font-size:var(--t-sm);line-height:1;color:var(--ink-2)}
-.ps-moments .ph-head .ib{color:var(--faint)}
-.ps-moments .ph-head .ib:hover{color:var(--ink)}
-.ps-moments .rule{margin:0 calc(var(--s-1h) * -1) 0 calc(var(--s-2) * -1);padding:0 0 0 var(--s-2)}
-.ps-moments .rule-new{margin:var(--s-1) calc(var(--s-5) + var(--s-0)) var(--s-2) calc(var(--s-4) + var(--s-0))}
-.ps-moments .rule-new-foot{display:flex;gap:var(--s-2)}
-
 /* ---------- a stage's rules: their chips, and the test tray ---------- */
 .sf-chip{display:inline-flex;align-items:center;gap:var(--s-1);max-width:100%;height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-2);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2)}
 .sf-chip:not(:has(.sf-x)){padding-right:var(--s-2)}
@@ -138,9 +122,9 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
 .sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
 .sf-x:hover{background:var(--hover);color:var(--ink)}
-.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
-.sf-none{margin:0;color:var(--faint);font-size:var(--t-sm)}
+.sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
 .sf-add:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
 .sf-add .ico,.sf-try .ico{width:14px;height:14px}
@@ -160,7 +144,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .sf-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
 .sf-verdicts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s-2)}
 .sf-v{display:inline-flex;align-items:center;gap:var(--s-1)}
-.sf-was{font-size:var(--t-xs);color:var(--faint);white-space:nowrap}
+.sf-was{font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .sf-why{grid-column:1/-1;font-size:var(--t-xs);color:var(--muted);overflow-wrap:anywhere}
 .sf-again{display:flex}
 :where(html[data-layout="cards"]){
@@ -183,46 +167,47 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
   .rr .rule.has-cells>.rule-how{grid-area:how}
   .rr .rule.has-cells>.row-title{grid-area:title;padding-bottom:calc(var(--s-1) + 1px)}
   .rr .rule.has-cells>.rule-marks{grid-area:marks;padding:0 0 calc(var(--s-2h) + 1px);justify-content:flex-start;min-height:var(--av-sm)}
-  .rr .rule.has-cells>:last-child{grid-area:more}
+  .rr .rule.has-cells>.ib{grid-area:more}
   .rr .rule-marks>.rule-src,.rr .rule-marks>.rule-at{width:auto;text-align:left}
   .rr .rule-marks>.rule-gap,.rr .rule-marks>.rule-src:empty,.rr .rule-marks>.rule-at:empty{display:none}
-  .rr .rule-marks>.verb{margin-left:auto;position:relative}
+  .rr .rule-marks>.verb{margin-left:auto}
+  /* positioned, so the press area is the verb's own and never spreads over the row it sits in */
+  .rr .verb{position:relative}
   .rr .verb::before{content:"";position:absolute;inset:calc(-1 * var(--s-2)) calc(-1 * var(--s-1))}
 
   .rr .split{display:block}
-  .rr .set-from{display:none}
-  .rr .sets{--set-w:calc(var(--s-18) + var(--s-8))}
 
   /* a phone's page edge is the section name's: no margin for a mark to hang in, so a row starts at the row's own 8 */
   .rr :is(.auto,.watch,.hook,.set,.rr-none,.rr-more){padding-left:var(--s-2)}
-  .rr .auto{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--s-8);column-gap:var(--s-2h)}
+  .rr .auto{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--tap);column-gap:var(--s-2h)}
   .rr :is(.auto,.watch,.hook) .row-sub{display:none}
   .rr .brow{grid-template-columns:minmax(0,1fr)}
   .rr .brow .row-sub{display:none}
   .rr-line{flex-wrap:wrap}
-  .rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-8) * 2) var(--av-sm) var(--s-8);column-gap:var(--s-2h)}
-  .rr .hook{grid-template-columns:minmax(0,1fr) auto calc(var(--s-8) * 2) var(--s-10);column-gap:var(--s-2h);padding-right:var(--s-2)}
+  /* a watch that is not reading says so in place of its limit */
+  .rr .watch{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--tap);column-gap:var(--s-2h)}
+  .rr .watch .row-sub:has(.word){display:block}
+  .rr .watch .row-sub:has(.word)+.row-fig{display:none}
+  .rr .hook{grid-template-columns:minmax(0,1fr) auto calc(var(--s-8) * 2) var(--tap);column-gap:var(--s-2h);padding-right:var(--s-2)}
   .rr .hook .ib{display:none}
 
-  .rr .match{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) auto var(--s-8);grid-template-areas:"src pill age" "text text text";row-gap:var(--s-0);padding:var(--s-2)}
+  .rr .match{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) auto var(--tap);grid-template-areas:"src pill age" "text text text";row-gap:var(--s-0);padding:var(--s-2)}
   .rr .match .row-sub{grid-area:src}
   .rr .match .row-title{grid-area:text;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .rr .match .pill{grid-area:pill}
   .rr .match .row-age{grid-area:age}
-  .rr .match-open{grid-template-columns:minmax(0,1fr) var(--s-8);padding:var(--s-2) var(--s-2) var(--s-1) var(--s-8)}
+  .rr .match-open{grid-template-columns:minmax(0,1fr) var(--tap);padding:var(--s-2) var(--s-2) var(--s-1) var(--s-8)}
   .rr .match-open .match-text{grid-column:1/-1;grid-row:2}
   .rr .match-foot{grid-column:1/-1;min-height:var(--tap);gap:var(--s-2h)}
-  .rr .match-foot .verb{position:relative}
 }
 
-/* Routines with none of the company's own: the empty state fills the page and Built in sits at its foot (rules.js
-   routinesScreen, state empty) */
-.rr .pk-body:has(>.empty+.stage){display:flex;flex-direction:column}
-.rr .pk-body>.empty:has(+.stage){flex:1}
-
+/* a rule's own words are read whole here: a long one takes a second line, never a cut */
+.rr .fact:not(.is-edit){padding-block:var(--s-1)}
+.rr .fact:not(.is-edit) .fact-t{white-space:normal;overflow-wrap:anywhere}
 /* a panel's facts: the label at the left, the value at the right (rules.js routinePanel .kv) */
-.pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3)}
+.pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3);padding-left:0;padding-right:0}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}
+.pnl.rr .fact-v .verb{margin:0 calc(-1 * var(--s-2)) 0 var(--s-1h)} /* its word ends where the other values do */
 /* an Ask rule's breaks (RulePanel.tsx Breaks) */
 /* The rail is narrow: each row's column may shrink below its text, and its lines wrap rather than run past the edge. */
 .rr .rr-breaks{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);margin:var(--s-2) 0 0;padding:0;list-style:none}
@@ -240,8 +225,10 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-pill{height:var(--ctl-sm);display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-ctl);background:none;box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);font:inherit;font-size:var(--t-sm);white-space:nowrap;cursor:pointer}
 .rr .rr-pill:hover{color:var(--ink)}
 .rr .rr-pill.is-on{background:var(--selected);box-shadow:none;color:var(--ink);font-weight:var(--w-strong)}
-.rr .rr-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.rr .rr-pill-n{font-size:var(--t-xs);color:var(--faint);font-variant-numeric:tabular-nums}
+.rr .rr-pill:focus-visible{outline-offset:var(--focus-gap-in)}
+.rr .rr-pill-t{display:inline-grid;justify-items:center}   /* holds the bold width, as Segmented does, so a choice moves no other */
+.rr .rr-pill-t::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:var(--w-strong)}
+.rr .rr-pill-n{font-weight:var(--w-text);font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 /* suggested rules waiting: one amber line over the table, Review opens them in place */
 .rr .rr-sugg-bar{display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);margin:0 var(--s-8) var(--s-2);padding:0 var(--s-1) 0 var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 3px 0 0 var(--goal-yellow);font-size:var(--t-sm);color:var(--ink-2)}
 .rr .rr-sugg-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--goal-yellow)}
@@ -251,44 +238,46 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-table-wrap{padding:0 var(--s-8) var(--s-4)}
 .rr .rr-table{display:grid;grid-template-columns:minmax(0,1fr)}
 .rr .rr-tr{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(120px,1fr) minmax(110px,.8fr);gap:0 var(--s-3);align-items:center;min-height:var(--row);padding:var(--s-1h) var(--s-2);border-top:1px solid var(--line);font-size:var(--t-sm)}
-.rr .rr-tr.is-head{min-height:var(--ctl-sm);border-top:0;font-size:var(--t-xs);color:var(--faint)}
-.rr .rr-tr:not(.is-head){border-radius:var(--r-row);cursor:pointer}
+.rr .rr-tr.is-head{min-height:var(--ctl-sm);border-top:0;font-size:var(--t-xs);color:var(--muted)}
+.rr .rr-tr:not(.is-head){cursor:pointer}
 .rr .rr-tr:not(.is-head):hover{background:var(--hover)}
 .rr .rr-tr.is-selected{background:var(--selected)}
 .rr .rr-tr.is-off{opacity:.55}
 .rr .rr-c-rule{display:grid;row-gap:calc(var(--s-0) / 2)}
 .rr .rr-c-line{display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.rr .rr-c-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:var(--w-strong);color:var(--ink)}
-.rr .rr-c-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+.rr .rr-c-text{min-width:0;overflow-wrap:anywhere;font-weight:var(--w-strong);color:var(--ink)}
+.rr .rr-c-sub{min-width:0;overflow-wrap:anywhere;color:var(--muted)}
 .rr .rr-off{flex:none;padding:0 var(--s-1h);border-radius:var(--r-chip);background:var(--well-2);color:var(--muted);font-size:var(--t-xs)}
 .rr .rr-c-where{color:var(--ink-2)}
 .rr .rr-c-do{color:var(--ink-2)}
 .rr .rr-tr>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* a rule and where it applies read whole: their words go on to a second line */
+.rr .rr-tr>:is(.rr-c-rule,.rr-c-where){white-space:normal}
 :where(html[data-layout="cards"]){
   .rr .rr-bar,.rr .rr-who-bar,.rr .rr-table-wrap{padding-inline:var(--s-2)}
   .rr .rr-sugg-bar{margin-inline:var(--s-2)}
-  .rr .rr-bar>.search{flex:1 1 100%}
+  .rr .rr-bar{padding-top:var(--s-1h)} /* its search box is where every page's is */
+  .rr .rr-bar>.search{flex:1 1 100%;margin-inline:calc(var(--s-2) * -1)}
   .rr .rr-tr.is-head{display:none}
   .rr .rr-tr{grid-template-columns:minmax(0,1fr) auto;gap:var(--s-0) var(--s-2);padding:var(--s-2)}
   .rr .rr-tr>.rr-c-rule{grid-column:1/-1}
-  .rr .rr-c-text,.rr .rr-c-sub{white-space:normal}
 }
 
 /* ---------- Rules dialogs: a rule, Add rule, Defaults and the constitution open over the table ---------- */
 .rr.modal-wide .rail-sec{padding:0;border-bottom:0}
-.rr.modal-wide .rr-dlg-body{display:grid;gap:var(--s-4);min-width:0}
+.rr.modal-wide .rr-dlg-body{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-4);min-width:0}
 .rr.modal-wide .rr-dlg-tools{display:flex;align-items:center;gap:var(--s-1)}
-.rr.modal-wide .rr-aside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-3);margin-right:auto}
-.rr.modal-wide .rr-dlg-tools+.rr-aside{margin-left:var(--s-2)}
+.rr.modal-wide .rr-aside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) 0;margin:0 auto 0 calc(-1 * var(--s-2))}
+.rr.modal-wide .rr-dlg-tools+.rr-aside{margin-left:0}
 .rr.modal-wide .rr-dlg-tools:not(:has(+.rr-aside)){margin-right:auto}
 .rr.modal-wide .rr-aside .verb{margin:0;color:var(--muted);font-weight:var(--w-text)}
 .rr.modal-wide .rr-aside .verb:hover{color:var(--ink)}
 /* the editors' feet are written Add rule then Cancel (a panel's order); a dialog reads plain then filled */
 .rr.modal-wide .rr-dlg-foot{display:flex;flex-direction:row-reverse;gap:var(--s-2)}
 .rr-aside{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
-.rr.rr-law .rr-law-text{min-width:0;color:var(--ink-2)}
-.rr.rr-law .rr-law-edit{display:block;width:100%;min-height:280px;padding:var(--s-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--well);color:var(--ink);font-family:inherit;font-size:var(--t-body);line-height:1.55;resize:vertical}
-.rr.rr-law .rr-law-edit:focus{outline:none;border-color:var(--line-2)}
+/* as tall while it loads as once it can be typed in */
+.rr.rr-law .rr-law-text{min-width:0;min-height:280px;color:var(--ink-2)}
+.rr.rr-law .rr-law-text .field{min-height:280px}
 :where(html[data-layout="cards"]){
   .rr.modal-wide .modal-row{flex-wrap:wrap}
   .rr.modal-wide .rr-aside{flex:1 1 100%}

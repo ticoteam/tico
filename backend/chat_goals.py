@@ -20,12 +20,12 @@ TICO_COMMANDS = [
     {
         "name": "goal",
         "args": "<objective>",
-        "help": "Pin a goal the bot works toward",
+        "help": "Pin a goal the agent works toward",
         "kind": "tico",
         "sub": ["pause", "resume", "clear", "edit"],
     },
     {"name": "new", "args": "", "help": "New chat", "kind": "tico"},
-    {"name": "task", "args": "<title>", "help": "Make a task for this bot", "kind": "tico"},
+    {"name": "task", "args": "<title>", "help": "Make a task for this agent", "kind": "tico"},
     {"name": "branch", "args": "", "help": "Make my branch", "kind": "tico"},
     {"name": "help", "args": "", "help": "Show commands", "kind": "tico"},
 ]
@@ -331,10 +331,10 @@ router = api_routing.router()
 @router.get("/api/v2/attempts/{aid}/goal")
 def attempt_goal(request: Request, aid: str, deps: Injected):
     execution = _services(request).execution or request.app.state.execution
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         attempt = execution.attempt(c, request.state.identity, aid, reading=True)
-        msg = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0])
-        return {"goal": current(c, msg["conversation_id"])}
+        room = c.execute("SELECT conversation_id FROM messages WHERE id=?", (attempt["job_message_id"],)).fetchone()
+        return {"goal": current(c, room[0])}
 
 
 @router.get(

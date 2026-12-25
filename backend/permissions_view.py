@@ -43,6 +43,7 @@ from . import org_chain
 from . import page_links
 from . import pages
 from . import people as P
+from . import read_cache
 from . import repositories as Repos
 from . import task_privacy
 from . import task_rights
@@ -134,9 +135,14 @@ def _can_list_resource_roster(auth: Auth, who: Identity) -> bool:
     )
 
 
-def _credential_admin(c: Any, who: Identity, admins: Any) -> bool:
-    """A credential administrator acting in person: never Tico support, a delegated turn, an agent or a view."""
-    return not _is_support(who) and not _is_delegated(who) and bool(Creds.administrator(c, who, admins))
+def _credential_admin(c: Any, who: Identity, admins: Any, admin_ids: set[str] | None = None) -> bool:
+    """A credential administrator acting in person: never Tico support, a delegated turn, an agent or a view.
+    `admin_ids`: every administrator's human id, when the caller asks for many people."""
+    if _is_support(who) or _is_delegated(who):
+        return False
+    if admin_ids is not None:
+        return who.role in ("owner", "human") and H.actor_id(who.actor) in admin_ids
+    return bool(Creds.administrator(c, who, admins))
 
 
 def _subject_identity(c: Any, auth: Auth, actor: str, *, caller: Identity | None = None) -> Identity:
@@ -404,22 +410,36 @@ def _bot_action_source(
     return "Implicit access", False
 
 
-def _caller_can_see_credential(c: Any, who: Identity, cid: str, admins: Any) -> bool:
+def _caller_can_see_credential(c: Any, who: Identity, crow: Any, admins: Any, *, is_admin: bool) -> bool:
+    """`crow`: the credential's row. `is_admin`: the caller's `_credential_admin`."""
+    cid = crow["id"]
     if _is_support(who) or Creds.key_hidden(c, who, cid, admins):
         return False
-    if _credential_admin(c, who, admins) or Creds.creator(c, who, cid):
-        return True
-    if Creds.effective_grant(c, cid, who.actor) is not None:
+    if is_admin or Creds._owns(c, who, crow) or cid in Creds.explicitly_granted(c, who.actor):
         return True
     return who.role == "bot" and cid in Creds.granted(c, who.actor)
 
 
-def _caller_can_see_repo(c: Any, auth: Auth, who: Identity, rrow: dict[str, Any], org: str) -> bool:
+def _hidden_home_repos(c: Any, auth: Auth, who: Identity) -> set[str]:
+    """The bots' home repositories, by lowercase name, whose bot `who` cannot see. A repository several bots share
+    belongs to the first of them, as in `_caller_can_see_repo`; an archived bot's counts too."""
+    home_bots = {str(r["repo"]).lower(): r["bot"] for r in reversed(read_cache.configs(c)) if r["repo"]}
+    levels = auth.bot_accesses(c, who, home_bots.values())
+    return {repo for repo, bot in home_bots.items() if not levels[bot]["see"]}
+
+
+def _caller_can_see_repo(
+    c: Any, auth: Auth, who: Identity, rrow: dict[str, Any], org: str, *, hidden_homes: set[str] | None = None
+) -> bool:
+    """`hidden_homes`: the caller's `_hidden_home_repos`, when it asks about many repositories."""
     if _is_support(who):
         return False
     full_name = str(rrow["full_name"] or "")
     # If this is a bot's home repo, gate on caller seeing that bot
-    if rrow.get("bot_repo"):
+    if rrow.get("bot_repo") and hidden_homes is not None:
+        if full_name.lower() in hidden_homes:
+            return False
+    elif rrow.get("bot_repo"):
         home_bot = c.execute("SELECT bot FROM bot_config WHERE lower(repo)=lower(?)", (full_name,)).fetchone()
         if home_bot and not auth.visible_bot(c, who, home_bot["bot"]):
             return False
@@ -427,7 +447,12 @@ def _caller_can_see_repo(c: Any, auth: Auth, who: Identity, rrow: dict[str, Any]
         return True
     if who.role == "bot":
         try:
-            info = Repos.access(c, H.actor_id(who.actor), org)
+            info = read_cache.value(
+                c,
+                ("permissions_repos", who.actor, org),
+                lambda: Repos.access(c, H.actor_id(who.actor), org),
+                shared=True,
+            )
         except Problem:
             return False
         return any(str(e.get("full_name") or "").lower() == full_name.lower() for e in info.get("effective") or [])
@@ -458,14 +483,13 @@ def _tool_level_and_source(
     tid = trow["id"]
     if trow.get("kind") == "website":
         # Check website login accounts: holder, explicit grant, or group grant
-        accts = c.execute("SELECT id, holder FROM credentials WHERE tool_id=? AND kind='login'", (tid,)).fetchall()
-        for acct in accts:
+        for acct in (key for key in api_tools._keys(c, tid) if key["kind"] == "login"):
             if acct["holder"] == actor:
                 return "read_write", "Account holder"
-            if Creds.effective_grant(c, acct["id"], actor) is not None:
+            if api_tools.active_grant(c, acct["id"], actor) is not None:
                 return "read_write", "Direct grant"
             for gid in actor_groups:
-                if Creds.effective_grant(c, acct["id"], f"group:{gid}") is not None:
+                if api_tools.active_grant(c, acct["id"], f"group:{gid}") is not None:
                     return "read_write", "Group grant"
         return ("none", "Tool admin") if can_manage else ("none", "Visible")
 
@@ -526,9 +550,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
     }
 
     # Subordinates on the org chart visible to caller
-    sub_actors = sorted(
-        org_chain.subtree(c, actor, roster=roster, entries=entries, archived=archived, bare_people=True)
-    )
+    sub_actors = sorted(org_chain.subtree(c, actor))
     manages: list[dict[str, Any]] = []
     for sub in sub_actors:
         if sub.startswith("human:"):
@@ -594,27 +616,36 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             }
         )
 
+    # Every tool's keys and the grants on them, read once: the credentials and the tools below ask about each of them
+    try:
+        tool_rows = [dict(r) for r in c.execute(f"SELECT {_TOOL_COLS} FROM tools ORDER BY name, id")]
+    except sqlite3.OperationalError:
+        tool_rows = []
+    api_tools.prime_tools(c, tool_rows)
+
     # Credentials held by subject (strictly gated by caller-side credential visibility!)
     Creds.prime_granted(c, [actor, who.actor])
-    explicit_cids = Creds.explicitly_granted(c, actor)
-    all_cids = Creds.granted(c, actor)
+    crows: dict[str, Any] = {}
+    for part in H.chunks(sorted(Creds.granted(c, actor))):
+        marks = ",".join("?" * len(part))
+        for crow in c.execute(f"SELECT {_CRED_COLS} FROM credentials WHERE id IN ({marks})", part):
+            crows[crow["id"]] = crow
+    # A key on no tool has no tool to hide it
+    read_cache.prime(c, api_tools.PRIVATE_TOOL_SQL, {(cid,): None for cid, r in crows.items() if not r["tool_id"]})
+    grants = {
+        g["credential_id"]: g
+        for g in c.execute(
+            "SELECT credential_id, access_level FROM credential_grants WHERE subject=? AND revoked_at IS NULL", (actor,)
+        )
+    }
+    caller_is_admin = _credential_admin(c, who, admins)
     creds_out: list[dict[str, Any]] = []
-    for cid in sorted(all_cids):
-        if not _caller_can_see_credential(c, who, cid, admins):
+    for cid, crow in sorted(crows.items()):
+        if not _caller_can_see_credential(c, who, crow, admins, is_admin=caller_is_admin):
             continue
-        crow = c.execute(f"SELECT {_CRED_COLS} FROM credentials WHERE id=?", (cid,)).fetchone()
-        if not crow:
-            continue
-        grant = Creds.effective_grant(c, cid, actor)
-        if grant is not None:
-            level = Creds.grant_level(crow, grant)
-            source = "Direct grant"
-        elif cid not in explicit_cids:
-            level = "read"
-            source = "Everyone can read"
-        else:
-            level = str(crow["access_level"] or "read")
-            source = "Direct grant"
+        grant = grants.get(cid)
+        level = Creds.grant_level(crow, grant) if grant is not None else "read"
+        source = "Direct grant" if grant is not None else "Everyone can read"
         creds_out.append(
             {
                 "id": crow["id"],
@@ -629,10 +660,6 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
     # Tools visible to both caller and subject
     subj_groups = _actor_groups(c, actor, roster, entries)
     tools_out: list[dict[str, Any]] = []
-    try:
-        tool_rows = [dict(r) for r in c.execute(f"SELECT {_TOOL_COLS} FROM tools ORDER BY name, id")]
-    except sqlite3.OperationalError:
-        tool_rows = []
     for trow in tool_rows:
         if not api_tools.visible(c, who, trow, admins, auth):
             continue
@@ -661,13 +688,14 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         str(r["full_name"]).lower(): dict(r)
         for r in c.execute("SELECT id, full_name, enabled, bot_repo FROM repositories").fetchall()
     }
+    hidden_homes = _hidden_home_repos(c, auth, who)
     if kind == "bot":
         try:
             rinfo = Repos.access(c, meta["id"], org)
             for item in rinfo.get("effective") or []:
                 fname = str(item["full_name"])
                 rrow = repo_rows_by_name.get(fname.lower()) or {"full_name": fname, "enabled": 1, "bot_repo": 1}
-                if not _caller_can_see_repo(c, auth, who, rrow, org):
+                if not _caller_can_see_repo(c, auth, who, rrow, org, hidden_homes=hidden_homes):
                     continue
                 repos_out.append(
                     {
@@ -683,7 +711,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         for rrow in sorted(repo_rows_by_name.values(), key=lambda x: str(x["full_name"])):
             if not rrow.get("enabled") and not is_admin:
                 continue
-            if not _caller_can_see_repo(c, auth, who, rrow, org):
+            if not _caller_can_see_repo(c, auth, who, rrow, org, hidden_homes=hidden_homes):
                 continue
             repos_out.append(
                 {
@@ -941,10 +969,11 @@ def _load_resource_for_caller(
 
     if kind == "credential":
         crow_raw = c.execute(f"SELECT {_CRED_COLS} FROM credentials WHERE id=?", (ident,)).fetchone()
-        if not crow_raw or not _caller_can_see_credential(c, who, ident, admins):
+        is_admin = _credential_admin(c, who, admins)
+        if not crow_raw or not _caller_can_see_credential(c, who, crow_raw, admins, is_admin=is_admin):
             raise _not_found()
         crow = dict(crow_raw)
-        caller_full = _credential_admin(c, who, admins) or bool(Creds.creator(c, who, ident))
+        caller_full = is_admin or Creds._owns(c, who, crow)
         caller_granted_subjects = (
             set()
             if caller_full
@@ -1129,6 +1158,7 @@ def _evaluate_actor_on_resource(
     entries: dict[str, Any] | None = None,
     archived: set[str] | None = None,
     precomputed_levels: dict[str, bool] | None = None,
+    admin_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Compute `{see, read, write, manage, source, chain_browser_only}` for `subj` on `res` (and specific `action`)."""
     kind = res["kind"]
@@ -1248,17 +1278,22 @@ def _evaluate_actor_on_resource(
         cid = crow["id"]
         if Creds.key_hidden(c, subj, cid, admins):
             return _verdict(False, False, False, False, "Tool hidden")
-        grant = Creds.effective_grant(c, cid, actor)
+        grant = api_tools.active_grant(c, cid, actor)
         group_grant = None
         if grant is None and crow.get("kind") == "login":
             for gid in _actor_groups(c, actor, roster, entries):
-                group_grant = Creds.effective_grant(c, cid, f"group:{gid}")
+                group_grant = api_tools.active_grant(c, cid, f"group:{gid}")
                 if group_grant is not None:
                     break
         is_holder = bool(crow.get("holder") and crow["holder"] == actor)
-        default_read_hit = actor.startswith("bot:") and grant is None and cid in Creds.granted(c, actor)
-        is_creator = bool(Creds.creator(c, subj, cid))
-        can_manage = _credential_admin(c, subj, admins) or is_creator or is_holder
+        default_read_hit = (
+            actor.startswith("bot:")
+            and grant is None
+            and crow["tool_id"] in default_read.candidates(c)
+            and cid in Creds.granted(c, actor)
+        )
+        is_creator = Creds._owns(c, subj, crow)
+        can_manage = _credential_admin(c, subj, admins, admin_ids) or is_creator or is_holder
         can_read = grant is not None or group_grant is not None or default_read_hit or can_manage
         can_write = (
             (grant is not None and Creds.grant_level(crow, grant) == "read_write")
@@ -1391,6 +1426,14 @@ def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, 
     repos_reads = Repos.Reads(c, bot_slugs) if kind == "repo" and bot_slugs else None
     if kind in ("credential", "tool"):
         Creds.prime_granted(c, [a for a, _, _ in candidates])
+        # The tool's keys and every grant on them, read once: each actor below is checked against all of them
+        trow = res["row"] if kind == "tool" else _tool_row_or_none(c, res["row"]["tool_id"])
+        api_tools.prime_tools(c, [trow] if trow else [])
+    admin_ids: set[str] | None = None
+    if kind == "credential":
+        api_tools.active_grants(c, res["id"])
+        emails = set(admins)
+        admin_ids = {r["id"] for r in c.execute("SELECT id, email FROM humans") if (r["email"] or "").lower() in emails}
 
     entries: list[dict[str, Any]] = []
     truncated = False
@@ -1410,6 +1453,7 @@ def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, 
             roster=roster,
             entries=org_entries,
             archived=archived,
+            admin_ids=admin_ids,
         )
         if any((ev["see"], ev["read"], ev["write"], ev["manage"])):
             if len(entries) >= RESOURCE_ENTRY_CAP:

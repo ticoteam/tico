@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
+import { useQueries, useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { configQuery, meQuery, selfHosted } from '@/data';
@@ -11,13 +11,15 @@ import { Link as To } from '@/kit/Link';
 import { Segmented } from '@/kit/Segmented';
 import { isComposing } from '@/lib/keyboard';
 import { Section, Settings, SkRows, StateBody } from '@/pagekinds';
+import { readPref, writePref } from '@/prefs';
 import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { AddPersonButton } from './People';
-import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, mainQuery } from './main';
-import { NO_ACCESS, isForbidden, useAdmin } from './parts';
-import { accessQuery, gatewayQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
+import { AddComputer, Agents, BILLING, Computers, Monitor, Providers, SocialSettings, firstTry, mainQuery, topReads } from './main';
+import { findPlaces, type Place } from './find';
+import { HeldPlace, NO_ACCESS, isForbidden, useAdmin, useAdminAccess } from './parts';
+import { accessQuery, gatewayQuery, type MonitorSearch } from './queries';
 import { companyLinkQuery } from './serverLink';
 import { NAV, sectionName, type SectionId, type StatusView } from './sections';
 import './settings.css';
@@ -52,18 +54,30 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho; monitor?: M
 const HEAD: Partial<Record<SectionId, ReactNode>> = {
   people: <AddPersonButton />,
   agents: <AddAgentButton />,
-  computers: <AddComputer />,
+  computers: (
+    <Suspense fallback={<HeldPlace>Add computer</HeldPlace>}>
+      <AddComputer />
+    </Suspense>
+  ),
 };
 
-/** A company's own server lists Billing once it is linked to its Tico company or connected to Tico Gateway, and not before
-    that is known. Only an owner or admin may read the link. */
+/** A company's own server lists Billing once it is linked to its Tico company or connected to Tico Gateway. Until that is
+    known, as this device knew it last, so the rows under it do not move down. Only an owner or admin may read the link. */
 function useBilling(): boolean {
   const { data: config } = useQuery(configQuery);
+  const me = useQuery(meQuery);
   const own = selfHosted(config);
   const admin = useAdmin();
-  const { data: link } = useQuery({ ...companyLinkQuery, enabled: own && admin });
-  const { data: gateway } = useQuery({ ...gatewayQuery, retry: false, enabled: own });
-  return !!config && (!own || !!link?.company || !!gateway?.connected);
+  const access = useQuery({ ...accessQuery, retry: false, enabled: own && !!me.data && me.data.role !== 'owner' });
+  const link = useQuery({ ...companyLinkQuery, enabled: own && admin });
+  const gateway = useQuery({ ...gatewayQuery, retry: false, enabled: own });
+  const listed = !!config && (!own || !!link.data?.company || !!gateway.data?.connected);
+  const answered = (r: { isSuccess: boolean; error: unknown }) => r.isSuccess || isForbidden(r.error);
+  const known = listed || (own && answered(gateway) && (admin ? answered(link) : answered(access)));
+  useEffect(() => {
+    if (known && listed !== readPref<boolean | null>(BILLING, null)) writePref(BILLING, listed);
+  }, [known, listed]);
+  return known ? listed : readPref(BILLING, false);
 }
 
 function Nav({ current }: { current: SectionId }) {
@@ -90,144 +104,60 @@ function Nav({ current }: { current: SectionId }) {
   );
 }
 
-// The catalog still names the old app's tabs: each one's place here, or none (Inboxes and Releases live elsewhere).
-const TAB: Record<string, string> = {
-  general: '/settings/general',
-  people: '/settings/people',
-  bots: '/settings/agents',
-  devices: '/settings/computers',
-  computers: '/settings/computers',
-  models: '/settings/providers',
-  providers: '/settings/providers',
-  social: '/settings/social',
-  subscriptions: '/settings/providers',
-  security: '/settings/security',
-  billing: '/settings/billing',
-  history: '/settings/status?view=history',
-  monitor: '/settings/status?view=monitor',
-  health: '/settings/status',
-  status: '/settings/status',
-};
+/** `?open=setting:…`: one setting of the section, by its line's `target`. */
+const PART = /^setting:[\w-]+$/;
 
-/* Old cards ('#/settings/<tab>/<card>') that have a place here: the section, and the part a hit lands on. */
-const CARD: Record<string, [SectionId, string]> = {
-  'set-screening-card': ['security', 'setting:screening'],
-  'settings-sleep': ['computers', 'setting:sleep'],
-  'settings-tokens': ['account', 'setting:tokens'],
-  'settings-subs': ['providers', 'setting:subscriptions'],
-  'settings-gateway-card': ['providers', 'setting:gateway'],
-  'wh-gateway': ['providers', 'setting:gateway'],
-  'settings-defaults': ['agents', 'setting:defaults'],
-  'settings-company': ['general', 'setting:company'],
-  'settings-team': ['general', 'setting:reports'],
-  'settings-privacy': ['general', 'setting:privacy'],
-  'set-repos': ['general', 'setting:repositories'],
-  'tico-version': ['general', 'setting:version'],
-};
-
-const hashOf = (card = '') => card.slice(Math.max(0, card.indexOf('#')));
-const cardOf = (card = '') => /^#\/settings\/[a-z-]+\/([a-z0-9-]+)/.exec(hashOf(card))?.[1] ?? '';
-
-/** Where a hit opens in this app, from its old address ('#/settings/<tab>/<card>', '#/usage', '#/bot/<slug>/settings'). */
-export function hitHref(card = ''): string | null {
-  const hash = hashOf(card);
-  const known = CARD[cardOf(card)];
-  if (known) return `/settings/${known[0]}`;
-  if (cardOf(card) === 'settings-limits' || hash === '#/limits' || hash.startsWith('#/limits?')) return '/limits';
-  const tab = /^#\/settings\/([a-z-]+)/.exec(hash)?.[1];
-  if (tab) return TAB[tab] ?? null;
-  if (/^#\/usage\b/.test(hash)) return '/company/usage';
-  const bot = /^#\/bot\/([^/]+)/.exec(hash)?.[1];
-  return bot ? `/team/${bot}?tab=settings` : null;
-}
-
-/** The part of the section a hit lands on: scrolled to, and its first control focused. */
-export const hitTarget = (card = ''): string | undefined => CARD[cardOf(card)]?.[1];
-
-// The part to land on once the picked section has drawn it (a section reads its own data, so it may come later).
-let landing: string | null = null;
-
-/** Land on the picked part when it is drawn; give up after a few seconds (it may not be shown to this reader). */
-function useLanding(section: SectionId, ready: boolean, open?: string) {
+/** Land on the setting the address names once it is drawn (a section reads its own data, so it may come later): scrolled
+    to, lit for a moment, its first control focused. The address then lets go of it. After a few seconds it gives up:
+    this reader may not be shown it. */
+function useLanding(part: string | undefined, ready: boolean) {
   const navigate = useNavigate();
   useEffect(() => {
-    const card = open ? CARD[open] : undefined;
-    if (card?.[0] === section) landing = card[1];
-  }, [section, open]);
-  useEffect(() => {
+    if (!part || !ready) return;
+    const done = () => {
+      watch.disconnect();
+      clearTimeout(stop);
+      void navigate({ to: '.', search: (prev) => ({ ...prev, open: undefined }), replace: true, resetScroll: false });
+    };
     const land = () => {
-      if (!landing) return true;
-      const el = document.querySelector<HTMLElement>(`[data-target="${landing}"]`);
-      if (!el) return false;
-      landing = null;
+      const el = document.querySelector<HTMLElement>(`[data-target="${part}"]`);
+      if (!el) return;
       el.scrollIntoView?.({ block: 'start' });
       const control = el.querySelector<HTMLElement>('input, select, textarea, button, [role="switch"], a[href]');
       (control ?? el).focus({ preventScroll: true });
-      if (open === 'tico-version' && el.dataset.target === 'setting:version') {
-        void navigate({ to: '.', search: (prev) => ({ ...prev, open: undefined }), replace: true, resetScroll: false });
-      }
-      return true;
+      el.classList.add('is-lit');
+      setTimeout(() => el.classList.remove('is-lit'), 2400);
+      done();
     };
-    if (!ready || land()) return;
-    const watch = new MutationObserver(() => land() && watch.disconnect());
+    const watch = new MutationObserver(land);
     watch.observe(document.body, { childList: true, subtree: true });
-    const stop = setTimeout(() => {
-      watch.disconnect();
-      landing = null;
-    }, 4000);
+    const stop = setTimeout(done, 4000);
+    land();
     return () => {
       watch.disconnect();
       clearTimeout(stop);
     };
-  }, [section, ready, open, navigate]);
+  }, [part, ready, navigate]);
 }
 
-type Hit = SettingHit & { href: string };
-
-function useHits(q: string): { hits: Hit[]; loaded: boolean } {
-  const me = useQuery(meQuery);
-  const owner = me.data?.role === 'owner';
-  const access = useQuery({ ...accessQuery, retry: false, enabled: !!q && !owner });
-  const found = useQuery({ ...settingsCatalogQuery(q), enabled: !!q });
-  const admin = owner || access.data?.you === 'owner' || access.data?.you === 'admin';
-  // A setting the reader may not change is not offered.
-  const may = (h: SettingHit) => (h.who === 'owner' ? owner : h.who === 'admin' ? admin : true);
-  const hits = (found.data ?? []).filter(may).flatMap((h) => {
-    const href = hitHref(h.card);
-    return href ? [{ ...h, href }] : [];
-  });
-  return { hits, loaded: !!found.data && (owner || !access.isPending) };
-}
-
-function Results({ hits, at, onPick }: { hits: Hit[]; at: number; onPick: (h: Hit) => void }) {
+function Results({ hits, at, onPick }: { hits: Place[]; at: number; onPick: () => void }) {
   if (hits.length === 0) return <Empty icon="search" title="No settings found" />;
   return (
     <Section name="Results" count={hits.length}>
       {hits.map((h, i) => (
         <To
-          key={h.key}
-          href={h.href}
+          key={h.to}
+          href={h.to}
           className={i === at ? 'row set-link is-selected' : 'row set-link'}
           aria-current={i === at ? 'true' : undefined}
-          title={h.where}
           data-hit={i}
-          onClick={() => onPick(h)}
+          onClick={onPick}
         >
           <span className="row-title">{h.name}</span>
         </To>
       ))}
     </Section>
   );
-}
-
-/** A filter on the settings themselves: what is typed is asked for after a short pause. */
-function useSettled(value: string, ms = 200): string {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return settled;
 }
 
 /** `list`: the plain /settings address. A phone shows the section list there; a wide screen shows the first section. */
@@ -252,7 +182,11 @@ export function SettingsPage({
   const main = useQuery(mainQuery(section, statusView) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>);
   const forbidden = isForbidden(main.error);
   const failed = !forbidden && main.data === undefined && main.isError;
-  const loading = !forbidden && main.data === undefined && main.isPending;
+  const waiting = useQueries({
+    queries: topReads(section, statusView) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>[],
+    combine: (reads) => reads.some(firstTry),
+  });
+  const loading = !forbidden && !failed && ((main.data === undefined && main.isPending) || waiting);
   const Body = BODY[section];
   const headAction = section === 'status' ? (statusView === 'health' ? <CheckNow /> : undefined) : HEAD[section];
   const switchStatus = (next: StatusView) =>
@@ -272,27 +206,24 @@ export function SettingsPage({
     </div>
   );
   const bodyKey = section === 'status' ? `status:${statusView}` : section;
+  const part = open && PART.test(open) ? open : undefined;
   const [q, setQ] = useState('');
   const [at, setAt] = useState(-1);
-  const [previousOpen, setPreviousOpen] = useState(open);
-  if (previousOpen !== open) {
-    setPreviousOpen(open);
-    if (open === 'tico-version') {
-      setQ('');
-      setAt(-1);
-    }
-  }
-  const term = q.trim();
-  const asked = useSettled(term);
-  const searching = !!term;
-  const { hits, loaded } = useHits(asked === term ? asked : '');
-  // The result the arrow keys are on; Enter opens it (the first when none is).
-  const results = useRef<HTMLDivElement>(null);
-  const pick = (h: Hit) => {
-    landing = hitTarget(h.card) ?? null;
+  const clear = () => {
     setQ('');
     setAt(-1);
   };
+  const [landed, setLanded] = useState(part);
+  if (landed !== part) {
+    setLanded(part);
+    if (part) clear();
+  }
+  const searching = !!q.trim();
+  const admin = useAdminAccess();
+  const billing = useBilling();
+  const hits = findPlaces(q, admin === true, billing);
+  // The result the arrow keys are on; Enter opens it (the first when none is).
+  const results = useRef<HTMLDivElement>(null);
   const keys = (e: KeyboardEvent) => {
     if (!searching || hits.length === 0 || isComposing(e)) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -304,7 +235,7 @@ export function SettingsPage({
       results.current?.querySelector<HTMLElement>(`[data-hit="${Math.max(0, Math.min(at, hits.length - 1))}"]`)?.click();
     }
   };
-  useLanding(section, !searching && !loading, open);
+  useLanding(part, !searching && !loading);
   return (
     <Settings
       title="Settings"
@@ -312,7 +243,14 @@ export function SettingsPage({
       className="set-page"
       open={!list || searching}
       nav={<Nav current={section} />}
-      actions={!searching && !forbidden && !failed && !loading && headAction && <Suspense fallback={null}>{headAction}</Suspense>}
+      actions={
+        !searching && !forbidden && !failed && headAction && (
+          // while the section is read its button keeps its place, unseen, so the search beside it stays put
+          <span className={loading ? 'set-act is-waiting' : 'set-act'} inert={loading}>
+            <Suspense fallback={null}>{headAction}</Suspense>
+          </span>
+        )
+      }
       search={
         <div onKeyDown={keys}>
           <Search
@@ -328,9 +266,10 @@ export function SettingsPage({
       }
       body={
         searching ? (
-          asked === term && loaded ? (
+          // until it is known whether this reader is an admin, nothing found may still be found
+          hits.length > 0 || admin !== undefined ? (
             <div ref={results}>
-              <Results hits={hits} at={at} onPick={pick} />
+              <Results hits={hits} at={at} onPick={clear} />
             </div>
           ) : null
         ) : (
@@ -342,7 +281,7 @@ export function SettingsPage({
                 {null}
               </StateBody>
             ) : failed ? (
-              <StateBody key={bodyKey} state="fault" title={sectionName(section)} onRetry={() => void main.refetch()} skeleton={null}>
+              <StateBody key={bodyKey} state="fault" title={sectionName(section)} reads={[main]} skeleton={null}>
                 {null}
               </StateBody>
             ) : loading ? (
@@ -357,7 +296,7 @@ export function SettingsPage({
                   </StateBody>
                 }
               >
-                <Body open={open} who={who} monitor={monitor} statusView={statusView} />
+                <Body open={part ? undefined : open} who={who} monitor={monitor} statusView={statusView} />
               </Suspense>
             )}
           </>

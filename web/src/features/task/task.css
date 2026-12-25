@@ -11,7 +11,6 @@
    who has it at 18 letters */
 .tv-pick{max-width:100%}
 .tv-pick>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.tv-pick>.tv-owner{max-width:18ch}
 /* the where line wraps rather than run past the head; the task another task blocks it on (Facts.tsx BlockedOn) is
    whole on a line of its own under it, on a computer and a phone, under the quiet line too */
 .tv .pk-where{flex-wrap:wrap;height:auto;row-gap:var(--s-1)}
@@ -96,8 +95,10 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-props{display:grid;grid-template-columns:96px minmax(0,1fr);column-gap:var(--s-3);row-gap:0;padding:var(--s-1) var(--s-2) var(--s-2)}
 .dt-props>.dt-kv{grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:var(--row);padding:var(--s-1) 0;border-radius:0}
 .dt-props>.dt-kv:hover{background:none}
-/* a value with a line under it (Waiting on): the key sits by its first line */
-.dt-props>.dt-kv:has(>.dt-v>*+small){align-items:baseline}
+/* a value with a line under it (Waiting on): the key sits by its first line, a face high (never by its baseline, which
+   moves as the face gets its letters) */
+.dt-props>.dt-kv:has(>.dt-v>*+small){align-items:start}
+.dt-props>.dt-kv:has(>.dt-v>*+small)>.dt-k{line-height:22px}
 .dt-props>.dt-kv>.dt-k{grid-column:1}
 .dt-props>.dt-kv>.dt-v{grid-column:2/-1;min-height:20px}
 .dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
@@ -113,7 +114,7 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-done-name{margin:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
 .dt-bar{flex:1;height:3px;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden}
 .dt-bar>span{display:block;height:100%;background:var(--ink-2);transform-origin:left;transition:transform var(--dur-fast) var(--ease)}
-.dt-done-n{font-size:var(--t-sm);color:var(--faint);font-variant-numeric:tabular-nums}
+.dt-done-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
 .dt-done .dt-mark .hollow{width:15px;height:15px;margin:0;box-shadow:inset 0 0 0 1.5px var(--muted)}
 .dt-done .dt-mark>.ico{width:15px;height:15px;padding:var(--s-0);border-radius:50%;background:var(--ink-2);color:var(--sheet);stroke-width:3}
 /* with no row to review, who must do it sits at the row's end, under the + (the place Review › keeps is not held) */
@@ -171,10 +172,13 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-kv.is-edit .dt-v{display:grid;gap:var(--s-1h);margin:calc(var(--s-1) * -1) 0 0 calc(var(--s-2h) * -1)}
 .dt-in{min-width:0;display:grid;gap:var(--s-1)}
 .dt-in.is-row{display:flex;align-items:center;gap:var(--s-1)}
+.dt-in.is-row>div{flex:0 1 232px;min-width:0}
+.dt-in.is-row .field.is-date{width:100%}
 .dt-in .f-err{margin:0 0 var(--s-1) var(--s-2h);gap:var(--s-1h)}
 /* a text button inside a row: Clear, Cancel */
 .dt-act{height:24px;flex:none;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font-family:inherit;font-size:var(--t-sm);font-weight:var(--w-strong)}
 .dt-act:hover{background:var(--well-2)}
+:where(html[data-layout="cards"]) :is(.dt-in .dt-act,.dt-line .tv-pick){min-width:var(--tap);height:var(--tap);justify-content:center}
 /* a button inside a line's words (Given via assistant's Open message) keeps its label and icon together */
 .dt-text .dt-act{display:inline-flex;align-items:center;gap:var(--s-1);white-space:nowrap;vertical-align:middle}
 /* a new line at a section's end: a task's number, a subtask, a link, an ask */
@@ -188,14 +192,14 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt .row-sub{display:contents}
 .row-stage{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :where(html:not([data-layout="cards"])){
-  .task.has-stage{grid-template-columns:24px minmax(0,1fr) auto 76px var(--av-sm) 38px}
+  .task.has-stage{grid-template-columns:24px minmax(0,1fr) auto 76px var(--av-sm) minmax(38px,max-content)}
 }
 .dt .task.is-done .row-title{color:var(--muted)}
 .dt .task .row-mark>.ico,.dt-file .row-mark .ico,.dt-link .row-mark .ico{width:15px;height:15px;stroke-width:1.8;color:var(--muted)}
-.dt-file{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 38px}
+.dt-file{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) minmax(38px,max-content)}
 .dt-state{display:grid;place-items:center}
 .dt-state .ico{width:14px;height:14px;stroke-width:2;color:var(--muted)}
-.dt-link{grid-template-columns:24px minmax(0,1fr) auto 38px}
+.dt-link{grid-template-columns:24px minmax(0,1fr) auto minmax(38px,max-content)}
 .dt-file .row-stage,.dt-link .row-stage{padding:0 var(--s-3h) 0 var(--s-4)}
 
 /* ---------- a file open in the page sheet ---------- */
@@ -217,7 +221,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 
 /* ---------- a task's files and pages: two versions side by side, link a page, add from disk, who can see a page ---------- */
 .frame.fv-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-.fv-side{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--desk)}
+.fv-signed{color:var(--muted);white-space:nowrap}
+.fv-pair>.fv-side{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--desk)}
 .fv-side+.fv-side{box-shadow:inset 1px 1px 0 var(--line)}
 .fv-side>small{flex:none;padding:var(--s-1) var(--s-3);font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
 .fv-side>img,.fv-side>video,.fv-side>iframe{flex:1;min-width:0;min-height:0;width:100%;height:100%;object-fit:contain;border:0}
@@ -251,7 +256,7 @@ html[data-layout="cards"] .dt-props :is(.dt-name,.dt-val,.dt-face,.dt-sess:only-
 html[data-layout="cards"] .dt-props :is(.dt-name,.dt-val,.dt-face,.dt-sess:only-child,.dt-v>.th-stage)::before{content:"";position:absolute;inset:-12px 0}
 html[data-layout="cards"] .dt-props .dt-v>.th-stage::before{inset:-10px 0}
 html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
-.dt-meet{grid-template-columns:24px minmax(0,1fr) auto 38px}
+.dt-meet{grid-template-columns:24px minmax(0,1fr) auto minmax(38px,max-content)}
 .dt-meet .row-mark .ico{width:15px;height:15px;stroke-width:1.8;color:var(--muted)}
 .dt-meet .row-stage{padding:0 var(--s-3h) 0 var(--s-4)}
 
@@ -259,7 +264,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 .ap-scroll{flex:1;min-height:0;overflow:auto;border-top:1px solid var(--line);display:flex;flex-direction:column}
 .ap-desk{flex:1;padding:var(--pad-paper);background:var(--desk);box-shadow:var(--lift-desk);display:flex;flex-direction:column;align-items:center;gap:var(--s-3)}
 .ap-env{padding:var(--s-4) var(--pad-task)}
-.ap-subj{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow-wrap:anywhere}
 .ap-hdr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--s-0) var(--s-2h);margin-top:var(--s-2h);font-size:var(--t-sm);line-height:var(--lh)}
 .ap-hdr dt{color:var(--muted)}
 .ap-hdr dd{margin:0;color:var(--ink-2);min-width:0;overflow-wrap:anywhere}
@@ -300,6 +304,8 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 
 /* an email's OK hung on the matter, at the top of its other pages: a pointer to its Email tab, no Approve */
 .tv-waits{flex:none;display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-3) var(--pad-task)}
+/* over a message box it stands on the box's own edges */
+.chat-foot>.tv-waits{align-self:stretch;padding:0}
 
 /* the case in brief, then the decision, read before the email itself */
 .tv-lead{display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4) var(--pad-task) 0}
@@ -315,9 +321,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 
 /* ---------- an approval's head: the title, then one quiet line (pipeline · stage · how long) ---------- */
 .tv.is-quiet .pk-where{order:1;margin-top:var(--s-1h)}
-.tv-quiet{display:inline-flex;align-items:center;gap:var(--s-1);white-space:nowrap}
-.tv-quiet .pill{margin-left:var(--s-1h)}
-.tv-quiet{min-width:0;max-width:100%}
 .tv-from{min-width:0;overflow:hidden;text-overflow:ellipsis;color:inherit}
 .tv-from:hover{color:var(--ink);text-decoration:underline}
 
@@ -340,9 +343,6 @@ html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
   .fv-bar>b{min-width:0;flex:1}
   .fv-bar>.grow{display:none}
 }
-/* An approved email's one quiet line: "Sending · 1:40", "Sent 5:23 AM"; on its tab under the subject, on a card in its marks. */
-.send-mark{color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
-.send-mark.is-off{color:var(--ink-2)}
 .ap-env > .send-mark{display:block;margin-top:var(--s-0)}
 
 /* The crumb (StageSheet.tsx): "Dev › Human QA ▾". The pipeline opens the pipeline; the stage (or the task's state:
@@ -417,16 +417,15 @@ html[data-layout="cards"] .th-pipe{line-height:var(--ctl)}
 .tr-muted{margin:0;font-size:var(--t-sm);color:var(--muted)}
 .tr-groups{display:grid;gap:var(--s-3)}
 .tr-group{display:grid;gap:var(--s-1)}
-.tr-group-head{margin:0;font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--faint)}
+.tr-group-head{margin:0;font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
 .tr-row{display:grid;grid-template-columns:16px minmax(0,1fr);gap:var(--s-2);align-items:start;padding:var(--s-2) 0;border-top:1px solid var(--line);font-size:var(--t-sm)}
 .tr-group-head+.tr-row{border-top:0}
 .tr-row>.ico{width:var(--ico-sm);height:var(--ico-sm);margin-top:var(--s-0);color:var(--faint)}
 .tr-row-main{display:grid;gap:var(--s-0);min-width:0}
 .tr-row-top{font-weight:var(--w-strong);color:var(--ink)}
 .tr-row-if{color:var(--muted);overflow-wrap:anywhere}
-.tr-row-if.is-free{color:var(--faint)}
 .tr-row-foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-top:var(--s-0)}
-.tr-row-cost{font-size:var(--t-xs);color:var(--faint)}
+.tr-row-cost{font-size:var(--t-xs);color:var(--muted)}
 .tr-edit-link{font-size:var(--t-xs);color:var(--muted);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px}
 .tr-edit-link:hover{color:var(--ink)}
 
@@ -451,13 +450,11 @@ html[data-layout="cards"] .th-pipe{line-height:var(--ctl)}
 .li-pick>.li-stage-name{flex:0 1 auto}
 .li-pick>.li-n{flex:none;color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums;margin-left:var(--s-0)}
 .li-pick>.ico{flex:none}
-.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
 .li-head~.filter-row{padding:0 var(--s-2h) var(--s-2)}
+.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
 .li-more{width:100%;border:0;background:none;text-align:left;color:var(--muted)}
 
 .li-body{padding:0 var(--s-2) calc(var(--s-6) + var(--s-1));display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:calc(var(--s-0) / 2)}
-.li-stage{height:34px;display:flex;align-items:flex-end;padding:0 var(--s-2) var(--s-1h);font-size:var(--t-xs);font-weight:var(--w-text);color:var(--muted)}
-.li-stage:first-child{height:22px}
 .li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:var(--s-2);align-items:start;padding:var(--s-2) var(--s-2h) calc(var(--s-2h) - 1px) var(--s-2);border-radius:var(--r-row);transition:background var(--dur-fast) var(--ease)}
 .li:hover{background:var(--well-2)}
 html[data-layout="cards"] .li{padding-block:calc(var(--s-3) + 1px)}
@@ -466,7 +463,7 @@ html[data-layout="cards"] .li{padding-block:calc(var(--s-3) + 1px)}
 .li-mark .ico{width:13px;height:13px;stroke-width:2.2}
 .li.is-done .li-mark{color:var(--muted)}
 .li-main{min-width:0;display:grid;justify-items:start;gap:var(--s-1h)}
-.li-title{max-width:100%;font-size:var(--t-sm);line-height:18px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.li-title{max-width:100%;font-size:var(--t-sm);line-height:18px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .li.is-on .li-title{color:var(--ink);font-weight:var(--w-strong)}
 .li.is-done .li-title{color:var(--muted)}
 .li-who{display:flex;align-items:center;gap:var(--s-1h);margin:calc(-1 * var(--s-0)) 0}

@@ -29,7 +29,7 @@ def token_list(api, args):
     "Make a personal API token for yourself; the answer shows it once. Only from a signed-in browser session: a "
     "token cannot make tokens.",
     {
-        "label": _s("What the token is for, shown in Settings > Computers > API tokens", maxLength=80),
+        "label": _s("What the token is for, shown in Settings > Account > API tokens", maxLength=80),
         "expires_in_days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "90 unless given"},
     },
     required=("label",),

@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { run } from '@/actions';
-import { meQuery, useActorIdentity } from '@/data';
+import { useActorIdentity, useMyId, useNaming } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
 import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
+import { idWords } from '@/lib/actors';
 import { EditableTitle } from '@/pagekinds/_parts';
 import { DETAILS, failedToast } from './model';
 import { onWhom } from './Facts';
@@ -61,7 +61,8 @@ export function peopleOn(t: Pick<TaskData, 'requester_id' | 'owner_id' | 'assign
 /** One face of the head's people, named with its roles ("Ana · Requester, Assignee") on fast hover/focus. */
 function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | undefined }) {
   const a = useActorIdentity(id);
-  const who = id === me ? 'You' : (a?.name ?? id.slice(id.indexOf(':') + 1));
+  const naming = useNaming();
+  const who = id === me ? 'You' : (a?.name ?? (naming ? '' : idWords(id)));
   const role = roles.join(', ');
   return (
     <Tooltip
@@ -82,7 +83,7 @@ function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | und
 
 /** The faces of who is on the task, quiet, before ⋯. */
 function People({ t }: { t: TaskData }) {
-  const me = useQuery(meQuery).data?.id;
+  const me = useMyId();
   const people = peopleOn(t);
   if (!people.length) return null;
   return (
@@ -97,8 +98,10 @@ function People({ t }: { t: TaskData }) {
 }
 
 export interface TaskHeadProps {
-  /** The task, once read; until then only ✕ shows. */
+  /** The task, once read; until then only ✕ shows, over the places of what comes. */
   t: TaskData | undefined;
+  /** It can't be read (gone, no access): nothing more comes. */
+  gone?: boolean;
   view: View;
   onView: (view: View) => void;
   /** ✕: back to wherever the task was opened from. */
@@ -152,15 +155,26 @@ function NotifyDone({ t }: { t: TaskData }) {
   );
 }
 
-export function TaskHead({ t, view, onView, onClose, compact = false, tabs = true }: TaskHeadProps) {
+export function TaskHead({ t, gone = false, view, onView, onClose, compact = false, tabs = true }: TaskHeadProps) {
   const close = <IconButton icon="close" label="Close" quiet className="th-close" onClick={onClose} />;
   if (!t)
     return (
-      <header className="th">
+      <header className={tabs ? 'th' : 'th is-line'}>
         <div className="th-top">
           <span className="grow" />
           {close}
         </div>
+        {/* being read: a phone's title and tabs have their places, so the task under them does not drop as they come */}
+        {tabs && !gone && (
+          <>
+            <div className="th-title" aria-hidden="true">
+              {'\u00a0'}
+            </div>
+            <div className="th-tabs" aria-hidden="true">
+              <span className="th-tab" />
+            </div>
+          </>
+        )}
       </header>
     );
   if (compact)

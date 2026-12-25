@@ -10,7 +10,7 @@ from clients.cli_spec import NULL, Arg, Command, Group
 
 from clients.commands._registry import tool
 from clients.commands._schemas import STATUSES, TASK_ID, _key, _s, _target
-from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, _model_id, _seen
+from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, _model_id, _seen, changed_task
 
 # A task title as every create and file tool asks for it: guidance, not a check (the server requires only a title).
 TITLE = (
@@ -381,8 +381,8 @@ def order_lines(task):
     required=("id",),
     pack='core',
 )
-def task_show(api, args):
-    shown = api.get("tasks/" + args["id"])
+def task_show(api, args, **query):
+    shown = api.get("tasks/" + args["id"], **query)
     if not isinstance(shown, dict):
         return shown
     task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
@@ -423,7 +423,8 @@ def task_done(api, args):
     if args.get("dry_run"):
         body["dry_run"] = True
     links = s3links.apply(api, body, ("note",))
-    return s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/done", body, key=_key(args)), links)
+    result = changed_task(_asked(api, args).post(f"tasks/{args['id']}/done", body, key=_key(args)))
+    return s3links.annotate(result, links)
 
 
 def _from_stage(args, what):
@@ -486,7 +487,8 @@ def task_move(api, args):
     if args.get("dry_run"):
         body["dry_run"] = True
     links = s3links.apply(api, body, ("why",))
-    return s3links.annotate(_asked(api, args).post(f"tasks/{args['id']}/move", body, key=_key(args)), links)
+    result = changed_task(_asked(api, args).post(f"tasks/{args['id']}/move", body, key=_key(args)))
+    return s3links.annotate(result, links)
 
 
 @tool(
@@ -549,7 +551,7 @@ def task_reassign(api, args):
     body = {"owner": _target(api, args["owner"]), "version": version, **_why(args)}
     if args.get("set_anyway"):
         body["set_anyway"] = True
-    return _asked(api, args).post(f"tasks/{args['id']}/owner", body, key=_key(args))
+    return changed_task(_asked(api, args).post(f"tasks/{args['id']}/owner", body, key=_key(args)))
 
 
 @tool(
@@ -592,7 +594,7 @@ def task_snooze(api, args):
     body = {"version": _seen(args), **_why(args, "until"), **_why(args), **wait}
     if args.get("dry_run"):
         body["dry_run"] = True
-    return _asked(api, args).post(f"tasks/{args['id']}/snooze", body, key=_key(args))
+    return changed_task(_asked(api, args).post(f"tasks/{args['id']}/snooze", body, key=_key(args)))
 
 
 @tool(
@@ -603,7 +605,7 @@ def task_snooze(api, args):
     writes=True,
 )
 def task_unsnooze(api, args):
-    return _asked(api, args).post(f"tasks/{args['id']}/unsnooze", _why(args), key=_key(args))
+    return changed_task(_asked(api, args).post(f"tasks/{args['id']}/unsnooze", _why(args), key=_key(args)))
 
 
 def _own_ask(api, task_id, requirement=None):
@@ -729,7 +731,7 @@ def ok_use(api, args):
 def task_answer(api, args):
     body = {"value": args["value"], "version": _seen(args), **_why(args, "note")}
     path = f"tasks/{args['id']}/asks/{quote(args['requirement'], safe='')}/answer"
-    return _asked(api, args).post(path, body, key=_key(args))
+    return changed_task(_asked(api, args).post(path, body, key=_key(args)))
 
 
 @tool(
@@ -804,7 +806,7 @@ def _first_stage_picks(api, pipeline):
     "Tasks you may see, filtered; each has its full `id`, an 8-character `short_id` that every "
     "task tool accepts, its `version` (send it with a change), its `stage_id` and its `turn` "
     "(whose turn it is, and why). Your own come back in queue order: the first is what to do "
-    "next. `all` also returns every bot you may see (`{tasks, bots}`).",
+    "next. `files` is how many files it has. `all` also returns every bot you may see (`{tasks, bots}`).",
     {
         "owner": _s("Owner: a bot slug, a human id, or `me`"),
         "requester": _s("Requester: a bot slug, a human id, or `me`"),
@@ -950,7 +952,7 @@ def task_update(api, args):
     if args.get("human") is not None:
         body["human"] = _target(api, args["human"]) if args["human"] else ""
     links = s3links.apply(api, body, ("note",))
-    return s3links.annotate(_asked(api, args).post("tasks/" + args["id"], body, key=_key(args)), links)
+    return s3links.annotate(changed_task(_asked(api, args).post("tasks/" + args["id"], body, key=_key(args))), links)
 
 
 RELATION_KINDS = ("related", "duplicate_of", "follow_up", "depends_on")
@@ -1083,7 +1085,7 @@ def task_relate(api, args):
                 "--until released goes with depends_on: tico task relate <id> depends_on <task> --until released"
             )
         body["until"] = args["until"]
-    return api.post(f"tasks/{args['id']}/relations", body, key=_key(args))
+    return changed_task(api.post(f"tasks/{args['id']}/relations", body, key=_key(args)), "relations")
 
 
 @tool(
@@ -1266,15 +1268,16 @@ FROM_ARG = Arg(
 )
 
 
-def _show(client, fields, **_local):
+def _show(client, fields, **local):
     """`tico task show ID ...`: one task, or several in one read (tico_task_show_many). `--json` is local: it shapes
-    what prints (remotecli), so it is taken here and never sent."""
+    what prints (remotecli), so it is taken here and never sent. The printed lines say nothing of the task's comments
+    or runs, so without --json they are not read (view=detail)."""
     from clients import hubtools
 
     ids = fields["id"] if isinstance(fields["id"], list) else [fields["id"]]
     if len(ids) > 1:
         return hubtools.BY_NAME["tico_task_show_many"]["fn"](client, {"ids": ids})
-    return hubtools.task_show(client, {"id": ids[0]})
+    return hubtools.task_show(client, {"id": ids[0]}, **({} if local.get("json") else {"view": "detail"}))
 
 
 def _label(client, fields):
@@ -1306,7 +1309,7 @@ def _link(client, fields):
 # out with `omit`. `-m` and `--why` (or `--note`) are one flag spelled twice. A write that answers `{"task": ...}` alone
 # prints the task (`_via`). The hand parser keeps the leaves clients/hubcli.py names: their arguments are not the tool's.
 TASK = (
-    Group("task", aliases=("tasks",)),
+    Group("task", "tasks: create, read, answer, move and finish them", aliases=("tasks",)),
     Command("task tree", "show nested subtasks", example="tico task tree T1"),
     Command(
         "task caps",

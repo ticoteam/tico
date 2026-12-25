@@ -70,6 +70,7 @@ MAX_BODY = 25 * 1024 * 1024
 MCP_READS = frozenset(
     (
         'initialize',
+        'server/discover',  # what the 2026-07-28 protocol asks in place of initialize: versions, capabilities, name
         'ping',
         'tools/list',
         'resources/list',
@@ -348,11 +349,11 @@ def logged_path(rest, query):
 def address_problem(base_url, name):
     """Why a tool's address cannot be called through the proxy, by its spelling alone (no lookup), or ''."""
     if not base_url:
-        return f'{name} has no API address. Set its address on Tools > {name}.'
+        return f'{name} has no API address. Set its address in Library > Apps > {name}.'
     try:
         egress.check(base_url)
     except egress.Blocked as exc:
-        return f'{name}\'s API address is refused: {exc.reason}. Change it on Tools > {name}.'
+        return f'{name}\'s API address is refused: {exc.reason}. Change it in Library > Apps > {name}.'
     return ''
 
 
@@ -364,7 +365,9 @@ def pinned(url, name):
     try:
         address = egress.address_for(parts, budget=RESOLVE_BUDGET)
     except egress.Blocked as exc:
-        raise egress.Blocked(f'{name}\'s API address is refused: {exc.reason}. Change it on Tools > {name}.') from None
+        raise egress.Blocked(
+            f'{name}\'s API address is refused: {exc.reason}. Change it in Library > Apps > {name}.'
+        ) from None
     host = parts.hostname + (f':{parts.port}' if parts.port else '')
     return httpx.URL(url).copy_with(host=address), host, parts.hostname
 
@@ -466,7 +469,7 @@ def read_only_detail(who, name, mcp=''):
     if mcp.startswith('the MCP tool '):
         return (
             f"{who}'s level on {name} is Read, and {mcp} is not marked read-only by its server. If it only reads, an "
-            f'administrator can mark it Only reads in Tools > {name}; otherwise set Read and write.'
+            f'administrator can mark it Only reads in Library > Apps > {name}; otherwise set Read and write.'
         )
     if mcp:
         return (
@@ -781,7 +784,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             name = tool['name'] or tool_id
             again = isinstance(exc, mcp_connect.SignInNeeded)
             detail = (
-                f'{name} needs a new sign-in: Tools > {name} > Sign in.'
+                f'{name} needs a new sign-in: Library > Apps > {name}.'
                 if again
                 else f'{name}\'s sign-in server did not answer ({exc.reason}).'
             )
@@ -829,7 +832,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                 name = tool['name'] or tool_id
                 await client.aclose()
                 await log(401, 'refused', f'{name} needs a new sign-in')
-                return refused(401, 'tool_sign_in', f'{name} needs a new sign-in: Tools > {name} > Sign in.')
+                return refused(401, 'tool_sign_in', f'{name} needs a new sign-in: Library > Apps > {name}.')
             secrets = secrets_of(key, '')
             upstream = await forward(key)
         # A 401's first bytes are read before its row is written, so the row can say whether the reply names a missing

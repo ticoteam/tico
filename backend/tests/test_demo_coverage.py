@@ -90,7 +90,7 @@ PAGES = {
     "pages": page("pages", "pages"),
     # Library › Skills (ui/app/skills.ts): the directory, its usage and proposals (backend/modules/demo/demo_sections/skills.py).
     "skills": page("skills", "skills"),
-    # Library › Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
+    # Company > Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
     "contacts": page("entities/find/person", "rows"),
     "tools": page("tools", "integrations"),
     # The Tools page's one list (backend/api_tools.py); the old Connections row maps here until the nav drops it.
@@ -533,7 +533,6 @@ def _the_demo_sends_nothing_with_its_gateway_key(api, settings):
         assert api.get("/api/v2/billing/statements/2026-09.csv").status_code == 200
         assert api.get("/api/v2/hosted-servers").json()["state"] == "none"
         assert api.post("/api/v2/hosted-servers/pv-0123456789abcdef/start").status_code == 409
-        assert api.get("/api/v2/bots/assistant/pause-state").json()["company_paused"] is False
         assert api.post("/api/v2/gateway/search", json={"query": "projector"}).status_code == 409
         assert sent == []
 

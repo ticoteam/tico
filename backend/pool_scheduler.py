@@ -10,6 +10,10 @@ from .store import H, Problem, readiness_document, bot_readiness
 OFFLINE_EVICT_DELAY = 10 * 60
 RECLAIM_GAP = 30 * 60
 RECLAIM_KEY = "cloud-machine-base-reclaim:"
+GUIDED_KEY = "pool-keeper-moved:"  # + bot or computer key: when the Pool keeper last moved it, or a bot off it
+GUIDED_REST = 6 * 3600  # the keeper's move stands this long, so nothing sends the bot back and forth
+GUIDING_KEY = "pool-keeper-guiding:"  # + Pool: when the keeper last had a decision model for this Pool's guidance
+GUIDING_FOR = 3600
 
 
 def fleet(c, pid, at):
@@ -60,6 +64,11 @@ def fleet(c, pid, at):
     return result
 
 
+def docker(m):
+    """Whether Docker works on this computer: its runner last had an answer from it (readiness_extra.rs `container`)."""
+    return ((m.get("doc") or {}).get("container_exec") or {}).get("ok") is True
+
+
 def compatible(member, bot, config):
     doc = member["doc"]
     runtime = config.get("runtime")
@@ -71,6 +80,16 @@ def compatible(member, bot, config):
         runtime
         and compute_pool.ready(member, dict(bot=bot, runtime=runtime, harness=compute_pool.resolve_harness(config)))
     )
+
+
+def steady(m, at):
+    """Whether one more agent here costs nothing more: the Pool's own computer, or a rented one that is running and
+    Always on, which runs as long as any agent lives there. Work spreads over these alike. One that has only just gone
+    quiet, as a restart does, still counts."""
+    if not m["tier"]:
+        return True
+    seen = m["id"] and CM.epoch(m["last_seen_at"])
+    return bool(m["cloud"]["always_on"] and seen and at - seen < OFFLINE_EVICT_DELAY)
 
 
 def available(c, m):
@@ -116,7 +135,7 @@ def ranked(c, bot, members, at):
         # A busy home can still queue work. Prefer an open place on an already
         # running machine, without waking a paid machine for a transient spike.
         busy = m["id"] in loads and not has_capacity(c, m, loads[m["id"]])
-        return not m["online"], busy, m["tier"]
+        return not m["online"], busy, not steady(m, at)
 
     # A placement runs inside a write transaction. Only tied candidates need the
     # expensive turn history, and each bot contributes to just one computer.
@@ -183,9 +202,9 @@ def hosted(c, m):
 
 def movable(c, m, reason, at):
     from .lifecycle import claim_message_sql
-    from .execution_claims import queued_jobs_sql
+    from .execution_claims import queued_jobs_sql, source_idle
 
-    offline = reason == "offline"
+    evacuate = reason in ("offline", "disk_hold")
     queued = f"""EXISTS (SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id
         WHERE j.bot_id=a.bot AND j.state='queued' AND j.held=0 AND {claim_message_sql()})"""
     rows = c.execute(
@@ -194,7 +213,7 @@ def movable(c, m, reason, at):
         AND NOT EXISTS (SELECT 1 FROM cloud_machines p WHERE p.bot=a.bot AND p.mode='cloud' AND
             (p.placement='own' OR coalesce(p.base,'_shared')<>?))
         AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)
-        AND {'' if offline else 'NOT'} {queued}
+        AND {'' if evacuate else 'NOT'} {queued}
         AND NOT EXISTS (SELECT 1 FROM bot_control d WHERE d.bot=a.bot AND d.draining=1)
         ORDER BY a.bot""",
         (m["id"], m["pool_id"], m["key"]),
@@ -203,10 +222,17 @@ def movable(c, m, reason, at):
         r
         for r in rows
         if bot_readiness(m["doc"], r["bot"]).get("published") is True
+        and (reason != "disk_hold" or source_idle(c, m["id"], r["bot"]))
         and (reason not in ("reclaim", "gentle") or not bases.settled(c, r["bot"], at))
+        and (reason not in ("reclaim", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
+        and (reason != "gentle" or elapsed(c, GUIDED_KEY + r["bot"], at, bases.SETTLED_FOR))
+        and (reason != "guided" or elapsed(c, bases.SETTLED_KEY + r["bot"], at, GUIDED_REST))
         and (
-            not offline
-            or any(j["free"] and j["in_scope"] and j["lane_head"] for j in c.execute(queued_jobs_sql(), (r["bot"],)))
+            not evacuate
+            or any(
+                j["free"] and j["in_scope"] and j["lane_head"] and j["quarantine_free"]
+                for j in c.execute(queued_jobs_sql(), (r["bot"],))
+            )
         )
     ]
 
@@ -235,7 +261,13 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 continue
             finally:
                 c.execute("RELEASE pool_move")
-            bases.settle(c, bot, at)
+            if reason == "guided":
+                # Not `settle`: a paid home that can pause gives the bot back once this rest is over and a computer has room.
+                c.execute("DELETE FROM registry_metadata WHERE key=?", (bases.SETTLED_KEY + bot,))
+                CM.put_meta(c, GUIDED_KEY + bot, str(at))
+                CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
+            else:
+                bases.settle(c, bot, at)
             H.event(
                 c,
                 H.TICO_ACTOR,
@@ -254,17 +286,19 @@ def elapsed(c, key, at, gap):
     return last is None or at - last >= gap
 
 
-def has_capacity(c, m, status=None):
+def has_capacity(c, m, status=None, slow_disk=False):
+    """Whether it has room for more work; `slow_disk` takes a busy disk too, where the other choice is worse."""
     rid = m["id"]
     return (
         not start_places.computer_hold(c, rid, row=m, status=status)
+        and (slow_disk or not start_places.disk_busy(m))
         and not start_places.ready_waiting(c, rid)
         and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
         and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
     )
 
 
-def reclaimable(c, m, at):
+def reclaimable(c, m, at, slow_disk):
     disk = m["disk"]
     rid = m["id"]
     return (
@@ -273,7 +307,7 @@ def reclaimable(c, m, at):
         and disk["free_bytes"] >= 25 * 1024**3
         and bases._pct(disk) > 30
         and elapsed(c, RECLAIM_KEY + rid, at, RECLAIM_GAP)
-        and has_capacity(c, m)
+        and has_capacity(c, m, slow_disk=slow_disk)
     )
 
 
@@ -286,7 +320,9 @@ def drain(c, execution, m, targets, at, cloud):
         if not execution or hosted(c, m):
             return True
     rid = m["id"]
-    if rid and bases.unsaved(c, rid):
+    from .compute_jobs import busy  # it places jobs with this module's reads
+
+    if rid and (bases.unsaved(c, rid) or busy(c, rid)):
         return moved
     if m["tier"]:
         machine = m["cloud"]
@@ -320,9 +356,12 @@ def configured(c):
 def balance(c, execution, at, looks, cloud, drain_only=False):
     """With no executor, preview in a read snapshot so idle ticks never open a write."""
     any_changed = False
+    # While Decide answers for a Pool's guidance it weighs load and cost too (backend/pool_keeper.py): no reclaim or
+    # gentle move here then undoes what people asked for.
     for pool in c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall():
         changed = False
         pid = pool["id"]
+        guided = pool["guidance"] and not elapsed(c, GUIDING_KEY + pid, at, GUIDING_FOR)
         members = fleet(c, pid, at)
         if not drain_only and scale.pool_scale(c, execution, pool, members, at, looks, cloud):
             any_changed = True
@@ -342,15 +381,24 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 if not bases.move_due(c, key, m["disk"], at):
                     continue
                 roomy = [t for t in others if CM.roomy(t["disk"]) or not t["id"]]
-                if roomy and transfer(c, execution, m, roomy, "low_disk", at):
+                # Below the claim floor the queue cannot drain. Prefer a published, idle bot
+                # with work over moving an empty one. Keep worktree affinity and never wake a
+                # paid machine just to rescue a queue.
+                rescued = False
+                if m["online"] and CM.out_of_disk(m["disk"]):
+                    warm = [t for t in roomy if t["online"] and has_capacity(c, t, slow_disk=True)]
+                    if warm:
+                        rescued = transfer(c, execution, m, warm, "disk_hold", at)
+                if rescued or (roomy and transfer(c, execution, m, roomy, "low_disk", at)):
                     changed = True
                     if execution:
                         CM.put_meta(c, bases.MOVED_KEY + key, str(at))
-            elif m["tier"]:
-                byo = [t for t in others if reclaimable(c, t, at)]
+            elif not steady(m, at) and not guided:
+                # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
+                byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
                 if byo:
                     changed |= transfer(c, execution, m, byo, "reclaim", at)
-        if not drain_only and "gentle" in looks and not changed:
+        if not drain_only and "gentle" in looks and not changed and not guided:
             changed |= gentle(c, execution, members, targets, pid, at)
         any_changed |= changed
     return any_changed
@@ -364,8 +412,8 @@ def gentle(c, execution, members, targets, pid, at):
         isinstance(change, dict) and isinstance(change.get("at"), (float, int)) and at - change["at"] < bases.GENTLE_GAP
     ) or any(m["draining"] or not m["id"] for m in members.values()):
         return False
-    for tier in (0, 1):
-        keys = [m["key"] for m in targets if m["tier"] == tier]
+    for even in (True, False):
+        keys = [m["key"] for m in targets if steady(m, at) == even]
         if len(keys) < 2:
             continue
         moves = bases.spread(
@@ -376,9 +424,12 @@ def gentle(c, execution, members, targets, pid, at):
             lambda k: [r["bot"] for r in movable(c, members[k], "gentle", at)],
             lambda k: sum(bases.turn_minutes(c, hosted(c, members[k]), at).values()),
             pid,
+            even and any(members[k]["tier"] for k in keys),
         )
         for bot, source, target, _ in moves:
-            if transfer(c, execution, members[source], [members[target]], "gentle", at, bot):
+            if (not even or has_capacity(c, members[target])) and transfer(
+                c, execution, members[source], [members[target]], "gentle", at, bot
+            ):
                 if execution:
                     CM.put_meta(c, bases.GENTLE_KEY + source, str(at))
                 return True

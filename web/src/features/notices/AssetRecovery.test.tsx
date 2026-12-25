@@ -25,7 +25,6 @@ import type * as SupportRouting from '@/features/support/routing';
 import { loadingReporter } from '@/features/support/routing';
 import { Toasts } from '@/kit/Toast';
 import { onBuildChange, resetBuild, sawBuild } from '@/lib/build';
-import { askAgain } from '@/../scripts/ask-again';
 import { AssetRecovery } from './AssetRecovery';
 import { Cover } from './Cover';
 import type * as Queries from './queries';
@@ -107,7 +106,7 @@ const asBuilt =
 
 const SHEET = '/next/assets/library-c3.css';
 const sheets = () => [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
-/** Vite's own (8.3.8): each file is asked for once. The build ships it changed (scripts/ask-again.ts). */
+/** Vite's own (8.4.5), word for word: a file is asked for once, and again after it failed. */
 const PRELOAD_ONCE = `function preloadOnce(seen, href, preload) {
 	if (href in seen) return seen[href];
 	const promise = preload();
@@ -118,27 +117,34 @@ const PRELOAD_ONCE = `function preloadOnce(seen, href, preload) {
 	const preloadPromise = promise.then(() => {
 		seen[href] = void 0;
 	}, (err) => {
-		seen[href] = void 0;
+		delete seen[href];
 		throw err;
 	});
 	seen[href] = preloadPromise;
 	return preloadPromise;
 }`;
 type PreloadOnce = (seen: Record<string, unknown>, href: string, preload: () => Promise<unknown> | undefined) => Promise<unknown> | undefined;
-/** A page whose code needs a stylesheet, as our build loads it: a link already in the head counts as loaded, and so
-    does a file noted in `seen`. */
+/** A page whose code needs a stylesheet, as Vite's build loads it: a link already in the head counts as loaded, and so
+    does a file noted in `seen`; a link it saw fail does not, and a new one takes its place. */
 const needsSheet = () => {
-  const preloadOnce = (0, eval)(`(${askAgain(PRELOAD_ONCE)})`) as PreloadOnce;
+  const preloadOnce = (0, eval)(`(${PRELOAD_ONCE})`) as PreloadOnce;
   const seen = {};
+  let failedLink: HTMLLinkElement | undefined;
   return lazyRouteComponent(
     asBuilt(async () => {
       await preloadOnce(seen, SHEET, () => {
-        if (sheets().some((l) => l.href.endsWith(SHEET))) return undefined;
+        const last = failedLink;
+        if (!last && sheets().some((l) => l.href.endsWith(SHEET))) return undefined;
         return new Promise((loaded, failed) => {
           const l = link('stylesheet', SHEET);
           l.addEventListener('load', loaded);
-          l.addEventListener('error', () => failed(new Error(`Unable to preload CSS for ${SHEET}`)));
-          document.head.append(l);
+          l.addEventListener('error', () => {
+            failedLink = l;
+            failed(new Error(`Unable to preload CSS for ${SHEET}`));
+          });
+          failedLink = undefined;
+          if (last?.isConnected) last.replaceWith(l);
+          else document.head.append(l);
         });
       });
       return { default: () => <p>Library</p> };
@@ -460,7 +466,7 @@ describe('A page whose stylesheet fails', () => {
     expect(screen.getByText('Menu').closest('[inert]')).toBeNull();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(go.reload).not.toHaveBeenCalled();
-    // left in the head, the dead link would pass for a loaded file and the page would draw unstyled
+    // no dead link stays in the head: Try again adds the only one
     expect(sheets()).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await pass();

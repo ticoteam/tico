@@ -16,6 +16,7 @@ import pytest
 from backend import outbound_actions as OA, outbound_slack as OS
 from backend import hubdb as H
 from backend.modules.channels.slack import slack_gateway as G
+from backend.modules.channels.slack import slack_unfurl as SU
 from backend.modules.channels.slack import slack_requests as SR
 from backend.config import Settings
 from backend.store import Store, encode
@@ -598,6 +599,39 @@ def test_a_bot_reply_is_escaped_so_it_cannot_page_the_channel_or_lose_prose(gate
         )
     gateway.tick()
     assert gateway.slack.posts[1]["text"] == "&lt;!everyone&gt; &lt;!here&gt;\n\n(sent from Legal)"
+
+
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("**Done** and *checked*, ~~late~~", "*Done* and *checked*, ~late~"),
+        ("## Next **steps**\n- one\n  * two\n3 - 2 = 1", "*Next steps*\n• one\n  • two\n3 - 2 = 1"),
+        ("See [the R&D plan](https://ex.com/a?b=1&c=2)", "See <https://ex.com/a?b=1&amp;c=2|the R&amp;D plan>"),
+        ("In [the task](/tasks/all/1)", "In <https://tico.example.com/tasks/all/1|the task>"),
+        ("[x](javascript:alert) [y] (z)", "[x](javascript:alert) [y] (z)"),
+        (
+            "<https://ex.com/a|the plan> <https://ex.com> <#C1|ops>",
+            "<https://ex.com/a|the plan> <https://ex.com> <#C1|ops>",
+        ),
+        ("<@U1|Ana R> <@U2> <@U3>", "@Ana R @Bo &lt;b&gt; @U3"),
+        (
+            "<!channel> <!subteam^S1|@eng> <https://ex.com|<!here>>",
+            "&lt;!channel&gt; &lt;!subteam^S1|@eng&gt; <https://ex.com|&lt;!here>&gt;",
+        ),
+        ("`**a** <@U1|Ana>`\n```python\n- **b** < c\n```", "`**a** &lt;@U1|Ana&gt;`\n```\n- **b** &lt; c\n```"),
+    ],
+)
+def test_what_an_agent_writes_reads_properly_in_slack(written, shown):
+    assert G.slack_text(written, {"U2": "Bo <b>"}, "https://tico.example.com") == shown
+
+
+def test_a_reply_names_a_person_by_their_slack_id_and_pages_nobody(gateway, hub):
+    routed_reply(gateway, hub, "**Shipped**, thanks <@U1> and <@U99|Sam>")
+    with hub.transaction() as c:
+        c.execute("UPDATE humans SET slack_id='U1' WHERE id='ana'")
+        name = c.execute("SELECT name FROM humans WHERE id='ana'").fetchone()[0]
+    gateway.tick()
+    assert gateway.slack.posts[0]["text"] == f"*Shipped*, thanks @{name} and @Sam\n\n(sent from Legal)"
 
 
 def thread_of(hub, channel):
@@ -1285,6 +1319,32 @@ def shared(urls, user="U1", channel=MARKETING, **event_fields):
     }
 
 
+TASK = "0b6f1c5e-1111-4222-8333-444455556666"
+
+
+@pytest.mark.parametrize(
+    ("path", "ref"),
+    [
+        ("/tasks/general/42", ("number", 42)),
+        ("/tasks/all/42/files?view=board", ("number", 42)),
+        (f"/tasks/general/{TASK}", ("id", TASK)),
+        ("/next/tasks/general/42", ("number", 42)),
+        ("/task/42", ("number", 42)),
+        ("/flow/42", ("number", 42)),
+        (f"/task/{TASK}/fix-the-login", ("id", TASK)),
+        ("/open/ticket/42/fix-the-login", ("number", 42)),
+        ("/#/task/42", ("number", 42)),
+        (f"/#/tasks/{TASK}?tab=files", ("id", TASK)),
+        ("/tasks/general", None),
+        ("/tasks/general/archived", None),
+        ("/library/files/42", None),
+        ("/", None),
+    ],
+)
+def test_a_link_from_any_task_page_names_its_task(path, ref):
+    assert SU.parse("https://tico.example.com" + path, {"tico.example.com"}) == ref
+
+
 def test_a_pasted_task_link_gets_a_preview_only_for_a_verified_reader_and_never_for_a_private_task(gateway, hub):
     hub.settings.public_url = "https://tico.example.com"
     hub.settings.slack_open_label, hub.settings.slack_open_url = "Open in Desk", "desk://task/{id}"
@@ -1315,7 +1375,7 @@ def test_a_pasted_task_link_gets_a_preview_only_for_a_verified_reader_and_never_
     assert section["text"]["text"] == f"*<{ticket}|#42 Fix the login page>*\nWhy People cannot sign in."
     # The owner's name and the due date, from the renamed columns (owner_id, due_at): the requester is not shown.
     facts = context["elements"][0]["text"]
-    assert "Owner: Cara Melo" in facts and "Due 2026-11-05" in facts and "Ana Rivera" not in facts
+    assert "Owner: Cara Melo" in facts and "Due Nov 5" in facts and "Ana Rivera" not in facts
     assert (
         actions["elements"][0]["url"] == f"desk://task/{team}"
         and actions["elements"][0]["text"]["text"] == "Open in Desk"

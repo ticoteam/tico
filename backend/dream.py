@@ -44,7 +44,8 @@ AUTO_MARK = "dream.auto"  # the event an auto dream's start writes; its actor is
 STALE_HOURS = 72  # an open auto dream with no turn this long (queued, reopened or last run) is closed
 STALE_NOTE = "Closed by Tico: this dream got no turn for three days, and auto dreams are retired. Nobody waits on it."
 # Open auto dreams with no turn since a time: queued and last changed before it (a reopen is a change), with no run
-# under way and none started since. Their `dream.auto` event names them (events_action_ts); attempts_task finds runs.
+# under way and none started since. Their `dream.auto` event names them (events_action_created_id);
+# attempts_task finds runs.
 _STALE_SQL = (
     "SELECT t.id FROM events e JOIN tasks t ON t.id = e.target WHERE e.action = 'dream.auto' AND e.created_at < ?1 "
     "AND t.status = 'open' AND t.updated_at < ?1 AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id "

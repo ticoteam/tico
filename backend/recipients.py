@@ -97,11 +97,13 @@ def require_recipient(
     auth=None,
     existing=False,
     delivered=None,
+    resolved_destination=False,
 ):
     """Every send recipient gate, used for each routing candidate and again on the actual send.
 
     Existing message repairs preserve their room's audience and meeting gates. Fresh sends also check the sender's
     room and reply access and the entire destination. After writing, the same gate checks the actual deliveries.
+    `resolved_destination`: `body.conversation_id` is already what named_destination answers in this transaction.
     """
     from . import assistant, delivery, lifecycle, rooms, views
 
@@ -138,7 +140,7 @@ def require_recipient(
         )
     )
     body.to = target
-    if not existing:
+    if not existing and not resolved_destination:
         body.conversation_id = named_destination(c, who, body, auth)
     in_assistant_room = False
     if str(body.to).lower() == "assistant":
@@ -178,14 +180,18 @@ def require_recipient(
             auth.require_write(c, who, H.actor_id(to), missing="Unknown recipient")
     if body.conversation_id and not existing:
         auth.conversation(c, who, body.conversation_id, write=True)
+    reply = None
     if body.in_reply_to:
-        msg = H.message(c, body.in_reply_to)
-        if not msg:
+        reply = H.message(c, body.in_reply_to)
+        if not reply:
             raise Problem("not_found", "Original message not found", 404)
         if not existing:
-            auth.conversation(c, who, msg["conversation_id"], write=True)
-            task_privacy.require_message(c, who, msg)
-        if body.conversation_id and msg["conversation_id"] != body.conversation_id:
+            if (
+                not body.conversation_id or reply["conversation_id"] != body.conversation_id
+            ):  # the room itself is checked above
+                auth.conversation(c, who, reply["conversation_id"], write=True)
+            task_privacy.require_message(c, who, reply)
+        if body.conversation_id and reply["conversation_id"] != body.conversation_id:
             raise Problem("reference", "Reply belongs to a different conversation", 422)
     refs = dict(body.refs or {})
     if body.command:
@@ -212,7 +218,8 @@ def require_recipient(
     if not conversation_id and who.role in ("owner", "human") and to.startswith("bot:"):
         conversation_id = rooms.chat_room(c, auth, who, H.actor_id(to))["id"]
     # An onboarding bot only learns: it answers in chat and talks with its manager, and sends nothing else.
-    lifecycle.refuse_send(c, who, to, H.conversation(c, conversation_id) if conversation_id else None)
+    conv = H.conversation(c, conversation_id) if conversation_id else None
+    lifecycle.refuse_send(c, who, to, conv)
     reach.check(
         c,
         who,
@@ -227,7 +234,6 @@ def require_recipient(
         from . import threads
         from .auth import actor_reads_task
 
-        conv = H.conversation(c, conversation_id)
         if not conv:
             raise Problem("not_found", "Conversation not found", 404)
         if conv.get("audience") == "home":
@@ -235,7 +241,7 @@ def require_recipient(
         else:
             allowed = to in threads.legacy_participants(c, conv) or (
                 conv.get("task_id")
-                and actor_reads_task(c, to, H.task(c, conv["task_id"]))
+                and actor_reads_task(c, to, H.task_untagged(c, conv["task_id"]))
                 and threads.readable(c, threads.actor_viewer(c, to), conv["id"])
             )
         if not allowed:
@@ -247,7 +253,7 @@ def require_recipient(
         to,
         None if existing else conversation_id,
         refs,
-        H.message(c, body.in_reply_to) if body.in_reply_to else None,
+        reply,
     )
     body.to, body.refs, body.conversation_id = to, refs, conversation_id
     return body

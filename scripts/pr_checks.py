@@ -1935,6 +1935,25 @@ def formal_check(changed, selected):
     return any(FORMAL_TRACE.match(name) for name in selected)
 
 
+# The formal gate's runner-rs runs (check_formal.py RUST_TRACES) compile the runner's test binary, most of the job's
+# time. What they give depends on the crate, the files outside it that its tests read (RUST_INPUTS) or compile in
+# (include_str!, held to this list by a test), the models and the checker, so any other change leaves them out.
+FORMAL_RUST = (
+    *RUST_INPUTS["runner-rs"],
+    "formal/",
+    "scripts/check_formal.py",
+    "backend/browser_commands.py",
+    "contracts/website-sites.json",
+    "templates/catalog/assistant/AGENTS.md",
+)
+
+
+def formal_rust(changed):
+    """Whether the formal gate, when it runs, also runs the runner-rs traces. A diff that could not be read, and a
+    change to the checks themselves, runs them."""
+    return not changed or any(name.startswith(FORMAL_RUST) or name in CHECKS_THEMSELVES for name in changed)
+
+
 # Light runs (`plan --light`). Pull request runs spent about 70% of the CI job-minutes (Nov 8: 418 pull request and 168
 # queue job-minutes per merged pull request; superseded pull request runs were 57% of theirs); throughput (20+ merged
 # pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, twenty VMs); a merge
@@ -2371,6 +2390,7 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
         "queue_jobs": queue_jobs(changed),
         "web": web_plan(changed, event, base=base, head=head),
         "formal": formal,
+        "formal_rust": formal_rust(changed),
         "matrix": {"include": jobs},
         "estimated_seconds": loads,
         "timed_files": len(set(counts) & timings.keys()),
@@ -2393,6 +2413,7 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
             stream.write(f"web={str(web['build']).lower()}\nweb_tests={web['tests']}\n")
             stream.write("web_shards=" + json.dumps(web["shards"]) + "\n")
             stream.write(f"formal={str(plan['formal']).lower()}\n")
+            stream.write(f"formal_rust={str(plan['formal_rust']).lower()}\n")
     if record is not None and os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
             stream.write(narrow_summary(record))

@@ -11,6 +11,8 @@ the code reaches execution's names through `_E()` at call time, so a test that p
 import json
 from typing import Any, cast
 
+from .plain_time import day_time
+
 # What execution.Execution binds as its methods.
 __all__ = [
     "reviewer",
@@ -352,6 +354,8 @@ def _decide(
             "UPDATE messages SET delivered_at=coalesce(delivered_at,?) WHERE id=?", (E.H.now(), row['message_id'])
         )
     c.execute("UPDATE jobs SET state=? WHERE id=?", (state, job_id))
+    if state == 'canceled':
+        E.bot_stops.clear_claim(c, job_id, "Its run was dismissed.")
     if not deferred:
         # The uncertain run is settled: what its claim handed it for the Gateway (kept past its lapse) goes.
         E.gateway_connection.forget(c, attempt_id)
@@ -715,6 +719,20 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                     )
                 )
                 continue
+            if c.execute("SELECT 1 FROM bots WHERE id=? AND state='archived'", (row['bot_id'],)).fetchone():
+                # An archived bot never runs again: its stopped run is let go, as its queued ones are (hold_unrunnable).
+                decided.append(
+                    self._decide(
+                        c,
+                        row,
+                        row['attempt_id'],
+                        'dismiss',
+                        'Its agent is archived; not resumed.',
+                        E.H.TICO_ACTOR,
+                        action='job.auto_reconcile',
+                    )
+                )
+                continue
             held = (
                 row['attempt_id']
                 and c.execute(
@@ -880,9 +898,11 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                             'reason': 'Repeated lease loss; waiting for the computer.',
                         },
                     )
-                E.settle_status(
-                    c, row['bot_id'], 'idle', 'Resuming is held after a second lost lease; waiting for the computer'
-                )
+                    # Said once, as the run is held: this sweep comes by every few seconds, and each status is a row in
+                    # the bot's history.
+                    E.settle_status(
+                        c, row['bot_id'], 'idle', 'Resuming is held after a second lost lease; waiting for the computer'
+                    )
                 continue
             if started > 1 and not facts['timeout'] and not facts['died'] and not resumed_held:
                 # Stopped twice the same way: not bad luck. Let it go and hand the cause to Agent Ops.
@@ -1069,7 +1089,7 @@ def _update_choice(c: Any, row: Any, facts: Any):
     by = "Tico's update" if cut['cause'] == 'update' else "a Tico restart"
     if (row['finished_at'] or row['created_at']) <= E.H.shift(E.H.now(), seconds=-E.UPDATE_STALE_S):
         return 'dismiss', (
-            f"Dismissed quietly: stopped by {by} at {cut['at'][:16].replace('T', ' ')} UTC, more than a "
+            f"Dismissed quietly: stopped by {by} on {day_time(cut['at'])}, more than a "
             "day ago, so its stale work is not resumed."
         )
     resumed = c.execute(
@@ -1358,7 +1378,7 @@ def _tell_maintainer(self: Any, c: Any, row: Any, msg: Any):
             E.H.TICO_ACTOR,
             title,
             f"Job {row['id']} stopped partway twice and was dismissed.\n"
-            f"Read its attempts (`tico run list --bot {row['bot_id']}`), fix the cause, and send the request again if it still matters.\n\n"
+            f"Read its attempts (`tico run list {row['bot_id']}`), fix the cause, and send the request again if it still matters.\n\n"
             + E.H.BOT_REVIEW_ID.format(id=row['bot_id']),
             E.H.bot_actor(maintainer),
             deduplicate=False,

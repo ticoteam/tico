@@ -211,7 +211,7 @@ start_runner() {  # image tag, then the join arguments: as docker/runner.compose
 # The checklist at its canonical path, or its old spelling on a --previous release older than that path.
 getting_started() { local out; if out=$(get setup/getting-started 2>/dev/null); then printf '%s\n' "$out"; else get getting-started; fi; }
 runner_online() { getting_started | json 'sys.exit(0 if any(i["id"]=="computer" and i["done"] for i in d["items"]) else 1)'; }
-runner_id() { get operations | json 'd["machines"][0]["id"]'; }
+runner_id() { get operations | json 'd["computers"][0]["id"]'; }
 last_seen() {  # the computers' last contact: runner_states (migration 0062) once this database has it, else runners under the
   # column it has (the previous release predates the rename)
   if [ "$(sql "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='runner_states'")" = 1 ]; then
@@ -222,7 +222,7 @@ last_seen() {  # the computers' last contact: runner_states (migration 0062) onc
   fi
 }
 seen_since() { [[ "$(last_seen)" > "$1" ]]; }
-agent_ops_ready() { get operations | json 'sys.exit(0 if d["machines"][0]["readiness"]["bots"]["botops"]["ready"] else 1)'; }
+agent_ops_ready() { get operations | json 'sys.exit(0 if d["computers"][0]["readiness"]["bots"]["botops"]["ready"] else 1)'; }
 agent_ops_ready_since() {  # a readiness report newer than $1 that finds Agent Ops ready
   [[ "$(sql "SELECT coalesce(max(readiness_at),'') FROM runner_states")" > "$1" ]] && agent_ops_ready
 }
@@ -369,7 +369,10 @@ EOF
   for image in "$SERVER_IMAGE" "$UPDATER_IMAGE" "$RUNNER_IMAGE"; do   # a published tag does not change: a cached copy is enough
     { docker image inspect "$image:$PREV" >/dev/null 2>&1 || docker pull -q "$image:$PREV" >/dev/null; } & pids+=($!)
   done
-  { docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGISTRY_IMAGE" >/dev/null; } & pids+=($!)
+  # Amazon's registry turns away GitHub's shared addresses at busy times, so Docker Hub is the second place to ask.
+  { docker image inspect "$REGISTRY_IMAGE" >/dev/null 2>&1 || docker pull -q "$REGISTRY_IMAGE" >/dev/null ||
+    { docker pull -q "${REGISTRY_IMAGE#*/docker/library/}" >/dev/null &&
+      docker tag "${REGISTRY_IMAGE#*/docker/library/}" "$REGISTRY_IMAGE"; }; } & pids+=($!)
   for pid in "${pids[@]}"; do wait "$pid" || ok=0; done
   [ "$ok" = 1 ] || { say "the $PREV images are not available"; return 1; }
   docker rm -f "$REGISTRY_NAME" "$RELEASE_SERVER" >/dev/null 2>&1

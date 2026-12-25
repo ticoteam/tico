@@ -237,7 +237,7 @@ Settings > People links to Permissions > Rules & defaults. Changes are saved thr
 | **Members store credentials for their bots** | anyone on the team stores a credential for a bot they own or manage, granted to that bot | only credential administrators store credentials |
 | **Admins see SQL** | Admins open the SQL page | the SQL page is the owner's |
 | **Members make personal tokens** | any human makes a personal API token, which sees what they see | the owner and the Admins do |
-| **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions and give their own OKs with a personal API credential | people give those approvals in their own browser session |
+| **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions, confirm an agent's mail setup and give their own OKs with a personal API credential | people give those approvals in their own browser session |
 | **Owners and admins may let Tico support in** (`support_access`) | an owner or admin may open a time-limited support session from their own request ([below](#tico-support)) | nobody can, and a live session ends |
 | **Bots send reports to Tico support without asking** (`bot_reports_direct`, and `health_monitor_reports` for Health Monitor's own; **Reports to Tico support** in Settings > General > Agents sets both). Off by default on a self-hosted server, on where the Tico team runs it | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
 
@@ -582,7 +582,7 @@ human whose own chat message started its current run**, checked with that human'
 
 For unfinished work, Agent Ops can create a continuation task with `tico task create --request-id <originating message id>`.
 The server checks that the request came from the human's own Agent Ops chat and keeps that human as requester.
-Progress with `tico task update <id> --brief --note "..."` stays on the task; chat still shows its link and status.
+Progress with `tico task update <id> --note "..."` stays on the task; chat still shows its link and status.
 
 Every Agent Ops tool uses the requester's rights by default. A human's chat or task uses that human's full rights.
 A task lends its human requester's rights only when Agent Ops has owned it since it was filed or the requester moved it
@@ -761,6 +761,7 @@ The commands (with MCP tools of the same names):
 | `tico bot place <bot> --pool P` | assigns the bot to a Pool and tries its online computers, preferring your own machines. With none available, placement waits |
 | `tico pool list`, `tico pool show P` | lists Pools and shows computers, settings and visible bots |
 | `tico pool create NAME`, `set P`, `delete P`, `add P COMPUTER`, `remove P COMPUTER` | owners and admins manage Pools. Removing a busy computer marks it draining. Removing an idle one leaves it enrolled |
+| `tico compute run -- <command>`, `tico compute list`, `show J`, `get J`, `stop J` | runs a command on a Pool ([guide](computers.md#run-a-command-on-a-pool)). An agent uses its own Pool and sees its own jobs; owners and admins use any Pool and see the jobs whose run they may read; other people have no access. `tico compute move` is an agent's own: it moves only itself, within its Pool, and not when an admin keeps it on one computer |
 | `tico bot go-live <bot> [--computer C]` | places it if it has no computer, turns it on, and for a starter bot starts its setup chat as the requester. When the computer does not have the bot's repository yet but GitHub does (or GitHub cannot be asked), the placement is kept and the answer is HTTP 202 `waiting_for_repository` (the CLI says so and exits 0): the computer clones it, and the readiness report that says it has the repository finishes the go-live, once, with the requester's rights. When GitHub could not be asked the answer says so, since a repository that doesn't exist never arrives. Health lists each waiting go-live for the owner, admins and whoever manages the bot. One that can't finish, or hasn't finished within 7 days, stops, and the requester gets one notice to run go-live again. A repository GitHub does not have is refused (`repository_missing`) with how to create it; when it is waiting for the GitHub App's permission to create repositories, the refusal is `repository_waiting_for_permission` and names the owner's Needs you task with the two fixes. |
 | `tico bot model <bot> [<model>] [--effort E] [--on-behalf-of <task>]`, `tico bot pause\|resume <bot>` | the model (none: list the choices; a change answers with the computer's `readiness`), stop and restart; a manager bot may set its direct report's model ([Managers and their reports](#managers-and-their-reports)) |
 | `tico bot profile <bot> [name] [--digest-hour H]`, `POST /api/v2/bots/{bot}/profile` | a bot's profile (doer, reviewer, lead, manager, responder, monitor, custom): what wakes it and which tasks it takes; its owner, operator, a person it reports up to, or Agent Ops; an Admin or the owner. A profile grants no right |
@@ -863,7 +864,7 @@ message in that chat, as a task action does (its route checks who may change it)
 "Assistant acts without asking" is off, it is a card too. A card or a cited write from the Assistant is exactly one
 entry's body: two settings at once, or a person-only one, is refused.
 
-Someone without the rights is refused with who can change it ("Only the owner or an admin changes Release times").
+Someone without the rights is refused with who can change it (`Only the owner or an admin can change "Release times"`).
 "Whose it is" is read from the thing itself: a trigger's or an outgoing webhook's maker (a bot that made an incoming
 trigger manages it too, as its route allows), a computer's operator, and the people who manage a wake rule's scope (the
 owner or an admin for a team rule); a person's role is the owner's alone.

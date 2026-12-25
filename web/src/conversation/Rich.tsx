@@ -55,13 +55,21 @@ function AppWords({ p }: { p: Extract<Pointer, { kind: 'app' }> }) {
   if (p.what === 'task') return 'Task';
   if (p.what === 'thread') return 'Thread';
   if (p.what === 'doc') return 'Doc';
+  if (p.what === 'support') return 'Tico support';
   return titleCase(path[path.length - 1] ?? 'Home');
 }
 
 function AppChip({ p, words }: { p: Extract<Pointer, { kind: 'app' }>; words: ReactNode | null }) {
   const chat = use(ChatPlace);
+  // Tico support's chat opens over the page you are on: the thread stays, and keeps the address's one `chat`
+  const support = (e: MouseEvent) => {
+    if (!plainClick(e)) return;
+    e.preventDefault();
+    void run('support.open', {}, { via: 'click' });
+  };
+  const place = p.what === 'support' ? { href: p.to, onClick: support } : { href: besideThread(p.to, chat) };
   return (
-    <Link className="lchip is-app" href={besideThread(p.to, chat)}>
+    <Link className="lchip is-app" {...place}>
       <Icon name={p.icon} />
       {words ?? <AppWords p={p} />}
     </Link>

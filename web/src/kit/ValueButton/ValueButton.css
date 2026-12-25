@@ -9,7 +9,6 @@
 .dd.is-same{color:var(--muted)}
 .dd:disabled{cursor:default;background:none}
 .dd:disabled>.ico{display:none}
-.dd:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 /* the tail gives way on a narrow page */
 @container page (max-width:740px){
   .dd-more{display:none}

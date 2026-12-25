@@ -1,5 +1,7 @@
 import type { InfiniteData } from '@tanstack/react-query';
 import type { ThreadView } from '@/api/schema';
+import { dayOffset } from '@/lib';
+import { idWords } from '@/lib/actors';
 
 /* Plain shapes and rules for threads, mail, texts and updates: no server calls, no React (queries.ts and the pages
    share them, and the tests read them directly). */
@@ -84,7 +86,7 @@ export function othersOf(t: Thread, me: string | undefined): string[] {
 export function titleOf(t: Thread, me: string | undefined, nameOf: (actor: string) => string | undefined): string {
   const others = othersOf(t, me);
   const total = Number(t.dm_with_count) || others.length;
-  const name = (a: string) => t.dm_with?.find((m) => m.actor === a)?.name || nameOf(a) || a.slice(a.indexOf(':') + 1);
+  const name = (a: string) => t.dm_with?.find((m) => m.actor === a)?.name || nameOf(a) || idWords(a);
   const people = others.length ? others.slice(0, 3).map(name).join(', ') + (total > 3 ? ` +${total - 3}` : '') : '';
   const own = (t.title ?? '').trim();
   if (isDm(t) && !t.parent_id && people && !(total >= 2 && own && !/^(chat with|private\b)/i.test(own))) return people;
@@ -311,10 +313,8 @@ export function updateRest(u: Update): string {
 /** "Today", "Yesterday", else the weekday and date. */
 export function dayLabel(day: string, now = new Date()): string {
   const d = new Date(`${day}T12:00:00`);
-  const today = new Date(now);
-  today.setHours(12, 0, 0, 0);
-  const diff = Math.round((today.getTime() - d.getTime()) / 864e5);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const off = dayOffset(d, now);
+  if (off === 0) return 'Today';
+  if (off === -1) return 'Yesterday';
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 }

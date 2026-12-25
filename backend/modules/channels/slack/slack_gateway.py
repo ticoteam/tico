@@ -42,7 +42,7 @@ so there is no public receiver and no signing secret. What it does, in order, fo
    applied to the stored row: message automations hear it, and bots read it through their Slack
    routes. A reply in a thread a bot already has a conversation in goes through step 3 at once.
    A channel linked to a thread goes to the bridge (`backend/modules/channels/slack/slack_threads.py`); a read-only link
-   (the channels bots read, Settings > Tools > Slack) is stored and routed as well.
+   (the channels bots read, Library > Apps > Slack) is stored and routed as well.
 
 It never runs a bot turn and never loads an employee's secrets; the tokens it holds are the one
 Slack app's, read by `backend.config.slack_credentials`. Kill switch: `TICO_SLACK_GATEWAY_ENABLED`.
@@ -131,6 +131,15 @@ BANG_RE = re.compile(r"<!(here|channel|everyone)(?:\|[^>]*)?>")
 # A user group's mention. Slack sends its handle only sometimes, and never says it to an app without `usergroups:read`.
 GROUP_RE = re.compile(r"<!subteam\^[A-Z0-9]+(?:\|@?([^>]*))?>")
 DATE_RE = re.compile(r"<!date\^[^|>]*\|([^>]*)>")  # a date carries the text to show in its place
+# What `slack_text` rewrites, in text already escaped for Slack.
+CODE_RE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)
+OUT_USER_RE = re.compile(r"&lt;@([A-Z0-9]+)(?:\|([^\n]*?))?&gt;")
+OUT_LINK_RE = re.compile(r"&lt;((?:#[A-Z0-9]+|(?:https?://|mailto:)[^\s|]+?)(?:\|[^\n]*?)?)&gt;")
+MD_LINK_RE = re.compile(r"!?\[([^\]\n]+)\]\(((?:https?://|mailto:|/)[^\s()|]+)\)")
+MD_HEADING_RE = re.compile(r"^#{1,6} +(.+?)[ #]*$", re.M)
+MD_BOLD_RE = re.compile(r"\*{2,3}([^\s*](?:[^\n]*?[^\s*])?)\*{2,3}")
+MD_STRIKE_RE = re.compile(r"~~([^\s~](?:[^~\n]*[^\s~])?)~~")
+MD_ITEM_RE = re.compile(r"^([ \t]*)[-*] +", re.M)
 
 
 # ----------------------------------------------------------------------------- the Slack side
@@ -446,6 +455,50 @@ def slack_escape(text):
     """Text as Slack's parser must see it: `&`, `<` and `>` escaped, so a bot's `<!channel>` is
     shown as text rather than paging the channel and "x < y" survives."""
     return str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_text(text, names=None, base=""):
+    """What a teammate or an agent wrote (Markdown, or Slack's own markup) as Slack shows it: bold, headings, links,
+    lists and struck words are Slack's, a person an agent names as `<@U1|Ana>` reads as "@Ana" and pages nobody, and
+    everything else is escaped (`slack_escape`). Code is left as written. `names` maps Slack user ids to people;
+    `base` is this server's address, for a link to one of its own pages."""
+
+    def person(m):
+        return "@" + (m.group(2) or slack_escape((names or {}).get(m.group(1))) or m.group(1)).lstrip("@")
+
+    def link(m):
+        label, url = m.groups()
+        if url.startswith("/"):
+            url = base and base.rstrip("/") + url
+        return f"<{url}|{label}>" if url else label
+
+    out = []
+    for i, part in enumerate(CODE_RE.split(str(text or ""))):
+        part = slack_escape(part)
+        if i % 2:  # code; Slack would show a fence's language as its first line
+            out.append(re.sub(r"\A```[\w+.-]+\n", "```\n", part))
+            continue
+        part = OUT_USER_RE.sub(person, part)
+        part = OUT_LINK_RE.sub(r"<\1>", part)
+        part = MD_LINK_RE.sub(link, part)
+        part = MD_HEADING_RE.sub(lambda m: "*" + m.group(1).replace("*", "") + "*", part)
+        part = MD_BOLD_RE.sub(r"*\1*", part)
+        part = MD_STRIKE_RE.sub(r"~\1~", part)
+        out.append(MD_ITEM_RE.sub(r"\1• ", part))
+    return "".join(out)
+
+
+def slack_names(c, text):
+    """The people a text names by Slack user id, for `slack_text`; no read for one that names nobody."""
+    if "<@" not in str(text or ""):
+        return {}
+    return {str(r[0]): str(r[1]) for r in c.execute("SELECT slack_id,name FROM humans WHERE slack_id<>'' AND name<>''")}
+
+
+def clip(text):
+    """A message that also lives in Tico, cut to what one Slack message carries."""
+    text = str(text or "").strip()
+    return text if len(text) <= POST_CHARS else text[:POST_CHARS].rstrip() + " …"
 
 
 def admitted(acl, email):
@@ -1914,8 +1967,8 @@ class Gateway:
         text = str(post["text"] or "").strip()
         # A mirrored reply is cut here, with its link to Tico. A bot's own post never is: the route refuses one longer
         # than POST_CHARS (backend/modules/channels/slack/slack_bots.py), and an org rule warning added after that check is kept whole.
-        if len(text) > POST_CHARS and "slack_post" not in (message.get("refs") or {}):
-            text = text[:POST_CHARS].rstrip() + " …"
+        if "slack_post" not in (message.get("refs") or {}):
+            text = clip(text)
         # A reply about a task names it and links to it, so the DM makes sense on its own.
         task = H.task(c, about) if about else None
         if task:
@@ -1927,7 +1980,10 @@ class Gateway:
         else:
             footer = f"(sent from {name})"
         return {
-            "text": slack_escape(text) + ("\n" + seen if seen else "") + "\n\n" + footer,
+            "text": slack_text(text, slack_names(c, text), self.settings.public_url)
+            + ("\n" + seen if seen else "")
+            + "\n\n"
+            + footer,
             "username": name,
             "icon_emoji": str(config.get("slack_icon") or "") or None,
             "icon_url": str(config.get("slack_icon_url") or "") or None,
@@ -2414,14 +2470,14 @@ def main(argv=None, make_slack=None):
             _when_free(stopping, "Slack start-up", store.initialize)
             stored = _when_free(
                 stopping, "Slack token load", slack_app.load, store
-            )  # sealed in the vault by Tools > Slack (backend/modules/channels/slack/slack_app.py)
+            )  # sealed in the vault by Library > Apps > Slack (backend/modules/channels/slack/slack_app.py)
             if stored:
                 credentials = stored
         if not credentials["bot_token"] or not credentials["app_token"]:
             if not wait:
-                LOG.error("No Slack tokens: paste them in Tools > Slack or set TICO_SLACK_SECRET_ARN")
+                LOG.error("No Slack tokens: paste them in Library > Apps > Slack or set TICO_SLACK_SECRET_ARN")
                 return 1
-            LOG.info("No Slack tokens yet; paste them in Tools > Slack")
+            LOG.info("No Slack tokens yet; paste them in Library > Apps > Slack")
             if _sleep(stopping, 15):
                 continue
             return 0

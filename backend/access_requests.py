@@ -43,7 +43,7 @@ from contextlib import AbstractContextManager
 from fastapi import Request
 from pydantic import Field
 
-from . import api_routing, key_grants
+from . import api_routing, key_grants, read_cache, row_clock
 from typing import TYPE_CHECKING, Any, cast
 
 from .deps import Deps, Injected
@@ -187,15 +187,20 @@ def _repository(c: Any, ref: Any) -> Any:
     return rows[0] if len(rows) == 1 else None
 
 
+# One request's page and repository, by name so `_prime_open` can answer them for every open request at once.
+PAGE_ROWS_SQL = (
+    "SELECT f.id, f.bot_id, f.scope, f.task_id, f.conversation_id, f.title, f.state, f.archived, p.audience, "
+    "p.own_permissions, p.archived AS page_archived "
+    "FROM pages p JOIN bot_files f ON f.id=p.file_id "
+    "WHERE p.file_id %s AND f.state<>'deleted' AND p.archived=0 AND f.archived=0"
+)
+PAGE_ROW_SQL = PAGE_ROWS_SQL % "=?"
+REPOSITORY_SQL = "SELECT * FROM repositories WHERE full_name=?"
+
+
 def _page_row(c: Any, fid: Any) -> Any:
     """Active (non-deleted, non-archived) page joined with bot_files (columns required by files.file_visible), or None."""
-    return c.execute(
-        "SELECT f.id, f.bot_id, f.scope, f.task_id, f.conversation_id, f.title, f.state, f.archived, p.audience, "
-        "p.own_permissions, p.archived AS page_archived "
-        "FROM pages p JOIN bot_files f ON f.id=p.file_id "
-        "WHERE p.file_id=? AND f.state<>'deleted' AND p.archived=0 AND f.archived=0",
-        (str(fid or ""),),
-    ).fetchone()
+    return read_cache.one(c, PAGE_ROW_SQL, (str(fid or ""),))
 
 
 def _pages(c: Any, who: Any, ref: Any, by_id: bool, auth: Any) -> list[Any]:
@@ -426,19 +431,20 @@ def _bot_live(c: Any, subject: Any) -> bool:
 
 def _resource_exists(c: Any, row: Any) -> bool:
     if row["resource_type"] == TOOL:
-        return c.execute("SELECT 1 FROM tools WHERE id=?", (row["resource_id"],)).fetchone() is not None
+        return _mod("api_tools")._tool(c, row["resource_id"]) is not None
     if row["resource_type"] == PAGE:
         return _page_row(c, row["resource_id"]) is not None
-    return c.execute("SELECT 1 FROM repositories WHERE full_name=?", (row["resource_id"],)).fetchone() is not None
+    return read_cache.one(c, REPOSITORY_SQL, (row["resource_id"],)) is not None
 
 
 def _tool_grantable_by(c: Any, who: Any, tool_id: Any, subject: Any, level: Any, vault: Any, auth: Any) -> bool:
     """Whether `tool_id` currently has stored key(s) supporting `level` AND `who` may grant each target key."""
     api_tools = _mod("api_tools")
     TA = _mod("tool_access")
-    keys = c.execute(
-        "SELECT * FROM credentials WHERE tool_id=? AND ciphertext IS NOT NULL ORDER BY created_at, id", (tool_id,)
-    ).fetchall()
+    keys = sorted(
+        (k for k in api_tools._keys(c, tool_id) if k["ciphertext"] is not None),
+        key=lambda k: (k["created_at"], k["id"]),
+    )
     if not keys:
         return False
     if api_tools._templated(c, tool_id):
@@ -463,7 +469,7 @@ def _tool_grantable_by(c: Any, who: Any, tool_id: Any, subject: Any, level: Any,
             return False
         chosen = [target]
     return all(
-        TA.may_change_access(c, who, TA.key(k), subject, TA.GRANT, admins=vault.admins, auth=auth) for k in chosen
+        TA.may_change_access(c, who, TA.key(k["id"]), subject, TA.GRANT, admins=vault.admins, auth=auth) for k in chosen
     )
 
 
@@ -475,7 +481,7 @@ def may_unblock(c: Any, who: Any, row: Any, vault: Any, auth: Any, *, for_grant:
     if row["resource_type"] == TOOL:
         TA = _mod("tool_access")
 
-        tool = c.execute("SELECT * FROM tools WHERE id=?", (row["resource_id"],)).fetchone()
+        tool = _mod("api_tools")._tool(c, row["resource_id"])
         if tool is None or not TA.may_change_access(
             c, who, TA.tool(tool), row["subject"], TA.GRANT, admins=vault.admins, auth=auth
         ):
@@ -513,7 +519,7 @@ def _bot_owners(c: Any, subject: Any) -> list[str]:
     """The bot's owners as actors: its operator, its creator and its co-owners."""
     owner_ids = _mod("bot_access").owner_ids
 
-    found = c.execute("SELECT owner_id,bot_owners FROM bot_config WHERE bot=?", (H.actor_id(subject),)).fetchone()
+    found = cast(Any, row_clock).bot_owners(c).get(H.actor_id(subject))
     if not found:
         return []
     ids = [found["owner_id"], *owner_ids(found["bot_owners"])]
@@ -525,7 +531,7 @@ def _finishes(c: Any, who: Any, row: Any, vault: Any, auth: Any) -> bool:
     their Decline wakes it)."""
     if not may_unblock(c, who, row, vault, auth):
         return False
-    task = H.task(c, row["task_id"]) if row.get("task_id") else None
+    task = H.task_untagged(c, row["task_id"]) if row.get("task_id") else None
     return not task or bool(H.task_private_readable(c, who.actor, task))
 
 
@@ -566,7 +572,7 @@ def _reach_reader(c: Any, auth: Any, row: Any, task: Any, vault: Any) -> Any:
     asked = json.loads(row["approvers"] or "[]")
     if not task or any(_reads_and_unblocks(c, auth, actor, row, task, vault) for actor in asked):
         return row
-    first = H.task(c, row["task_id"]) if row.get("task_id") else None  # the card carries that task's why
+    first = H.task_untagged(c, row["task_id"]) if row.get("task_id") else None  # the card carries that task's why
     readers = [
         p
         for p in _people(c, auth)
@@ -871,7 +877,7 @@ def _turn_task(c: Any, who: Any) -> Any:
     conversation: Row = H.conversation(c, msg["conversation_id"]) or {}
     refs: Row = msg.get("refs") or {}
     task_id = conversation.get("task_id") or H._task_ref(refs.get("task"))
-    task = H.task(c, task_id) if task_id else None
+    task = H.task_untagged(c, task_id) if task_id else None
     owner = getattr(who, "task_actor", "") or who.actor
     return task if task and task["owner_id"] == owner and task["status"] in H.ACTIVE_STATUSES else None
 
@@ -879,7 +885,7 @@ def _turn_task(c: Any, who: Any) -> Any:
 def _task(c: Any, who: Any, ref: Any) -> Any:
     if not ref:
         return _turn_task(c, who)
-    task = H.task(c, str(ref))
+    task = H.task_untagged(c, str(ref))
     if not task or not H.task_private_readable(c, who.actor, task):
         raise Problem("not_found", "No such task", 404)
     if task["status"] not in H.ACTIVE_STATUSES or not H.is_bot(task["owner_id"]):
@@ -1111,7 +1117,7 @@ def _wake(c: Any, row: Any) -> Any:
         return
     if not row["task_id"]:
         return
-    task = H.task(c, row["task_id"])
+    task = H.task_untagged(c, row["task_id"])
     if task and task["status"] in H.ACTIVE_STATUSES and H.is_bot(task["owner_id"]):
         H._wake(
             c,
@@ -1262,16 +1268,42 @@ def decline(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
     return view(c, _row(c, rid), vault=vault, auth=auth)
 
 
+def _prime_open(c: Any, rows: list[Row]) -> None:
+    """Read what the checks on these requests ask one row at a time (each bot, tool with its keys and grants, page,
+    repository and task) together into the snapshot. Outside a snapshot nothing is kept, so it reads nothing."""
+    if read_cache.cache(c) is None:
+        return
+    api_tools = _mod("api_tools")
+    H.archived_bots(c)  # reads every bot's shared row, which answers each H.bot lookup that follows
+    H.prime_tasks(c, [row["task_id"] for row in rows], with_tags=False)
+    for kind, one, many, key in (
+        (TOOL, api_tools.TOOL_SQL, "SELECT * FROM tools WHERE id IN (%s)", "id"),
+        (PAGE, PAGE_ROW_SQL, PAGE_ROWS_SQL % "IN (%s)", "id"),
+        (REPOSITORY, REPOSITORY_SQL, "SELECT * FROM repositories WHERE full_name IN (%s)", "full_name"),
+    ):
+        fold = str.lower if kind == REPOSITORY else str  # full_name is COLLATE NOCASE, the ids are not
+        for part in H.chunks(sorted({str(row["resource_id"]) for row in rows if row["resource_type"] == kind})):
+            found = {fold(r[key]): r for r in c.execute(many % ",".join("?" * len(part)), part)}
+            read_cache.prime(c, one, {(rid,): found.get(fold(rid)) for rid in part})
+            if kind == TOOL:
+                api_tools.prime_tools(c, found.values())
+
+
 def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
     """The open requests `who` may currently approve (computed live in O(R) without walking the full company roster):
     anyone who received a card and still holds `may_unblock`, or a live approver (bot owner who `_finishes`, else
     anyone with `may_unblock` when no bot owner finishes). Excludes archived bots and deleted resources."""
     if not _present(c):
         return []
-    rows = c.execute("SELECT * FROM access_requests WHERE state='open' ORDER BY created_at, id").fetchall()
+    rows: list[Row] = [
+        dict(r) for r in c.execute("SELECT * FROM access_requests WHERE state='open' ORDER BY created_at, id")
+    ]
+    if not rows:
+        return []
+    _prime_open(c, rows)
+    people: dict[str, Any] = {}  # each owner the rows name, resolved once; None: no longer on the roster
     out: list[Row] = []
-    for found in rows:
-        row = dict(found)
+    for row in rows:
         if not _bot_live(c, row["subject"]) or not _resource_exists(c, row):
             continue
         if not may_unblock(c, who, row, vault, auth, for_grant=True):
@@ -1287,15 +1319,16 @@ def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
         # Only fall back to non-owner approvers when no bot owner can finish the request (O(owners), never O(P)).
         owner_handles = False
         for actor in owners:
-            try:
-                person = auth.identity_for_actor(c, actor)
-            except Problem:
-                continue
-            if _finishes(c, person, row, vault, auth):
+            if actor not in people:
+                try:
+                    people[actor] = auth.identity_for_actor(c, actor)
+                except Problem:
+                    people[actor] = None
+            if people[actor] and _finishes(c, people[actor], row, vault, auth):
                 owner_handles = True
                 break
         if not owner_handles:
-            task = H.task(c, row["task_id"]) if row.get("task_id") else None
+            task = H.task_untagged(c, row["task_id"]) if row.get("task_id") else None
             if task and not H.task_private_readable(c, who.actor, task):
                 continue
             out.append(card_of(c, row) | {"created_at": row["created_at"]})

@@ -1,4 +1,4 @@
-"""Tools > Settings > Email > Connect Google: a person connects their own mailbox through a Google app the server uses.
+"""Library > Apps > More > Email settings > Connect Google: a person connects their own mailbox through a Google app the server uses.
 
 Tico's shared app (the server's environment) asks for read only. The company's own app (Tools) also asks for the act
 scopes. Google sends the browser back to the server, which trades the code for the grant at once and keeps the refresh

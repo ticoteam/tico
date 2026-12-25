@@ -767,6 +767,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         row = H.bot(c, slug) or {}
         return row.get("display_name") or row.get("slug") or slug
 
+    def provider_name(sid):
+        row = c.execute("SELECT name FROM model_subscriptions WHERE id=?", (sid,)).fetchone()
+        return plain_line(row["name"] if row else "") or sid
+
     def webhook_name(hid):
         row = (
             c.execute("SELECT name, created_by FROM webhooks WHERE id=?", (hid,)).fetchone()
@@ -956,8 +960,8 @@ def describe(c, method, path, body, viewer=None, admins=()):
             r"/api/v2/repositories/settings",
             lambda g: {
                 "own": "New bots get only their own repository",
-                "read": "New bots read every repository ticked in Settings > General › Repositories",
-                "all": "New bots get every repository ticked in Settings > General › Repositories",
+                "read": "New bots read every repository ticked in Settings > General > Repositories",
+                "all": "New bots get every repository ticked in Settings > General > Repositories",
             }.get(str(body.get("new_bot_default")), "Change which repositories new bots get"),
         ),
         (r"/api/v2/repositories/refresh", lambda g: "Refresh the repository list from GitHub"),
@@ -969,6 +973,14 @@ def describe(c, method, path, body, viewer=None, admins=()):
                 + credential_name(g[0])
                 + "”"
                 + ("" if method == "DELETE" or not body else ": " + fields(body))
+            ),
+        ),
+        (
+            r"/api/v2/model-subscriptions/([^/]+)",
+            lambda g: (
+                f"Remove the provider “{provider_name(g[0])}” and clear its agents’ Paid by"
+                if method == "DELETE"
+                else None
             ),
         ),
         (r"/api/v2/automations", lambda g: f"Create the automation “{body.get('name') or 'unnamed'}”"),
@@ -1998,9 +2010,9 @@ def morning_items(items):
 
 def last_morning_items(c, actor):
     """The items hash of the last morning message `actor` was sent in the last MORNING_LOOKBACK_DAYS, from its audit row
-    (`assistant.morning`), or None. Read newest first on events_action_ts, within the window: at most a month of that
-    action's rows, and usually the newest few. A row without a hash (no items, or from before they were kept) matches
-    nothing."""
+    (`assistant.morning`), or None. Read newest first on events_actor_action_created, within the window: at most a
+    month of this person's rows of that action, and usually the newest few. A row without a hash (no items, or from
+    before they were kept) matches nothing."""
     since = H.shift(H.now(), days=-MORNING_LOOKBACK_DAYS)
     row = c.execute(
         "SELECT json_extract(detail,'$.items') FROM events WHERE action='assistant.morning' AND created_at>=? "

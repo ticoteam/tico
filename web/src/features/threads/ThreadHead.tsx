@@ -47,6 +47,7 @@ export function ThreadHead({ id }: { id: string }) {
   return (
     <>
       <ItemHead
+        page
         title={title}
         target={`thread:${id}`}
         lead={other ? <Face actor={other} /> : undefined}
@@ -68,7 +69,8 @@ export function ThreadHead({ id }: { id: string }) {
         onRenamingChange={setEditing}
         renameLabel="Thread name"
       />
-      {t && (
+      {/* its place is kept while the thread is read, so the messages do not drop as it comes */}
+      {(t || isPending) && (
         <div className="conv-about">
           <div className="ab-row">
             {people.length > 0 && (
@@ -79,8 +81,8 @@ export function ThreadHead({ id }: { id: string }) {
                 {people.length > FACES && <Count n={people.length - FACES} className="ab-n" label={`${people.length - FACES} more`} />}
               </button>
             )}
-            {t.task_id && <TaskChip task={String(t.task_id)} />}
-            {visibility && <VisibilityChip label={visibility} tainted={Boolean(t.personal_tainted)} />}
+            {t?.task_id && <TaskChip task={String(t.task_id)} />}
+            {visibility && <VisibilityChip label={visibility} tainted={Boolean(t?.personal_tainted)} />}
           </div>
         </div>
       )}
@@ -95,7 +97,8 @@ export function ThreadHead({ id }: { id: string }) {
 
 /** The task the thread belongs to: its code and stage ("E604 Build"), from the task's own read. */
 function TaskChip({ task }: { task: string }) {
-  const { data } = useQuery(taskDetailQuery(task));
+  const { data, isPending } = useQuery(taskDetailQuery(task));
+  if (isPending) return null;
   const code = data?.label || (data?.number != null ? `#${data.number}` : 'Task');
   return (
     <Link className="ab-chip" to="/task/$task" params={{ task }} data-target={`task:${task}`}>

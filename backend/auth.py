@@ -245,7 +245,7 @@ NOBODY = Identity("", "none")
 
 def standing(c, pid):
     """ "left" when marked as left on the roster (backend/app.py person_update, which also ended their tokens),
-    "off" when an owner or admin turned their sign-in off (Settings > Humans), else ""."""
+    "off" when an owner or admin turned their sign-in off (Settings > People), else ""."""
     # A page asks for the same few people on every task and message it checks, so the roster is decoded once a snapshot.
     return read_cache.value(c, ("auth.standings",), lambda: _standings(c), shared=True).get(pid, "")
 
@@ -428,8 +428,8 @@ def validate_identity(c, who):
                 409,
             )
         return
-    # Read once a snapshot: the route's own `execution.runner` asks for the same row (a write's SAVEPOINT reads it again).
-    runner = read_cache.one(c, H.RUNNER_SQL, (who.runner_id,))
+    # The base table only: every runner and bot request asks this, and the view adds the large readiness document.
+    runner = read_cache.one(c, "SELECT token_hash FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,))
     from .compute_pool import REVOKING
 
     if not runner or runner["token_hash"].startswith(REVOKING):
@@ -988,6 +988,7 @@ class Auth:
             # tokens (`via_token=True`) and local owner bearer tokens (`local_bearer=True`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
+        live_runner = False
         with self.store.read() as c:
             self.sync_access(c)
             if token in self.settings.test_identities:
@@ -1023,6 +1024,7 @@ class Auth:
                 )
                 if row:
                     who = Identity("runner:" + row["id"], "runner", runner_id=row["id"])
+                    live_runner = True
                 elif agent:
                     who = Identity("bot:" + agent["bot"], "bot", agent=agent["harness"])
                 else:
@@ -1089,7 +1091,9 @@ class Auth:
                     via_proxy=True,
                     direct_human=True,
                 )
-            validate_identity(c, who)
+            # A runner found by its token's hash is not revoked, and a hex hash never carries the REVOKING prefix.
+            if not live_runner:
+                validate_identity(c, who)
             from . import relationship_runs
 
             if who.actor == relationship_runs.ACTOR:
@@ -1223,7 +1227,9 @@ class Auth:
         if self.bot_admin(who):
             return True
         row = (
-            c.execute("SELECT owner_id,bot_owners FROM bot_config WHERE bot=?", (slug,)).fetchone()
+            read_cache.value(
+                c, ("bot_configs_by_bot",), lambda: {r["bot"]: r for r in read_cache.configs(c)}, shared=True
+            ).get(slug)
             if config is False
             else config
         )
@@ -1805,16 +1811,16 @@ class Auth:
 
     def resolve_task(self, c, who, ident, visible=None, *, suggest=True):
         """The full task id for what a caller typed: the id itself, a unique prefix of at least
-        TASK_PREFIX_MIN characters, a task's number (`#18945`), or a refusal. Models copy a long
-        UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is only
-        suggested, never used; for the same reason bare digits, which a cut-short id can be, are
-        never read as a number. Only tasks `visible` (default: what this caller may read) are
+        TASK_PREFIX_MIN characters, a task's number (`#18945`, or `18945`: a shell drops a word that
+        starts with `#`, and digits too few to be a prefix can only be a number), or a refusal. Models
+        copy a long UUID imperfectly, so an ambiguous prefix lists its candidates and a near miss is
+        only suggested, never used. Only tasks `visible` (default: what this caller may read) are
         matched, so a refusal never names a task the caller cannot see."""
         self.task_snapshot(c)
         if not isinstance(ident, str) or not ident.strip():
             return ident
         ident = ident.strip()
-        if H.task(c, ident):
+        if H.task_untagged(c, ident):
             return ident  # the caller's permission is auth.task's to decide, as before
         self.domain(who)
         visible = visible or self.task_sql(c, who)
@@ -1829,8 +1835,8 @@ class Auth:
                 found.append(row)
             return found
 
-        number = re.fullmatch(r"#(\d{1,18})", ident)
-        if number:
+        number = re.fullmatch(r"#?(\d{1,18})", ident)
+        if number and (ident[0] == "#" or len(ident) < TASK_PREFIX_MIN):
             rows = readable(
                 H._rows(
                     c.execute(
@@ -1971,7 +1977,7 @@ def actor_reads_task(c, actor, row):
     try:
         policy = Auth.read_policy(c)
         if opened and row:
-            row = H.task(c, row["id"])
+            row = H.task_untagged(c, row["id"])
         who = read_cache.value(c, ("task_read_identity", actor), lambda: teammate_access._viewer_for(c, actor))
         if who is None:
             return False

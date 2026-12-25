@@ -134,7 +134,19 @@ def _get(mailbox, path, token, **query):
     return _call(mailbox, path, token, **query)
 
 
+class Held:
+    """A mailbox's read token, taken while a connection was open. Given to these readers in the connection's place, so
+    they wait on Gmail with no connection open. It reads this one mailbox and changes nothing."""
+
+    def __init__(self, c, mailbox):
+        self.mailbox, self.token = mailbox, _token(c, mailbox)
+
+
 def _token(c, mailbox, write=False):
+    if isinstance(c, Held):
+        if write or mailbox != c.mailbox:
+            raise Problem("scope", "This Gmail access reads one mailbox", 500)
+        return c.token
     return google_tokens.token(c, mailbox, "gmail", write=write)
 
 
@@ -1183,7 +1195,7 @@ def draft_find(c, mailbox, message_id):
 
 
 def signature(c, mailbox):
-    """The HTML signature Gmail adds for the mailbox's own address (Settings > Signature), or "" when it has none."""
+    """The HTML signature Gmail adds for the mailbox's own address (Gmail's settings), or "" when it has none."""
     found = _get(mailbox, "settings/sendAs/" + urllib.parse.quote(mailbox, safe=""), _token(c, mailbox))
     value = found.get("signature") if isinstance(found, dict) else None
     return value.strip() if isinstance(value, str) else ""

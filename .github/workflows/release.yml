@@ -10,7 +10,7 @@
 # the previous release's files and update feeds are carried forward. Either way they are added to the published release
 # afterwards, its update feeds (latest*.yml) uploaded last, and a desktop failure leaves the server release in place. See
 # docs/releasing.md.
-# Linux jobs run on RunsOn Spot VMs in Tico's own AWS account: an interrupted job is rerun automatically, and every upload
+# Linux jobs run on GitHub-hosted runners (the desktop asset jobs move to RunsOn with TICO_CI_HOSTED=false). Every upload
 # uses --clobber with the manifest last, so a rerun finishes the same release. The two jobs between the tag and the
 # published release (validated, then release) run on GitHub-hosted Ubuntu, which starts faster and is never
 # interrupted. macOS builds stay on GitHub-hosted runners.
@@ -295,7 +295,7 @@ jobs:
           "$RUNNER_TEMP/spec-venv/bin/python" -m backend.openapi_v2 > dist/openapi-v2.json
           python3 -c 'import json, sys; json.load(open(sys.argv[1]))' dist/openapi-v2.json
           echo "API spec: $(wc -c < dist/openapi-v2.json) bytes"
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -488,7 +488,7 @@ jobs:
       ${{ !cancelled() && needs.validated.result == 'success'
       && (needs.release.result == 'success' || needs.release.result == 'skipped')
       && needs.validated.outputs.dry_run != 'true' }}
-    runs-on: runs-on=${{ github.run_id }}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -544,7 +544,7 @@ jobs:
       ${{ !cancelled() && needs.electron-changes.result == 'success'
       && (needs.release.result == 'success' || needs.release.result == 'skipped')
       && (needs.electron.result == 'success' || needs.electron.result == 'skipped') }}
-    runs-on: runs-on=${{ github.run_id }}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64
+    runs-on: ubuntu-24.04
     permissions:
       contents: write   # uploads the Electron files to the published release
       issues: write     # posts a notice on the release-train issue if desktop asset upload fails

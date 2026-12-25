@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { fmtAge } from '@/lib';
+import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
@@ -168,7 +168,7 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
       <p className="t-read">{failure}</p>
     </SidePanel>
   ) : (
-    sel && <SourcePanel row={sel.r} group={feeds(sel.g)} all={rows.map((x) => x.r)} admin={admin} onReconnect={(p) => setOpen({ kind: 'books', provider: p })} />
+    sel && <SourcePanel key={sel.r.id} row={sel.r} group={feeds(sel.g)} all={rows.map((x) => x.r)} admin={admin} onReconnect={(p) => setOpen({ kind: 'books', provider: p })} />
   );
   return (
     <List
@@ -202,7 +202,7 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
                       </>
                     ),
                     sub: [feeds(g), r.manual ? 'Entered by hand' : holds(r)],
-                    fig: r.sync?.last_ok_at ? fmtAge(r.sync.last_ok_at) : '',
+                    fig: r.sync?.last_ok_at ? <Ago at={r.sync.last_ok_at} /> : '',
                     act: more.length > 0 && <Menu trigger={<IconButton icon="more" label={`More for ${r.name}`} size="sm" quiet />}>{more}</Menu>,
                   };
                 }),
@@ -214,8 +214,8 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
           <Table label="Sources" stick>
             <colgroup>
               <col />
-              <col className="t-line" />
-              <col className="t-line" />
+              <col className="t-feeds" />
+              <col className="t-feeds" />
               <col className="t-col" />
               <col className="t-act" />
             </colgroup>
@@ -241,9 +241,9 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
                       </ActLink>
                       {failing(r) && <Pill flag>Sign in again</Pill>}
                     </td>
-                    <td className="t-words">{feeds(g)}</td>
+                    <td className="t-words t-feeds">{feeds(g)}</td>
                     <td className="t-words">{r.manual ? 'Entered by hand' : holds(r)}</td>
-                    <td className="num t-words">{r.sync?.last_ok_at ? fmtAge(r.sync.last_ok_at) : ''}</td>
+                    <td className="num t-words">{r.sync?.last_ok_at && <Ago at={r.sync.last_ok_at} />}</td>
                     <td className="t-act">{more.length > 0 && <Menu trigger={<IconButton icon="more" label={`More for ${r.name}`} size="sm" quiet />}>{more}</Menu>}</td>
                   </tr>
                 );
@@ -300,7 +300,7 @@ function SourcePanel({ row: r, group, all, admin, onReconnect }: { row: Src; gro
               <BooksAs row={r} all={all} admin={admin} />
             </LabelValue>
           )}
-          {r.sync?.last_ok_at && <LabelValue label="Last sync">{fmtAge(r.sync.last_ok_at)}</LabelValue>}
+          {r.sync?.last_ok_at && <LabelValue label="Last sync"><Ago at={r.sync.last_ok_at} /></LabelValue>}
           {r.sync?.last_error && <LabelValue label="Error">{r.sync.last_error}</LabelValue>}
         </Facts>
         {accounts.length > 0 && (

@@ -13,10 +13,11 @@ import time
 import urllib.parse
 import zipfile
 import zlib
-
-import time_machine
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from backend import tico_storage
+from backend.tests.helpers import tico_storage as fake_hq
 from backend.tests.helpers.api import headers, post  # noqa: F401
 from backend.tests.helpers.storage_delivery import S3, attach, task
 from backend.tests.helpers.tico_storage import (
@@ -111,35 +112,43 @@ def test_turning_it_on_stores_new_files_in_tico_storage_and_existing_files_still
     assert again.bucket == 'tico-files-us' and again.s3_key('0' * 64).startswith('c/acme/blobs/')
 
 
-def test_new_keys_for_the_same_place_are_swapped_in_and_asked_for_before_they_end(api, tico):
+def test_new_keys_for_the_same_place_are_swapped_in_and_asked_for_before_they_end(api, tico, monkeypatch):
     """HQ's keys last an hour: each answer's keys are used from then on, with no new write check and nothing
     interrupted, and HQ is asked again every 5 minutes, or sooner when the keys end first."""
     made, hq, sync = tico
     tid = task(api)
-    # The clock stands still, on a whole second as HQ's expiry stamps are: one time for HQ, the plan and the checks.
-    with time_machine.travel(int(time.time()), tick=False):
+    # HQ stamps whole seconds. Give both ends the same instant and keep the API event loop on real time.
+    instant = datetime.now(timezone.utc).replace(microsecond=0)
+    tick = 1000.0
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    with monkeypatch.context() as clocks:
+        clocks.setattr(fake_hq, "datetime", Clock)
+        clocks.setattr(tico_storage, "datetime", Clock)
+        clocks.setattr(tico_storage, "time", SimpleNamespace(monotonic=lambda: tick, time=time.time))
         sync(on())
         blobs, store = api.app.state.blobs, api.app.state.store
         generation, probes = blobs._generation, len(made[KEY].calls)
-        assert tico_storage._due[id(store)] - time.monotonic() == tico_storage.REFRESH, 'asked again in 5 minutes'
+        assert tico_storage._due[id(store)] - tick == tico_storage.REFRESH, 'asked again in 5 minutes'
 
         sync(on(key=KEY2, token=TOKEN + "-2", expires=12))
         assert blobs._generation == generation, 'a move or copy under way carries on'
         attach(api, tid, 'later.txt', b'signed with the new key')
         assert hq.signed[-1] == TOKEN + "-2" and b'signed with the new key' in made[KEY].objects.values()
         assert len(made[KEY].calls) == probes + 1, 'no new write check, only the upload'
-        assert tico_storage._due[id(store)] - time.monotonic() == 12 * 60 - tico_storage.EARLY, (
-            '10 minutes before the keys end'
-        )
+        assert tico_storage._due[id(store)] - tick == 12 * 60 - tico_storage.EARLY, '10 minutes before the keys end'
 
         # The scheduler asks only when due, one answer at a time.
         with tico_storage._lock:
             assert store.file_store == (api.app.state.vault, blobs)
-            tico_storage._due[id(store)] = time.monotonic() + 100
+        tick += 12 * 60 - tico_storage.EARLY - 1
         assert tico_storage.sync_later(store, due_only=True) is None
         hq.answer = OFF
-        with tico_storage._lock:
-            tico_storage._due[id(store)] = time.monotonic() - 1
+        tick += 1
         import backend.tico_storage as T
 
         asked = len(hq.asked)
@@ -189,9 +198,9 @@ def test_hqs_answer_is_checked_before_anything_changes(api, tico):
     assert sync(on())['state'] == 'off' and not api.app.state.blobs.bucket
 
 
-def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_access(api, tico):
+def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_access(api, tico, monkeypatch):
     """Spec 7: the file and its version are refused, and no link to the company's address is handed out; a reader
-    with access is sent to a five-minute signed link on it, checked again on every request."""
+    with access is sent to a four-minute signed link on it, checked again on every request."""
     made, hq, sync = tico
     # The media worker (backend/file_metadata.py) reads each new picture once, through the company's address, on its
     # own poll: it is stopped here and its work run below, so that read lands before any count, not inside one.
@@ -232,14 +241,15 @@ def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_acc
     refused = api.get("/visuals/" + forged, follow_redirects=False)
     assert refused.status_code == 404 and 'location' not in refused.headers, 'nor its visual link'
 
-    signed_at = int(time.time())
-    with time_machine.travel(signed_at, tick=False):  # the clock stands still while the link is signed
+    signed_at = 1_800_000_000
+    with monkeypatch.context() as clock:
+        clock.setattr(tico_storage, "_signing_time", lambda: signed_at)
         sent = api.get(f"/api/v2/files/{fid}", headers=headers("ben-test"), follow_redirects=False)
     assert sent.status_code == 302, sent.text
     link = urllib.parse.urlsplit(sent.headers['location'])
     query = dict(urllib.parse.parse_qsl(link.query))
     assert (link.scheme, link.netloc, link.path) == ("https", ADDRESS, f"/blobs/{digest[:2]}/{digest}")
-    assert int(query['e']) == signed_at + tico_storage.LINK_SECONDS and query['k'] == 'k1'
+    assert int(query['e']) == signed_at + 240 and query['k'] == 'k1'
     mac = hmac.new(SIGNING.encode(), f"{ADDRESS}\n{link.path}\n{query['e']}".encode(), hashlib.sha256).digest()
     assert query['s'] == base64.urlsafe_b64encode(mac).rstrip(b'=').decode()
     assert sent.headers['cache-control'] == 'private, no-store'

@@ -43,12 +43,13 @@ from fastapi import Request
 from fastapi.responses import Response
 from pydantic import Field
 
-from backend import api_routing, diagnostics, rule_links, task_asks, team_rules
+from backend import api_routing, diagnostics, outbound_lane, rule_links, task_asks, team_rules
 from . import support_asks
 from backend.census import hq_url
 from backend.hubdb_text import CONTROL_CHARS, SUPPORT_MAX_MESSAGE
 from backend.auth import Identity, not_in_person, validate_identity
 from backend.models import Contract
+from backend.plain_time import day_time
 from backend.replication import rehearsal_on
 from backend.credentials import SEALED
 from backend.store import H, Problem, encode, refusal_problem
@@ -1089,7 +1090,7 @@ class Support:
                 task_asks.settle(c, rid, "Sent the report to Tico support.")
             return {"ticket": view(ruled), "approval": rid, "filed_as": ruled["actor"], "again": True}
         if found["used_by_id"] != who.actor:
-            raise Problem("approval", f"This OK was already used at {found['used_at']}.", 409)
+            raise Problem("approval", f"This OK was already used on {day_time(found['used_at'])}.", 409)
         if health:
             # A Health Monitor report takes its room on `health.report` right before it is sent, however it is sent
             # (Maintenance, `tico support send --ok`, this route): over the day's cap it waits. A ticket already kept
@@ -1516,6 +1517,7 @@ def support_edit_diagnostics(request: Request, deps: Injected, body: Diagnostics
 
 
 @router.post("/api/v2/support/tickets")
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_file(request: Request, deps: Injected, body: SupportTicket):
     store = deps.store
     settings = deps.settings
@@ -1542,6 +1544,7 @@ def support_setup_snapshot(request: Request, deps: Injected, asked_from: Literal
 
 
 @router.post("/api/v2/support/feedback")
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_feedback(request: Request, deps: Injected, body: FeedbackAnswer):
     """The answer to "How is Tico working for you?", sent as a feedback request, or the person skipping it."""
     store = deps.store
@@ -1561,6 +1564,7 @@ def support_feedback(request: Request, deps: Injected, body: FeedbackAnswer):
         "SupportReportResult",
     ),
 )
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_report(request: Request, deps: Injected, body: SupportReport):
     """A bot, a person's token or the Assistant drafts a report to Tico support: filed at once under the team rule
     `bot_reports_direct`, otherwise a person OKs it from its preview first (docs/support.md)."""
@@ -1585,6 +1589,7 @@ def support_report(request: Request, deps: Injected, body: SupportReport):
 
 
 @router.post("/api/v2/support/tickets/from-approval")
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_file_approved(request: Request, deps: Injected, body: SupportFromApproval):
     """A bot, a person's token or the Assistant sends the report a person OK'd (docs/support.md)."""
     settings = deps.settings
@@ -1597,6 +1602,7 @@ def support_file_approved(request: Request, deps: Injected, body: SupportFromApp
 
 
 @router.post("/api/v2/support/tickets/refresh")
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_refresh(request: Request, deps: Injected, body: SupportRefresh | None = None):
     settings = deps.settings
     support = request.app.state.support
@@ -1607,6 +1613,7 @@ def support_refresh(request: Request, deps: Injected, body: SupportRefresh | Non
 
 @router.post("/api/v2/support/tickets/{ticket_id}/messages")
 @api_routing.guarded(body_limit=SEND_LIMIT)
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_write(request: Request, deps: Injected, ticket_id: str, body: SupportMessage):
     store = deps.store
     settings = deps.settings
@@ -1625,6 +1632,7 @@ def support_write(request: Request, deps: Injected, ticket_id: str, body: Suppor
 
 
 @router.get("/api/v2/support/tickets/{ticket_id}/images/{image_id}", response_class=Response)
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_image(request: Request, deps: Injected, ticket_id: str, image_id: str):
     """One image on the person's own ticket, from HQ: only the four types, never sniffed, kept by the browser an hour."""
     support = request.app.state.support
@@ -1650,6 +1658,7 @@ def support_read(request: Request, ticket_id: str):
 
 
 @router.delete("/api/v2/support/tickets/{ticket_id}")
+@outbound_lane.on(outbound_lane.SUPPORT)
 def support_delete(request: Request, deps: Injected, ticket_id: str):
     settings = deps.settings
     support = request.app.state.support

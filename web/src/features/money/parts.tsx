@@ -1,9 +1,9 @@
 import { Link, useRouter, useSearch } from '@tanstack/react-router';
-import { Fragment, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useState, type MouseEvent, type ReactNode } from 'react';
 import { refusal, registry } from '@/actions';
 import { ApiError } from '@/api/client';
 import { runIn } from '@/actions/run';
-import { useActorIdentity } from '@/data';
+import { useFace, useNaming } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { useCards } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
@@ -119,18 +119,35 @@ export function Ptrace({ name, sub, fig }: { name: string; sub: string; fig: str
 
 /** A teammate's face and name in a table cell (finance.js `who`). */
 export function Who({ id }: { id: string }) {
-  const a = useActorIdentity(id);
-  const name = a?.name ?? id.slice(id.indexOf(':') + 1);
+  const face = useFace(id);
+  const naming = useNaming();
   return (
     <span className="who-cell">
-      <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={name} hue={a?.hue} size={22} />
-      <span>{name}</span>
+      <Avatar {...face} size={22} />
+      <span>{naming ? '' : face.name}</span>
     </span>
   );
 }
 
 /** The phone's cards, where a wide table becomes rows of a name, its words and one figure (finance.js rowsPhone). */
 export const usePhone = useCards;
+
+/** Whether what `ref` is on is narrower than a table with all its columns needs: known before the first paint. */
+export function useNarrow(under = 640) {
+  const [narrow, setNarrow] = useState(false);
+  const ref = useCallback(
+    (el: HTMLElement | null) => {
+      if (!el || typeof ResizeObserver === 'undefined') return;
+      const read = () => setNarrow(el.clientWidth > 0 && el.clientWidth < under);
+      read();
+      const watch = new ResizeObserver(read);
+      watch.observe(el);
+      return () => watch.disconnect();
+    },
+    [under],
+  );
+  return { ref, narrow };
+}
 
 /** A read's page state. A refusal (403) is no access, without Try again, as the old app's "Not in your view." was
     (finance.ts finFail). A read paused offline with nothing held is a fault with Try again, not a skeleton that never ends. */

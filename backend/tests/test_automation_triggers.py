@@ -3,7 +3,7 @@ webhook, listening and a schedule (DST-safe), with trigger filters, batch times,
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import time_machine
@@ -161,7 +161,7 @@ def test_only_the_inboxs_person_or_the_top_sets_its_switch(api):
 
 # ---------------------------------------------------------------------------------------------- Slack, webhooks, listening
 def listed(api, name):
-    """A channel on the team's Slack list (Settings > Tools > Slack)."""
+    """A channel on the team's Slack list (Library > Apps > Slack)."""
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO slack_channels(key,name,created_at,updated_at) VALUES(?,?,?,?)",
@@ -425,13 +425,10 @@ def test_on_mail_sets_the_fields_on_the_payload(api):
 
 
 # ------------------------------------------------------------------------------------------- what mail counts as news
-T0 = datetime(2026, 10, 28, 12, 0, tzinfo=timezone.utc)
-
-
 DRAFT = {"id": "draft", "type": "llm", "as": "bot:ops", "prompt": "Sort this mail", "out": "reply"}
 
 
-def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api):
+def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api, monkeypatch):
     """The migrated inbox shape: one llm step, last. Its run ends while its turn is still going, so the turn holds the
     automation's slot until it answers. A turn that never answers frees its slot after TURN_SLOT_MINUTES."""
     r = runner(api)
@@ -448,7 +445,10 @@ def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api):
             holds = c.execute("SELECT count(*) FROM automation_holds WHERE automation_id=?", (aid,)).fetchone()[0]
         return queued, holds
 
-    with time_machine.travel(T0, tick=False):
+    # Only the stored hold timestamps and their expiry need a fake clock. The test client's portal runs on another thread.
+    at = H.now()
+    with monkeypatch.context() as clock:
+        clock.setattr(H, "now", lambda: at)
         with store.transaction() as c:
             for i in range(45):  # the server's check of the mailbox hears 45 new messages
                 automations.on_mail(c, "ana@acme.example", mail(msg_id=f"m{i:02d}", subject="Invoice"))
@@ -457,7 +457,8 @@ def test_forty_five_mail_turns_run_ten_at_a_time_through_the_real_executor(api):
         finish(api, r)  # one turn answers: its slot is free
         store.automations.drain()
         assert counts() == (34, 10)  # the eleventh turn starts, and only one
-    with time_machine.travel(T0 + timedelta(minutes=automations.TURN_SLOT_MINUTES + 1), tick=False):
+
+        at = H.shift(at, minutes=automations.TURN_SLOT_MINUTES + 1)
         store.automations.drain()  # the turns that never answered: slots lapse
         assert counts() == (24, 20)  # ten more start; the old holds wait for the sweep
         with store.read() as c:

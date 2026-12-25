@@ -141,33 +141,16 @@ def enroll(self: Any, body: Any):
         return {"runner_id": rid, "token": token, "operator": row["owner_id"]}
 
 
-def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None):
+def prepare_heartbeat(body: Any) -> dict[str, Any]:
+    """Normalize readiness, profiles, checkout and repositories off WriterGate."""
     E = _E()
-    row = self.runner(c, who)
-    # An upgraded runner fills a legacy enrollment once. A missing or changed report never erases its identity.
-    if body.device_id and row["device_id"] is None:
-        c.execute("UPDATE runners SET device_id=? WHERE id=? AND device_id IS NULL", (body.device_id, who.runner_id))
-    now = E.H.now()
-    awake_since = self.waking(row, now)
-    self.record_contact(now)
-    offered_before = E.screen.available(row)
-    stored = (row["version"], row["platform"], row["capacity"], row["readiness"], row["capabilities"])
-    restart_since, checkout_before = row["restart_since"], row["checkout"]
-    del row
-    from .subscriptions import record  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .subscriptions import (  # pyright: ignore[reportUnknownVariableType] - untyped module
+        WINDOWS,
+        prepare_profiles,
+        weekly_snapshot,
+    )
 
     readiness = E.readiness_document(body.readiness)
-    from .repositories import save_metadata, metadata  # pyright: ignore[reportUnknownVariableType] - untyped module
-
-    key = 'computer-repositories:' + who.runner_id
-    previous = cast(Any, metadata)(c, key)
-    report: Any = (
-        {'repositories': [r.model_dump() for r in body.repositories]}
-        if body.repositories is not None
-        else previous or {'repositories': 'unknown'}
-    )
-    if report != previous:
-        save_metadata(c, key, report)
     # Store what the runner actually reported: optional fields a runner left unset,
     # such as the per-profile rows older runners cannot produce, never enter the record.
     # Routines are the hub's own rows now; what a runner before 0.5.4 read from a
@@ -185,11 +168,6 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
             row.pop('tools', None)
         if not row.get('mail_request'):
             row.pop('mail_request', None)
-    from .subscriptions import (  # pyright: ignore[reportUnknownVariableType] - untyped module
-        WINDOWS,
-        weekly_snapshot,
-    )
-
     for row in readiness.get('runtimes', {}).values():
         if not row.get('profiles'):
             row.pop('profiles', None)
@@ -211,6 +189,44 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         readiness.pop('harnesses', None)
     if not readiness.get('mail_key'):
         readiness.pop('mail_key', None)
+    return {
+        "readiness": readiness,
+        "encoded_readiness": E.encode(readiness),
+        "encoded_capabilities": E.encode(sorted(set(body.capabilities))),
+        "repositories": (
+            {'repositories': [r.model_dump() for r in body.repositories]} if body.repositories is not None else None
+        ),
+        "checkout": body.checkout.model_dump() if body.checkout else None,
+        "profiles": prepare_profiles(body.profiles),
+    }
+
+
+def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None, prepared: Any = None):
+    E = _E()
+    row = self.runner(c, who)
+    # An upgraded runner fills a legacy enrollment once. A missing or changed report never erases its identity.
+    if body.device_id and row["device_id"] is None:
+        c.execute("UPDATE runners SET device_id=? WHERE id=? AND device_id IS NULL", (body.device_id, who.runner_id))
+    now = E.H.now()
+    awake_since = self.waking(row, now)
+    self.record_contact(now)
+    offered_before = E.screen.available(row)
+    stored = (row["version"], row["platform"], row["capacity"], row["readiness"], row["capabilities"])
+    restart_since, checkout_before = row["restart_since"], row["checkout"]
+    # Nothing below writes these three before the answer is made, and the write lock keeps every other writer out.
+    restart_asked, performance, turns_at_once = row["restart_requested_at"], row["performance"], row["turns_at_once"]
+    del row
+    from .subscriptions import record  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    prep = prepare_heartbeat(body) if prepared is None else prepared
+    readiness = prep["readiness"]
+    from .repositories import save_metadata, metadata  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    key = 'computer-repositories:' + who.runner_id
+    previous = cast(Any, metadata)(c, key)
+    report: Any = prep["repositories"] if prep["repositories"] is not None else previous or {'repositories': 'unknown'}
+    if report != previous:
+        save_metadata(c, key, report)
     # The platform named at enrollment stands: backend/sql.py decides on it (a heartbeat
     # from a stolen credential must not turn a shared server into a personal Mac).
     # Most beats repeat the last report: then only the contact times move (readiness_at too: the page tells a
@@ -219,8 +235,8 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         body.version,
         stored[1] or body.platform,
         body.capacity,
-        E.encode(readiness),
-        E.encode(sorted(set(body.capabilities))),
+        prep["encoded_readiness"],
+        prep["encoded_capabilities"],
     )
     # The beat's state is one upsert into runner_states (the runner's contact, the restart under way, its checkout and,
     # when the report changed, the report). Identity fields are filled only when still unknown.
@@ -233,9 +249,9 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         state["restart_since"] = restart_since if restart_since is not None else min(since, now)
     else:
         state["restart_since"] = None
-    if body.checkout:
+    if prep["checkout"] is not None:
         # How long it has been behind is the server's to remember: a runner checks every ten minutes.
-        checkout = body.checkout.model_dump()
+        checkout = dict(prep["checkout"])
         before: Any = E.H._json(checkout_before, {}) or {}
         if checkout["behind"]:
             checkout["behind_since"] = before.get("behind_since") if before.get("behind") else now
@@ -247,8 +263,18 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
     if reported != stored:
         state.update(version=body.version, capacity=body.capacity, readiness=reported[3], capabilities=reported[4])
     E.runner_states.save(c, who.runner_id, **state)
-    record(c, who.runner_id, body.profiles, body.readiness)
-    if E.encode(readiness.get("runtimes") or {}) != E.encode(E.readiness_document(stored[3]).get("runtimes") or {}):
+    hosted = record(
+        c,
+        who.runner_id,
+        body.profiles,
+        body.readiness,
+        readiness_doc=readiness,
+        prepared_profiles=prep["profiles"],
+    )
+    # The same report as last time holds the same runtimes, so most beats skip parsing the stored one to compare them.
+    if reported[3] != stored[3] and E.encode(readiness.get("runtimes") or {}) != E.encode(
+        E.readiness_document(stored[3]).get("runtimes") or {}
+    ):
         E.model_subscriptions.remember_turn_usage(c, who.runner_id, readiness.get("runtimes") or {})
     from . import cloud_machines
 
@@ -274,6 +300,16 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
     else:
         E.runner_versions.forget_entry(c, who.runner_id)
         E.runner_versions.remember_kind(c, who.runner_id, body.kind)
+    # Instructions come for every bot here on each beat: one read says which are assigned, not one per bot.
+    assigned_bots: set[str] = (
+        (
+            set(hosted)
+            if hosted is not None
+            else {r[0] for r in c.execute("SELECT bot FROM assignments WHERE runner_id=?", (who.runner_id,))}
+        )
+        if body.mail_agent_instructions or body.agent_instructions
+        else set()
+    )
     if body.mail_agent_instructions:
         from .views import roster  # pyright: ignore[reportUnknownVariableType] - untyped module
 
@@ -281,10 +317,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         for bot, content in body.mail_agent_instructions.items():
             if not E.P.inbox_person(bot, people) or len(content) > 100_000:
                 continue
-            assigned = c.execute(
-                "SELECT 1 FROM assignments WHERE bot=? AND runner_id=?", (bot, who.runner_id)
-            ).fetchone()
-            if assigned:
+            if bot in assigned_bots:
                 c.execute(
                     "INSERT INTO mail_agent_instructions(bot,content,runner_id,updated_at) "
                     "VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
@@ -297,8 +330,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
     for bot, content in body.agent_instructions.items():
         if len(content) > 100_000:
             continue
-        assigned = c.execute("SELECT 1 FROM assignments WHERE bot=? AND runner_id=?", (bot, who.runner_id)).fetchone()
-        if assigned:
+        if bot in assigned_bots:
             c.execute(
                 "INSERT INTO bot_agent_instructions(bot,content,runner_id,updated_at) "
                 "VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
@@ -323,11 +355,11 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
     sendable = E.privacy.readable_worktree_actions(c, who, worktree_actions)
     skipped = len(worktree_actions) - len(sendable)
     # A Restart a person pressed goes to the runner once; it restarts when no turn is running.
-    restart = c.execute(
-        "SELECT restart_requested_at,performance,turns_at_once FROM runners WHERE id=?", (who.runner_id,)
-    ).fetchone()
-    if restart and restart["restart_requested_at"]:
+    if restart_asked:
         c.execute("UPDATE runners SET restart_requested_at=NULL WHERE id=?", (who.runner_id,))
+    from . import compute_jobs
+
+    takes_jobs = compute_jobs.CAPABILITY in body.capabilities
     # The assignments are read after the commit (computers_routes.py heartbeat route), off the write lock.
     return {
         "server_time": E.H.now(),
@@ -346,16 +378,17 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         "worktree_record_stamp": True,
         "worktree_actions": sendable,
         # Whether the runner samples its performance (backend/performance.py).
-        "performance": bool(restart) and restart["performance"] != "off",
+        "performance": performance != "off",
         # Whether this computer's owner shares its internet with bots: the runner holds its exit link open
         # (backend/browser_exit.py).
         "browser_exit": E.browser_exit.sharing(c, who.runner_id),
         # The bots here with an exit set: the runner stops the proxies of the rest.
         "browser_exit_bots": E.browser_exit.bots_on(c, who.runner_id),
         # The owner's "Turns at once" (null: automatic, the computer's own capacity).
-        "turns_at_once": restart["turns_at_once"] if restart else None,
+        "turns_at_once": turns_at_once,
         **({"worktree_actions_skipped": skipped} if skipped else {}),
-        **({"restart": True} if restart and restart["restart_requested_at"] else {}),
+        **({"restart": True} if restart_asked else {}),
+        **({"compute_jobs": compute_jobs.for_runner(c, who.runner_id)} if takes_jobs else {}),
     }
 
 

@@ -8,7 +8,6 @@ import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
 import { configDefaults, defineConfig } from 'vitest/config';
-import { askAgain } from './scripts/ask-again.ts';
 
 const server = 'http://127.0.0.1:8765';
 // The server refuses writes from another origin; through the proxy the page's writes come from the server's own.
@@ -88,26 +87,26 @@ const preloads: Plugin = {
   },
 };
 
-/* A page whose stylesheet failed asks for it again when opened again (scripts/ask-again.ts). The build stops if the helper
-   was not changed. */
-let helperChanged = false;
-const sheetsAgain: Plugin = {
-  name: 'tico:sheets-again',
+/* The page's first script (public/boot.js) under a name of its content, among the assets the browser keeps for good
+   (backend/web_routes.py IMMUTABLE). Under its own name every load waited for the server to say it had not changed. */
+let boot = '';
+const bootAsset: Plugin = {
+  name: 'tico:boot',
   apply: 'build',
-  buildStart() {
-    helperChanged = false;
-  },
-  transform: {
-    filter: { id: /^\0vite\/preload-helper/ },
-    handler(code) {
-      const next = askAgain(code);
-      if (next === null) this.error("Vite's preload helper changed: scripts/ask-again.ts no longer fits it");
-      helperChanged = true;
-      return { code: next, map: null };
+  generateBundle: {
+    order: 'pre',
+    async handler() {
+      const source = await readFile(fileURLToPath(new URL('./public/boot.js', import.meta.url)));
+      boot = this.getFileName(this.emitFile({ type: 'asset', name: 'boot.js', source }));
     },
   },
-  buildEnd(error) {
-    if (!error && !helperChanged) this.error("Vite's preload helper was not found: a stylesheet that failed would not be asked for again");
+  transformIndexHtml: {
+    order: 'post',
+    handler(html, { path: file }) {
+      if (file !== '/index.html') return html;
+      if (!html.includes('/next/boot.js')) throw new Error('index.html no longer loads boot.js');
+      return html.replace('/next/boot.js', `/next/${boot}`);
+    },
   },
 };
 
@@ -154,6 +153,7 @@ const domTs = [
   'src/data/held.trace.test.ts',
   'src/data/modulesOff.test.ts',
   'src/data/optimistic.test.ts',
+  'src/data/push.test.ts',
   'src/data/recentViews.test.ts',
   'src/desktop/callWindow.test.ts',
   'src/desktop/gates.test.ts',
@@ -192,7 +192,7 @@ export default defineConfig(({ command }) => ({
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     preloads,
-    sheetsAgain,
+    bootAsset,
     precompress,
   ],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
@@ -225,6 +225,8 @@ export default defineConfig(({ command }) => ({
       // ws: a computer's screen is a websocket under /api
       '/api': { ...toServer, ws: true },
       '/auth': toServer,
+      '/assets': toServer,
+      '/manifest.webmanifest': toServer,
       '/_tico': toServer,
       '/visuals': toServer,
       '/download': toServer,

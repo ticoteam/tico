@@ -1,11 +1,10 @@
 //! What a bot's own bot.yaml adds to the runner (service.py around `preflight`, `maintain` and `execute`): its
-//! declared tools and mail request in readiness, its MCP servers in each run, its watchers, its memory history.
+//! declared tools and mail request in readiness, its MCP servers in each run, its watchers.
 //! One field on the Runner, so the run loop and a turn reach these with one-line hooks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -17,7 +16,6 @@ use crate::util::text_of;
 pub struct PerBot {
     pub watchers: Arc<crate::watchers::Watchers>,
     pub reach: crate::mcp::Reach,
-    memory_at: Mutex<HashMap<String, Instant>>,
 }
 
 impl PerBot {
@@ -69,30 +67,6 @@ impl PerBot {
                 list.extend(warnings.into_iter().map(Value::String));
             }
         }
-    }
-
-    /// The bots due a periodic memory history report (every 5 minutes each, those hosted here).
-    pub fn memory_due(&self, config: &Config, assignments: &[Value]) -> Vec<String> {
-        let mine = config.runner_id();
-        let mut at = self.memory_at.lock().unwrap();
-        let mut due = vec![];
-        for entry in assignments {
-            let bot = text_of(&entry["bot"]);
-            if bot.is_empty() || mine.is_empty() || text_of(&entry["runner_id"]) != mine {
-                continue;
-            }
-            if at
-                .get(&bot)
-                .is_some_and(|t| t.elapsed() < crate::memory_history::EVERY)
-            {
-                continue;
-            }
-            at.insert(bot.clone(), Instant::now());
-            if !due.contains(&bot) {
-                due.push(bot);
-            }
-        }
-        due
     }
 }
 
@@ -240,27 +214,6 @@ mod tests {
         let (servers, problems) =
             mcp_for_run(&none, &Env::new(), &BTreeSet::new(), "claude", &[], &grants);
         assert_eq!((servers.len(), problems.len()), (1, 0));
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn memory_reports_come_round_every_five_minutes_per_bot_hosted_here() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-perbot-cfg-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("runner.json"),
-            json!({"runner_id": "r1"}).to_string(),
-        )
-        .unwrap();
-        let config = Config::load(&dir.join("runner.json")).unwrap();
-        let per = PerBot::default();
-        let rows = [
-            json!({"bot": "a", "runner_id": "r1"}),
-            json!({"bot": "b", "runner_id": "r2"}),
-        ];
-        assert_eq!(per.memory_due(&config, &rows), ["a"]);
-        assert!(per.memory_due(&config, &rows).is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
 }

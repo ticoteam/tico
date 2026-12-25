@@ -4,7 +4,10 @@
 health.py re-exports every name here, and the code reaches health's own helpers and imports through `_HE()` at call time, so a test that patches `health.<name>` still reaches it.
 """
 
+from functools import cache
 from typing import Any, cast
+
+from .plain_time import minutes_words
 
 
 # What health re-exports: the private ones too, which health itself and its callers use.
@@ -107,9 +110,9 @@ def _queue_words(row: Any, minutes: Any):
     HE = _HE()
     words: list[Any] = []
     if row["queued"]:
-        words.append(f"{HE._plural(row['queued'], 'job')} queued, oldest {minutes} min")
+        words.append(f"{HE._plural(row['queued'], 'job')} queued, oldest {minutes_words(minutes)}")
     if row.get("dead"):
-        age = "" if row["queued"] else f", oldest {minutes} min"
+        age = "" if row["queued"] else f", oldest {minutes_words(minutes)}"
         words.append(f"{HE._plural(row['dead'], 'job')} behind an interrupted run awaiting review{age}")
     if row.get("held"):
         words.append(f"{row['held']} held on purpose")
@@ -140,7 +143,18 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
     ``{runner_id: {runtime: set(bots)}}``, *subscription_runtimes* is the
     frozenset of runtimes where every active bot that would need a computer
     login has an ``agent_subscriptions`` row instead (at least one bot does).
+
+    One Health page asks up to three times, so a snapshot computes it once and shares it: callers must not change it.
     """
+    return _HE().read_cache.value(
+        c,
+        ("health.login_dependencies", id(settings)),
+        lambda: _read_login_dependencies(c, settings),
+        shared=True,
+    )
+
+
+def _read_login_dependencies(c: Any, settings: Any) -> Any:
     HE = _HE()
     from .harnesses import harness_caps, normalize_fallback, resolve_harness  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -151,7 +165,7 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
     }
     login_needed: set[Any] = set()
     paid_active: set[Any] = set()
-    for row in HE.read_cache.rows(c, HE.ACTIVE_CONFIGS_SQL):
+    for row in HE.active_configs(c):
         config = HE.providers.fill(
             record, cast(Any, follow)(c, row['bot'], HE.H._json(row['config'], {}) or cast("dict[Any, Any]", {}))
         )
@@ -184,7 +198,7 @@ def _gateway_covered(c: Any, settings: Any, documents: Any) -> Any:
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     record, covered = HE.providers.load(c, settings), cast("dict[Any, Any]", {})
-    for row in HE.read_cache.rows(c, HE.ACTIVE_CONFIGS_SQL):
+    for row in HE.active_configs(c):
         config = HE.providers.fill(
             record, cast(Any, follow)(c, row['bot'], HE.H._json(row['config'], {}) or cast("dict[Any, Any]", {}))
         )
@@ -656,7 +670,7 @@ def _waiting(
     # cooldown, and `held` waits on purpose
     # (backend/wake_presets.py). Which bots are looked at is every job the claim reads, held ones never: a held job
     # behind an interrupted run counts as dead, and work held on purpose is not stuck.
-    split = HE.queue_counts(c, [r["id"] for r in c.execute("SELECT id FROM bots")])
+    split = HE.queue_counts(c, [r["id"] for r in HE.H.bots(c)])
     queued = {
         r["bot_id"]: (r["n"], r["oldest"])
         for r in c.execute(
@@ -681,7 +695,7 @@ def _waiting(
         queued = {bot: v for bot, v in queued.items() if assigned.get(bot, ("",))[0] not in skip}
     # A starter bot still waiting for its first setup holds its work on purpose: not slow (`unfinished_setup` warns
     # once the hold is old).
-    parked = {r["bot"] for r in c.execute("SELECT bot FROM bot_config WHERE onboarding_state='needs_setup'")}
+    parked = {r["bot"] for r in HE.read_cache.configs(c) if r["onboarding_state"] == "needs_setup"}
     # A bot in the middle of a turn has its next message waiting behind it: busy, not stuck (partial index).
     from . import org_turns
 
@@ -690,7 +704,7 @@ def _waiting(
     company_stopped = settings and cast(Any, org_turns).admission(c)['at_stop']
     busy, running, turns = cast("set[Any]", set()), cast("dict[Any, Any]", {}), cast("dict[Any, Any]", {})
     for r in c.execute(
-        "SELECT id,bot_id,runner_id,coalesce(started_at,created_at) since FROM attempts "
+        "SELECT id,bot_id,runner_id,task_id,coalesce(started_at,created_at) since FROM attempts "
         "WHERE state IN ('leased','running') ORDER BY since"
     ):
         busy.add(r["bot_id"])
@@ -702,7 +716,11 @@ def _waiting(
 
     held_now, live_now = cast(Any, start_places).held_totals(c), cast(Any, start_places).live_totals(c)
     live_runners = list(c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL"))
-    HE.read_cache.prime(c, HE.RUNNER_READINESS_SQL, {(str(r["id"]),): r for r in live_runners})
+    HE.read_cache.prime(
+        c,
+        HE.RUNNER_READINESS_SQL,
+        {(str(r["id"]),): HE.read_cache.one_col("readiness", r["readiness"]) for r in live_runners},
+    )
     full = {
         r["id"]
         for r in live_runners
@@ -719,10 +737,7 @@ def _waiting(
     }
     # A requested Restart holds new work while running turns finish or reach the drain cap; older runners first
     # keep claiming for a while. Every heartbeat names the restart until it happens.
-    restarting = {
-        r["id"]
-        for r in c.execute("SELECT id FROM runners_with_state WHERE restart_since IS NOT NULL AND revoked_at IS NULL")
-    }
+    restarting = {r["id"] for r in live_runners if r["restart_since"] is not None}
 
     def report_for(slug: Any, where: Any) -> Any:
         if not where:
@@ -761,6 +776,10 @@ def _waiting(
     prime_claimables(c, aged_bots, first=None, loads=loads)
     # Bots on a cloud machine (backend/cloud_machines.py): one stopped for want of work is not offline.
     from .cloud_machines import GOING, STALE, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    @cache
+    def full_disks() -> set[Any]:  # one read for every computer, and only when a queue has no other reason
+        return cast(Any, start_places).full_disks(c, online_ids)
 
     on_cloud = cast(Any, homes)(c)
 
@@ -934,8 +953,11 @@ def _waiting(
                 if where[0] in updating
                 else "restarting"
                 if where[0] in restarting
-                else refused or "slow"
+                else refused or ("disk_full" if idle and where[0] in full_disks() else "slow")
             )
+            if reason == "disk_full":
+                for group in row["queue_reasons"]:
+                    group["reason"] = "disk_full" if group["reason"] == "slow" else group["reason"]
             # A job its task's snooze holds waits on purpose: it starts when the snooze ends (Run now and Wake end it).
             # It is Work queueing, as on a sleeping cloud machine, never a stuck bot. So is one a setup draft holds
             # until its person's Send (backend/setup_drafts.py).
@@ -1103,7 +1125,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                 "Their owners can keep the required worktrees on one computer, or retire a computer that is gone."
             )
         home = ", ".join(names) or "another computer"
-        target = destination or "the bot's assigned computer"
+        target = destination or "the agent's assigned computer"
         step = (
             "Check the task's worktree for a save error if the move stalls."
             if any(rid in online_ids for rid in group.get("worktree_homes", ()))
@@ -1164,23 +1186,24 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
     from .read_cache import prime
     from .auth import OPERATOR_SQL
 
-    for part in HE.H.chunks(sorted({row["bot"] for row in rows})):
-        marks = ",".join("?" * len(part))
-        found = {
-            r["bot"]: r
-            for r in c.execute(
-                f"SELECT bot,{HE.BS.CONFIG} AS config,owner_id FROM bot_config bc {HE.BS.JOIN} WHERE bot IN ({marks})",
-                part,
-            )
+    stuck = {row["bot"] for row in rows}
+    found = {r["bot"]: r for r in HE.read_cache.configs(c) if r["bot"] in stuck}
+    cast(Any, prime)(
+        c,
+        cast(Any, readiness).CONFIG_SQL,
+        {(s,): HE.BS.OneRow((found[s]["config"],)) if s in found else None for s in stuck},
+    )
+    cast(Any, prime)(
+        c,
+        OPERATOR_SQL,
+        {(s,): HE.read_cache.one_col("owner_id", found[s]["owner_id"]) if s in found else None for s in stuck},
+    )
+    configured.update(
+        {
+            bot: (HE.H._json(r["config"], {}) or cast("dict[Any, Any]", {})).get("runtime") or ""
+            for bot, r in found.items()
         }
-        cast(Any, prime)(c, cast(Any, readiness).CONFIG_SQL, {(s,): found.get(s) for s in part})
-        cast(Any, prime)(c, OPERATOR_SQL, {(s,): found.get(s) for s in part})
-        configured.update(
-            {
-                bot: (HE.H._json(r["config"], {}) or cast("dict[Any, Any]", {})).get("runtime") or ""
-                for bot, r in found.items()
-            }
-        )
+    )
     out: list[Any] = []
     for row in rows:
         label, reason = row["computer"], row["reason"]
@@ -1253,7 +1276,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                     else:
                         fix = HE._fix("Open Computers", "#/settings", "devices")
             else:
-                fix = HE._fix("Open bot settings", "#/settings", "bots")
+                fix = HE._fix("Open agent settings", "#/settings", "bots")
         elif reason == "cloud_machine":
             text = "Cloud machine: " + (row.get("problem") or "Starting")
             fix = HE._fix(*(HE.BILLING if row.get("problem") == "Out of credit" else HE.BOT_SETTINGS))
@@ -1332,23 +1355,36 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
 def holding_turns(c: Any, attempts: Any):
     """The running turns a computer due an update waits for, oldest first: which bot, since when and, unless private,
     which task, so a person can tell a real job from a turn that only waits on something elsewhere (TK-SHNKOY4E)."""
-    from .task_privacy import attempt_tasks  # pyright: ignore[reportUnknownVariableType] - untyped module
+    HE = _HE()
+    from .task_privacy import attempt_tasks, prime_attempts  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    names = {r["id"]: r["display_name"] or r["slug"] for r in c.execute("SELECT id,slug,display_name FROM bots")}
     out: list[Any] = []
+    if not attempts:
+        return out
+    names = {r["id"]: r["display_name"] or r["slug"] for r in HE.H.bots(c)}
+    own = {a["id"]: a["task_id"] for a in attempts if "task_id" in a.keys()}
+    for part in HE.H.chunks([a["id"] for a in attempts if a["id"] not in own]):
+        marks = ",".join("?" * len(part))
+        own.update(
+            {r["id"]: r["task_id"] for r in c.execute(f"SELECT id,task_id FROM attempts WHERE id IN ({marks})", part)}
+        )
+    cast(Any, prime_attempts)(c, [a["id"] for a in attempts])
+    # Each run's own task, then what it read.
+    carried = {
+        a["id"]: sorted(cast(Any, attempt_tasks)(c, a["id"]) | ({own[a["id"]]} if own.get(a["id"]) else set()))
+        for a in attempts
+    }
+    tasks: dict[Any, Any] = {}
+    for part in HE.H.chunks(sorted({tid for ids in carried.values() for tid in ids})):
+        marks = ",".join("?" * len(part))
+        for r in c.execute(f"SELECT id,title,updated_at FROM tasks WHERE id IN ({marks}) AND NOT private", part):
+            tasks[r["id"]] = r
     for a in attempts:
-        own = c.execute("SELECT task_id FROM attempts WHERE id=? AND task_id IS NOT NULL", (a["id"],)).fetchone()
-        ids = sorted(
-            cast(Any, attempt_tasks)(c, a["id"]) | ({own[0]} if own else set())
-        )  # the run's own task, then what it read
-        task = (
-            c.execute(
-                f"SELECT id,title FROM tasks WHERE id IN ({','.join('?' * len(ids))}) AND NOT private "
-                "ORDER BY updated_at DESC LIMIT 1",
-                ids,
-            ).fetchone()
-            if ids
-            else None
+        # `ORDER BY updated_at DESC LIMIT 1` over the ids in order: no time sorts last, and a tie keeps the first id.
+        task = max(
+            (tasks[tid] for tid in carried[a["id"]] if tid in tasks),
+            key=lambda r: (r["updated_at"] is not None, r["updated_at"] or ""),
+            default=None,
         )
         out.append(
             {
@@ -1367,16 +1403,21 @@ def visible_turns(c: Any, turns: Any, who: Any, auth: Any):
     """`turns` as this caller may see them: a bot whose activity they may not read is "another bot", and a task they
     may not read (private, or hidden by a bot's activity controls: auth.task_sql) is not named. Without `auth`,
     neither is named."""
+    HE = _HE()
     hidden = auth.unreadable_bots(c, who) if auth is not None else None
+    asked = {turn["task"] for turn in turns if hidden is not None and turn["bot"] not in hidden and turn["task"]}
+    allowed: set[Any] = set()
+    if auth is not None and asked:
+        task_sql = auth.task_sql(c, who)
+        for part in HE.H.chunks(sorted(asked)):
+            marks = ",".join("?" * len(part))
+            allowed.update(
+                r["id"] for r in c.execute(f"SELECT id FROM tasks WHERE id IN ({marks}) AND ({task_sql})", part)
+            )
     out: list[Any] = []
     for turn in turns:
         named = hidden is not None and turn["bot"] not in hidden
-        readable = bool(
-            named
-            and auth is not None  # `hidden`, and so `named`, is set only with auth
-            and turn["task"]
-            and c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({auth.task_sql(c, who)})", (turn["task"],)).fetchone()
-        )
+        readable = named and turn["task"] in allowed
         out.append(
             {**turn, "name": turn["name"] if named else "", **({} if readable else {"task": "", "task_title": ""})}
         )
@@ -1386,7 +1427,7 @@ def visible_turns(c: Any, turns: Any, who: Any, auth: Any):
 def _turn_words(turn: Any, titled: Any = True):
     title = turn["task_title"] if titled else ""
     on = f" on \u201c{title[:47] + '...' if len(title) > 50 else title}\u201d" if title else ""
-    whose = f"{turn['name']}'s turn" if turn["name"] else "another bot's turn"
+    whose = f"{turn['name']}'s turn" if turn["name"] else "another agent's turn"
     return f"{whose}{on} (running since {(turn['since'] or '')[11:16]} UTC)"
 
 

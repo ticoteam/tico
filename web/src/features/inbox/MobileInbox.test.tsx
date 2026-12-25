@@ -746,6 +746,27 @@ describe('mobile Inbox high-risk contracts', () => {
     expect(screen.getByRole('heading', { name: 'Original ask text?' })).toBeTruthy();
   });
 
+  it('shows a late thread summary above the thread, which stays mounted', async () => {
+    const thread: InboxItem = {
+      ...ask('late', 't-late'), item_ref: 'thread:m1', lane: 'threads', kind: 'thread', needs_id: undefined, requirement_id: undefined,
+      task_id: undefined, thread_id: 'm1', title: 'Lease', sender: 'human:ben',
+    };
+    let setCur!: (next: InboxItem) => void;
+    const Host = () => {
+      const [cur, set] = useState(thread);
+      setCur = set;
+      return <MobileInboxItem item={cur} triage={triage()} />;
+    };
+    renderInbox(<Host />);
+    const chat = await screen.findByTestId('chat');
+    act(() => setCur({ ...thread, rewrite: { ask: 'Renew the lease until June?', context: 'It ends in May.' } }));
+    expect(screen.getByRole('heading', { name: 'Lease' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show summary' }));
+    expect(screen.getByRole('heading', { name: 'Renew the lease until June?' })).toBeTruthy();
+    expect(screen.getByText('It ends in May.')).toBeTruthy();
+    expect(screen.getByTestId('chat')).toBe(chat);
+  });
+
   it('draws an update’s summary as a plain statement, adding no question or control, on the phone card alone', async () => {
     const summary = { ask: 'The March invoices were paid.', context: 'Nothing is needed from you.' };
     const update: InboxItem = {
@@ -869,7 +890,7 @@ describe('mobile Inbox high-risk contracts', () => {
     await waitFor(() => expect(screen.queryByRole('menuitem', { name: '5 min' })).toBeNull());
     expect(container.querySelector('.ibx-mob-name')?.textContent).toBe('You');
     expect(screen.getByRole('textbox', { name: 'Reply in chat' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Mark read' }).className).not.toContain('btn-primary');
+    expect(screen.getByRole('button', { name: 'Mark read' }).className).not.toContain('btn-fill');
 
     // Snooze writes mark and advances to Mail where shortcuts disappear.
     fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
@@ -913,5 +934,18 @@ describe('mobile Inbox high-risk contracts', () => {
     renderInbox(<InboxPage section="snoozed" />);
     await screen.findByRole('toolbar', { name: 'Triage' });
     expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
+  });
+
+  it('an empty Snoozed has no reply bar, so nothing covers the way to message; one with a card keeps it', async () => {
+    let items: InboxItem[] = [];
+    getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox(items) : {});
+    const { container } = renderInbox(<InboxPage section="snoozed" />);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Snoozed'));
+    await waitFor(() => expect(container.querySelector('.ibx-foot')).toBeNull());
+    cleanup();
+
+    items = [ask('r1', 't1')];
+    const full = renderInbox(<InboxPage section="snoozed" />);
+    await waitFor(() => expect(full.container.querySelector('.ibx-foot')).toBeTruthy());
   });
 });
