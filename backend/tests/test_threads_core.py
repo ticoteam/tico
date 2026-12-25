@@ -12,6 +12,7 @@ import time_machine
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import org_rule_check, threads
 from backend.auth import Auth
+from backend.modules.demo import demo_content
 from backend.store import H, Problem
 from backend.tests.demo_template import copy_demo
 from backend.tests.helpers.threads_migration_e2e import NOW, build, close, identities, open_store  # noqa: F401
@@ -20,10 +21,16 @@ from clients import sessions
 
 @pytest.fixture(scope="module")
 def demo_template(tmp_path_factory):
-    """Each worker that runs the demo-world test seeds once; its checks only open private copies of this directory."""
+    """Each worker that runs the demo-world test seeds once; its checks only open private copies of this directory.
+
+    The demo's past is seven weeks of the same finished tasks. Two hold every case these checks read: with two or seven,
+    each viewer meets the same kinds of thread, readable or not, with the same part in its task (owner, requester,
+    assignee), and the bots fall into the same classes. One week loses some bots' finished tasks."""
     # The function-scoped bot_ids_are_their_slugs fixture has not run during module setup.
     with pytest.MonkeyPatch.context() as monkeypatch, time_machine.travel(NOW, tick=False):
         monkeypatch.setattr(H, "new_bot_id", lambda slug: slug)
+        monkeypatch.setattr(demo_content, "PAST_WEEKS", 2)
+        monkeypatch.setattr(demo_content, "PAST_ONE_OFFS", demo_content.PAST_ONE_OFFS[-2:])
         return build("demo", tmp_path_factory.mktemp("threads-demo-template"))
 
 
