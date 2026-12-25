@@ -56,6 +56,8 @@ AVAILABILITY_PATH = "/api/v2/availability"
 AVAILABILITY_ROUTE = re.compile(
     AVAILABILITY_PATH + r"/[a-z0-9-]{2,60}/(slots|book|bookings/bk_[A-Za-z0-9_-]{8,48})", re.ASCII
 )
+# A booking is also read by the request_id its caller made it with.
+BOOKING_READ_ROUTE = re.compile(AVAILABILITY_PATH + r"/[a-z0-9-]{2,60}/bookings/[^/]{8,200}", re.ASCII)
 BOOKINGS_ROUTE = re.compile(AVAILABILITY_PATH + r"/[a-z0-9-]{2,60}/bookings", re.ASCII)
 AVAILABILITY_METHODS = frozenset({"GET", "POST", "PATCH", "DELETE"})
 FIELDS = (
@@ -73,6 +75,8 @@ FIELDS = (
 
 def allowed(scope, method, path):
     if scope == "availability":
+        if method == "GET" and BOOKING_READ_ROUTE.fullmatch(path):
+            return True
         return method in AVAILABILITY_METHODS and AVAILABILITY_ROUTE.fullmatch(path) is not None
     if scope == "bookings":
         return method == "GET" and BOOKINGS_ROUTE.fullmatch(path) is not None
@@ -92,7 +96,7 @@ def refusal(scope):
         return "An update key only checks for updates, starts one and reads its status and speed (" + UPDATE_PATH + ")"
     if scope == "availability":
         return (
-            "An availability key only reads open slots and books, moves or cancels a booking ("
+            "An availability key only reads open slots and books, reads, moves or cancels a booking ("
             + AVAILABILITY_PATH
             + "/<endpoint>/slots, /book and /bookings/<id>)"
         )

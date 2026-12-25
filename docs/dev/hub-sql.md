@@ -52,8 +52,8 @@ Reserved, never readable through SQL: `credentials`, `credential_keys`, `credent
 reviews), `runners` (credential hashes) with `runner_states` (what each computer reports on its beats) and the
 `runners_with_state` view,
 `human_tokens` (personal API token hashes), `service_keys` and `service_key_tasks` (service keys,
-[service-keys.md](../service-keys.md)), `availability_endpoints` and `availability_bookings` (guests' addresses and answers,
-[availability.md](../availability.md)), `enrollments`, `session_epochs`, `bot_session_epochs`, `settings_changes`, `backup_verified_blobs`, every
+[service-keys.md](../service-keys.md)), `availability_endpoints`, `availability_bookings` (guests' addresses and answers)
+and `availability_reminders` ([availability.md](../availability.md)), `enrollments`, `session_epochs`, `bot_session_epochs`, `settings_changes`, `backup_verified_blobs`, every
 `_litestream_*` table and every `sqlite_*` internal other than `sqlite_master`.
 
 ## Stable and unstable tables

@@ -56,9 +56,9 @@ tico availability update acme-demo --caller service:<key id>
 `create` shows the key (`tico_sk_...`) once; put it in the other app's secret store, on its server. Never ship it to a
 browser. `--caller` is the whole list, so name every caller you want to keep.
 
-The key can only read `/slots`, post to `/book`, and change `/bookings/{id}`, and only on endpoints that list it. It
-reaches nothing else in Tico: no tasks, no calendars, no list of endpoints, no list of bookings. An endpoint that does not
-list it answers `404`. For a system that reads the bookings, make a separate
+The key can only read `/slots`, post to `/book`, and read or change `/bookings/{id}`, and only on endpoints that list
+it. It reaches nothing else in Tico: no tasks, no calendars, no list of endpoints, no list of bookings. An endpoint that
+does not list it answers `404`. For a system that reads the bookings, make a separate
 [bookings key](service-keys.md#bookings-keys). To stop a key, take it off the list or revoke it
 (`tico service-key revoke <key id>`).
 
@@ -77,7 +77,12 @@ curl -sS "$API/book" -H "$AUTH" -H "Content-Type: application/json" \
        "start": "2026-12-01T18:00:00Z",
        "booker": {"email": "sam@shop.example", "name": "Sam", "time_zone": "America/Chicago"},
        "answers": {"units": "20+"},
+       "guests": ["kim@shop.example"],
+       "manage_url": "https://acme.example/demo/manage?id=6f1c2f0e-5d0f-4c7e-9a55-0b8a3f1f2d11",
        "context": {"campaign": "spring"}}'
+
+# Read it, by the request_id or the booking's id
+curl -sS "$API/bookings/6f1c2f0e-5d0f-4c7e-9a55-0b8a3f1f2d11" -H "$AUTH"
 
 # Move it
 curl -sS -X PATCH "$API/bookings/$BOOKING_ID" -H "$AUTH" -H "Content-Type: application/json" \
@@ -90,6 +95,18 @@ curl -sS -X DELETE "$API/bookings/$BOOKING_ID" -H "$AUTH" -H "Content-Type: appl
 
 `manage_token` comes back once, when the booking is made. Put it in the visitor's manage link; it keeps working after a
 move. A move makes a new booking: use the `booking.id` in its answer from then on.
+
+`guests` (up to 5 addresses) are invited beside the booker. `manage_url` is your own `https` page for this booking: it
+goes in the event's description as "Reschedule or cancel: ...", which everyone invited can read, and in reminders. Both
+stay with the booking when it moves.
+
+Reading a booking answers `id`, `status`, `start`, `end`, `host_id`, `host_name`, `meet_url`, `guests`, `manage_url` and
+`replaced_by`, never its `manage_token`. It is for the key or bot that made it, the endpoint's owner and the admins. You
+choose the `request_id` before you book, so a link holding it works from the start; after a move, `replaced_by` is the
+id of the booking it is now.
+
+For a link to one person's times, add `host` (`human:ben`, or `ben`) to `/slots` and to `/book`: only that host's times
+are listed, and nobody else takes the booking. One the endpoint does not have is a `422`.
 
 ### 4. Hear about bookings
 
@@ -142,12 +159,14 @@ For each request the model answers one of these:
 | hold | The time is kept for up to 30 minutes and the endpoint's `owner` gets a task. They run `tico availability approve` or `decline`; with no answer it is declined |
 | decline | Turned away. The caller gets `"status": "declined"` and no reason. A decline the model is unsure of is held instead |
 
-It may also name the host, out of those free at that time. With no preference the host with the fewest bookings in the
-last 7 days takes it. A public endpoint also declines requests that are clearly spam or that try to instruct the model.
+It may also name the host. When that host is not free at the time asked for, nothing is booked or held: the answer is
+`409 host_mismatch` with the host's own open times, or, when they have none left, a free host takes it. With no
+preference the free host with the fewest bookings in the last 7 days takes it. A public endpoint also declines requests
+that are clearly spam or that try to instruct the model.
 
-The model is given the endpoint's title and rules, the time, the free hosts' names with their local time and how many
-bookings they had in the last 7 days, and the booker's name, email domain and answers, marked as outside text. It never gets the email
-address or your `context`.
+The model is given the endpoint's title and rules, the time, the hosts' names with their local time, whether each is
+free and how many bookings the free ones had in the last 7 days, and the booker's name, email domain and answers, marked
+as outside text. It never gets the email address or your `context`.
 
 The model reads at most the first 16,000 characters of the name and answers; the booking keeps all of them.
 
@@ -168,6 +187,7 @@ ask the rules again.
 | `per_person` | `--per-person` | 1 | How many upcoming bookings one email address may hold here at a time, up to 10. Two of them never overlap |
 | `add_meet` | `--no-meet`, `--meet` | true | A Google Meet link on the event |
 | `questions` | `--questions-file` | none | What the form asks: `id`, `label`, `required`, `choices`, `max` (longest answer) |
+| `reminders` | | none | When the booker is reminded: `email_minutes_before` and `sms_minutes_before`, each up to 3 of 15, 60, 120, 1440 and 2880. Send both lists; one left out is emptied |
 
 The defaults are for new endpoints: one you already have keeps the values it was saved with. When two endpoints share a
 host, the longer of their two gaps is kept between their bookings.
@@ -198,6 +218,7 @@ calendar again before it is made.
 | `202`, `held` or `writing` | Waits for a person, or for Google to answer. `booking.created`, `confirmed` or `declined` tells you the rest | We will confirm by email |
 | `200`, `declined` | Turned away | A neutral message |
 | `409 slot_taken` | Somebody got there first; the next open times are in `slots`, beside `error` | Pick another time |
+| `409 host_mismatch` | The rules send this booking to a host who is busy then; `error` has the `message`, the `host` and their open `slots` | The message and those times |
 | `409 already_booked` | This address holds as many upcoming bookings here as `per_person` allows, or one that overlaps this time; `booking` has the id and start of the soonest, or of the one that overlaps | Offer to move it |
 | `422 validation` | A missing answer, an address that is not one, or a time that is not a slot | The message |
 | `429 limited` | Too many bookings; `retry_after` is in seconds | Try later |
@@ -218,6 +239,12 @@ against the address or the IP.
 - **Moving** keeps the host when they are free at the new time and changes their event. Otherwise another host's event is
   made first, then the old one removed. If the new time is taken the booking stays where it was.
 - **Cancelling** removes the event and Google tells the guests. Deleting the event in Google Calendar cancels the booking.
+- **Reminders** go to the booker, once each, when the time set in `reminders` comes while the booking stands; one made
+  later than that gets none. An email comes from the host's mailbox. A text needs a question with "phone" or "mobile" in
+  its label and an answer to it, and a Twilio [record integration](credential-vault.md) whose `TWILIO_PHONE_NUMBER`
+  setting is the number to send from. Both follow the company's sending policy, so under "Ask first" each waits for a
+  person's OK, and one still waiting when the booking is over, moved or cancelled is withdrawn. Ask for a guest's consent
+  to be texted on your own form.
 - **When Google refuses the event**, the time opens again and the endpoint's owner gets a task. `tico availability retry`
   tries once more.
 
@@ -232,12 +259,14 @@ tico availability update acme-demo --archive     # --restore brings it back
 ```
 
 In the web app, **Calendar > More > Booking link rules** shows the same settings: the length, the notice, the time between
-meetings, the week, bookings per person, the hosts, the questions, the rules, and whether it takes bookings.
+meetings, the week, bookings per person, the reminders, the hosts, the questions, the rules, and whether it takes
+bookings.
 
 ### Who may change what
 
 The owner and the admins change everything. The endpoint's own `owner` and the bots in its `callers` change its times and
-nothing else: `minutes`, `step`, `hours`, `buffer`, `min_notice_minutes` and `days_ahead`. In a shell:
+nothing else: `minutes`, `step`, `hours`, `buffer`, `min_notice_minutes` and `days_ahead`. The `owner` also sets its
+`reminders`. In a shell:
 
 ```sh
 tico availability set-times acme-demo --notice 240 --buffer 30 --hours 'mon,tue,wed 09:00-17:00 America/Chicago'

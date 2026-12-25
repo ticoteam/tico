@@ -57,11 +57,20 @@ class AvailabilityTimes(TypedDict):
 
 
 @answer
+class AvailabilityReminders(TypedDict):
+    """Minutes before a booking its booker is reminded"""
+
+    email_minutes_before: list[int]
+    sms_minutes_before: list[int]
+
+
+@answer
 class AvailabilityPolicy(AvailabilityTimes):
     per_person: int
     """upcoming bookings one email address may hold at a time"""
     add_meet: bool
     questions: list[AvailabilityQuestion]
+    reminders: AvailabilityReminders
 
 
 @answer
@@ -173,6 +182,27 @@ class AvailabilityBookingResult(TypedDict):
     booking: AvailabilityBooking
     created: NotRequired[bool]
     replaces: NotRequired[str]
+
+
+@answer
+class AvailabilityBookingDetail(TypedDict):
+    id: str
+    status: BookingStatus
+    start: str
+    end: str
+    host_id: str | None
+    """this and `host_name` once it is on the host's calendar"""
+    host_name: str | None
+    meet_url: str | None
+    guests: list[str]
+    manage_url: str | None
+    replaced_by: str | None
+    """the booking this one is now, after every move; null when it never moved"""
+
+
+@answer
+class AvailabilityBookingRead(TypedDict):
+    booking: AvailabilityBookingDetail
 
 
 @answer

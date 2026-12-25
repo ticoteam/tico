@@ -63,9 +63,10 @@ const person = (id: string, name: string, mine: boolean) => ({
 const ana = { id: 'human:ana', name: 'Ana Rivera' };
 const me = { id: 'human:me', name: 'Max Lee' };
 const link = (id: string, slug: string | null, hosts: unknown[], url: string | null) => ({ id, slug, title: `${id} intro`, url, minutes: 30, step: 15, hours: null, hosts, can_edit: true });
+const NO_REMINDERS = { email_minutes_before: [], sms_minutes_before: [] };
 const endpoint = (p: Record<string, unknown> = {}) => ({
   id: 'team', slug: 'team-intro', title: 'team intro', booking_url: 'https://book.acme.example/team', archived_at: null, can_manage: true, can_edit: true, hosts: [me, ana], rules: 'Only installers.',
-  policy: { minutes: 30, step: 15, buffer: 15, min_notice_minutes: 120, per_person: 1, hours: null, add_meet: true, questions: [{ id: 'units', label: 'How many units?', required: true, choices: null, max: 500 }] },
+  policy: { minutes: 30, step: 15, buffer: 15, min_notice_minutes: 120, per_person: 1, hours: null, add_meet: true, reminders: NO_REMINDERS, questions: [{ id: 'units', label: 'How many units?', required: true, choices: null, max: 500 }] },
   ...p,
 });
 
@@ -321,7 +322,7 @@ describe('a link’s rules', () => {
 
   it('leaves answers with a comma in them as they are until they are changed', async () => {
     const asked = { id: 'city', label: 'Which city?', required: false, choices: ['Austin, TX', 'Other'], max: 500 };
-    endpoints = [endpoint({ policy: { minutes: 30, step: 15, buffer: 15, min_notice_minutes: 120, per_person: 1, hours: null, add_meet: true, questions: [asked] } })];
+    endpoints = [endpoint({ policy: { minutes: 30, step: 15, buffer: 15, min_notice_minutes: 120, per_person: 1, hours: null, add_meet: true, reminders: NO_REMINDERS, questions: [asked] } })];
     const panel = await open();
     const box = panel.getByRole('textbox', { name: 'Answers to Which city?' }) as HTMLInputElement;
     fireEvent.focus(box);
@@ -346,6 +347,20 @@ describe('a link’s rules', () => {
     fireEvent.pointerDown(none, { pointerType: 'mouse' });
     fireEvent.click(none);
     await waitFor(() => expect(changes().map((c) => c.body)).toEqual([{ policy: { buffer: 0 } }]));
+  });
+
+  it('reminds bookers by email or text, keeping the times it does not show', async () => {
+    const reminders = { email_minutes_before: [60, 15], sms_minutes_before: [] };
+    endpoints = [endpoint({ can_edit: false, policy: { ...endpoint().policy, reminders } })];
+    const panel = await open();
+    const box = (name: string) => panel.getByRole('checkbox', { name });
+    expect(box('Email 1 hour before').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(box('Email 1 hour before'));
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    expect(changes()[0]?.body).toEqual({ policy: { reminders: { email_minutes_before: [15], sms_minutes_before: [] } } });
+    fireEvent.click(box('SMS 24 hours before'));
+    await waitFor(() => expect(changes()).toHaveLength(2));
+    expect(changes()[1]?.body).toEqual({ policy: { reminders: { email_minutes_before: [60, 15], sms_minutes_before: [1440] } } });
   });
 
   it('names a new question’s answer once, from its words', () => {
