@@ -7193,10 +7193,10 @@ print(json.dumps({'type':'result','subtype':'success','result':'Acme completed o
 async fn drain_cap_holds_a_fallback_turn_for_review_since_its_side_session_is_never_kept() {
     // Both harnesses resume after an interrupt; only the fallback's side session makes it unresumable.
     // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
-    let events = drain_cap_holds(json!({
+    let events = drain_cap_holds(json!({"config": {
         "runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot",
         "fallback": {"harness": "claude", "model": "synthetic-fallback"},
-        "primary_held": "2099-01-01T00:00:00Z"}))
+        "primary_held": "2099-01-01T00:00:00Z"}}))
     .await;
     assert!(
         events.iter().any(|e| e["payload"]["fallback"] == "claude"),
@@ -7206,15 +7206,21 @@ async fn drain_cap_holds_a_fallback_turn_for_review_since_its_side_session_is_ne
 
 #[tokio::test]
 async fn drain_cap_holds_a_stateless_chat_for_review_since_it_keeps_no_session() {
-    drain_cap_holds(
-        json!({"runtime": "claude", "harness": "claude", "model": "synthetic", "stateless": true}),
-    )
+    drain_cap_holds(json!({"config": {
+        "runtime": "claude", "harness": "claude", "model": "synthetic", "stateless": true}}))
+    .await;
+}
+
+#[tokio::test]
+async fn drain_cap_holds_a_run_beside_the_saved_session_for_review_since_its_thread_is_not_kept() {
+    drain_cap_holds(json!({"fresh_session": true, "config": {
+        "runtime": "claude", "harness": "claude", "model": "synthetic", "session": "bot"}}))
     .await;
 }
 
 /// Runs a turn that acted into an update drain's cap, checks it is held for review and not queued to continue, and
-/// returns its events.
-async fn drain_cap_holds(config: Value) -> Vec<Value> {
+/// returns its events. `claim` is merged into the turn's claim.
+async fn drain_cap_holds(claim: Value) -> Vec<Value> {
     let _controls = RunControls;
     let _home = PrivateHome::claude(true);
     RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
@@ -7250,8 +7256,14 @@ else:
         ])
     });
     HOST_CLAUDE.with(|on| on.set(true));
-    let attempt = json!({"id": "a-active", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
-                         "conversation": {"id": "c1"}, "message": {"refs": {}}, "config": config});
+    if claim["fresh_session"] == true {
+        // The conversation's saved session, which the run starts beside.
+        runner
+            .state
+            .save_session("ops", "bot", "claude", "older-session")
+            .unwrap();
+    }
+    let attempt = room_attempt("a-active", claim);
     let work = runner.clone().execute(attempt);
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
