@@ -7341,7 +7341,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_command_left_after_its_turn_ends_with_its_process_when_that_turn_is_to_end() {
         let rig = Rig::new();
-        let s = rig.settings(&[]);
+        let s = rig.settings(&[("ORPHAN", "1".into())]);
         let pool = Arc::new(Keeper::new(rig.dir.join("ended"), 4));
         let (host, mut rx) = rig.host_on(pool.clone());
         let thread = host.start_thread(&s);
@@ -7353,10 +7353,15 @@ for line in sys.stdin:
         assert!(pool.ran(&thread, "a1"), "its command still runs");
         assert_eq!(pool.working(), ["a1"]);
         let pid = rig.pid();
+        // A real child in agy's process group, as a command it runs is.
+        let child: i32 = rig.read(".orphan").trim().parse().unwrap();
         assert_eq!(pool.end_ran(&["another".into()]), 0);
-        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        assert_eq!(
+            unsafe { (libc::kill(pid, 0), libc::kill(child, 0)) },
+            (0, 0)
+        );
         assert_eq!(pool.end_ran(&["a1".into()]), 1);
-        assert!(gone(pid).await);
+        assert!(gone(pid).await && gone(child).await);
         assert!(pool.working().is_empty());
     }
 

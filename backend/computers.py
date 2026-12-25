@@ -9,6 +9,8 @@ def mark_revoked(c, runner_id, at=None, *, execution=None):
     from .compute_pool import REVOKING, changed, return_guests
     from .plan_exits import replace_retired
 
+    # Its next heartbeat is refused, so it never says that what its finished turns left running has ended.
+    c.execute("DELETE FROM kept_sessions WHERE runner_id=?", (runner_id,))
     if execution is not None:
         first = c.execute(
             "UPDATE burst_guests SET return_pending='revoke' WHERE runner_id=? AND return_pending<>'revoke' RETURNING bot",

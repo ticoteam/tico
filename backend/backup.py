@@ -492,6 +492,7 @@ def restore_snapshot(source, destination):
         )
         c.execute("UPDATE assignments SET generation=generation+1,updated_at=?,updated_by='keeper'", (now,))
         c.execute("UPDATE runners SET revoked_at=coalesce(revoked_at,?)", (now,))
+        c.execute("DELETE FROM kept_sessions")  # none of those computers reports in to end theirs
         c.execute("UPDATE enrollments SET expires_at=?", (now,))
         # An old backup must not resurrect a credential grant revoked after it was taken.
         c.execute("UPDATE credential_grants SET revoked_at=coalesce(revoked_at,?),revoked_by='recovery'", (now,))

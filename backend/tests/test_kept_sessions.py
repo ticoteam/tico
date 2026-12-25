@@ -131,6 +131,19 @@ def test_a_close_leaves_other_work_running(api, spared):
     assert "end_kept" not in beat(api, machine, attempt["id"])
 
 
+def test_a_removed_computer_leaves_nothing_to_stop(api):
+    machine, run, thread = chat_turn(api)
+    beat(api, machine, run)
+    post(api, "bots/ops/stop", {"run_id": run})
+    seq = newest(api)
+    post(api, f"computers/{machine['runner_id']}/revoke", {"confirm_assigned": True})
+    assert left(api, thread) == []
+    with api.app.state.store.read() as c:
+        moved = c.execute("SELECT kind FROM changes WHERE seq>? AND topic='threads'", (seq,)).fetchall()
+    assert ("bot_status",) in [tuple(row) for row in moved], "an open chat is told"
+    post(api, "bots/ops/stop", {"run_id": run}, expected=409)
+
+
 def test_a_computer_names_only_its_own_turns_and_an_older_one_names_none(api):
     machine, run, thread = chat_turn(api)
     other = runner(api, label="Other")

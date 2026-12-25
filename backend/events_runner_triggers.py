@@ -389,7 +389,6 @@ RUNNER_TRIGGERS: list[Trigger] = [
         _WORKTREE_LINK.format(row="OLD"),
         _tell("worktrees", _TASK_COMPUTERS.format(task="OLD.task_id") + " UNION SELECT OLD.computer_id"),
     ),
-    # Sign-ins, harness installs and quota reads a person asked this computer for, and Restart.
     # A Stop on what a finished turn left running: its computer ends it on its next heartbeat, asked for now.
     (
         "changes_runner_kept_sessions_stop",
@@ -398,6 +397,7 @@ RUNNER_TRIGGERS: list[Trigger] = [
         "NEW.stop_requested_at IS NOT NULL AND OLD.stop_requested_at IS NULL",
         _tell("kept_sessions", "SELECT NEW.runner_id AS rid"),
     ),
+    # Sign-ins, harness installs and quota reads a person asked this computer for, and Restart.
     ("changes_runner_logins_insert", "INSERT", "model_logins", None, _tell("logins", "SELECT NEW.runner_id AS rid")),
     ("changes_runner_logins_update", "UPDATE", "model_logins", None, _tell("logins", "SELECT NEW.runner_id AS rid")),
     (

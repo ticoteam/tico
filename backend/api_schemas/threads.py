@@ -347,7 +347,7 @@ SCHEMAS.update(
                     "drops a read older than the rows it holds",
                 },
             },
-            required=["bots", "left_running", "version"],
+            required=["bots", "version"],
         ),
         "ThreadReach": obj(
             {
