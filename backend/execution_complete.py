@@ -1548,7 +1548,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         # the bot's own work, its status and its Health finding to its own provider.
         hit = E.H.now()
         retry = E.H.shift(hit, seconds=E.reset_cooldown(c, aid, hit, E.LIMIT_COOLDOWN, body.limit_resets_at))  # pyright: ignore[reportUnknownMemberType] - untyped hubdb.shift
-        E.check_models.hold(c, check_task, runtime, retry)  # pyright: ignore[reportUnknownMemberType] - untyped check_models.hold
+        given = E.model_subscriptions.handed(c, aid, runtime)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped model_subscriptions.handed
+        plan_hold = (  # pyright: ignore[reportUnknownVariableType] - untyped login_holds.get
+            E.login_holds.get(c, "", E.login_holds.subscription_login(given["subscription_id"]), runtime)  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.get
+            if given and E.login_holds.sign_in_refused(body.failure)
+            else {}
+        )
+        if plan_hold:
+            # A plan whose sign-in was refused is held itself (after_turn above). That hold ends at a reconnect, and
+            # another plan ready for the check is taken at once; a time of the check's own would outlast both.
+            retry = plan_hold["until"]  # pyright: ignore[reportUnknownVariableType] - untyped login_holds.get
+        E.check_models.hold(c, check_task, runtime, hit if plan_hold else retry)  # pyright: ignore[reportUnknownMemberType] - untyped check_models.hold
         E.settle_status(
             c,
             row["bot_id"],

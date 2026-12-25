@@ -10,6 +10,7 @@ from backend import github, login_holds, task_engine
 from backend import never_stuck as NS
 from backend.store import H
 from backend.tests.helpers.api import claim, post
+from backend.tests.helpers.check_models import finish
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.login_holds import at, done
 from backend.tests.helpers.model_subscriptions import add, codex_file, company, machine, on, pick
@@ -162,3 +163,34 @@ def test_checks_and_a_new_task_that_arrive_during_the_hold_are_acted_on_after_it
         done(plan.api, plan.m, turn)
     assert len(ran) == len(set(ran)) == 2
     assert plan.pending() == plan.pending(review) == []
+
+
+def review_turn(plan):
+    """ops files a review of its own work on a Codex check model; the review's turn, handed out on the plan."""
+    first = plan.claim()
+    body = {"owner": "ops", "title": "Review the export", "parent": plan.task, "check_model": "codex:gpt-6.2-sol"}
+    post(plan.api, f"attempts/{first['id']}/started", {"thread_id": "ok-" + first["id"]}, plan.m["token"])
+    review = post(plan.api, "tasks", {**body, "body": "Read the diff."}, first["token"])["id"]
+    finish(plan.api, plan.m, first)
+    turn = plan.claim()
+    assert turn["task"]["id"] == review and turn["task"]["check"]["runtime"] == "codex"
+    return turn
+
+
+def test_a_review_on_a_check_model_starts_again_once_the_plan_is_reconnected(plan):
+    turn = review_turn(plan)
+    plan.refuse(turn)
+    plan.on(300)
+    assert plan.hold() and plan.claim() is None
+    plan.reconnect()
+    again = plan.claim()
+    assert again["job_id"] == turn["job_id"]
+
+
+def test_a_review_on_a_check_model_goes_to_a_spare_plan_at_once(api, monkeypatch):
+    plan = Plan(api, monkeypatch, spare=True)
+    turn = review_turn(plan)
+    plan.refuse(turn)
+    again = plan.claim()
+    assert again["job_id"] == turn["job_id"]
+    assert again["attempt_credential"]["id"] != turn["attempt_credential"]["id"]

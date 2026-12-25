@@ -489,6 +489,24 @@ impl Runner {
         let _ = self.state.append(aid, "diagnostic", &json!({"text": text}));
     }
 
+    /// A Codex plan's sign-in refused before its turn began (`hosts::failure::codex_routing_refused`): its code holds
+    /// the login on the server (backend/login_holds.py shared_failure), as a 401 that ends a turn does.
+    fn sign_in_refused(&self, aid: &str, drove: &mut Drove) {
+        let why = format!(
+            "{} (authentication_error)",
+            hosts::failure::CODEX_ROUTING_REFUSED
+        );
+        let said = json!({"error": why, "limit": false, "code": "api_error_401"});
+        let _ = self.state.append(aid, "error", &said);
+        drove.outcome = "failed".into();
+        drove.reply = why;
+        drove.retryable = false;
+        drove.failure = Some(
+            json!({"kind": hosts::failure::PERMISSION_ERROR, "code": "api_error_401",
+                                    "retryable": null, "capacity": false}),
+        );
+    }
+
     async fn stop_host(&self, host: &Host, aid: &str) {
         if let Host::Codex(codex) = host {
             for report in codex.finish_turn().await {

@@ -1177,23 +1177,8 @@ impl Runner {
                 );
                 unavailable = false;
             } else if crate::hosts::failure::codex_routing_refused(&e.text) {
-                // The plan's sign-in was refused before the turn began. Its code holds the login on the server
-                // (backend/login_holds.py shared_failure), as a 401 that ends a turn does; a fallback still runs it.
-                let why = format!(
-                    "{} (authentication_error)",
-                    crate::hosts::failure::CODEX_ROUTING_REFUSED
-                );
-                let _ = self.state.append(
-                    &aid,
-                    "error",
-                    &json!({"error": why, "limit": false, "code": "api_error_401"}),
-                );
-                drove.outcome = "failed".into();
-                drove.reply = why;
-                drove.retryable = false;
-                drove.failure = Some(
-                    json!({"kind": crate::hosts::failure::PERMISSION_ERROR, "code": "api_error_401", "retryable": null, "capacity": false}),
-                );
+                // The plan's sign-in was refused before the turn began; a fallback still runs it.
+                self.sign_in_refused(&aid, &mut drove);
                 unavailable = true;
             } else {
                 self.report_failure(
@@ -1291,6 +1276,8 @@ impl Runner {
         let mut hop_failed = false;
         // A fallback Codex's managed requirements refused to start, in plain words (hosts::failure::codex_requirement).
         let mut hop_refused: Option<String> = None;
+        // Whether the last fallback's own sign-in was refused before its turn: the turn ended on that login.
+        let mut hop_signed_out = false;
         while let (Some(hop), true, Some(base)) = (pending.take(), prepared, base_env.clone()) {
             tried.push(crate::fallback::slot(&hop.runtime, &hop.model));
             uses.push(hop.runtime.clone());
@@ -1308,6 +1295,7 @@ impl Runner {
             // What the turn came to before this hop: it stands again when the hop never started (below).
             let before_hop = std::mem::replace(&mut drove, Drove::interrupted());
             hop_refused = None;
+            hop_signed_out = false;
             let primary = Some(text_of(&config["harness"]))
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| runtime.clone());
@@ -1472,9 +1460,9 @@ impl Runner {
                     crate::continuity::Session::new(crate::continuity::FALLBACK_SIDE, None)
                 });
                 self.note_session(&aid, &bot, session.as_ref());
-                if held.is_some() {
-                    // The primary never started (its login was held by the server), so this host
-                    // acknowledges the turn instead, before it acts.
+                if held.is_some() || !flags.start_acknowledged.load(Ordering::SeqCst) {
+                    // The primary never started (its login was held by the server, or refused before the start), so
+                    // this host acknowledges the turn instead, before it acts.
                     unstopped(&flags)?;
                     self.start_fallback(&attempt, &flags, &th).await?;
                     acked = true;
@@ -1652,6 +1640,11 @@ impl Runner {
                         &format!("The fallback {} did not start: {why}", hop.harness),
                     );
                     hop_refused = Some(why);
+                } else if crate::hosts::failure::codex_routing_refused(&e.text) {
+                    // After the note naming the hop, so the server holds this login and not the primary's
+                    // (backend/login_holds.py chain).
+                    self.sign_in_refused(&aid, &mut drove);
+                    hop_signed_out = true;
                 } else {
                     self.diagnose(
                         &aid,
@@ -1692,16 +1685,27 @@ impl Runner {
                 );
                 pending = crate::gateway_relay::admit(next, vault.relay.is_some());
             }
-            if hop_refused.is_some() && held.is_none() && pending.is_none() {
+            // The primary's sign-in was refused before the start, and this fallback never started either: a run that
+            // only says it was interrupted would lose the refusal, and the next one would meet it again.
+            let never_ran = hop_failed
+                && !hop_signed_out
+                && !start_refused
+                && !flags.start_acknowledged.load(Ordering::SeqCst)
+                && before_hop.failure.is_some();
+            if (hop_refused.is_some() || never_ran) && held.is_none() && pending.is_none() {
                 // The fallback never started, so the turn is what it was before the hop: the primary's limit decides
                 // when it runs again, and the refusal is told in the run's errors above.
                 drove = before_hop;
                 fallback = None;
+                if never_ran {
+                    (auth_rejected, subscription_unavailable) = (None, None);
+                }
             }
         }
         // A fallback its managed requirements refused ran nothing, whether or not its thread had come up.
-        if let (Some(_), false, Some(f)) = (&held, acked && hop_refused.is_none(), fallback.clone())
-        {
+        // One whose own sign-in was refused ends the turn on that login, as a refusal mid-turn does.
+        let ended_there = hop_signed_out || acked && hop_refused.is_none();
+        if let (Some(_), false, Some(f)) = (&held, ended_there, fallback.clone()) {
             // Sent away from a held login, its fallback failed before it acknowledged the turn: nothing ran. It ends
             // like a turn with no fallback ready, so the server settles it unstarted and the bot waits out the hold
             // instead of the job being leased to the same fallback again and again.

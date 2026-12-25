@@ -320,6 +320,34 @@ def test_a_held_login_sends_the_turn_to_a_ready_fallback_and_waits_only_when_non
     assert claim(api, machine)["config"]["primary_held"] == hold["until"]
 
 
+def test_a_fallback_whose_sign_in_is_refused_before_it_starts_is_held_too(api, monkeypatch):
+    # The runner's report of it: runner-rs a_codex_fallback_whose_sign_in_is_refused_before_it_starts_names_its_own_login.
+    at(monkeypatch, "2026-10-19T01:46:47.000000Z")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    signed_in(api, machine, ["ops"], ["codex"])
+    post(api, "tasks", {"owner": "ops", "title": "Watch the release", "body": "Please do it."})
+    with api.app.state.store.transaction() as c:
+        BS.update(c, "ops", {"fallback": {"harness": "codex", "model": "gpt-6.2-sol"}})
+    first = claim(api, machine)
+    limit(api, machine, first)
+    turn = claim(api, machine)
+    assert turn["job_id"] == first["job_id"] and turn["config"]["primary_held"]
+    note = {"text": "fake login held (usage limit); running this turn on codex", "fallback": "codex"}
+    refused = {"error": "workspace routing discovery unauthorized (401)", "limit": False, "code": "api_error_401"}
+    rows = [{"seq": 1, "kind": "diagnostic", "payload": note}, {"seq": 2, "kind": "error", "payload": refused}]
+    post(api, f"attempts/{turn['id']}/events", {"events": rows}, machine["token"])
+    failure = {"kind": "permission_error", "code": "api_error_401", "retryable": None, "capacity": False}
+    ended = {"outcome": "failed", "last_seq": 2, "text": "", "primary_held": True, "fallback": "codex"}
+    post(api, f"attempts/{turn['id']}/complete", {**ended, "failure": failure}, machine["token"])
+    with api.app.state.store.read() as c:
+        assert login_holds.get(c, machine["runner_id"], "", "codex")["until"] > H.now()
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["streak"] == 1  # never tried, so as it was
+        jobs = c.execute("SELECT id FROM jobs WHERE state='queued' AND bot_id='ops'").fetchall()
+        assert [j[0] for j in jobs] == [first["job_id"]]
+    assert claim(api, machine) is None
+
+
 @pytest.mark.parametrize("alternate", [False, True])
 def test_a_same_login_named_fallback_uses_the_next_company_row_or_waits_without_a_lease(api, monkeypatch, alternate):
     from backend.execution import fallback_choice
