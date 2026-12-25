@@ -484,7 +484,8 @@ checks on that merge commit, and moves main only when they pass.
 - **A ready pull request from this repository** (GitHub-hosted): the selected Python tests, and every other
   job a queue group runs under the same conditions (the Caddy image, Rust lint, and the desktop app
   when the change reaches them), on each push, so a failure shows before the change is enqueued.
-  The plan decides which of those the change reaches, so a job it does not reach starts no VM: the web app's build,
+  The plan decides which of those the change reaches, so a job it does not reach starts no VM (the short `scope` job
+  decides the web, Rust lint, desktop and advisory jobs from the diff alone, so they start at once): the web app's build,
   lint run for a change under `web/` or to what the API types come from (on either side of the change); its tests run
   for a change under `web/` or to a file outside it that a web test reads by path: the vitest tests related to the
   changed scripts and those readers (`vitest related`), or the whole suite when a stylesheet, data file or config

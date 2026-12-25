@@ -2284,18 +2284,39 @@ def narrow_summary(record):
     return "\n".join(lines) + "\n"
 
 
+def changed_paths(event, base, head):
+    """(the base to check against, the paths a change counts as changing): what scope() and prepare() both start from."""
+    if event == "pull_request":
+        base = merge_parent(base)
+    changed = changed_files(base, head) if base else []
+    if base:
+        changed = sorted(set(changed) | set(script_changes(base, head, changed)))
+    return base, changed
+
+
+def scope(event, base, head="HEAD"):
+    """The jobs the diff alone decides: the web app's, and QUEUE_JOB_PATHS'. The plan maps and collects the Python tests
+    first, over a minute that these jobs need not wait for (pr-checks.yml `scope`)."""
+    base, changed = changed_paths(event, base, head)
+    web = web_plan(changed, event, base=base, head=head)
+    outputs = {job: str(on).lower() for job, on in queue_jobs(changed).items()}
+    outputs |= {"web": str(web["build"]).lower(), "web_tests": web["tests"]}
+    outputs |= {"web_shards": json.dumps(web["shards"]), "web_related": json.dumps(web["related"])}
+    print(json.dumps(outputs, indent=2))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    return outputs
+
+
 def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
     """`head` is the commit under test: the checkout for a pull request, the queue group's merge commit for a
     merge_group. A group's base is its own base sha, so it needs no merge_parent. `light` narrows the
     plan for an event in NARROW; any other event ignores it. A pull request or queue group collects only the files it
     selected (collect_files): the whole suite's collection, which held every plan back by about a minute, is the
     test collection job's (pr-checks.yml `collection`), beside the tests."""
-    if event == "pull_request":
-        base = merge_parent(base)
-    changed = changed_files(base, head) if base else []
+    base, changed = changed_paths(event, base, head)
     added = changed_files(base, head, only="A") if base else None
-    if base:
-        changed = sorted(set(changed) | set(script_changes(base, head, changed)))
     light = light and event in NARROW
     # One map for the selection and the narrowing; selection builds none for a change it answers without one.
     mapped = light and any(not unread(n) for n in changed)
@@ -2413,11 +2434,6 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write("matrix=" + json.dumps(plan["matrix"]) + "\n")
             stream.write("caddy=" + str(plan["caddy"]).lower() + "\n")
-            for job, on in plan["queue_jobs"].items():
-                stream.write(f"{job}={str(on).lower()}\n")
-            web = plan["web"]
-            stream.write(f"web={str(web['build']).lower()}\nweb_tests={web['tests']}\n")
-            stream.write("web_shards=" + json.dumps(web["shards"]) + "\n")
             stream.write(f"formal={str(plan['formal']).lower()}\n")
             stream.write(f"formal_rust={str(plan['formal_rust']).lower()}\n")
     if record is not None and os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -2936,6 +2952,10 @@ def main():
     plan.add_argument(
         "--light", action="store_true", help="narrow the plan for an event in NARROW (a pull request); others ignore it"
     )
+    lanes = sub.add_parser("scope", allow_abbrev=False, help="the jobs the diff alone decides, as step outputs")
+    lanes.add_argument("--event", required=True)
+    lanes.add_argument("--base", default="")
+    lanes.add_argument("--head", default="HEAD")
     execute = sub.add_parser("run", allow_abbrev=False)
     execute.add_argument("suite")
     execute.add_argument("--plan", default="ci-plan.json")
@@ -2987,6 +3007,9 @@ def main():
             file=sys.stderr,
         )
         return 2
+    if args.action == "scope":
+        scope(args.event, args.base, args.head)
+        return 0
     if args.action == "plan":
         prepare(args.event, args.base, args.output, args.timings, args.head, light=args.light)
     elif args.action == "collection":

@@ -1366,21 +1366,27 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
     gated = ("web-build", "web-lint", "web-tests", "formal", "rust-lint", "caddy-linux", "advisories", "desktop")
     for name in ("tests", *gated):
         assert ready in jobs[name]["if"], name
-    # Every job but the tests starts a VM only when the plan sees a change it reads.
-    for name, output in (
-        ("web-build", "web"),
-        ("web-lint", "web"),
-        ("formal", "formal"),
-        ("rust-lint", "rust_lint"),
-        ("advisories", "advisories"),
-        ("desktop", "desktop"),
-        ("caddy-linux", "caddy"),
+    # Every job but the tests starts a VM only for a change it reads. Those the diff alone decides wait for scope, which
+    # installs nothing; the rest need the plan's test map.
+    for name, decides, output in (
+        ("web-build", "scope", "web"),
+        ("web-lint", "scope", "web"),
+        ("formal", "plan", "formal"),
+        ("rust-lint", "scope", "rust_lint"),
+        ("advisories", "scope", "advisories"),
+        ("desktop", "scope", "desktop"),
+        ("caddy-linux", "plan", "caddy"),
     ):
-        assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
-    assert "needs.plan.outputs.web_tests != 'none'" in jobs["web-tests"]["if"]
-    assert all(jobs[name]["needs"] == "plan" for name in gated)
-    for output in ("web", "web_tests", "web_shards", "formal"):
-        assert jobs["plan"]["outputs"][output] == f"${{{{ steps.plan.outputs.{output} }}}}"
+        assert f"needs.{decides}.outputs.{output} == 'true'" in jobs[name]["if"], name
+        assert jobs[name]["needs"] == decides, name
+    assert (
+        "needs.scope.outputs.web_tests != 'none'" in jobs["web-tests"]["if"] and jobs["web-tests"]["needs"] == "scope"
+    )
+    assert "needs" not in jobs["scope"] and not any("install" in str(s.get("run", "")) for s in jobs["scope"]["steps"])
+    # A job reads another's output by name, and Actions gives a missing one as "": each name must exist.
+    text = (ROOT / checks.PR_WORKFLOW).read_text()
+    for decides, output in set(re.findall(r"needs\.(plan|scope)\.outputs\.(\w+)", text)):
+        assert jobs[decides]["outputs"][output] == f"${{{{ steps.{decides}.outputs.{output} }}}}", output
     # Only the cosmetic timing receipt (nothing waits on it) and the merge commit checks (a pull request's own static
     # checks job runs the same list on its head) run in the merge queue alone.
     for name in ("timings", "merge-checks", "release-owner"):
@@ -1520,11 +1526,11 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     assert exit_code({**passing, "plan": "skipped"}) == 0
     # When the plan selected a job, its skip fails checks on same-repo runs (cannot skip green), while a fork PR still
     # skips it. A plan that selected none skips it green.
-    assert env["NEED_DESKTOP"] == "${{ needs.plan.outputs.desktop }}"
+    assert env["NEED_DESKTOP"] == "${{ needs.scope.outputs.desktop }}"
     assert env["NEED_FORMAL"] == "${{ needs.plan.outputs.formal }}"
-    assert env["NEED_WEB"] == "${{ needs.plan.outputs.web }}"
+    assert env["NEED_WEB"] == "${{ needs.scope.outputs.web }}"
     assert (
-        env["NEED_WEB_TESTS"] == "${{ needs.plan.outputs.web_tests != '' && needs.plan.outputs.web_tests != 'none' }}"
+        env["NEED_WEB_TESTS"] == "${{ needs.scope.outputs.web_tests != '' && needs.scope.outputs.web_tests != 'none' }}"
     )
     for job, need in (
         ("desktop", "NEED_DESKTOP"),
@@ -2036,12 +2042,12 @@ def test_every_suite_with_results_uploads_them_split_contracts_lanes_included():
     assert not any("selection".startswith(prefix) for prefix in prefixes)
 
 
-def test_the_web_tests_job_runs_the_related_files_from_the_plan_or_its_shard_of_the_whole_suite(tmp_path):
+def test_the_web_tests_job_runs_the_related_files_from_scope_or_its_shard_of_the_whole_suite(tmp_path):
     job = workflow_jobs()["jobs"]["web-tests"]
-    assert job["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.web_shards) }}"
+    assert job["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.scope.outputs.web_shards) }}"
     step = next(step for step in job["steps"] if step.get("name") == "Web tests (vitest)")
     (tmp_path / "web").mkdir()
-    (tmp_path / "ci-plan.json").write_text(json.dumps({"web": {"related": ["src/a b.tsx", "src/c.ts"]}}))
+    assert step["env"]["RELATED"] == "${{ needs.scope.outputs.web_related }}"
     (tmp_path / "npx").write_text('#!/bin/sh\nprintf "%s|" "$@" > ../npx-args\n')
     (tmp_path / "npx").chmod(0o755)
     for mode, expected in (
@@ -2049,6 +2055,7 @@ def test_the_web_tests_job_runs_the_related_files_from_the_plan_or_its_shard_of_
         ("full", "--no-install|vitest|run|--shard=2/6|"),
     ):
         env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "MODE": mode, "SHARD": "2/6"}
+        env["RELATED"] = json.dumps(["src/a b.tsx", "src/c.ts"])
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, check=True, capture_output=True)
         assert (tmp_path / "npx-args").read_text() == expected, mode
 
@@ -2103,7 +2110,7 @@ def test_the_formal_gate_leaves_out_the_runner_traces_only_for_a_change_they_do_
                 assert checks.formal_rust([name]), f"{source.name} compiles in {name}: add it to FORMAL_RUST"
 
 
-def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkeypatch, mapped):
+def test_scope_writes_the_web_outputs_and_the_plan_the_formal_ones(tmp_path, monkeypatch, mapped):
     fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
@@ -2114,7 +2121,9 @@ def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkey
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     changed = ["web/src/data/held.ts"]
     plan = checks.prepare("pull_request", "base", tmp_path / "plan.json", head="HEAD", light=True)
+    checks.scope("pull_request", "base")
     written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert json.loads(written["web_related"]) == ["src/data/held.ts"]
     assert plan["web"]["related"] == ["src/data/held.ts"] and plan["formal"] is True
     assert written["web"] == "true" and written["web_tests"] == "related" and written["formal"] == "true"
     assert written["formal_rust"] == "false"  # held.ts is no input of the runner's traces
@@ -2157,7 +2166,7 @@ def test_queue_jobs_start_only_for_a_change_to_their_folders_and_all_start_for_a
     assert checks.queue_jobs([]) == dict.fromkeys(checks.QUEUE_JOB_PATHS, True)
 
 
-def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_merge_commit_without_a_static_vm(
+def test_scope_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_merge_commit_without_a_static_vm(
     tmp_path, monkeypatch, mapped
 ):
     fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
@@ -2171,23 +2180,23 @@ def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_me
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     plan = checks.prepare("merge_group", "queue-base", tmp_path / "plan.json", head="queue-head")
     assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
+    checks.scope("merge_group", "queue-base", "queue-head")
     lines = output.read_text().splitlines()
     assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(lines)
-    # A ready pull request runs the same jobs under the same conditions (PR checks == queue checks), so its plan writes
+    # A ready pull request runs the same jobs under the same conditions (PR checks == queue checks), so scope writes
     # the same outputs from its own diff.
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     output.write_text("")
-    plan = checks.prepare("pull_request", "pr-base", tmp_path / "plan.json")
-    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
+    checks.scope("pull_request", "pr-base")
     assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(output.read_text().splitlines())
 
     jobs = workflow_jobs()["jobs"]
-    outputs = jobs["plan"]["outputs"]
+    outputs = jobs["scope"]["outputs"]
     assert "desktop-app" not in jobs
     for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories"), ("desktop", "desktop")):
-        assert outputs[output_name] == f"${{{{ steps.plan.outputs.{output_name} }}}}", job
-        assert jobs[job]["needs"] == "plan", job
-        assert f"needs.plan.outputs.{output_name} == 'true'" in jobs[job]["if"], job
+        assert outputs[output_name] == f"${{{{ steps.scope.outputs.{output_name} }}}}", job
+        assert jobs[job]["needs"] == "scope", job
+        assert f"needs.scope.outputs.{output_name} == 'true'" in jobs[job]["if"], job
         # The plan decided: no step inside the job diffs the branch again.
         assert not any("git diff" in str(step.get("run", "")) for step in jobs[job]["steps"]), job
     assert jobs["desktop"]["env"]["ELECTRON_SKIP_BINARY_DOWNLOAD"] == "1"
