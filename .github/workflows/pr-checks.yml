@@ -167,6 +167,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-check-plan
+          overwrite: true  # a rerun's checks job otherwise can read the last attempt's file
           path: ci-plan.json
           retention-days: 7
       - name: Selection receipt
@@ -293,6 +294,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-${{ matrix.suite }}
+          overwrite: true  # a rerun's checks job otherwise can read the last attempt's file
           path: ci-results/*
           retention-days: 7
           if-no-files-found: warn
@@ -923,6 +925,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-caddy-linux-${{ matrix.arch }}
+          overwrite: true  # a rerun's checks job otherwise can read the last attempt's file
           path: ci-results/*
           retention-days: 7
           if-no-files-found: warn
