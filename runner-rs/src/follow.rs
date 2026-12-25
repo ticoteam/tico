@@ -1007,8 +1007,18 @@ pub fn shared() -> Option<&'static Follower> {
     SHARED.get()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A feature one test's server takes. The shared follower is every test's, and any of them may poll it.
+    pub static FEATURE_ON: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// Whether the server said it takes `name` (`runners/desired` features); false before it answered.
 pub fn feature(name: &str) -> bool {
+    #[cfg(test)]
+    if FEATURE_ON.with(|on| on.get()) == Some(name) {
+        return true;
+    }
     shared().is_some_and(|f| f.inner.lock().unwrap().features[name] == true)
 }
 

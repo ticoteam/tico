@@ -1758,19 +1758,16 @@ impl CodexHost {
         // process is not kept or handed on while the expired turn may still run there.
         // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
         let msg = with_kind(&r.err, r.text, true);
-        let error = format!(
+        // Its fields too, so the server holds the login however the 401 or 429 ended the turn.
+        let mut fields = terminal_failure(&r.err, &msg);
+        fields["error"] = json!(format!(
             "{msg} (Codex was still retrying {} minutes after its first retry notice, so the turn was ended)",
             RETRY_BUDGET.as_secs() / 60
-        );
+        ));
         self.end_turn(
             Some(&r.thread),
             Some(turn),
-            event(
-                "turn_failed",
-                Some(&r.thread),
-                Some(turn),
-                json!({"error": error, "limit": is_limit(&msg)}),
-            ),
+            event("turn_failed", Some(&r.thread), Some(turn), fields),
         );
         if let Err(e) = self.interrupt(&r.thread, turn).await {
             log(&format!(
@@ -3130,6 +3127,13 @@ fn codex_http_status(err: &Value) -> Option<u64> {
         Some("unauthorized") => return Some(401),
         Some("usageLimitExceeded" | "rateLimitExceeded") => return Some(429),
         _ => {}
+    }
+    if ["message", "additionalDetails"].iter().any(|k| {
+        err[*k]
+            .as_str()
+            .is_some_and(super::failure::codex_routing_refused)
+    }) {
+        return Some(401);
     }
     info.as_object()
         .and_then(|o| o.values().next())
@@ -4715,6 +4719,44 @@ for line in sys.stdin:
         let failed = sent(&mut rx, "turn_failed");
         let error = failed[0]["error"].as_str().unwrap();
         assert!(crate::hosts::is_auth_rejected_on("codex", error), "{error}");
+    }
+
+    /// Codex looks up a ChatGPT login's workspace before each model request, and a refused sign-in there comes as a plain
+    /// I/O error (codex-cli 0.180 `WorkspaceRoutingError::DiscoveryUnauthorized`): `codexErrorInfo` says only `other`,
+    /// and the 401 is in the words. It is that login refused all the same, whether Codex gave up or was still retrying.
+    #[tokio::test(start_paused = true)]
+    async fn a_401_from_workspace_routing_is_a_refused_sign_in() {
+        const REFUSED: &str = "workspace routing discovery unauthorized (401)";
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        let retrying = |turn: &str| {
+            json!({"method": "error", "params": {"threadId": "thr_w", "turnId": turn, "willRetry": true,
+                   "error": {"message": "Reconnecting... 1/5", "additionalDetails": REFUSED, "codexErrorInfo": "other"}}})
+        };
+        let ended = |turn: &str, text: &str| {
+            json!({"method": "turn/completed", "params": {"threadId": "thr_w", "turn": {"id": turn, "status": "failed",
+                   "error": {"message": text, "codexErrorInfo": "other"}}}})
+        };
+        notice(&host, retrying("turn_1")).await;
+        assert!(sent(&mut rx, "error")[0]["code"].is_null());
+        notice(&host, ended("turn_1", REFUSED)).await;
+        let gave_up = sent(&mut rx, "turn_failed");
+        notice(&host, retrying("turn_2")).await;
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let stalled = sent(&mut rx, "turn_failed");
+        for failed in [&gave_up, &stalled] {
+            assert_eq!(failed.len(), 1);
+            assert_eq!(failed[0]["code"], "api_error_401", "{failed:?}");
+            assert_eq!(failed[0]["class"], "permission_error");
+            assert_eq!(failed[0]["limit"], false);
+        }
+        // The lookup failing for another reason says nothing about the sign-in.
+        notice(
+            &host,
+            ended("turn_3", "workspace routing discovery timed out"),
+        )
+        .await;
+        assert!(sent(&mut rx, "turn_failed")[0]["code"].is_null());
     }
 
     #[tokio::test]

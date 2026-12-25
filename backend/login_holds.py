@@ -636,6 +636,11 @@ def shared_failure(failure):
     return field(failure, "code") in ("api_error_429", "api_error_401", "authentication_failed")
 
 
+def sign_in_refused(failure):
+    """The provider refused the login itself, rather than its usage."""
+    return field(failure, "code") in ("api_error_401", "authentication_failed")
+
+
 def turn_steps(c, attempt_id, runtime, result, *, structured=False):
     """The logins a finished turn ran on, in order, each [runtime, its first limit notice or None, limited]: `chain`,
     with what the runner's result says on top. A turn whose fallback ran with no note naming the hop (an older runner)

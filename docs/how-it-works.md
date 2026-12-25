@@ -392,7 +392,9 @@ and its task; one click releases that pause and the checks stay on.
 **A subscription usage limit.** A safe run that hits one is saved as retryable and interrupted with `limited` set, preserving its checkpoint and provider session, so
 the job stays queued and the bot shows *limited* while it waits on the login. A structured 429 rate limit or 401
 authentication failure can hold the provider login, shared by every bot using it. Tico saves the hold on the server
-and ends it at the provider's reset or after 30 minutes, whichever comes first.
+and ends it at the provider's reset or after 30 minutes, whichever comes first. Codex reports a ChatGPT plan's sign-in
+refused while it looks up the plan's workspace as a plain error with no status; the runner reads that one message as the
+401 it is, so the plan is held and its task keeps one turn waiting for the reconnect.
 
 A temporary capacity error can still take a runtime's own retry path. A Codex turn that ends this way without
 retrying it itself first goes on in its own thread with no new input, after 2, 4, 8, 16 and 30 seconds. A Stop, a lost

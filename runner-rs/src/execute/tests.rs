@@ -4447,6 +4447,10 @@ for line in sys.stdin:
         say({"id": i, "result": {"userAgent": m["ua"]} if m.get("ua") else {}})
     elif method == "thread/start" and m.get("thread") == "policy":
         say({"id": i, "error": {"code": -32600, "message": "invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite]"}})
+    elif method == "thread/start" and m.get("thread") == "signed_out_then_broken" and count("starts") > 1:
+        say({"id": i, "error": {"code": -32603, "message": "the thread store is locked"}})
+    elif method == "thread/start" and str(m.get("thread")).startswith("signed_out"):
+        say({"id": i, "error": {"code": -32603, "message": "workspace routing discovery unauthorized (401)"}})
     elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-%d" % count("threads")}}})
     elif method == "thread/resume":
@@ -5174,6 +5178,115 @@ async fn a_codex_managed_requirement_refusing_the_thread_fails_the_turn_with_its
     assert!(text.contains("sandbox mode `DangerFullAccess`"), "{text}");
     assert!(done.get("retryable").is_none(), "{done}");
     assert_eq!(rig.methods(), ["thread/start"]);
+}
+
+#[tokio::test]
+async fn a_codex_sign_in_refused_before_the_turn_starts_is_reported_as_the_refused_login() {
+    let rig = CodexRig::new().await;
+    crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+    let done = rig
+        .turn(0, json!({"thread": "signed_out"}), json!({}))
+        .await;
+    crate::follow::FEATURE_ON.with(|on| on.set(None));
+    // What the server holds the login on (backend/login_holds.py shared_failure): never a run merely cut off.
+    assert_eq!(done["outcome"], "failed", "{done}");
+    assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+    assert_eq!(done["failure"]["kind"], "permission_error", "{done}");
+    assert!(done.get("retryable").is_none(), "{done}");
+    // The event carries it too: when a fallback finishes the turn, that is what says which login was refused.
+    let seen = rig.seen.lock().unwrap().clone();
+    let errors: Vec<&Value> = seen
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/events"))
+        .flat_map(|(_, _, b)| b["events"].as_array().into_iter().flatten())
+        .filter(|e| e["kind"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["payload"]["code"], "api_error_401");
+    assert_eq!(rig.methods(), ["thread/start"]);
+}
+
+/// The requests one Codex rig turn made to the server, by the end of their path.
+fn asked(rig: &CodexRig, end: &str) -> usize {
+    posted(&rig.seen, &format!("/attempts/a-codex-0/{end}"))
+}
+
+fn pi_on(rig: &CodexRig, first: Option<&str>) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi");
+    if let Some(first) = first {
+        std::fs::copy(fixtures.join(first), rig.dir.join("fixture-0")).unwrap();
+    }
+    let pi = crate::hosts::pi::testing::fake(&rig.dir, &fixtures.join("turn.jsonl"));
+    HOST_COMMANDS.with(|commands| commands.borrow_mut().insert("pi".into(), pi));
+    for runtime in ["codex", "pi"] {
+        rig.runner.runtime_rows.lock().unwrap().insert(
+            runtime.into(),
+            json!({"installed": true, "authenticated": "ready"}),
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fallback_for_a_sign_in_refused_before_the_start_acknowledges_the_turn_before_it_acts() {
+    let rig = CodexRig::new().await;
+    pi_on(&rig, None);
+    let config = json!({"fallback": {"harness": "pi", "model": "kimi-k3"}});
+    let done = rig.turn(0, json!({"thread": "signed_out"}), config).await;
+    assert_eq!(done["outcome"], "completed", "{done}");
+    assert_eq!(done["fallback"], "pi", "{done}");
+    // The server takes neither the fallback's work nor its saved thread on a turn that never started.
+    assert_eq!(asked(&rig, "started"), 1);
+}
+
+#[tokio::test]
+async fn a_fallback_that_cannot_start_leaves_the_primarys_refused_sign_in_to_be_held() {
+    let rig = CodexRig::new().await;
+    crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+    // A harness this computer does not know runs as Codex, whose second thread cannot start.
+    let config = json!({"fallback": {"harness": "acme-missing", "model": "acme-1"}});
+    let done = rig
+        .turn(0, json!({"thread": "signed_out_then_broken"}), config)
+        .await;
+    crate::follow::FEATURE_ON.with(|on| on.set(None));
+    assert_eq!(asked(&rig, "started"), 0);
+    assert_eq!(done["outcome"], "failed", "{done}");
+    assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+    assert!(done.get("fallback").is_none(), "{done}");
+}
+
+#[tokio::test]
+async fn a_codex_fallback_whose_sign_in_is_refused_before_it_starts_names_its_own_login() {
+    // Its primary's login held by the server (never started), then out of quota on this turn (started).
+    for held in [true, false] {
+        let rig = CodexRig::new().await;
+        pi_on(&rig, (!held).then_some("error.jsonl"));
+        crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+        let mut config = json!({"runtime": "pi", "harness": "pi", "model": "kimi-k3",
+                                "fallback": {"harness": "codex", "model": "gpt-5.5"}});
+        if held {
+            config["primary_held"] = json!("2099-01-01T00:00:00Z");
+        }
+        let done = rig.turn(0, json!({"thread": "signed_out"}), config).await;
+        crate::follow::FEATURE_ON.with(|on| on.set(None));
+        assert_eq!(asked(&rig, "started"), usize::from(!held));
+        assert_eq!(done["outcome"], "failed", "{done}");
+        assert_eq!(done["fallback"], "codex", "{done}");
+        assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+        // The refusal comes after the note naming the hop, so login_holds.chain puts it on the fallback's login.
+        let seen = rig.seen.lock().unwrap().clone();
+        let events: Vec<&Value> = seen
+            .iter()
+            .filter(|(_, p, _)| p.ends_with("/attempts/a-codex-0/events"))
+            .flat_map(|(_, _, b)| b["events"].as_array().into_iter().flatten())
+            .collect();
+        let hop = events
+            .iter()
+            .position(|e| text_of(&e["payload"]["text"]).contains("running this turn on codex"));
+        let refused = events
+            .iter()
+            .position(|e| e["payload"]["code"] == "api_error_401");
+        assert!(hop.is_some() && hop < refused, "{events:?}");
+    }
 }
 
 #[tokio::test]

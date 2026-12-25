@@ -145,6 +145,15 @@ pub fn codex_requirement(text: &str) -> Option<(Failure, String)> {
     Some((failure, why))
 }
 
+/// Codex's own words for a 401 while it looks up a ChatGPT login's workspace (codex-cli 0.180
+/// `WorkspaceRoutingError::DiscoveryUnauthorized`). Codex passes it on as an I/O error, so no field carries the status:
+/// this one fixed phrase is the only place it says the sign-in was refused.
+pub const CODEX_ROUTING_REFUSED: &str = "workspace routing discovery unauthorized (401)";
+
+pub fn codex_routing_refused(text: &str) -> bool {
+    text.contains(CODEX_ROUTING_REFUSED)
+}
+
 /// The class an error's words alone show, for a harness that set no field.
 pub fn from_text(runtime: &str, text: &str) -> Failure {
     if too_large(text) {
