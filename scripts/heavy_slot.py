@@ -23,8 +23,8 @@ def slotted_command(env, argv, orig_argv, executable, os_name=os.name, targets=(
     """The command that re-runs this pytest inside a heavy-job slot, or None when it runs as it is.
 
     In a bot's turn (the runner sets HUB_BOT), and in a coding agent's session unless the run's targets (the paths
-    pytest parsed) are at most LOCAL_FILES test files: those are quick, and the agent waits for them. A person's own run is theirs to schedule.
-    Never on hosted CI, inside a slot already held (heavy.sh exports TICO_HEAVY_HELD, so full-suite.sh,
+    pytest parsed) are at most LOCAL_FILES test files: those are quick, and the agent waits for them. A person's own
+    run is theirs to schedule. Never on hosted CI, inside a slot already held (heavy.sh exports TICO_HEAVY_HELD, so full-suite.sh,
     release_checks.py and the re-run itself go straight on), in an xdist worker, or for pytest started by something
     other than its own command line (pytest.main in-process, where orig_argv is another program's). Listing tests
     runs nothing, so it never waits."""
