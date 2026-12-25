@@ -573,8 +573,9 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium webkit
       # Tests that build other Rust code still find a toolchain. Installed before the waits below, so it overlaps them.
+      # A python VM that needs no release binaries runs no test that builds Rust, so it keeps the image's own.
       - name: Install Rust
-        if: matrix.part != 'browser'
+        if: matrix.part != 'browser' && matrix.binaries != 'no'
         run: |
           rustup toolchain install 1.99 --profile minimal
           rustup default 1.99
