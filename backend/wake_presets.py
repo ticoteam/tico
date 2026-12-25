@@ -484,19 +484,23 @@ def fresh_session(job, *, stale_fork=False):
     )
 
 
-def paused(c, job):
-    """Whether a turn of this released job started and was paused, as an update does. Its later turns go on in the
-    session its conversation saved: a fresh one would begin the routine again and could repeat what it did. Any of its
-    turns counts, so one handed back before it started, or refused by a limit, does not lose the pause before it."""
-    if job["wake_class"] not in POLICY_CLASSES or not job["released"] or not job["attempt_id"]:
-        return False
+def paused_before(c, attempt_id):
+    """Whether any turn of this attempt's job started and was paused, as an update does. Any of its turns counts, so one
+    handed back before it started, or refused by a limit, does not lose the pause before it."""
     return bool(
-        c.execute(
+        attempt_id
+        and c.execute(
             "SELECT 1 FROM attempts p JOIN attempts a ON a.job_id=p.job_id WHERE p.id=? AND a.started_at IS NOT NULL "
             "AND a.state='interrupted' AND json_valid(a.result) AND json_extract(a.result,'$.yielded') LIMIT 1",
-            (job["attempt_id"],),
+            (attempt_id,),
         ).fetchone()
     )
+
+
+def paused(c, job):
+    """Whether this released job was paused partway (`paused_before`). Its later turns go on in the session its
+    conversation saved: a fresh one would begin the routine again and could repeat what it did."""
+    return job["wake_class"] in POLICY_CLASSES and bool(job["released"]) and paused_before(c, job["attempt_id"])
 
 
 def reported_session(kind, why):

@@ -36,6 +36,7 @@ def test_a_turn_that_gave_its_place_up_for_an_update_goes_back_in_the_queue_unan
     # It continues on the next claim, as the same work.
     again = claim(api, r)
     assert again["job_id"] == a["job_id"] and again["id"] != a["id"]
+    assert "paused partway by an update. Check what it already did" in again["message"]["body"]
 
 
 def test_a_person_stopping_a_turn_before_it_started_ends_it_unstarted(api):

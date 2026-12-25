@@ -156,8 +156,9 @@ The runner is a git checkout. When the server's release is newer, the runner:
    the start boundary prevents that turn from starting during the drain. A Git operation keeps its checkout lock
    until it finishes so the next runner does not inherit a lock. The runner resolves any start acknowledgement
    already in flight. An accepted turn gets five minutes to finish. One still running then is paused: its work and
-   session are saved, and it is queued to continue once the runner is back. A turn on a fallback model or in a side
-   session cannot continue that way and is held for review, so it gets twenty minutes. While claims are closed, the runner retries any
+   session are saved, and it is queued to continue once the runner is back. A turn on a fallback model, in a side
+   session, in a chat that keeps no session, or beside its conversation's saved session cannot continue that way and is
+   held for review, so it gets twenty minutes. While claims are closed, the runner retries any
    unanswered claim and hands back the lease it recovers. The first three planned hand-backs of a job return
    it immediately without counting against retry limits. Further hand-backs follow the usual pre-start retry policy.
    `drain_timeout_seconds` in `runner.json` replaces both limits. A requested Restart waits the same way.
