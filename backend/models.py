@@ -928,6 +928,9 @@ class Heartbeat(Contract):
     update: "RunnerUpdate | None" = None
     # A restart a person asked for that has not happened yet (runner-rs runner.rs): sent until the runner restarts.
     restart: "RunnerRestart | None" = None
+    # The finished turns whose kept harness process still runs a command, schedule or child agent they left
+    # (backend/kept_sessions.py); None from an older runner.
+    kept_sessions: list[ID] | None = Field(default=None, max_length=256)
 
 
 class RunnerRestart(Contract):

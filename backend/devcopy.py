@@ -143,6 +143,7 @@ EMPTY = (
     "cloud_machine_codes",
     "agent_pairings",
     "bot_sessions",
+    "kept_sessions",
     "session_epochs",
     "bot_session_epochs",
     "session_computers",

@@ -1041,6 +1041,7 @@ def timeline(
 
         out["bot_status_version"] = cast(Any, thread_bot_status).version(c, row)
         out["bot_status"] = cast(Any, thread_bot_status).status(c, v, row)
+        out["left_running"] = cast(Any, thread_bot_status).left_running(c, v, row)
     return out
 
 

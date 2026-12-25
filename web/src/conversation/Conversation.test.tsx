@@ -1864,6 +1864,21 @@ describe("a live reply's status and controls", () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   });
 
+  it('says what a finished turn left running, with a Stop for that run, until its computer has ended it', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    show();
+    const left = (...rows: Record<string, unknown>[]) => emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots: [], left_running: rows }]);
+    const row = { actor: 'bot:qa', name: 'QA Owner', run_id: 'r1', since: at(3), stopping: false };
+    left(row);
+    expect(screen.getByText('Still running in the background')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(posts.find((p) => p.url.endsWith('/stop'))).toEqual({ url: '/api/v2/bots/qa/stop', body: { run_id: 'r1' } }));
+    left({ ...row, run_id: 'r2', stopping: true });
+    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(true);
+    left();
+    expect(screen.queryByText('Still running in the background')).toBeNull();
+  });
+
   it('keeps showing the work under way when a newer message waits for its next turn, and says so', () => {
     show();
     emit('runs', [{ run_id: 'r1', conversation_id: T, bot_id: 'qa', state: 'running' }]);

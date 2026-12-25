@@ -27,14 +27,14 @@ import { useToday } from './useToday';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
 import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
-import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
+import { Face, LeftRunningLine, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { unnamedWords } from '@/lib/actors';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
 import { installConversationLive, isDmChanged, markRead, placeOf, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
-import { useReplying, type Answering, type ShownIn } from './replying';
+import { useLeftRunning, useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
@@ -439,6 +439,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const dm = !!directBot && variant !== 'task';
   const [sendingBot, setSendingBot] = useState<{ id: string; bot: string } | null>(null);
   const liveAnswering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
+  const left = useLeftRunning(id).filter((r) => dm && r.actor === directBot && !liveAnswering.some((a) => a.k === 'live' && a.r.bot === r.actor));
   const hasDirectStatus = !!directBot && liveAnswering.some((a) => (a.k === 'live' ? a.r.bot : a.bot) === directBot);
   const showDirectWait =
     !!directBot &&
@@ -1041,6 +1042,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
         )}
       </div>
       {foot}
+      {!hide && left.map((r) => <LeftRunningLine key={r.run_id} left={r} />)}
       {canReply && replyTo && myId && <Replying q={quoteFrom(replyTo)} me={myId} onDrop={() => setReplying(null)} />}
       {myId && canPost && laid && empty && (
         <div className="qchips">

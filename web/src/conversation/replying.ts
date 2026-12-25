@@ -4,7 +4,7 @@
 // the `runs` topic only writes the reply into the row whose run the status names.
 import { useQuery } from '@tanstack/react-query';
 import { liveQuery, liveText, THINKING, useRootOf, waitsQuery } from './queries';
-import type { BotWait, LiveRun } from './types';
+import type { BotWait, LeftRunning, LiveRun } from './types';
 
 /** What the chat draws for one agent answering: its reply being written (or that it got the message, `doing: 'wait'`),
     a line that something stops it, a line that it will see the message on its next turn or digest, or a line that its
@@ -92,4 +92,10 @@ export function useReplying(id: string, shown?: ShownIn, session?: string): Answ
   // the root's: one bot status for a thread and its sub-threads, as the stream sends it
   const { data: waits } = useQuery(waitsQuery(useRootOf(id)));
   return replyingRows(live, waits?.bots ?? [], shown, session);
+}
+
+/** What finished turns of the thread left running on their computer, which this reader may stop. */
+export function useLeftRunning(id: string): LeftRunning[] {
+  const { data } = useQuery(waitsQuery(useRootOf(id)));
+  return data?.left ?? [];
 }

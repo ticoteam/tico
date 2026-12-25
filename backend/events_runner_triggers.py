@@ -56,6 +56,7 @@ RUNNER_KINDS = (
     "browser_exit",
     "pushed",  # only to a computer that takes it (backend/github.py tell_pushed)
     "importers",  # only to a computer that takes relay hints (RELAY_HINTS; backend/modules/channels/calls/meeting_importers.py)
+    "kept_sessions",  # only to a computer that reported one, so one that knows the kind (backend/kept_sessions.py)
 )
 # A computer that advertises this capability is told when its meeting importers change (`importers`), and trusts the
 # `config` rows below to cover the company config its harness relay reads (the Gateway connection too:
@@ -387,6 +388,14 @@ RUNNER_TRIGGERS: list[Trigger] = [
         "task_links",
         _WORKTREE_LINK.format(row="OLD"),
         _tell("worktrees", _TASK_COMPUTERS.format(task="OLD.task_id") + " UNION SELECT OLD.computer_id"),
+    ),
+    # A Stop on what a finished turn left running: its computer ends it on its next heartbeat, asked for now.
+    (
+        "changes_runner_kept_sessions_stop",
+        "UPDATE",
+        "kept_sessions",
+        "NEW.stop_requested_at IS NOT NULL AND OLD.stop_requested_at IS NULL",
+        _tell("kept_sessions", "SELECT NEW.runner_id AS rid"),
     ),
     # Sign-ins, harness installs and quota reads a person asked this computer for, and Restart.
     ("changes_runner_logins_insert", "INSERT", "model_logins", None, _tell("logins", "SELECT NEW.runner_id AS rid")),

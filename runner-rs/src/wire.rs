@@ -46,6 +46,8 @@ pub struct HeartbeatAnswer {
     pub restart: Option<bool>,
     /// Every job this computer should be running (crate::jobs); absent from a server that has none to give.
     pub compute_jobs: Option<Vec<ListedJob>>,
+    /// The finished turns whose kept session ends now (crate::keeper `end_ran`); absent when there is none.
+    pub end_kept: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -114,7 +114,8 @@ pub fn channels(kind: &str) -> &'static [&'static str] {
         "credentials" => &["sync", "keys"],
         "config" => &["sync", "config"],
         "worktrees" | "restart" | "performance" | "browser_exit" => &["heartbeat"],
-        "capacity" => &["heartbeat"],
+        // `kept_sessions`: one this computer keeps is to end; the heartbeat's answer says which (keeper.rs).
+        "capacity" | "kept_sessions" => &["heartbeat"],
         "logins" => &["logins"],
         "harness_actions" => &["harness"],
         "credential_imports" => &["imports"],
@@ -941,6 +942,7 @@ mod tests {
         assert_eq!(channels("config"), &["sync", "config"]);
         assert_eq!(channels("credentials"), &["sync", "keys"]);
         assert_eq!(channels("capacity"), &["heartbeat"]);
+        assert_eq!(channels("kept_sessions"), &["heartbeat"]);
         assert_eq!(channels("something new"), ALL);
         let e = Events::new();
         e.dispatch(

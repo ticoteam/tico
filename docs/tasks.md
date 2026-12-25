@@ -262,7 +262,7 @@ or `message send`. It checks one text-only request with the words you plan to se
 they were, even when sending would open a new chat. Company rules can still run their usual metered checks.
 
 Close takes a task out of the pipeline from any stage, with a reason from a bot. "Declined" is Closed with a reason.
-Closing stops work still running on the task and closes its open sub-tasks. Done does not finish sub-tasks.
+Closing stops work still running on the task, with any command a finished turn on it left running, and closes its open sub-tasks. Done does not finish sub-tasks.
 
 ```sh
 tico task done <id> -m "Sent the invoices" --version N

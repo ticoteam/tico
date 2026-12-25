@@ -319,9 +319,28 @@ SCHEMAS.update(
             },
             required=["wake_id", "retry_id", "job_id", "state", "at"],
         ),
+        "ThreadLeftRunning": obj(
+            {
+                "actor": "s",
+                "name": "s",
+                "run_id": {"type": "string", "description": "The finished run, which `POST /bots/{bot}/stop` takes"},
+                "since": "s",
+                "stopping": {
+                    "type": "boolean",
+                    "description": "A Stop was asked for and its computer has not ended it",
+                },
+            },
+            required=["actor", "name", "run_id", "since", "stopping"],
+        ),
         "ThreadBotStatus": obj(
             {
                 "bots": items(ref("ThreadBotStatusRow")),
+                "left_running": {
+                    "type": "array",
+                    "items": ref("ThreadLeftRunning"),
+                    "description": "Finished runs that left a command running on their computer, for a reader who may "
+                    "stop the bot",
+                },
                 "version": {
                     "type": "integer",
                     "description": "The seq of the root's newest status change when read (0 before any): a client "
@@ -364,6 +383,11 @@ SCHEMAS.update(
                     "type": "array",
                     "items": ref("ThreadBotStatusRow"),
                     "description": "First page only: the bots the root waits on, as `GET .../bot-status` gives them",
+                },
+                "left_running": {
+                    "type": "array",
+                    "items": ref("ThreadLeftRunning"),
+                    "description": "First page only: as `GET .../bot-status` gives it",
                 },
                 "bot_status_version": {"type": "integer", "description": "First page only: `bot_status`'s `version`"},
                 "read_marks": {

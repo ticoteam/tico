@@ -34,7 +34,7 @@ import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
 import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace, withdrawMentions } from './queries';
 import type { WakeRetry } from './replying';
-import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
+import type { BotFix, ChatMessage, LeftRunning, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
 
 export interface Who {
@@ -928,10 +928,21 @@ function RunSteps({ run }: { run: string }) {
   );
 }
 
+/** A finished turn left a command running on the agent's computer: said over the box of its DM, with a Stop. */
+export function LeftRunningLine({ left }: { left: LeftRunning }) {
+  return (
+    <div className="live-acts" role="status">
+      <span>Still running in the background</span>
+      <StopRun bot={left.actor} run={left.run_id} asked={left.stopping} />
+    </div>
+  );
+}
+
 /** A Stop on a DM's live row: busy ("Stopping…") from the press until the run ends and its row goes; a refusal is said
-    under it (only a person who manages the agent may stop it). */
-function StopRun({ bot, run }: { bot: string; run: string }) {
-  const [stopping, setStopping] = useState(false);
+    under it (only a person who manages the agent may stop it). `asked`: the server already has a Stop for it. */
+function StopRun({ bot, run, asked = false }: { bot: string; run: string; asked?: boolean }) {
+  const [pressing, setStopping] = useState(false);
+  const stopping = pressing || asked;
   const [refused, setRefused] = useState('');
   // a second press before the busy state draws sends no second stop
   const pressed = useRef(false);

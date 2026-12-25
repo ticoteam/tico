@@ -131,6 +131,28 @@ THREAD_TRIGGERS: list[Trigger] = [
         _changed("state"),
         _bot_status(_RUN_ROOT.format(aid="NEW.id")),
     ),
+    # What a finished turn left running (backend/kept_sessions.py): it began, was asked to stop, or ended.
+    (
+        "changes_threads_bot_status_kept_insert",
+        "INSERT",
+        "kept_sessions",
+        None,
+        _bot_status(_RUN_ROOT.format(aid="NEW.attempt_id")),
+    ),
+    (
+        "changes_threads_bot_status_kept_update",
+        "UPDATE",
+        "kept_sessions",
+        _changed("stop_requested_at"),
+        _bot_status(_RUN_ROOT.format(aid="NEW.attempt_id")),
+    ),
+    (
+        "changes_threads_bot_status_kept_delete",
+        "DELETE",
+        "kept_sessions",
+        None,
+        _bot_status(_RUN_ROOT.format(aid="OLD.attempt_id")),
+    ),
     (
         "changes_threads_bot_status_jobs",
         "UPDATE",

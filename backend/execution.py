@@ -27,6 +27,7 @@ from . import (
     updates_chat,
     gateway_connection,
     inbox_isolation as inbox_isolation,
+    kept_sessions,
     login_holds,
     models_preset,
     providers,
@@ -850,8 +851,8 @@ def end_task_work(c, actor, task_id, status):
     canceled as an obsolete notice is (suppress_notice), and every leased or running turn on it is asked to stop as a
     person's Stop asks (request_stop). That turn's answer is then filed, not posted (complete). The turn that makes the
     close is never stopped: its run's token made the request (H.RUN). "Its work" is the task the claim reads for a
-    message (work_task_id), so a notice that is only news about a task is not work on it. Returns (turns stopped,
-    runs canceled)."""
+    message (work_task_id), so a notice that is only news about a task is not work on it. What its finished turns left
+    running on their computer ends too (kept_sessions.tell_closed). Returns (turns stopped, runs canceled)."""
     if not (H._has_table(c, "jobs") and H._has_table(c, "attempts")):
         return 0, 0
     turn = H.RUN.get() or ""
@@ -885,6 +886,7 @@ def end_task_work(c, actor, task_id, status):
             continue
         request_stop(c, actor, turn_row["id"], turn_row["bot_id"], {"task": task_id, "ended": status})
         stopped += 1
+    kept_sessions.tell_closed(c, task_id)
     return stopped, canceled
 
 
@@ -2784,7 +2786,8 @@ class Execution:
         """A person who manages the bot asks its running turn to stop. The runner interrupts the turn
         when it next renews the lease, and `complete` settles it as stopped rather than held for review.
         A turn whose lease already lapsed can be stopped by its id too: its late answer is then filed, not
-        posted, and its job ends stopped rather than resumed.
+        posted, and its job ends stopped rather than resumed. A turn that ended but left a command running on its
+        computer has that ended (backend/kept_sessions.py).
 
         With `redirect`, the caller's own message still queued in a conversation that turn works in is
         claimed first once it ends, so the next turn starts with it in the same session (Stop and redirect,
@@ -2818,6 +2821,10 @@ class Execution:
                 and c.execute("SELECT 1 FROM events WHERE action='job.held' AND target=?", (attempt_id,)).fetchone()
             ):
                 raise Problem("held", "This run is held for review: resume or dismiss it there", 409)
+        if not rows and not redirect:
+            left = kept_sessions.stop(c, who.actor, bot, attempt_id)
+            if left:
+                return {"attempt_id": left, "stopping": True}
         if not rows:
             raise Problem("not_running", "This bot is not running that turn", 409)
         if len(rows) > 1:

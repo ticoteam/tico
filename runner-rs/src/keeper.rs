@@ -16,6 +16,10 @@
 //! thread's next turn starts it differently (the inputs that changed are logged by name), and when the runner stops.
 //! The runner prunes every `PRUNE_EVERY`, and a turn never takes one past its time. A released conversation comes back
 //! by the harness's native resume on the thread's next message.
+//!
+//! A person's Stop after the turn, and the close of its task, end one that background work holds: the heartbeat names
+//! each such session by the last turn it ran (`Keeper::working`) and the answer the ones to end (`Keeper::end_ran`,
+//! backend/kept_sessions.py). Named by the turn, so a later turn's session is never stopped for an earlier one's.
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -110,6 +114,8 @@ impl Inputs {
 /// One kept session.
 struct Kept {
     id: u64,
+    /// The last turn it ran (`Keeper::ran`).
+    attempt: Option<String>,
     thread: String,
     key: Inputs,
     used: Instant,
@@ -309,6 +315,7 @@ impl Keeper {
         let task = tokio::spawn(Box::new(session).park(parked));
         let kept = Kept {
             id,
+            attempt: None,
             thread: thread.to_string(),
             key,
             used: Instant::now(),
@@ -329,6 +336,57 @@ impl Keeper {
         self.end_later(self.take_out(Instant::now(), false, None));
     }
 
+    /// Attempt `attempt` was the last turn of the session kept for `thread`. Whether what it left still runs.
+    pub fn ran(&self, thread: &str, attempt: &str) -> bool {
+        let background = {
+            let mut state = lock(&self.state);
+            let Some(k) = state.kept.get_mut(thread) else {
+                return false;
+            };
+            k.attempt = Some(attempt.to_string());
+            k.background.clone()
+        };
+        background.is_some_and(|busy| busy())
+    }
+
+    /// The last turn of each kept session whose background work still runs, sorted. The probes run outside the lock:
+    /// each takes its host's own.
+    pub fn working(&self) -> Vec<String> {
+        let probes: Vec<(String, Probe)> = lock(&self.state)
+            .kept
+            .values()
+            .filter_map(|k| Some((k.attempt.clone()?, k.background.clone()?)))
+            .collect();
+        let mut out: Vec<String> = probes
+            .into_iter()
+            .filter(|(_, busy)| busy())
+            .map(|(attempt, _)| attempt)
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Stop the sessions whose last turn is one of `attempts`, in the background (`prune_later`). How many.
+    pub fn end_ran(&self, attempts: &[String]) -> usize {
+        let ending: Vec<(Kept, Ending)> = {
+            let mut state = lock(&self.state);
+            let threads: Vec<String> = state
+                .kept
+                .iter()
+                .filter(|(_, k)| k.attempt.as_ref().is_some_and(|a| attempts.contains(a)))
+                .map(|(thread, _)| thread.clone())
+                .collect();
+            let out = threads
+                .iter()
+                .filter_map(|t| state.kept.remove(t))
+                .collect();
+            self.counted(&mut state, out)
+        };
+        let n = ending.len();
+        self.end_later(ending);
+        n
+    }
+
     /// The sessions to stop as of `now` (`overdue`), after `put` is kept in place of the one it replaces, taken out of
     /// `kept` and counted ending for their threads in the same critical section (`settled`).
     fn take_out(&self, now: Instant, close: bool, put: Option<Kept>) -> Vec<(Kept, Ending)> {
@@ -338,6 +396,11 @@ impl Keeper {
             out.extend(state.kept.insert(k.thread.clone(), k));
         }
         out.extend(self.overdue(&mut state.kept, now, close));
+        self.counted(&mut state, out)
+    }
+
+    /// `out`, just taken out of `state.kept`, each counted ending for its thread.
+    fn counted(&self, state: &mut State, out: Vec<Kept>) -> Vec<(Kept, Ending)> {
         out.into_iter()
             .map(|k| {
                 *state.ending.entry(k.thread.clone()).or_default() += 1;
@@ -607,6 +670,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_session_an_ended_turn_left_working_is_named_and_ended() {
+        let k = keeper();
+        let (one, two, quiet) = (Fake::default(), Fake::default(), Fake::default());
+        one.busy.store(true, Ordering::SeqCst);
+        two.busy.store(true, Ordering::SeqCst);
+        let (stopped, other) = (one.stopped.clone(), two.stopped.clone());
+        k.put("t1", key("a"), one, None).await;
+        k.put("t2", key("a"), two, None).await;
+        k.put("t3", key("a"), quiet, None).await;
+        assert!(k.working().is_empty(), "no turn named yet");
+        assert!(k.ran("t2", "a2") && k.ran("t1", "a1"));
+        assert!(!k.ran("t3", "a3") && !k.ran("gone", "a4"));
+        assert_eq!(k.working(), ["a1", "a2"]);
+        // A later turn took the thread's session back: an end asked of the earlier one no longer reaches it.
+        let back: Fake = k.take("t2", &key("a"), "t").await.unwrap();
+        k.put("t2", key("a"), back, None).await;
+        assert!(k.ran("t2", "a5"));
+        assert_eq!(k.end_ran(&["a1".into(), "a2".into()]), 1);
+        assert_eq!(k.working(), ["a5"]);
+        // The thread's next turn waits for that stop, as for any other.
+        assert!(k.take::<Fake>("t1", &key("a"), "t").await.is_none());
+        assert!(stopped.load(Ordering::SeqCst) && !other.load(Ordering::SeqCst));
+        k.prune(true).await;
+    }
+
+    #[tokio::test]
     async fn a_thread_taken_after_two_replacements_waits_for_both_stops() {
         let k = keeper();
         let (slow, fast) = (
@@ -748,6 +837,7 @@ mod tests {
         lock(&k.state).kept.insert(
             "thread-1".into(),
             Kept {
+                attempt: None,
                 id: 99,
                 thread: "thread-1".into(),
                 key: key("a"),

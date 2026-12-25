@@ -1670,6 +1670,7 @@ def _threads(view, rows, threads_scope=()):
             if entry["root_id"] in viewed:
                 entry["version"] = thread_bot_status.version(view.c, found)
                 entry["bots"] = thread_bot_status.status(view.c, view.reader, found)
+                entry["left_running"] = thread_bot_status.left_running(view.c, view.reader, found)
         elif kind == "routed":
             message = H.message(view.c, ref) if ref else None
             if not message or not threads.message_readable(view.c, view.reader, message, thread_checked=True):
@@ -3120,8 +3121,8 @@ EVENTS_DESCRIPTION = (
     "(how many of the messages it stands for are unread for the viewer: add that many) and `thread` (`id`, `title`, "
     "`name`, `audience`, `root_id`, `parent_id`, `kind`, `last_message_at`, and `dm_with`/`dm_with_count` for a DM), "
     "so a list bumps its row, or adds one it does not hold, without reading it again; `pinned` carries `actor`, `pinned` and `pinned_for_everyone`; `bot_status` (to the "
-    "root's readers, at most one a run step every 1 s) carries `bots`, the root's whole list as "
-    "`GET /api/v2/threads/{thread_id}/bot-status` gives it; `routed` carries `message_id` and `routed`.\n"
+    "root's readers, at most one a run step every 1 s) carries `bots` and `left_running`, the "
+    "root's whole lists as `GET /api/v2/threads/{thread_id}/bot-status` gives them; `routed` carries `message_id` and `routed`.\n"
     "- `needs`: the viewer's own Needs-you `count`, `plate_count` and `items` (as `GET /api/v2/needs-you`; a mention "
     "item carries `message_id`, `conversation_id` and its thread's `root_id`), whenever anything on it may have moved. "
     "With `needs=changes`: `count`, `plate_count`, `version`, each bot's count (`bots`), each stage's count (`stages`), counts by kind (`by_kind`), "
