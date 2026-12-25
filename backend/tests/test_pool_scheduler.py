@@ -856,9 +856,11 @@ def test_a_full_owned_machine_counts_only_ready_jobs_in_pool_pressure(cloud):
     host(api, pid, local, "ops")
     saturate_base(api, cloud.store, local)
     post(api, "chat/ops", {"text": "Waiting to review"})
-    at = cloud.at[0] + CM.BURST_WAIT + 1
     with cloud.store.transaction() as c:
-        assert pressure.queued_at_capacity(c, cloud.at[0], cloud.execution) == set()
+        # The job carries the real clock's time, so count from it: the fake clock stopped when the test began.
+        (queued,) = c.execute("SELECT MAX(created_at) FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()
+        at = CM.epoch(queued) + CM.BURST_WAIT + 1
+        assert pressure.queued_at_capacity(c, at - 2, cloud.execution) == set()
         assert pressure.queued_at_capacity(c, at, cloud.execution) == {pid}
         c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
         assert pressure.queued_at_capacity(c, at, cloud.execution) == set()
