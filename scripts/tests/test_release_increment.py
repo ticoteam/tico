@@ -539,8 +539,8 @@ def test_a_large_contracts_lane_splits_into_timed_vms_and_a_small_one_keeps_its_
     tables = {"seconds": {name: 100.0 for name in files}, "slow": set(files)}
     jobs = ri.build_jobs([], files, False, [], False, tables)
     names = [job["name"] for job in jobs]
-    # 2000 one-worker seconds in VMs of WORKERS x (target - setup) = 360 of them: six VMs of about 150 s.
-    assert names == [f"contracts-{k}" for k in range(1, 7)]
+    # 2000 one-worker seconds in VMs of WORKERS x (target - setup) = 240 of them: nine VMs of about 120 s.
+    assert names == [f"contracts-{k}" for k in range(1, 10)]
     ri.matrix_of(json.dumps({"jobs": jobs}))  # the gate accepts numbered contracts VMs
     assert sorted(sum((job["files"] for job in jobs), [])) == sorted(files)
     assert all(job["part"] == "python" for job in jobs)
