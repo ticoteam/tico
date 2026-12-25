@@ -717,7 +717,7 @@ async fn planned_drain_resolves_the_in_flight_start_before_deciding_to_hand_back
             std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx))).await;
         assert!(first.is_pending());
         let now = Instant::now();
-        runner.drain.begin_update(now, false);
+        runner.drain.begin(now);
         let result = request.await;
         let events = runner.state.pending(aid).unwrap();
         if status == 200 {
@@ -7305,6 +7305,35 @@ print(json.dumps({'type':'result','subtype':'success','result':'Acme completed o
 #[tokio::test]
 async fn drain_cap_holds_a_fallback_turn_for_review_since_its_side_session_is_never_kept() {
     // Both harnesses resume after an interrupt; only the fallback's side session makes it unresumable.
+    // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
+    let events = drain_cap_holds(json!({"config": {
+        "runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot",
+        "fallback": {"harness": "claude", "model": "synthetic-fallback"},
+        "primary_held": "2099-01-01T00:00:00Z"}}))
+    .await;
+    assert!(
+        events.iter().any(|e| e["payload"]["fallback"] == "claude"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn drain_cap_holds_a_stateless_chat_for_review_since_it_keeps_no_session() {
+    drain_cap_holds(json!({"config": {
+        "runtime": "claude", "harness": "claude", "model": "synthetic", "stateless": true}}))
+    .await;
+}
+
+#[tokio::test]
+async fn drain_cap_holds_a_run_beside_the_saved_session_for_review_since_its_thread_is_not_kept() {
+    drain_cap_holds(json!({"fresh_session": true, "config": {
+        "runtime": "claude", "harness": "claude", "model": "synthetic", "session": "bot"}}))
+    .await;
+}
+
+/// Runs a turn that acted into an update drain's cap, checks it is held for review and not queued to continue, and
+/// returns its events. `claim` is merged into the turn's claim.
+async fn drain_cap_holds(claim: Value) -> Vec<Value> {
     let _controls = RunControls;
     let _home = PrivateHome::claude(true);
     RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
@@ -7340,12 +7369,14 @@ else:
         ])
     });
     HOST_CLAUDE.with(|on| on.set(true));
-    let mut attempt = json!({"id": "a-active", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
-                             "conversation": {"id": "c1"}, "message": {"refs": {}},
-                             "config": {"runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot"}});
-    // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
-    attempt["config"]["fallback"] = json!({"harness": "claude", "model": "synthetic-fallback"});
-    attempt["config"]["primary_held"] = json!("2099-01-01T00:00:00Z");
+    if claim["fresh_session"] == true {
+        // The conversation's saved session, which the run starts beside.
+        runner
+            .state
+            .save_session("ops", "bot", "claude", "older-session")
+            .unwrap();
+    }
+    let attempt = room_attempt("a-active", claim);
     let work = runner.clone().execute(attempt);
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
@@ -7367,7 +7398,7 @@ else:
         seen.lock().unwrap()
     );
     result.unwrap().unwrap();
-    // A side session is not kept, so a continuation would start a fresh thread after the turn acted.
+    // Its session is not kept, so a continuation would start a fresh thread after the turn acted.
     let completions: Vec<Value> = seen
         .lock()
         .unwrap()
@@ -7394,12 +7425,9 @@ else:
             .any(|e| e["payload"]["text"] == crate::drain::HELD),
         "{events:?}"
     );
-    assert!(
-        events.iter().any(|e| e["payload"]["fallback"] == "claude"),
-        "{events:?}"
-    );
     server.abort();
     std::fs::remove_dir_all(dir).ok();
+    events
 }
 
 /// A synthetic Claude process: its first turn says something (it acted) and then the model is at capacity; a turn

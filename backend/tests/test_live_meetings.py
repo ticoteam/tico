@@ -925,6 +925,22 @@ def thread_of(attempt):
     )
 
 
+def test_a_restart_that_interrupts_a_meeting_reply_leaves_its_question_waiting_for_the_next_run(live):
+    mid = connect(live)["id"]
+    attach(live, mid, "ops")
+    machine = runner(live)
+    assign(live, machine, "ops")
+    ready(live, machine, ["ops"])
+    chunk(live, mid, 1, 0, 500, "Ops, which risk is left?")
+    attempt = claimed_turn(live, machine)
+    assert post(live, f"computers/{machine['runner_id']}/restart", {"interrupt": True})["interrupted"] == 1
+    done = {"outcome": "interrupted", "last_seq": 0}
+    post(live, f"attempts/{attempt['id']}/complete", done, token=machine["token"])
+    [turn] = get(live, f"live-meetings/{mid}")["router"]["turns"]
+    assert turn["status"] not in ("skipped", "replied")
+    assert claimed_turn(live, machine)["job_id"] == attempt["job_id"]
+
+
 def test_each_meeting_is_its_own_thread_and_a_meetings_turns_continue_it(live):
     """A private meeting's words never reach another meeting or the bot's chats: each meeting and bot has one
     conversation, and its turns run on that conversation's own thread, whatever the bot's session setting."""

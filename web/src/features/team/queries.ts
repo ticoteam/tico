@@ -1071,7 +1071,7 @@ export function restartComputer(id: string) {
   return write({
     key: computersQuery.queryKey,
     optimistic: (rows: Computer[] | undefined) => rows?.map((c) => (c.id === id ? { ...c, restarting: true } : c)),
-    send: (idempotencyKey) => api.post<{ requested?: boolean; running?: number }>(`/api/v2/computers/${at(id)}/restart`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => api.post<{ requested?: boolean; running?: number }>(`/api/v2/computers/${at(id)}/restart`, { interrupt: true }, { idempotencyKey }),
   });
 }
 

@@ -8,6 +8,7 @@ import pytest
 
 from backend import automation_actions as AA
 from backend import automation_flow as AF
+from backend import execution
 from backend import updates as U
 from backend import wake_presets as W
 from backend import bot_settings as BS
@@ -491,6 +492,34 @@ def test_a_released_job_without_a_fork_candidate_can_resume_on_the_same_computer
     following = claim(api, machine)
     assert following["job_id"] == routine["id"] and following["session_fence"] == 0
     assert "fresh_session" not in following and "fork_thread" not in following
+
+
+def test_a_scheduled_run_paused_by_an_update_continues_its_session_and_counts_as_one_start(api):
+    machine = task_bot(api, lanes=True)
+    ready(api, machine, ["ops"], capabilities=["task_lanes_v2", "fork_session_v1", "fresh_session_v1"])
+    routine = held(api, session=W.FRESH)
+    tick(api, H.now())
+    turn = claim(api, machine)
+    assert turn["job_id"] == routine["id"] and turn["fresh_session"]
+    assert "paused partway" not in turn["message"]["body"]
+    # Paused twice: each turn goes on in the session its conversation saved, told to check what was done.
+    for thread in ("first-visit", "second-visit"):
+        post(api, f"attempts/{turn['id']}/started", {"thread_id": thread}, machine["token"])
+        done = {"outcome": "interrupted", "yielded": True, "last_seq": 0}
+        post(api, f"attempts/{turn['id']}/complete", done, machine["token"])
+        turn = claim(api, machine)
+        assert turn["job_id"] == routine["id"] and not {"fresh_session", "fork_thread"} & turn.keys()
+        assert "paused partway by an update. Check what it already did" in turn["message"]["body"]
+    # Handed back before it started: the pause before it still counts.
+    post(api, f"attempts/{turn['id']}/complete", done, machine["token"])
+    turn = claim(api, machine)
+    assert turn["job_id"] == routine["id"] and not {"fresh_session", "fork_thread"} & turn.keys()
+    assert "paused partway by an update. Check what it already did" in turn["message"]["body"]
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "second-visit"}, machine["token"])
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT * FROM jobs WHERE id=?", (routine["id"],)).fetchone()
+        started = c.execute("SELECT started_at FROM attempts WHERE id=?", (turn["id"],)).fetchone()[0]
+        assert execution.retry_facts(c, row, started, None)["starts"] == 1
 
 
 def test_a_job_chained_behind_one_that_never_ends_still_goes_at_its_own_deadline(api):

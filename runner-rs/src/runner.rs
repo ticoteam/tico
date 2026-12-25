@@ -992,10 +992,7 @@ impl Runner {
             follower.follow_main_soon(restarting, move || events.ask(&["heartbeat"]));
             follower.fields(&mut body);
             if crate::follow::feature("runner_drain") && (restarting || follower.draining()) {
-                self.drain.begin_update(
-                    Instant::now(),
-                    restarting || !crate::follow::feature("planned_drain"),
-                );
+                self.drain.begin(Instant::now());
                 if let Some(progress) = self.drain.progress().filter(|_| body["update"].is_object())
                 {
                     body["update"]["running"] = progress["running"].clone();
@@ -1130,12 +1127,13 @@ impl Runner {
             if beat.restart == Some(true) && self.restart.lock().unwrap().is_none() {
                 // Only a supervisor that starts the runner again may let it exit to restart; take main first if safe.
                 if supervised() {
-                    if let Some(follower) = crate::follow::shared() {
-                        follower.take_main().await;
-                    }
+                    // Claims close first: the turns an interrupting restart requeued would be claimed again here.
                     *self.restart.lock().unwrap() = Some(Instant::now());
                     if crate::follow::feature("runner_drain") {
                         self.drain.begin(Instant::now());
+                    }
+                    if let Some(follower) = crate::follow::shared() {
+                        follower.take_main().await;
                     }
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -1802,10 +1800,7 @@ impl Runner {
         let restarting = self.restart.lock().unwrap().is_some();
         if restarting || crate::follow::shared().is_some_and(|f| f.draining()) {
             if crate::follow::feature("runner_drain") {
-                self.drain.begin_update(
-                    Instant::now(),
-                    restarting || !crate::follow::feature("planned_drain"),
-                );
+                self.drain.begin(Instant::now());
             }
         } else {
             self.drain.end(); // a failed or canceled update takes work again

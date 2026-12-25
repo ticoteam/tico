@@ -1614,7 +1614,9 @@ class Execution:
         until = H.shift(H.now(), seconds=self.store.settings.lease_seconds)
         woke, trigger_source = run_triggers.of_message(msg)
         # What woke the job and how the release policy let it go: starting the turn changes none of these.
-        job = c.execute("SELECT wake_class,hold_until,release,released FROM jobs WHERE id=?", (row["id"],)).fetchone()
+        job = c.execute(
+            "SELECT wake_class,hold_until,release,released,attempt_id FROM jobs WHERE id=?", (row["id"],)
+        ).fetchone()
         turn = H.turn_start(
             c,
             H.TICO_ACTOR,
@@ -1666,14 +1668,17 @@ class Execution:
         # What woke this turn, the bot's profile and how the release policy let it go, for its run record
         # (backend/wake_presets.py). A job released to fork the bot's latest session names it to a runner that can.
         fresh_recovery = compute_pool.fresh_recovery(job)
+        paused = wake_presets.paused(c, job)
         fork = (
             wake_presets.fork_source(c, row["id"], row["bot_id"], runner["id"])
-            if not fresh_recovery and runner_forks(runner)
+            if not fresh_recovery and not paused and runner_forks(runner)
             else None
         )
         fork_thread = fork["thread_id"] if fork and fork_source_current(c, row["bot_id"], config, fork) else None
         fresh_session = fresh_recovery or (
-            runner_starts_fresh(runner) and wake_presets.fresh_session(job, stale_fork=bool(fork and not fork_thread))
+            not paused
+            and runner_starts_fresh(runner)
+            and wake_presets.fresh_session(job, stale_fork=bool(fork and not fork_thread))
         )
         wake = wake_presets.record(c, job, msg, row["bot_id"], forked=bool(fork_thread))
         if burst:
@@ -1931,6 +1936,16 @@ class Execution:
                     if capacity_continuation(c, row['id'])
                     else '\n\nTico: continue the same saved session after the source interruption. Check prior work and finish only what remains.'
                 ),
+            }
+        elif (
+            not voice_call
+            and not (msg.get("refs") or {}).get("command")  # a command reaches the harness word for word
+            and wake_presets.paused_before(c, job["attempt_id"])
+        ):
+            msg = {
+                **msg,
+                'body': msg['body']
+                + '\n\nTico: your last turn on this was paused partway by an update. Check what it already did and finish only what remains.',
             }
         # A bot limited to one task (scoped_sql) carries only that task's work: its waiting notes stay where they are
         # for a run after the scope is released.

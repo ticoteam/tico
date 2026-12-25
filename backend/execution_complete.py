@@ -1142,7 +1142,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 row["bot_id"],  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
                 body.text if body.outcome == "completed" else "",
                 body.outcome,
-                requeued=requeue,
+                requeued=requeue or job_state == "queued",
                 attempt_id=aid,
                 may_have_acted=(
                     body.outcome == "completed"

@@ -67,7 +67,7 @@ export function agentsOnComputer(c: Computer, roster: AgentRow[]): AgentRow[] {
 
 /**
  * A computer opened beside the agents list or Settings › Computers (settings.js fleet panel): its facts, its agents,
- * the screen setting, Restart, Rename and Remove. Restart waits for running turns on the hub (POST …/restart).
+ * the screen setting, Restart, Rename and Remove. Restart stops running turns, which go back in the queue (POST …/restart).
  */
 export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const router = useRouter();
@@ -193,7 +193,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
         open={asking === 'restart'}
         onOpenChange={(o) => !o && setAsking(null)}
         title={`Restart ${label}?`}
-        description="Its agents start again in about a minute."
+        description="Its agents stop their turns and start again in about a minute."
         actions={
           <>
             {cancel}

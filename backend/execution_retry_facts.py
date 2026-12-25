@@ -738,9 +738,10 @@ def retry_facts(c: Any, job: Any, started: Any, finished: Any, memo: Any = None)
     consumed = len(used)
     reported = E.reports_tools(c, job['attempt_id'], declared)
     # A message folded into another job's run counts that run as one of its own starts.
-    # Credit refusals before work are never evidence that the same work stopped twice.
+    # Credit refusals before work are never evidence that the same work stopped twice, nor is a turn an update paused.
     starts = c.execute(
         f"SELECT count(*) FROM attempts a WHERE a.started_at IS NOT NULL AND NOT ({CREDIT_REFUSAL_SQL}) "
+        "AND NOT (a.state='interrupted' AND json_valid(a.result) AND coalesce(json_extract(a.result,'$.yielded'),0)) "
         "AND (a.job_id=? OR a.id IN "
         "(SELECT attempt_id FROM attempt_inputs WHERE message_id=?))",
         (job['id'], job['message_id']),

@@ -8,8 +8,8 @@ for review. Such a run resumes with a note (`requeue`) that says it was stopped 
 already did first.
 
 A restart (`restart`) is the same Tico Stop for another reason: a computer's model subscription changed under the
-run (backend/model_subscriptions.py), so its work goes back in the queue to start fresh on the new login. It is judged
-the same way.
+run (backend/model_subscriptions.py), or a person restarted the computer without waiting for its turns
+(backend/computers_routes.py), so its work goes back in the queue. It is judged the same way.
 """
 
 import json
@@ -62,8 +62,8 @@ def stop(c, row):
 
 
 def restart(c: Connection, row: Row, line: str) -> bool:
-    """Record a Tico Stop on a live attempt whose computer's sign-in for its runtime changed: the run ends, its work
-    goes back in the queue (`requeues`) and starts fresh. A Stop already recorded stands. Returns whether it was new."""
+    """Record a Tico Stop on a live attempt whose computer's sign-in changed or whose computer restarts now: the run
+    ends and its work goes back in the queue (`requeues`). A Stop already recorded stands. Returns whether it was new."""
     if row["stop_requested_at"]:
         return False
     c.execute(
@@ -115,9 +115,9 @@ def requeues(c, row):
 
 
 def resume_note(at):
-    """The note a run stopped by a quarantine resumes with: what stopped it, and to check what it already did first."""
+    """The note a run Tico stopped resumes with: what stopped it, and to check what it already did first."""
     return (
-        f"You were interrupted at {at} UTC by a quarantine. Check what already happened first, then continue from "
+        f"You were interrupted at {at} UTC by a quarantine or a restart. Check what already happened first, then continue from "
         "there. No consumed approval or named irreversible outside action was recorded."
     )
 
@@ -145,5 +145,5 @@ HELD = (
     "This run may already have done something outside Tico that running it again could repeat (a named merge, "
     "send or payment, or an approval it used), so it is held for review instead of running again."
 )
-RESTARTED = "This run goes back in the queue and starts fresh on the new sign-in."
+RESTARTED = "This run goes back in the queue and starts again."
 RESTART_HELD = HELD
