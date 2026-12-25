@@ -140,7 +140,7 @@ def test_a_fresh_subtask_claim_reads_each_thing_once_and_hands_out_the_whole_tas
     assert ran(locked, "SELECT * FROM job_recovery") == []
     assert own_attempt(locked, turn) == [] and from_start(principals) == []
     [job] = ran(locked, "SELECT wake_class", turn["job_id"])
-    assert job.startswith("SELECT wake_class,hold_until,release,released FROM jobs")
+    assert job.startswith("SELECT wake_class,hold_until,release,released,attempt_id FROM jobs")
     assert len(from_start(loads, "bot_choice")) == 1
     assert len(from_start(sources, "continuation_thread")) == 1
     # The write of its attempt empties the snapshot's reads, so a continuation asked for after it is read again.
