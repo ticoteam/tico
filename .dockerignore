@@ -2,6 +2,7 @@
 .github
 node_modules
 web/node_modules
+web/*.tsbuildinfo
 build
 .venv
 **/__pycache__
