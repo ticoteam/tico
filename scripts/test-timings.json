@@ -73,7 +73,7 @@
   "backend/tests/test_flight.py": 22.89,
   "backend/tests/test_frontend_access.py": 17.77,
   "backend/tests/test_gateway_claim_snapshot.py": 11.75,
-  "backend/tests/test_gateway_connection.py": 258.41,
+  "backend/tests/test_gateway_connection.py": 58.26,
   "backend/tests/test_gateway_enroll.py": 46.68,
   "backend/tests/test_gateway_user_agent.py": 3.17,
   "backend/tests/test_getting_started.py": 5.2,
