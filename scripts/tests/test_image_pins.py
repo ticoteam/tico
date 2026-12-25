@@ -130,6 +130,7 @@ def test_every_python_image_checks_its_sqlite_after_its_own_apt_installs():
 # Jobs that set Python up and never open a database, so they keep the runner's SQLite.
 NO_SQLITE_JOBS = {
     ('pr-checks.yml', 'plan'),  # plans the test shards from git and timing files
+    ('pr-checks.yml', 'scope'),  # reads the changed paths from git
     ('flaky-tests.yml', 'detect'),  # reads workflow runs from the GitHub API
     ('stale-pr-sweep.yml', 'keep'),  # reads and requeues pull requests
     ('pr-cache.yml', 'python'),  # fills the pip, venv and npm caches
