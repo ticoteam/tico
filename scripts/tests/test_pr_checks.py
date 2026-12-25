@@ -2122,6 +2122,26 @@ def test_the_formal_gate_runs_for_its_inputs_a_selection_reaching_a_traced_harne
     assert checks.formal_check(["backend/task_engine.py"], None) and checks.formal_check([], [])
 
 
+def test_the_formal_gate_leaves_out_the_runner_traces_only_for_a_change_they_do_not_read():
+    for name in (
+        "runner-rs/src/drain.rs",
+        "formal/RunnerUpdateDrain.tla",
+        "scripts/check_formal.py",
+        checks.PR_WORKFLOW,
+    ):
+        assert checks.formal_rust(["backend/store.py", name]), name
+    assert checks.formal_rust([])  # a diff that could not be read
+    assert not checks.formal_rust(["backend/execution.py", "web/src/data/held.ts", "relay-rs/src/main.rs"])
+    # Every file the crate compiles in from outside itself is an input: without it the traces would not build.
+    crate = checks.ROOT / "runner-rs"
+    for source in crate.rglob("src/**/*.rs"):
+        for path in re.findall(r'include_(?:str|bytes)!\(\s*"([^"]+)"', source.read_text(encoding="utf-8")):
+            target = (source.parent / path).resolve()
+            if not target.is_relative_to(crate):
+                name = target.relative_to(checks.ROOT).as_posix()
+                assert checks.formal_rust([name]), f"{source.name} compiles in {name}: add it to FORMAL_RUST"
+
+
 def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkeypatch, mapped):
     fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
@@ -2136,6 +2156,7 @@ def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkey
     written = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert plan["web"]["related"] == ["src/data/held.ts"] and plan["formal"] is True
     assert written["web"] == "true" and written["web_tests"] == "related" and written["formal"] == "true"
+    assert written["formal_rust"] == "false"  # held.ts is no input of the runner's traces
     assert json.loads(written["web_shards"]) == plan["web"]["shards"]
     assert json.loads((tmp_path / "plan.json").read_text())["web"]["related"] == ["src/data/held.ts"]
 

@@ -33,8 +33,10 @@ or a traced runner-rs file (`fv_trace.rs`, `follow`, `keeper.rs`, `hosts/codex`)
 with an everystate already on the computer: it never downloads one, and says "skipped" otherwise. It passes
 `--skip-missing`: a live run whose tools are not in the checkout (the web runs without `web/node_modules`, the backend
 runs without pytest, the runner runs without cargo) is a SKIP line under the job, and the other runs still go. GitHub
-CI runs the full `formal` job (all models, fixtures, and live conform traces) on every ready pull request from this
-repository and on every merge queue group (`.github/workflows/pr-checks.yml`).
+CI runs the `formal` job (all models, fixtures, and live conform traces) on every ready pull request from this
+repository and on every merge queue group whose change it reads (`.github/workflows/pr-checks.yml`). It leaves out the
+runner-rs traces, which compile the runner's tests, when nothing they read changed (`formal_rust` in
+`scripts/pr_checks.py`).
 
 Each model has two configs, and the script checks both:
 

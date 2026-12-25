@@ -79,6 +79,7 @@ jobs:
       web_tests: ${{ steps.plan.outputs.web_tests }}
       web_shards: ${{ steps.plan.outputs.web_shards }}
       formal: ${{ steps.plan.outputs.formal }}
+      formal_rust: ${{ steps.plan.outputs.formal_rust }}
     steps:
       # Every commit and tree, and only the checkout's own file contents: the plan diffs the change's trees and reads
       # the few old files it needs (fetched on use), so it skips downloading every blob in the history.
@@ -633,8 +634,12 @@ jobs:
             mkdir -p "$HOME/.cache/tico/everystate"
             npm --prefix "$HOME/.cache/tico/everystate" install --no-save --no-audit --no-fund "everystate@${ver}"
           fi
+      # The runner-rs traces compile the runner's tests, so they run only for a change they read (pr_checks.formal_rust).
+      # Only a plain `false` from the plan leaves them out.
       - name: Formal models and conform traces
-        run: PATH="$RUNNER_TEMP/venv/bin:$HOME/.cache/tico/everystate/node_modules/.bin:$PATH" python3 scripts/check_formal.py --offline
+        env:
+          NO_RUST: ${{ needs.plan.outputs.formal_rust == 'false' && '--no-rust' || '' }}
+        run: PATH="$RUNNER_TEMP/venv/bin:$HOME/.cache/tico/everystate/node_modules/.bin:$PATH" python3 scripts/check_formal.py --offline ${NO_RUST:+"$NO_RUST"}
 
   merge-checks:
     # Merge queue groups only: every static check again on the group's merge commit, which is what lands on main
