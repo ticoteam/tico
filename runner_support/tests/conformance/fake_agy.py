@@ -53,9 +53,10 @@ def chunk(session, text):
 
 
 def leave_running(session):
-    """A command agy put in the background: a shell and the program it runs, which outlast any test."""
+    """A command agy put in the background: a shell and the program it runs. They outlast a test's waits (30 seconds
+    each) and end by themselves after 10 minutes, so a runner that died leaves nothing behind for long."""
     command = subprocess.Popen(
-        ["sh", "-c", "sleep 7200 >/dev/null & echo $!; wait"],
+        ["sh", "-c", "sleep 600 >/dev/null & echo $!; wait"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

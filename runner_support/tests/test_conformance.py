@@ -430,8 +430,10 @@ def living(pids):
     """The names of `pids` ({name: pid}) still running. A zombie has ended: only its parent has not read that yet."""
     listed = subprocess.run(
         ["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids.values()))], capture_output=True, text=True
-    ).stdout
-    running = {int(pid) for pid, stat in map(str.split, listed.splitlines()) if not stat.startswith("Z")}
+    )
+    # ps exits 1 both when none of them runs and when it fails; only a failure says why.
+    assert listed.returncode in (0, 1) and not listed.stderr, f"ps exited {listed.returncode}: {listed.stderr}"
+    running = {int(pid) for pid, stat in map(str.split, listed.stdout.splitlines()) if not stat.startswith("Z")}
     return [name for name, pid in pids.items() if pid in running]
 
 
@@ -442,8 +444,10 @@ def left_by_a_stopped_turn(api, computer, conversation):
     pids = until(
         lambda: next((c["left_running"] for c in computer.calls() if "left_running" in c), None), "the command"
     )
-    post(api, "bots/ops/stop", {})
+    stopped = post(api, "bots/ops/stop", {})
     [turn] = until(lambda: (lambda rows: rows if rows[0]["result"] else None)(computer.attempts()), "the turn's end")
+    assert stopped == {"run_id": turn["id"], "stopping": True}
+    assert turn["result"]["outcome"] == "interrupted", "the Stop ended the turn, not a completion of its own"
     listed = until(lambda: get(api, f"threads/{conversation}/bot-status")["left_running"], "the run left running")
     assert [(row["run_id"], row["stopping"]) for row in listed] == [(turn["id"], False)]
     assert living(pids) == ["agy", "command", "child"], "the first Stop ends the turn only"
