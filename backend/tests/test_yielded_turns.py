@@ -39,6 +39,18 @@ def test_a_turn_that_gave_its_place_up_for_an_update_goes_back_in_the_queue_unan
     assert "paused partway by an update. Check what it already did" in again["message"]["body"]
 
 
+def test_a_paused_command_is_handed_over_again_word_for_word(api):
+    from backend.tests.helpers.api import claim, setup_attempt
+
+    r, origin, a = setup_attempt(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET body='/review',refs=? WHERE id=?", ('{"command": "review"}', origin["id"]))
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    post(api, f"attempts/{a['id']}/complete", {"outcome": "interrupted", "yielded": True, "last_seq": 0}, r["token"])
+    again = claim(api, r)
+    assert again["job_id"] == a["job_id"] and again["message"]["body"] == "/review"
+
+
 def test_a_person_stopping_a_turn_before_it_started_ends_it_unstarted(api):
     from backend.tests.helpers.api import claim, ready
 

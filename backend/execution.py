@@ -1933,7 +1933,11 @@ class Execution:
                     else '\n\nTico: continue the same saved session after the source interruption. Check prior work and finish only what remains.'
                 ),
             }
-        elif not voice_call and wake_presets.paused_before(c, job["attempt_id"]):
+        elif (
+            not voice_call
+            and not (msg.get("refs") or {}).get("command")  # a command reaches the harness word for word
+            and wake_presets.paused_before(c, job["attempt_id"])
+        ):
             msg = {
                 **msg,
                 'body': msg['body']
