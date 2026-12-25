@@ -20,6 +20,9 @@ cd "$(dirname "$0")/.." || exit 2
 if [ -x .venv/bin/python3 ]; then PATH="$PWD/.venv/bin:$PATH"; fi
 PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
 export PATH
+# About ten checks run at once: outside CI they yield to the other work on this computer. A caller already at 10 or
+# more is left alone: Linux's renice sets the value rather than adding to it, so it could raise the priority.
+if [ -z "${CI:-}" ] && [ "$(ps -o ni= -p $$)" -lt 10 ]; then renice -n 10 -p $$ >/dev/null 2>&1 || true; fi
 
 ALL=0
 case ${1:-} in
