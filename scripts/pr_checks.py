@@ -1790,9 +1790,9 @@ def queue_jobs(changed):
 # (schema.d.ts is types; routeTree.gen.ts is generated in the job). A pull request runs the tests related to the files it
 # changed (`vitest related`, which follows imports only) when each is a script under web/src/ outside its test setup,
 # plus the tests that read a changed outside file; anything else (a stylesheet or other file a test reads by path, a
-# config, a package, the setup, a gone file) and every queue group run the whole suite across WEB_TEST_SHARDS VMs. A
-# related run takes fewer, by how many files it starts from (WEB_RELATED_SHARDS): each of its VMs installs the web
-# packages for the few tests the run selects. A diff that could not be read runs everything.
+# config, a package, the setup, a gone file) and every queue group run the whole suite. Either way the tests split across
+# WEB_TEST_SHARDS VMs: how many files a related run starts from says nothing about how many tests import them (one shared
+# component took a single VM over seven minutes). A diff that could not be read runs everything.
 WEB_API_INPUTS = (
     "backend/api_contract.py",
     "backend/api_routing.py",
@@ -1807,7 +1807,6 @@ WEB_API_INPUTS = (
 API_SHAPES = re.compile(r"\*\*api_v2\(|\bBaseModel\b|\bpydantic\b|\bresponse_model\b|\bTypedDict\b")
 CHECKS_THEMSELVES = (PR_WORKFLOW, "scripts/pr_checks.py")
 WEB_TEST_SHARDS = 6
-WEB_RELATED_SHARDS = ((12, 1), (30, 2), (60, 3))  # (at most this many files a related run starts from, its VMs)
 WEB_SETUP = "web/src/test/"  # vitest's setupFiles: every test runs it
 WEB_SCRIPTS = (".ts", ".tsx", ".js", ".jsx")  # what `vitest related` follows; a file a test reads by path is not
 # A relative path literal in a web test: every test that reads a file resolves one against its own module
@@ -1865,13 +1864,9 @@ def builds_the_web(name, root=ROOT, before=None):
     return old is None or bool(API_SHAPES.search(old))
 
 
-def web_shards(related=None):
-    """web-tests' matrix: WEB_TEST_SHARDS VMs for the whole suite, and for a related run the fewest that
-    WEB_RELATED_SHARDS gives the number of files it starts from."""
-    count = WEB_TEST_SHARDS
-    if related:
-        count = next((vms for most, vms in WEB_RELATED_SHARDS if len(related) <= most), WEB_TEST_SHARDS)
-    return [f"{k}/{count}" for k in range(1, count + 1)]
+def web_shards():
+    """web-tests' matrix, for the whole suite and a related run alike."""
+    return [f"{k}/{WEB_TEST_SHARDS}" for k in range(1, WEB_TEST_SHARDS + 1)]
 
 
 def web_plan(changed, event, base=None, head="HEAD", root=ROOT):
@@ -1911,7 +1906,7 @@ def web_plan(changed, event, base=None, head="HEAD", root=ROOT):
     if event != "pull_request" or themselves or len(scripts) != len(web):
         return {"build": build(), "tests": "full", "related": [], "shards": shards}
     related = [n.removeprefix("web/") for n in sorted({*web, *readers})]
-    return {"build": build(), "tests": "related", "related": related, "shards": web_shards(related)}
+    return {"build": build(), "tests": "related", "related": related, "shards": shards}
 
 
 # The formal gate (pr-checks.yml formal, scripts/check_formal.py) runs for what the local gate runs it for

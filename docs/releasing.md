@@ -487,8 +487,8 @@ checks on that merge commit, and moves main only when they pass.
   The plan decides which of those the change reaches, so a job it does not reach starts no VM: the web app's build,
   lint run for a change under `web/` or to what the API types come from (on either side of the change); its tests run
   for a change under `web/` or to a file outside it that a web test reads by path: the vitest tests related to the
-  changed scripts and those readers (`vitest related`) on one to six VMs by how many files it starts from, or the
-  whole suite on four when a stylesheet, data file or config changed, since vitest follows imports only; and the
+  changed scripts and those readers (`vitest related`), or the whole suite when a stylesheet, data file or config
+  changed, since vitest follows imports only, on six VMs either way; and the
   formal gate for a change it reads (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection
   is the **test collection** job, beside the tests. The timing receipt, flake artifact and merge commit checks are
   queue-only. Every leg finishes, so one run reports every failure. A fork's pull request runs none of them.

@@ -1910,8 +1910,8 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
 
     def web(changed, event="pull_request"):
         plan = checks.web_plan(changed, event, root=tmp_path)
-        # A related run here starts from at most two files: one VM. The whole suite takes every shard.
-        assert plan["shards"] == (["1/1"] if plan["tests"] == "related" else checks.web_shards())
+        # However few files a run starts from, any number of tests may import them: it takes every shard.
+        assert plan["shards"] == ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
         return plan["build"], plan["tests"], plan["related"]
 
     # Backend code the API document is not made from, its tests and docs start no web VM.
@@ -1962,26 +1962,6 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
     ):
         assert web(changed) == (True, "full", []), changed
     assert web(["web/src/kit/Button.tsx"], "merge_group") == (True, "full", [])
-
-
-def test_a_related_web_run_starts_only_the_vms_its_files_need_and_the_whole_suite_takes_every_shard(tmp_path):
-    """Each web-tests VM installs the web packages; a related run of a few files on six VMs left five of them with no
-    test (--passWithNoTests). No matrix is empty, and no related run takes more VMs than the whole suite."""
-    assert checks.web_shards() == ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
-    for count, vms in ((1, 1), (12, 1), (13, 2), (30, 2), (31, 3), (60, 3), (61, 6), (400, 6)):
-        related = [f"src/m{i}.ts" for i in range(count)]
-        assert checks.web_shards(related) == [f"{k}/{vms}" for k in range(1, vms + 1)], count
-    for count in range(1, 12):
-        source(tmp_path, f"web/src/kit/M{count}.tsx", "export const M = 1;\n")
-    one = checks.web_plan(["web/src/kit/M1.tsx"], "pull_request", root=tmp_path)
-    assert one["tests"] == "related" and one["shards"] == ["1/1"]
-    medium = [f"web/src/kit/M{i}.tsx" for i in range(1, 12)] + [f"web/src/kit/N{i}.tsx" for i in range(1, 9)]
-    for name in medium[11:]:
-        source(tmp_path, name, "export const N = 1;\n")
-    two = checks.web_plan(medium, "pull_request", root=tmp_path)
-    assert two["tests"] == "related" and two["shards"] == ["1/2", "2/2"]
-    full = checks.web_plan(["web/src/kit/M1.tsx"], "merge_group", root=tmp_path)
-    assert full["tests"] == "full" and full["shards"] == checks.web_shards()
 
 
 def test_a_change_that_removes_a_files_last_api_declaration_still_builds_the_web(tmp_path):

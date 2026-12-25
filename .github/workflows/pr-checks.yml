@@ -9,7 +9,7 @@
 # only, and a draft runs nothing.
 # The web app's jobs and the formal gate start a VM only when the plan sees a change they read (pr_checks.py web_plan,
 # formal_check): a pull request runs the vitest tests related to the web files it changed, a queue group all of them,
-# the whole suite across six VMs and a related run across one to six, by how many files it starts from. The whole
+# each across six VMs, since a change to one shared file can reach most of the suite. The whole
 # suite's collection (every test file imports; the release shard list covers it) is its own job beside the tests, so
 # the plan collects only what it selected.
 # A ready pull request from this repository also runs every other job a queue group runs, under the same conditions, so
@@ -519,8 +519,8 @@ jobs:
         run: npm run lint
 
   web-tests:
-    # The web app's vitest suite across six VMs (vitest --shard; a related run takes one to six), when the plan sees
-    # a change under web/ (pr_checks.web_plan): on a pull request, the tests related to the source files it changed
+    # The web app's vitest suite across six VMs (vitest --shard), when the plan sees a change under
+    # web/ (pr_checks.web_plan): on a pull request, the tests related to the source files it changed
     # (`vitest related`, the files that import them, directly or not); for a change to the config, packages or test
     # setup, and in every queue group, the whole suite. The tests import no generated file at run time (the API types
     # are types only), so no Python is installed; the route tree is generated as the app's build generates it.
