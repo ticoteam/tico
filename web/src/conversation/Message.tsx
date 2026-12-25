@@ -931,7 +931,7 @@ function RunSteps({ run }: { run: string }) {
 /** A finished turn left a command running on the agent's computer: said over the box of its DM, with a Stop. */
 export function LeftRunningLine({ left }: { left: LeftRunning }) {
   return (
-    <div className="left-running" role="status">
+    <div className="live-acts" role="status">
       <span>Still running in the background</span>
       <StopRun bot={left.actor} run={left.run_id} asked={left.stopping} />
     </div>
