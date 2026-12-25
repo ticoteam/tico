@@ -426,6 +426,49 @@ def running_with_text(computer):
     )
 
 
+def living(pids):
+    """The names of `pids` ({name: pid}) still running. A zombie has ended: only its parent has not read that yet."""
+    listed = subprocess.run(
+        ["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids.values()))], capture_output=True, text=True
+    ).stdout
+    running = {int(pid) for pid, stat in map(str.split, listed.splitlines()) if not stat.startswith("Z")}
+    return [name for name, pid in pids.items() if pid in running]
+
+
+def left_by_a_stopped_turn(api, computer, conversation):
+    """The run whose command outlived it, and the pids left. agy never says the command ended, so its turn waits on it:
+    a first Stop ends that turn and leaves the command running, and the app then lists the run with a Stop."""
+    until(lambda: running_with_text(computer), "the turn that waits on its command")
+    pids = until(
+        lambda: next((c["left_running"] for c in computer.calls() if "left_running" in c), None), "the command"
+    )
+    post(api, "bots/ops/stop", {})
+    [turn] = until(lambda: (lambda rows: rows if rows[0]["result"] else None)(computer.attempts()), "the turn's end")
+    listed = until(lambda: get(api, f"threads/{conversation}/bot-status")["left_running"], "the run left running")
+    assert [(row["run_id"], row["stopping"]) for row in listed] == [(turn["id"], False)]
+    assert living(pids) == ["agy", "command", "child"], "the first Stop ends the turn only"
+    return turn["id"], pids
+
+
+@pytest.mark.parametrize("harness", ["antigravity"])
+def test_a_stop_on_a_finished_run_ends_the_command_it_left_running(api, computer):
+    computer.start()
+    conversation = post(api, "chat/ops", {"text": "LEAVE the dev server running"})["conversation_id"]
+    run, pids = left_by_a_stopped_turn(api, computer, conversation)
+    assert post(api, "bots/ops/stop", {"run_id": run}) == {"run_id": run, "stopping": True}
+    until(lambda: not living(pids), "agy, its command and that command's child ended")
+    until(lambda: not get(api, f"threads/{conversation}/bot-status")["left_running"], "the run off the list")
+
+
+@pytest.mark.parametrize("harness", ["antigravity"])
+def test_closing_a_task_ends_the_command_its_finished_run_left_running(api, computer):
+    computer.start()
+    task = post(api, "tasks", {"owner": "ops", "title": "LEAVE a dev server", "body": "Keep it running."})
+    _, pids = left_by_a_stopped_turn(api, computer, task["conversation_id"])
+    post(api, f"tasks/{task['id']}/move", {"to": "closed", "why": "Not needed any more"})
+    until(lambda: not living(pids), "agy, its command and that command's child ended")
+
+
 @pytest.mark.parametrize("harness", ["codex"])
 def test_a_native_goal_is_set_runs_its_turn_and_a_persons_clear_reaches_codex(api, computer):
     computer.start()

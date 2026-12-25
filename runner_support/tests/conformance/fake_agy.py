@@ -6,12 +6,15 @@
 config options (a session starts on Hydrogen at low), and `session/prompt`, which streams two message chunks and
 answers with its stopReason and that prompt's usage. Every turn is appended to $FAKE_LOG as one JSON line (argv, pid,
 the conversation and the one it resumed, the model and level, the prompt, the granted variables and the token
-HUB_TOKEN held). A prompt containing HANG streams one chunk and answers nothing more, once per $FAKE_LOG; a
+HUB_TOKEN held). A prompt containing LEAVE starts a real command that starts a child of its own, both in this process's
+group, reports it still in progress and never ended, logs the three pids (`left_running`) and answers. A prompt
+containing HANG streams one chunk and answers nothing more, once per $FAKE_LOG; a
 notification (`session/cancel`) is not answered. The runner keeps the process between a thread's turns; it exits
 when stdin closes."""
 
 import json
 import os
+import subprocess
 import sys
 import uuid
 
@@ -47,6 +50,28 @@ def chunk(session, text):
             },
         }
     )
+
+
+def leave_running(session):
+    """A command agy put in the background: a shell and the program it runs, which outlast any test."""
+    command = subprocess.Popen(
+        ["sh", "-c", "sleep 7200 >/dev/null & echo $!; wait"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    child = int(command.stdout.readline())
+    update = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": f"command-{command.pid}",
+        "title": "run_command",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": {"CommandLine": "npm run dev", "IsDaemon": False},
+    }
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}})
+    record({"left_running": {"agy": os.getpid(), "command": command.pid, "child": child}})
 
 
 def main():
@@ -126,6 +151,8 @@ def main():
                 open(marker, "w").close()
                 chunk(session, "Working on it")
                 continue
+            if "LEAVE" in text:
+                leave_running(session)
             if "PUBLISH" in text:  # a deliverable the runner publishes as a Tico file
                 os.makedirs("reports", exist_ok=True)
                 with open(os.path.join("reports", "acme.md"), "w") as report:
