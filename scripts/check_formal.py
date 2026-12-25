@@ -600,9 +600,8 @@ def rust_trace_results(everystate, formal=FORMAL, root=ROOT, require_rust=False)
 
 def check(everystate, trace=True, formal=FORMAL, root=ROOT, rust=False, require_rust=False, workers=WORKERS):
     """Every check, `workers` at a time. The results come back in one fixed order whatever finishes first."""
-    jobs: list[
-        Callable[[], list[Result]]
-    ] = []  # the runner's compile is the longest: it starts first, and its results still come last
+    # The runner's compile is the longest: it starts first, and its results still come last.
+    jobs: list[Callable[[], list[Result]]] = []
     if rust:
         jobs.append(partial(rust_trace_results, everystate, formal, root, require_rust))
     jobs += [partial(spec_results, everystate, spec, formal) for spec in sorted(formal.glob("*.tla"))]
