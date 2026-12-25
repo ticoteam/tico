@@ -210,23 +210,23 @@ RUST_INPUTS = {
     ),
 }
 # Each check VM has 4 vCPUs (the largest size these checks use) and runs 4 test workers. Groups are sized so a VM
-# finishes in about TICO_CI_JOB_SECONDS (150 s), setup included, so a pull request's or queue group's tests end about
-# three minutes after its plan. Measured on Dec 6 (pull request run 47683579592, GitHub-hosted): a Python VM reaches its
+# finishes in about TICO_CI_JOB_SECONDS (120 s), setup included, so a pull request's or queue group's tests end about
+# two and a half minutes after its plan (hosted runners are free for this public repository). Measured on Dec 6 (pull request run 47683579592, GitHub-hosted): a Python VM reaches its
 # tests 38 s after it starts, and pytest's four workers start in about 15 s more (SETUP_SECONDS); its tests ran about
 # 1.1x the recorded seconds the plan packs by. (Queue run 42558912296 measured 150 s of setup on Nov 9.)
 # GitHub Enterprise allows 500 concurrent hosted jobs for the organisation (it was about 60), so a run spreads its tests
 # over more, shorter VMs rather than packing them into a few long ones. MAX_JOBS is a runaway guard, not a capacity limit.
 WORKERS = 4
-JOB_SECONDS = float(os.environ.get("TICO_CI_JOB_SECONDS", 150))
+JOB_SECONDS = float(os.environ.get("TICO_CI_JOB_SECONDS", 120))
 SETUP_SECONDS = {"python": 60}  # measured boot, checkout, warm install and pytest's start
-MAX_JOBS = int(os.environ.get("TICO_CI_MAX_JOBS", 80))
+MAX_JOBS = int(os.environ.get("TICO_CI_MAX_JOBS", 120))
 # The planner never stretches a plan past its target: MAX_JOB_SECONDS equals JOB_SECONDS, so every VM is planned at the
 # target and CEILING only reports the job count. An unnarrowed plan of the whole recorded suite (about 25,800 one-worker
-# seconds) needs about 72 Python VMs at this target; MAX_JOBS leaves room for that.
+# seconds) needs about 108 Python VMs at this target; MAX_JOBS leaves room for that.
 MAX_JOB_SECONDS = JOB_SECONDS
 QUEUE_MAX_JOB_SECONDS = JOB_SECONDS
 TARGET_STEP_SECONDS = 30
-CEILING = {"pull_request": 30, "merge_group": 40}
+CEILING = {"pull_request": 45, "merge_group": 60}
 # Python jobs pass the release gate's own flags: restore a worker-local schema snapshot instead of migrating a fresh
 # database for every API test (about half of each file's time), and hand out at most two tests at a time so expensive
 # tests spread across the workers.
@@ -1806,7 +1806,7 @@ WEB_API_INPUTS = (
 )
 API_SHAPES = re.compile(r"\*\*api_v2\(|\bBaseModel\b|\bpydantic\b|\bresponse_model\b|\bTypedDict\b")
 CHECKS_THEMSELVES = (PR_WORKFLOW, "scripts/pr_checks.py")
-WEB_TEST_SHARDS = 4
+WEB_TEST_SHARDS = 6
 WEB_RELATED_SHARDS = ((12, 1), (30, 2), (60, 3))  # (at most this many files a related run starts from, its VMs)
 WEB_SETUP = "web/src/test/"  # vitest's setupFiles: every test runs it
 WEB_SCRIPTS = (".ts", ".tsx", ".js", ".jsx")  # what `vitest related` follows; a file a test reads by path is not
@@ -1964,8 +1964,8 @@ def formal_rust(changed):
 
 # Light runs (`plan --light`). Pull request runs spent about 70% of the CI job-minutes (Nov 8: 418 pull request and 168
 # queue job-minutes per merged pull request; superseded pull request runs were 57% of theirs); throughput (20+ merged
-# pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, twenty VMs); a merge
-# queue group goes one level further (depth 2, thirty-eight VMs). At the 150 s target those caps hold the one-worker
+# pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, thirty VMs); a merge
+# queue group goes one level further (depth 2, fifty-seven VMs). At the 120 s target those caps hold the one-worker
 # test seconds the ten and nineteen 330 s VMs held before (7,200 and 13,680): each VM carries less, so the run ends
 # sooner.
 # For an event in NARROW, the plan keeps the Python tests of the selection above (unchanged, so release validation's
@@ -1989,7 +1989,7 @@ def formal_rust(changed):
 # What a queue group leaves out still runs before a release: release validation's incremental runs select with the full
 # rules above (the whole transitive closure) over every change since the last full validation, which runs once every 24
 # hours (scripts/release_increment.py), and a red one holds the release until a fix selects its failure.
-NARROW = {"pull_request": {"depth": 1, "shards": 20}, "merge_group": {"depth": 2, "shards": 38}}
+NARROW = {"pull_request": {"depth": 1, "shards": 30}, "merge_group": {"depth": 2, "shards": 57}}
 NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
 # The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The

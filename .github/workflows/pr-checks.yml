@@ -2,14 +2,14 @@
 # nothing and never use Tico's own machines.
 # Two tiers. Each push to a pull request runs the cheap checks (plan, static, test collection). A ready pull request
 # from this repository also runs a light plan's tests (scripts/pr_checks.py NARROW, `plan --light`): the Python tests
-# its change reaches directly, the smoke set when that drops any, capped at twenty VMs; the Caddy job only when it
+# its change reaches directly, the smoke set when that drops any, capped at thirty VMs; the Caddy job only when it
 # touches its own inputs. A template, skill or CLI change runs the slow CLI and template sweeps (pr_checks.py rule 7).
 # Its `checks` passes only when they pass. The merge queue group is the gate: its plan goes one level further (two, at
-# most thirty-eight Python VMs) and keeps every other job's condition. A fork's pull request keeps the cheap checks
+# most fifty-seven Python VMs) and keeps every other job's condition. A fork's pull request keeps the cheap checks
 # only, and a draft runs nothing.
 # The web app's jobs and the formal gate start a VM only when the plan sees a change they read (pr_checks.py web_plan,
 # formal_check): a pull request runs the vitest tests related to the web files it changed, a queue group all of them,
-# the whole suite across four VMs and a related run across one to four, by how many files it starts from. The whole
+# the whole suite across six VMs and a related run across one to six, by how many files it starts from. The whole
 # suite's collection (every test file imports; the release shard list covers it) is its own job beside the tests, so
 # the plan collects only what it selected.
 # A ready pull request from this repository also runs every other job a queue group runs, under the same conditions, so
@@ -163,7 +163,7 @@ jobs:
       - name: Select affected tests and size measured Python groups
         id: plan
         # Both tiers plan light (scripts/pr_checks.py NARROW): a pull request the tests its change reaches directly, at
-        # most twenty VMs; a queue group two levels, at most thirty-eight; each with the smoke set when it drops any.
+        # most thirty VMs; a queue group two levels, at most fifty-seven; each with the smoke set when it drops any.
         # Release validation's incremental and daily full runs cover what a group leaves out. The map is built in four
         # processes (pr_checks.MAP_WORKERS), and only the selected files are collected.
         env:
@@ -189,7 +189,7 @@ jobs:
       actions: write # the last step cancels the run when a suite fails
     name: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
-    # A queue group's VMs are sized to the 150-second job target (pr_checks.QUEUE_MAX_JOB_SECONDS), setup included.
+    # A queue group's VMs are sized to the 120-second job target (pr_checks.QUEUE_MAX_JOB_SECONDS), setup included.
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -519,7 +519,7 @@ jobs:
         run: npm run lint
 
   web-tests:
-    # The web app's vitest suite across four VMs (vitest --shard; a related run takes one to four), when the plan sees
+    # The web app's vitest suite across six VMs (vitest --shard; a related run takes one to six), when the plan sees
     # a change under web/ (pr_checks.web_plan): on a pull request, the tests related to the source files it changed
     # (`vitest related`, the files that import them, directly or not); for a change to the config, packages or test
     # setup, and in every queue group, the whole suite. The tests import no generated file at run time (the API types
@@ -634,6 +634,13 @@ jobs:
             mkdir -p "$HOME/.cache/tico/everystate"
             npm --prefix "$HOME/.cache/tico/everystate" install --no-save --no-audit --no-fund "everystate@${ver}"
           fi
+      # The runner's fv_trace tests build its test binary: the one the conformance cache holds (pr-cache.yml).
+      - if: ${{ needs.plan.outputs.formal_rust != 'false' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: runner-rs -> target
+          shared-key: pr-conformance
+          save-if: false
       # The runner-rs traces compile the runner's tests, so they run only for a change they read (pr_checks.formal_rust).
       # Only a plain `false` from the plan leaves them out.
       - name: Formal models and conform traces

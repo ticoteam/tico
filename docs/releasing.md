@@ -444,7 +444,7 @@ Python jobs install no npm packages, browsers or apt packages. The browser job c
 (`~/.cache/ms-playwright`, keyed on `package-lock.json`). Its system packages come from `apt-get update` and
 `apt-get install`, or, when the job restores `$RUNNER_TEMP/playwright-system/installed.tar`, from that snapshot of the
 files they installed (`scripts/ci_install.sh`). Each Install attempt has a five-minute limit with one retry. Pip and npm download caches remain enabled. The queue's tests run on 4-vCPU GitHub-hosted runners, as PR pushes do. `scripts/pr_checks.py` sizes the Python groups so each VM
-finishes in about `TICO_CI_JOB_SECONDS` (150 s) including setup, using JUnit per-file
+finishes in about `TICO_CI_JOB_SECONDS` (120 s) including setup, using JUnit per-file
 timings averaged over the last three green queue groups (each group's **PR job timings** job saves them as its
 `queue-timings` artifact: the same hosted runners and pytest flags), over the committed table
 (`scripts/test-timings.json`), with collected test counts until timings exist. New files use the observed
@@ -487,7 +487,7 @@ checks on that merge commit, and moves main only when they pass.
   The plan decides which of those the change reaches, so a job it does not reach starts no VM: the web app's build,
   lint run for a change under `web/` or to what the API types come from (on either side of the change); its tests run
   for a change under `web/` or to a file outside it that a web test reads by path: the vitest tests related to the
-  changed scripts and those readers (`vitest related`) on one to four VMs by how many files it starts from, or the
+  changed scripts and those readers (`vitest related`) on one to six VMs by how many files it starts from, or the
   whole suite on four when a stylesheet, data file or config changed, since vitest follows imports only; and the
   formal gate for a change it reads (`scripts/pr_checks.py` `web_plan`, `formal_check`). The whole suite's collection
   is the **test collection** job, beside the tests. The timing receipt, flake artifact and merge commit checks are
@@ -495,8 +495,8 @@ checks on that merge commit, and moves main only when they pass.
 - **A queue group** (GitHub-hosted, 2 and 4 vCPU): the same jobs again on the merge commit. Its merge commit checks job runs every
   static check on that commit (`scripts/ci/merge_commit_checks.sh`) on its own VM, beside the plan and the tests. A job the change does
   not reach starts no VM. The group's base is the head of the group ahead of it, so it selects from its own pull
-  request's change. Its tests pack toward 38 test VMs at most (`NARROW`, and `CEILING` in
-  `scripts/pr_checks.py`), each planned at the 150-second job target including setup; the organisation allows 500 concurrent hosted jobs, so a larger selection takes more VMs, up to `TICO_CI_MAX_JOBS`.
+  request's change. Its tests pack toward 57 test VMs at most (`NARROW`, and `CEILING` in
+  `scripts/pr_checks.py`), each planned at the 120-second job target including setup; the organisation allows 500 concurrent hosted jobs, so a larger selection takes more VMs, up to `TICO_CI_MAX_JOBS`.
   It runs the whole vitest suite when a web file, or a file a web test reads, changed. A failed leg cancels the group's run, so `checks` fails within
   minutes.
 - **Flaky tests**. PR checks and queue groups retry up to five failed tests per Python leg once
@@ -518,8 +518,8 @@ GitHub reports a conflict. `--admin` and the REST merge endpoint skip the queue;
 
 **A red queue run** removes the failing pull request from the queue, and the queue retests the entries behind it. Fix the failure on the branch, push, mark the PR ready again if it went back to draft, and enqueue it again. A failing test shows on
 the pull request's own run first when the change reaches it directly: a ready pull request runs a light set (the tests
-that import, name or read a changed file, the smoke set, at most twenty VMs), and its queue group goes one level further
-(at most thirty-eight VMs). Each plan's job summary lists what it left out; release validation's incremental runs select the full
+that import, name or read a changed file, the smoke set, at most thirty VMs), and its queue group goes one level further
+(at most fifty-seven VMs). Each plan's job summary lists what it left out; release validation's incremental runs select the full
 closure over every change since the last full validation, so a test a queue group left out still runs before a release. After a queue failure, fix it and get green PR
 checks before enqueuing again.
 
