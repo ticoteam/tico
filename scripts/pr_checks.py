@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 if __package__:
@@ -390,6 +392,11 @@ def map_pool(workers, files):
 
     if "fork" not in multiprocessing.get_all_start_methods():
         return None
+    # The map forks a second pool right after the first one ends. Its joined threads can outlive the join by a moment
+    # in the kernel, where Python counts them, and it warns about a fork beside them.
+    tasks, deadline = Path("/proc/self/task"), time.monotonic() + 1
+    while tasks.is_dir() and len(os.listdir(tasks)) > threading.active_count() and time.monotonic() < deadline:
+        time.sleep(0.001)
     return multiprocessing.get_context("fork").Pool(workers)
 
 
