@@ -155,19 +155,27 @@ def runner_support_source(path):
     return path.startswith("runner_support/") and "/tests/" not in path and not py_test(path)
 
 
+@functools.lru_cache(maxsize=1)
+def python_tokens(text):
+    """`text` as a list of Python tokens, or None when it does not tokenize. The rules run file by file, so the several
+    that read a file's tokens share one pass over it."""
+    try:
+        return list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return None
+
+
+@functools.lru_cache(maxsize=1)  # the import rules run one after another on a file, so they share one read
 def import_statements(text):
     """(statement index, line number, dotted target) for each name a Python file imports, read token by token so a string,
     a comment and a multi-line `from . import (...)` are read as Python reads them. A relative target keeps its leading
     dots ("..mail" from `from .. import mail`); resolve() makes it absolute."""
     out = []
-    try:
-        tokens = [
-            t
-            for t in tokenize.generate_tokens(io.StringIO(text).readline)
-            if t.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT)
-        ]
-    except (tokenize.TokenError, SyntaxError, IndentationError):
-        return out
+    tokens = [
+        t
+        for t in python_tokens(text) or ()
+        if t.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT)
+    ]
     statement, index = [], 0
     for tok in [*tokens, None]:
         if (
@@ -313,13 +321,13 @@ def flight_in_hub(path, text):
     blanked in place, so line numbers hold. A DROP is not a hit: it is how the old tables leave hub.sqlite."""
     if path.endswith(".py"):
         lines = text.splitlines(keepends=True)
-        try:
-            for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-                if tok.type == tokenize.COMMENT:
-                    (row, start), (_, end) = tok.start, tok.end
-                    lines[row - 1] = lines[row - 1][:start] + " " * (end - start) + lines[row - 1][end:]
-        except (tokenize.TokenError, SyntaxError, IndentationError):
-            lines = [line if not line.lstrip().startswith("#") else "\n" for line in text.splitlines(keepends=True)]
+        tokens = python_tokens(text)
+        if tokens is None:
+            lines = [line if not line.lstrip().startswith("#") else "\n" for line in lines]
+        for tok in tokens or ():
+            if tok.type == tokenize.COMMENT:
+                (row, start), (_, end) = tok.start, tok.end
+                lines[row - 1] = lines[row - 1][:start] + " " * (end - start) + lines[row - 1][end:]
         text = "".join(lines)
     comment = PY_SQL_COMMENT if path.endswith(".py") else SQL_COMMENT
     text = comment.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
@@ -811,6 +819,8 @@ def _blank_sql_comments(sql, double_quotes=False):
 def _jobs_offsets(sql):
     """The offset of each `UPDATE jobs` statement in `sql` whose WHERE names message_id and requires neither the
     attempt nor state='queued' (SQL comments read as blanks)."""
+    if "UPDATE" not in sql.upper():  # nearly every string: blanking comments never makes the word
+        return []
     sql = _blank_sql_comments(sql)
     found = []
     for match in JOBS_UPDATE.finditer(sql):
@@ -824,10 +834,12 @@ def _jobs_offsets(sql):
     return found
 
 
+@functools.lru_cache(maxsize=1)  # the SQL rules run one after another on parsed()'s tree, so they share one walk
 def _sql_strings(tree):
     """(line, text) of each string in the tree that is not a docstring; an f-string is one string, its holes as ?."""
     docs, inner, out = set(), set(), []
-    for node in ast.walk(tree):
+    nodes = list(ast.walk(tree))
+    for node in nodes:
         body = getattr(node, "body", None)
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
             first = body[0]
@@ -835,8 +847,9 @@ def _sql_strings(tree):
                 docs.add(id(first.value))
         if isinstance(node, ast.JoinedStr):
             inner.update(id(value) for value in node.values)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs | inner:
+    left_out = docs | inner
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in left_out:
             out.append((node.lineno, node.value))
         elif isinstance(node, ast.JoinedStr):
             text = "".join(v.value if isinstance(v, ast.Constant) else "?" for v in node.values)
@@ -1059,6 +1072,8 @@ def eager_globs(path, text):
     """The line of each `import.meta.glob(patterns, { eager: true })` whose patterns (a string or an array of them,
     over any number of lines) hold a wildcard; a `!` pattern only takes files away. Comments and strings are not code:
     a call is found in the code alone and its patterns read where only the comments are blanked (same offsets)."""
+    if "import.meta.glob" not in text:  # nearly every file
+        return []
     joined = _blank_js_comments(text)
     found = set()
     for match in GLOB_CALL.finditer(_blank_js_comments(text, strings=True)):
@@ -1120,6 +1135,8 @@ def _wide_star_offsets(sql):
     """The offset of each SELECT whose list holds `*` over a wide table in its FROM, or `x.*` where x is a wide table
     or the alias FROM or JOIN gives one. An alias with no table in the string (an f-string's hole reads as ?) is read
     by its own name."""
+    if "*" not in sql:  # nearly every string
+        return []
     sql = _blank_sql_comments(sql)
     found = []
     for select in SQL_SELECT.finditer(sql):
@@ -1165,6 +1182,8 @@ VOLATILE_ACTOR = re.compile(r"(?<![\w.$])useActors?\(")
 
 def volatile_actors(path, text):
     """The line of each call in code: a call in a comment or a string (`// replaces useActor(id)`) is not one."""
+    if "useActor" not in text:  # nearly every file
+        return []
     lines = _blank_js_comments(text, strings=True).splitlines()
     return [number for number, line in enumerate(lines, 1) if VOLATILE_ACTOR.search(line)]
 
@@ -1707,24 +1726,23 @@ def code_lines(text):
     """The lines of Python source with every string and comment blanked, so a pattern only matches code. Falls back to
     the raw lines when the file does not tokenize."""
     lines = text.splitlines()
-    out = [list(line) for line in lines]
-    try:
-        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-            if tok.type not in (tokenize.STRING, tokenize.COMMENT) and not (
-                hasattr(tokenize, "FSTRING_MIDDLE") and tok.type == tokenize.FSTRING_MIDDLE
-            ):
-                continue
-            (srow, scol), (erow, ecol) = tok.start, tok.end
-            for row in range(srow, erow + 1):
-                if row - 1 >= len(out):
-                    break
-                line = out[row - 1]
-                start = scol if row == srow else 0
-                end = ecol if row == erow else len(line)
-                for i in range(start, min(end, len(line))):
-                    line[i] = " "
-    except (tokenize.TokenError, SyntaxError, IndentationError):
+    tokens = python_tokens(text)
+    if tokens is None:
         return lines
+    out = [list(line) for line in lines]
+    blanked = {tokenize.STRING, tokenize.COMMENT, getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
+    for tok in tokens:
+        if tok.type not in blanked:
+            continue
+        (srow, scol), (erow, ecol) = tok.start, tok.end
+        for row in range(srow, erow + 1):
+            if row - 1 >= len(out):
+                break
+            line = out[row - 1]
+            start = scol if row == srow else 0
+            end = ecol if row == erow else len(line)
+            for i in range(start, min(end, len(line))):
+                line[i] = " "
     return ["".join(line) for line in out]
 
 
@@ -1737,6 +1755,13 @@ def hits_in(path, text, rules):
     """{rule id: [(line number, line), ...]} for the rules whose scope takes `path`."""
     raw = text.splitlines()
     views = {}
+
+    def view(name, build):
+        # Built on first use and kept: tokenizing the file once per rule was half of a run.
+        if name not in views:
+            views[name] = build()
+        return views[name]
+
     found = collections.defaultdict(list)
     for rule in rules:
         if rule.new_file or not rule.scope(path):
@@ -1746,11 +1771,11 @@ def hits_in(path, text, rules):
                 found[rule.id].append((number, raw[number - 1].strip() if number <= len(raw) else ""))
             continue
         if rule.view == "raw":
-            lines = views.setdefault("raw", script_lines(text) if not path.endswith(".py") else _no_comment_lines(raw))
+            lines = view("raw", lambda: _no_comment_lines(raw) if path.endswith(".py") else script_lines(text))
         elif path.endswith(".py"):
-            lines = views.setdefault("code", code_lines(text))
+            lines = view("code", lambda: code_lines(text))
         else:
-            lines = views.setdefault("script", script_lines(text))
+            lines = view("script", lambda: script_lines(text))
         for number, line in enumerate(lines, 1):
             if any(pattern.search(line) for pattern in rule.skip):
                 continue
