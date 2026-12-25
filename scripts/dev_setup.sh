@@ -41,6 +41,16 @@ if [ "$(git config --get core.hooksPath 2>/dev/null || true)" != .githooks ]; th
   done_list+=("pre-push hook on")
 fi
 
+# The heavy-job slot files (scripts/heavy.sh): Codex's default sandbox can lock them but not make them.
+slots=${TICO_HEAVY_LOCK_DIR:-$HOME/.cache/tico-heavy}
+if ! { [ -e "$slots/slot.0" ] && [ -e "$slots/slot.1" ]; }; then
+  if { mkdir -p "$slots" && : >>"$slots/slot.0" && : >>"$slots/slot.1"; } 2>/dev/null; then
+    done_list+=("heavy-job slots")
+  else
+    say "warning: could not make the heavy-job slot files in $slots"
+  fi
+fi
+
 # 2. .venv: Python $PY_WANT, the dev requirements, and uv (lint.sh and check_types.sh run uvx).
 py_is_wanted() { "$1" -c "import sys; sys.exit(0 if '%d.%d' % sys.version_info[:2] == '$PY_WANT' else 1)" 2>/dev/null; }
 find_python() {
