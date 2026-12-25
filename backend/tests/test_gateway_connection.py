@@ -500,28 +500,25 @@ def test_opening_the_page_asks_the_gateway_at_most_once_a_minute(api, monkeypatc
         fake.active(KEY, 0.1)
         save(api, fake)  # the save's own check
 
-        def asked(n):
-            for _ in range(100):
-                if len(fake.calls) >= n:
-                    break
-                threading.Event().wait(0.05)
+        def asked():
+            """How often the Gateway was asked, once every check a page load started has ended."""
+            for thread in threading.enumerate():
+                if thread.name == "gateway-check":
+                    thread.join(timeout=30)
+                    assert not thread.is_alive(), "a check of the key never ended"
             return len(fake.calls)
 
         get(api, "providers/gateway")
-        assert asked(2) == 2  # the owner opened the page: asked once
+        assert asked() == 2  # the owner opened the page: asked once
         get(api, "providers/gateway")
         get(api, "providers/gateway", "ben-test")  # a member's view never asks
         clock[0] += 59
         get(api, "providers/gateway")
-        assert asked(3) == 2  # not again within the minute
+        assert asked() == 2  # not again within the minute
         clock[0] += 1
         fake.active(KEY, 0.8)
         get(api, "providers/gateway")
-        assert asked(3) == 3
-        for _ in range(100):
-            if get(api, "providers/gateway")["state"] == "warning":
-                break
-            threading.Event().wait(0.05)
+        assert asked() == 3
         assert get(api, "providers/gateway")["state"] == "warning"
 
 
