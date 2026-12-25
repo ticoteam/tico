@@ -2135,7 +2135,7 @@ def test_the_formal_gate_leaves_out_the_runner_traces_only_for_a_change_they_do_
     # Every file the crate compiles in from outside itself is an input: without it the traces would not build.
     crate = checks.ROOT / "runner-rs"
     for source in crate.rglob("src/**/*.rs"):
-        for path in re.findall(r'include_(?:str|bytes)!\("([^"]+)"\)', source.read_text(encoding="utf-8")):
+        for path in re.findall(r'include_(?:str|bytes)!\(\s*"([^"]+)"', source.read_text(encoding="utf-8")):
             target = (source.parent / path).resolve()
             if not target.is_relative_to(crate):
                 name = target.relative_to(checks.ROOT).as_posix()
