@@ -445,9 +445,9 @@ The limits:
 - A person's own sign-in (the cookie or a bearer session) runs at most 24 requests at once and 600 a minute, across all
   their tabs and devices. Past that it gets `429 rate_limited` with `Retry-After`: wait that long and send it again.
   `/api/v2/events`, `/api/v2/me`, file thumbnails and the team icon do not count.
-- Reading a whole task (`GET /api/v2/tasks/{task}`) is limited to 2 at once and 60 a minute. Pass `?view=detail`, which
+- Reading a whole task (`GET /api/v2/tasks/{task}`) is limited to 2 at once and 300 a minute. Pass `?view=detail`, which
   has no such limit.
-- A personal API token runs at most 4 requests at once and 240 a minute ([api.md](api.md#rate-limits-and-size-limits));
+- A personal API token runs at most 4 requests at once and 300 a minute ([api.md](api.md#rate-limits-and-size-limits));
   past that it gets `429 rate_limited` with `Retry-After`. Wait that long and send it again.
 - Bodies: 2 MB for writes; 20 MB for uploads (`/api/v2/uploads/...`) and meeting imports (`413 too_large`).
 - A few actions have a daily allowance (tool notes, the server's decisions) and answer `429` when it is used; the

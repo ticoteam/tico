@@ -113,7 +113,8 @@ def test_fair_share_from_settings_wires_session_and_full_task_budgets(api):
     settings = Settings(db_path=api.app.state.store.settings.db_path)
     fair = FairShare.from_settings(settings)
     assert fair.budgets["session"] == Budget(24, 600)
-    assert fair.budgets["full_task"] == Budget(2, 60)
+    assert fair.budgets["full_task"] == Budget(2, 300)
+    assert fair.budgets["token"] == Budget(4, 300)
 
     # End-to-end HTTP test: a 3rd full task read when 2 slots are held returns 429 with ?view=detail hint.
     api.app.state.fair_share = FairShare(
