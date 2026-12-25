@@ -1176,6 +1176,25 @@ impl Runner {
                     json!({"kind": f.class, "code": f.code, "retryable": f.retryable, "capacity": false}),
                 );
                 unavailable = false;
+            } else if crate::hosts::failure::codex_routing_refused(&e.text) {
+                // The plan's sign-in was refused before the turn began. Its code holds the login on the server
+                // (backend/login_holds.py shared_failure), as a 401 that ends a turn does; a fallback still runs it.
+                let why = format!(
+                    "{} (authentication_error)",
+                    crate::hosts::failure::CODEX_ROUTING_REFUSED
+                );
+                let _ = self.state.append(
+                    &aid,
+                    "error",
+                    &json!({"error": why, "limit": false, "code": "api_error_401"}),
+                );
+                drove.outcome = "failed".into();
+                drove.reply = why;
+                drove.retryable = false;
+                drove.failure = Some(
+                    json!({"kind": crate::hosts::failure::PERMISSION_ERROR, "code": "api_error_401", "retryable": null, "capacity": false}),
+                );
+                unavailable = true;
             } else {
                 self.report_failure(
                     &aid,

@@ -4447,6 +4447,8 @@ for line in sys.stdin:
         say({"id": i, "result": {"userAgent": m["ua"]} if m.get("ua") else {}})
     elif method == "thread/start" and m.get("thread") == "policy":
         say({"id": i, "error": {"code": -32600, "message": "invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite]"}})
+    elif method == "thread/start" and m.get("thread") == "signed_out":
+        say({"id": i, "error": {"code": -32603, "message": "workspace routing discovery unauthorized (401)"}})
     elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-%d" % count("threads")}}})
     elif method == "thread/resume":
@@ -5173,6 +5175,32 @@ async fn a_codex_managed_requirement_refusing_the_thread_fails_the_turn_with_its
     let text = text_of(&done["text"]);
     assert!(text.contains("sandbox mode `DangerFullAccess`"), "{text}");
     assert!(done.get("retryable").is_none(), "{done}");
+    assert_eq!(rig.methods(), ["thread/start"]);
+}
+
+#[tokio::test]
+async fn a_codex_sign_in_refused_before_the_turn_starts_is_reported_as_the_refused_login() {
+    let rig = CodexRig::new().await;
+    crate::follow::FEATURE_ON.with(|on| on.set(Some("run_failure")));
+    let done = rig
+        .turn(0, json!({"thread": "signed_out"}), json!({}))
+        .await;
+    crate::follow::FEATURE_ON.with(|on| on.set(None));
+    // What the server holds the login on (backend/login_holds.py shared_failure): never a run merely cut off.
+    assert_eq!(done["outcome"], "failed", "{done}");
+    assert_eq!(done["failure"]["code"], "api_error_401", "{done}");
+    assert_eq!(done["failure"]["kind"], "permission_error", "{done}");
+    assert!(done.get("retryable").is_none(), "{done}");
+    // The event carries it too: when a fallback finishes the turn, that is what says which login was refused.
+    let seen = rig.seen.lock().unwrap().clone();
+    let errors: Vec<&Value> = seen
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/events"))
+        .flat_map(|(_, _, b)| b["events"].as_array().into_iter().flatten())
+        .filter(|e| e["kind"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["payload"]["code"], "api_error_401");
     assert_eq!(rig.methods(), ["thread/start"]);
 }
 
