@@ -219,6 +219,8 @@ const question = z.strictObject({
   choices: z.nullable(z.array(z.string().check(z.minLength(1), z.maxLength(200))).check(z.maxLength(50))),
 });
 
+const minutesBefore = z.array(z.literal([15, 60, 120, 1440, 2880])).check(z.maxLength(3));
+
 /** Every field saves on its own: what is left out stays as it is. */
 export const changeLinkAction = defineAction({
   id: 'calls.changeLink',
@@ -238,6 +240,7 @@ export const changeLinkAction = defineAction({
     /** null: each host’s own working hours alone. */
     hours: z.optional(z.nullable(z.strictObject({ days: z.array(weekday).check(z.minLength(1), z.maxLength(7)), starts: hhmm, ends: hhmm, time_zone: zone }))),
     questions: z.optional(z.array(question).check(z.maxLength(20))),
+    reminders: z.optional(z.strictObject({ email_minutes_before: minutesBefore, sms_minutes_before: minutesBefore })),
   }),
   // Who can take the company's time, and the page guests are sent to: the person's own press.
   tico: false,

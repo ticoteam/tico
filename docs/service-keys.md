@@ -118,6 +118,7 @@ route `403`:
 |---|---|
 | `GET /api/v2/availability/{slug}/slots` | Open times |
 | `POST /api/v2/availability/{slug}/book` | Book one |
+| `GET /api/v2/availability/{slug}/bookings/{id}` | Read a booking the key made, by its id or `request_id` |
 | `PATCH`, `DELETE /api/v2/availability/{slug}/bookings/{id}` | Move or cancel a booking, with its `manage_token` or as the key that made it |
 
 An availability key never lists bookings: it sits behind a public page, and a booking holds a guest's details.

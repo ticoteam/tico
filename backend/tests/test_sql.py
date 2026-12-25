@@ -36,6 +36,7 @@ SECRET_TABLES = (
     "availability_endpoints",
     "compute_jobs",  # agents' commands and logs
     "availability_bookings",  # guests' addresses and answers
+    "availability_reminders",
     "sqlite_temp_master",
     "sqlite_sequence",
     "_litestream_seq",

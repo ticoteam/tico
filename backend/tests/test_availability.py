@@ -2,11 +2,14 @@
 one time never given twice, the plain-English rules, and moving and cancelling. Google is a fake behind
 `gcal_live.gcal_call` and Decide a fake engine; nothing here reaches the network."""
 
+import base64
 import json
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
+from email import message_from_bytes
+from email.policy import default
 from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
@@ -14,10 +17,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from backend import channel_hooks, drains, google_tokens
-from backend.modules.channels.calendar import availability, calendar_api, gcal_live, gcal_watch
-from backend.store import H
+from backend.modules.channels.calendar import availability, booking_reminders, calendar_api, gcal_live, gcal_watch
+from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot
+from backend.tests.helpers.credentials import setup
 from clients import judge
 
 ANA, BEN = "ana@acme.example", "ben@acme.example"
@@ -812,9 +816,9 @@ def test_plain_english_rules_send_a_booking_to_the_host_they_name(site, google, 
     made = site.book(at(10), answers={"units": "40"}, context={"gclid": "ad-click-123"})["booking"]
     assert made["host"] == {"name": "Ben"} and len(google.live(BEN)) == 1 and google.live(ANA) == []
     state, questions, label = model.asked[0]
-    assert label == "booking-screen@1" and state["rules"] == RULES and state["slot_start_utc"] == z(at(10))
-    assert [h["name"] for h in state["available_hosts"]] == ["Ana", "Ben"]
-    assert state["available_hosts"][0]["local_start"] == at(10).strftime("%A %Y-%m-%d %H:%M")
+    assert label == "booking-screen@2" and state["rules"] == RULES and state["slot_start_utc"] == z(at(10))
+    assert [(h["name"], h["free"]) for h in state["hosts"]] == [("Ana", True), ("Ben", True)]
+    assert state["hosts"][0]["local_start"] == at(10).strftime("%A %Y-%m-%d %H:%M")
     assert "<outside-text>" in state["booker"]["answers"] and "How many units?: 40" in state["booker"]["answers"]
     assert state["booker"]["email_domain"] == "shop.example"
     # Neither the address nor the caller's own context leaves for the model; a private endpoint asks no spam question.
@@ -827,13 +831,32 @@ def test_plain_english_rules_send_a_booking_to_the_host_they_name(site, google, 
     assert z(at(10)) in site.starts()
 
 
-def test_only_free_hosts_are_offered_to_the_rules(site, google, api):
+def test_a_busy_host_the_rules_pick_is_offered_at_their_own_times(site, google, api):
     site.change(rules=RULES)
     google.busy[BEN] = [(at(10), at(11))]
-    model = Decide(api, host="Ben")
+    for decision in ("allow", "hold"):
+        model = Decide(api, decision, host="Ben")
+        request = {"request_id": "one-visit-1"}
+        refused = site.book(at(10), expected=409, **request)["error"]
+        assert refused["code"] == "host_mismatch" and refused["host"] == {"id": "human:ben", "name": "Ben"}
+        assert "best with Ben" in refused["message"]
+        assert [(h["name"], h["free"]) for h in model.asked[0][0]["hosts"]] == [("Ana", True), ("Ben", False)]
+        starts = {slot["start"] for slot in refused["slots"]}
+        assert z(at(11)) in starts and z(at(10)) not in starts
+    # Nothing is held or booked, and the same request may be sent again for one of those times.
+    assert get(api, "availability/demo/bookings")["bookings"] == [] and google.calls == []
+    assert z(at(10)) in site.starts()
+    Decide(api, host="Ben")
+    assert site.book(at(11), **request)["booking"]["host"] == {"name": "Ben"}
+
+
+def test_a_busy_host_with_no_time_left_never_costs_the_booking(site, google, api):
+    site.change(rules=RULES)
+    google.busy[BEN] = [(at(0), at(0) + timedelta(days=60)), (datetime.now(UTC), at(0))]
+    Decide(api, "decline", host="Ben")
+    assert site.book(at(10))["booking"]["status"] == "declined"
+    Decide(api, host="Ben")
     assert site.book(at(10))["booking"]["host"] == {"name": "Ana"}
-    state, questions, _ = model.asked[0]
-    assert [h["name"] for h in state["available_hosts"]] == ["Ana"] and "preferred_host" not in questions
 
 
 def test_a_preferred_host_taken_while_the_rules_were_read_is_not_double_booked(site, google, api):
@@ -1268,3 +1291,264 @@ def test_a_bookings_details_go_only_to_who_may_read_the_endpoint(site, api):
 def _slug(api):
     as_bot(api, "planner")
     return "planner"
+
+
+# ---------------------------------------------------------------------------------------------------------- one booking
+def test_a_booking_is_read_by_who_made_it_and_followed_through_its_moves(site, google, api):
+    page = "https://acme.example/demo/manage?id=visit-0001"
+    made = site.book(at(10), request_id="visit-0001", manage_url=page, guests=["kim@shop.example"])["booking"]
+    read = site.call("GET", "demo/bookings/visit-0001")["booking"]
+    assert read == site.call("GET", f"demo/bookings/{made['id']}")["booking"]
+    assert read == {
+        "id": made["id"],
+        "status": "confirmed",
+        "start": z(at(10)),
+        "end": z(at(10, 30)),
+        "host_id": "human:ana",
+        "host_name": "Ana",
+        "meet_url": "https://meet.google.com/abc-defg-hij",
+        "guests": ["kim@shop.example"],
+        "manage_url": page,
+        "replaced_by": None,
+    }
+    last = made["id"]
+    for hour in (11, 12):
+        last = site.call("PATCH", f"demo/bookings/{last}", {"start": z(at(hour))})["booking"]["id"]
+    read = site.call("GET", "demo/bookings/visit-0001")["booking"]
+    assert (read["status"], read["replaced_by"]) == ("rescheduled", last)
+    now = site.call("GET", f"demo/bookings/{last}")["booking"]
+    assert (now["start"], now["manage_url"], now["guests"]) == (z(at(12)), page, ["kim@shop.example"])
+    # Another caller the endpoint lists did not make it; who manages the endpoint reads it; a bookings key only lists.
+    other = post(api, "service-keys", {"label": "Other site", "scope": "availability"})
+    lists = post(api, "service-keys", {"label": "Reporting", "scope": "bookings"})
+    assert site.call("GET", "demo/bookings/visit-0001", expected=404, token=other["key"])
+    site.change(callers=[site.ref, "service:" + other["id"], "service:" + lists["id"]])
+    for token in (other["key"], lists["key"]):
+        site.call("GET", "demo/bookings/visit-0001", expected=403, token=token)
+    assert get(api, "availability/demo/bookings/visit-0001")["booking"]["id"] == made["id"]
+    site.call("GET", "demo/bookings/visit-0002", expected=404)
+
+
+def test_a_held_booking_names_no_host_to_its_caller(site, api):
+    site.change(rules=RULES)
+    Decide(api, "hold")
+    held = site.book(at(10), expected=202)["booking"]
+    read = site.call("GET", f"demo/bookings/{held['id']}")["booking"]
+    assert (read["status"], read["host_id"], read["host_name"], read["meet_url"]) == ("held", None, None, None)
+
+
+def test_the_event_carries_the_manage_link_and_the_guests_to_a_new_host_too(site, google):
+    site.change(policy={"questions": [{"id": "notes", "label": "Notes", "max": 2000}]})
+    page = "https://acme.example/demo/manage?id=1"
+    more = {"manage_url": page, "answers": {"notes": "Hello"}}
+    guests = [" Kim@Shop.example", "kim@shop.example", "sam@shop.example", ANA, BEN]
+    made = site.book(at(10), guests=guests, **more)["booking"]
+
+    def invited(host):
+        [event] = google.live(host)
+        return event["description"], [person["email"] for person in event["attendees"]]
+
+    said = f"Notes: Hello\n\nReschedule or cancel: {page}"
+    assert invited(ANA) == (said, [ANA, "sam@shop.example", "kim@shop.example", BEN])
+    google.busy[ANA] = [(at(14), at(15))]
+    availability._VIEWS.clear()
+    site.call("PATCH", f"demo/bookings/{made['id']}", {"start": z(at(14))})
+    assert invited(BEN) == (said, [BEN, "sam@shop.example", "kim@shop.example", ANA]) and google.live(ANA) == []
+    for wrong in (
+        {"manage_url": "http://acme.example/manage"},
+        {"manage_url": "https://acme.example/" + "x" * 500},
+        {"guests": ["not an address"]},
+        {"guests": [f"g{n}@shop.example" for n in range(6)]},
+    ):
+        site.book(at(11), email="lee@shop.example", expected=422, **wrong)
+
+
+def test_a_bot_invites_guests_only_as_it_may_invite_anyone(site, api):
+    token = as_bot(api, "planner")
+    site.change(callers=[site.ref, "bot:planner"])
+    site.store.settings.block_external_invites = True
+    more = {"email": "cara@acme.example", "token": token}
+    refused = site.book(at(10), guests=["kim@shop.example"], expected=403, **more)
+    assert refused["error"]["code"] == "external_attendee"
+    assert site.book(at(10), guests=["eve@acme.example"], **more)["booking"]["status"] == "confirmed"
+    # Someone outside who books on a public page may bring a teammate, though no teammate books there.
+    site.endpoint("open", public=True)
+    assert site.book(at(12), slug="open", guests=["eve@acme.example"])["booking"]["status"] == "confirmed"
+
+
+def test_one_hosts_link_lists_and_books_that_host_alone(site, google):
+    google.busy = {ANA: [(at(8), at(12))], BEN: [(at(12), at(18))]}
+    everyone = site.starts()
+
+    def starts(host):
+        page = site.call("GET", f"demo/slots?from={DAY.isoformat()}&days=1&host={host}")
+        return {slot["start"] for slot in page["slots"]}, page["endpoint"]["hosts"]
+
+    reads = len(google.reads)
+    ana, ben = starts("human:ana"), starts("ben")
+    assert z(at(9)) not in ana[0] and z(at(9)) in ben[0] and ana[0] | ben[0] == everyone == site.starts()
+    assert (ana[1], ben[1]) == (["Ana"], ["Ben"]) and len(google.reads) == reads, "one kept read serves every link"
+    for path in ("demo/slots?host=human:cara", "demo/slots?host=nobody"):
+        site.call("GET", path, expected=422)
+    site.book(at(9), host="human:cara", expected=422)
+    taken = site.book(at(9), host="ana", expected=409)
+    assert taken["error"]["code"] == "slot_taken" and taken["slots"][0]["start"] == z(at(12))
+    assert site.book(at(9), host="ben")["booking"]["host"] == {"name": "Ben"}
+
+
+# ---------------------------------------------------------------------------------------------------------- reminders
+@pytest.fixture
+def reminded(monkeypatch):
+    """The reminders sent, as (channel, minutes before, to)."""
+    out = []
+
+    def send(c, store, reminder):
+        out.append((reminder.channel, reminder.minutes, reminder.to))
+        return ""
+
+    monkeypatch.setattr(booking_reminders, "send", send)
+    return out
+
+
+def test_reminders_are_the_owners_and_admins_to_set_and_only_at_the_offered_times(site, api):
+    bot = as_bot(api, "planner")
+    site.change(owner="human:eve", callers=[site.ref, "bot:planner"])
+    none = {"email_minutes_before": [], "sms_minutes_before": []}
+    assert site.change(rules="")["policy"]["reminders"] == none
+
+    def change(token, reminders):
+        body = {"policy": {"reminders": reminders}}
+        return api.patch("/api/v2/availability/demo", json=body, headers=headers(token)).status_code
+
+    asked = {"email_minutes_before": [1440, 60], "sms_minutes_before": [60]}
+    assert change("eve-test", asked) == 200 and site.change(rules="")["policy"]["reminders"] == asked
+    assert change(bot, none) == change("cara-test", none) == 403
+    for wrong in ({"email_minutes_before": [30]}, {"sms_minutes_before": [15, 60, 120, 1440]}, {"push": [60]}):
+        assert change("eve-test", wrong) == 422
+
+
+def _soon(site, booking_id, minutes):
+    """Put a booking `minutes` from now, made and its endpoint last saved three days ago."""
+    start, before = datetime.now(UTC) + timedelta(minutes=minutes), H.shift(H.now(), days=-3)
+    site.age(booking_id, start_at=z(start), end_at=z(start + timedelta(minutes=30)), created_at=before)
+    with site.store.transaction() as c:
+        c.execute("UPDATE availability_endpoints SET updated_at=?", (before,))
+
+
+def test_each_reminder_goes_once_when_its_time_comes(site, google, reminded):
+    policy = {
+        "questions": [{"id": "mobile", "label": "Phone number"}],
+        "reminders": {"email_minutes_before": [1440, 60], "sms_minutes_before": [60]},
+    }
+    site.change(policy=policy)
+    made = site.book(at(10), answers={"mobile": "+1 (415) 555-0133"})["booking"]
+    for minutes, sent in (
+        (1500, []),
+        (1430, [("email", 1440, "sam@shop.example")]),
+        (50, [("email", 60, "sam@shop.example"), ("sms", 60, "+1 (415) 555-0133")]),
+    ):
+        _soon(site, made["id"], minutes)
+        for _ in range(2):
+            availability.sweep(site.store)
+        assert sorted(reminded) == sent, minutes
+        reminded.clear()
+    # After an outage only the nearest goes, and one made inside the window, or already begun, gets none.
+    late = site.book(at(11), email="kim@shop.example")["booking"]
+    _soon(site, late["id"], 50)
+    site.age(late["id"], created_at=H.now())
+    availability.sweep(site.store)
+    assert reminded == []
+    _soon(site, late["id"], -5)
+    availability.sweep(site.store)
+    assert reminded == []
+    _soon(site, late["id"], 50)
+    availability.sweep(site.store)
+    assert [(channel, minutes) for channel, minutes, _ in reminded if channel == "email"] == [("email", 60)]
+
+
+def test_a_cancelled_or_moved_booking_gets_no_reminder(site, google, reminded):
+    site.change(policy={"reminders": {"email_minutes_before": [60]}})
+    gone = site.book(at(10))["booking"]
+    site.call("DELETE", f"demo/bookings/{gone['id']}", {})
+    first = site.book(at(11))["booking"]
+    second = site.call("PATCH", f"demo/bookings/{first['id']}", {"start": z(at(12))})["booking"]
+    for booking in (gone, first):
+        _soon(site, booking["id"], 50)
+    # One that moved to another host stays `confirmed` until its old event is gone.
+    site.age(first["id"], status="confirmed")
+    availability.sweep(site.store)
+    assert reminded == [] and site.row(second["id"])["status"] == "confirmed"
+
+
+def test_a_reminder_that_cannot_go_is_not_tried_again_and_costs_nothing_else(site, google, monkeypatch):
+    tried = []
+
+    def send(c, store, reminder):
+        tried.append(reminder.channel)
+        c.execute("DELETE FROM availability_bookings")
+        raise Problem("queue_full", "The email queue is full", 429)
+
+    monkeypatch.setattr(booking_reminders, "send", send)
+    site.change(policy={"reminders": {"email_minutes_before": [60]}})
+    made = site.book(at(10))["booking"]
+    _soon(site, made["id"], 50)
+    for _ in range(2):
+        availability.sweep(site.store)
+    assert tried == ["email"] and site.row(made["id"])["status"] == "confirmed"
+
+
+def test_a_reminder_waits_for_the_sending_policy_and_is_withdrawn_with_its_booking(site, google):
+    site.change(policy={"reminders": {"email_minutes_before": [60]}})
+    page = "https://acme.example/demo/manage?id=1"
+    made = site.book(at(10), manage_url=page)["booking"]
+    _soon(site, made["id"], 50)
+
+    def sent():
+        with site.store.read() as c:
+            sql = "SELECT s.* FROM outbound_email s JOIN availability_reminders r ON r.sent_id=s.id"
+            return [dict(row) for row in c.execute(sql)]
+
+    availability.sweep(site.store)
+    [email] = sent()
+    assert (email["mailbox"], json.loads(email["recipients"])) == (ANA, ["sam@shop.example"])
+    assert email["state"] == "waiting_approval" and email["subject"] == "Reminder: Demo"
+    raw = base64.urlsafe_b64decode(email["raw"] + "==")
+    text = message_from_bytes(raw, policy=default).get_body(("plain",)).get_content()
+    assert "Reminder: Demo with Ana on " in text and page in text and "https://meet.google.com/abc-defg-hij" in text
+    availability.sweep(site.store)
+    assert len(sent()) == 1 and sent()[0]["state"] == "waiting_approval"
+    site.call("DELETE", f"demo/bookings/{made['id']}", {})
+    availability.sweep(site.store)
+    assert sent()[0]["state"] == "canceled"
+
+
+def test_a_text_reminder_goes_through_the_outbound_gate_from_the_teams_number(site, google, api):
+    setup(api)
+    policy = {"questions": [{"id": "phone", "label": "Phone"}], "reminders": {"sms_minutes_before": [60]}}
+    site.change(policy=policy)
+
+    def remind(email, hour, **answers):
+        made = site.book(at(hour), email=email, answers=answers)["booking"]
+        _soon(site, made["id"], 60 - hour)
+        availability.sweep(site.store)
+        with site.store.read() as c:
+            sql = "SELECT * FROM outbound_actions WHERE channel='sms' ORDER BY created_at"
+            return made, [dict(row) for row in c.execute(sql)]
+
+    # No number to send from yet, no answer, an answer that is no number.
+    assert remind("ana@shop.example", 9, phone="(415) 555-0133")[1] == []
+    tool = post(api, "api-tools", {"name": "Twilio"})["id"]
+    key = {"name": "Write key", "value": "synthetic-twilio-token-0123456789", "username": "AC" + "0" * 32}
+    post(api, f"api-tools/{tool}/keys", key)
+    post(api, f"api-tools/{tool}/settings", {"name": "TWILIO_PHONE_NUMBER", "value": "+14155550100"})
+    marked = api.patch(f"/api/v2/api-tools/{tool}", json={"record_owner": "outside"}, headers=headers())
+    assert marked.status_code == 200, marked.text
+    assert remind("kim@shop.example", 10)[1] == remind("lee@shop.example", 11, phone="call me")[1] == []
+    made, [text] = remind("sam@shop.example", 12, phone="(415) 555-0133")
+    payload = json.loads(text["payload"])
+    assert (text["destination"], payload["from"], text["state"]) == ("+14155550133", "+14155550100", "waiting_approval")
+    assert payload["body"].startswith("Reminder: Demo with ")
+    site.call("DELETE", f"demo/bookings/{made['id']}", {})
+    availability.sweep(site.store)
+    with site.store.read() as c:
+        assert c.execute("SELECT state FROM outbound_actions WHERE id=?", (text["id"],)).fetchone()[0] == "canceled"

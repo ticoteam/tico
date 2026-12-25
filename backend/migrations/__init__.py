@@ -61,6 +61,7 @@ CUTOVER_PREREQUISITES = {
     "20261223150000_pool_guidance": ("20261217071708_compute_pools.py",),
     # An endpoint's `booking_url` goes on the table the availability migration makes, whichever runs first.
     "20261215220142_availability_booking_url": ("20261215130501_availability.py",),
+    "20261225124637_availability_guests_and_reminders": ("20261215130501_availability.py",),
     # `update_settings.every_hours` goes after `every_days`, whichever runs first.
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.

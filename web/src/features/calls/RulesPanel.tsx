@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
@@ -23,6 +24,9 @@ type Hours = NonNullable<Policy['hours']>;
 const minutesWith = (all: readonly number[], now: number) => [...new Set([...all, now])].sort((a, b) => a - b);
 const minuteOptions = (all: readonly number[], now: number) => minutesWith(all, now).map((m) => ({ value: String(m), label: m ? lengthWords(m) : 'None' }));
 const PER_PERSON = Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
+const REMINDERS = (['email_minutes_before', 'sms_minutes_before'] as const).flatMap((channel) =>
+  [1440, 60].map((minutes) => ({ channel, minutes, label: `${channel === 'email_minutes_before' ? 'Email' : 'SMS'} ${minutes / 60} hour${minutes > 60 ? 's' : ''} before` })),
+);
 const OFFICE: Hours = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], starts: '09:00', ends: '17:00', time_zone: 'UTC' };
 
 /** A booking link's rules beside the calendar: when people can book, who takes it, what is asked, and what the decision
@@ -109,7 +113,7 @@ function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look 
   return (
     <>
       <section className="rail-sec">
-        {locked ? <p className="cal-say">{ep.archived_at ? 'Off: no one can book.' : 'On.'} You can change its times. The owner and admins change the rest.</p> : <Switch label="Takes bookings" checked={!ep.archived_at} onCheckedChange={(on) => save({ on })} />}
+        {locked ? <p className="cal-say">{ep.archived_at ? 'Off: no one can book.' : 'On.'} You can change its times and reminders. The owner and admins change the rest.</p> : <Switch label="Takes bookings" checked={!ep.archived_at} onCheckedChange={(on) => save({ on })} />}
         <Field
           key={ep.booking_url ?? ''}
           label="Page where guests book"
@@ -169,6 +173,20 @@ function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look 
         ) : (
           <p className="cal-say">Whenever someone below is working and free.</p>
         )}
+      </Sec>
+
+      <Sec name="Reminders">
+        {REMINDERS.map(({ channel, minutes, label }) => {
+          const now = p.reminders[channel];
+          return (
+            <Checkbox
+              key={label}
+              label={label}
+              checked={now.includes(minutes)}
+              onCheckedChange={(on) => save({ reminders: { ...p.reminders, [channel]: on ? [...now, minutes] : now.filter((m) => m !== minutes) } })}
+            />
+          );
+        })}
       </Sec>
 
       <Sec name="Who takes the call">

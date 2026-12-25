@@ -5,11 +5,12 @@ books, so a site's booking page or a bot can put a guest on a host's Google cale
 Who may do what:
 - An endpoint is made and changed by the owner and the admins. Its own `owner` also reads its bookings and approves,
   declines or retries one.
-- An endpoint's times (`TIMES`) are also set by its own `owner` and by a bot in its `callers`, and nothing else of it.
+- An endpoint's times (`TIMES`) are also set by its own `owner` and by a bot in its `callers`; its `owner` sets its
+  reminders too, and neither anything else of it.
 - Slots and bookings are for the endpoint's `callers` (a service key with the `availability` scope, or a bot), for the
   people above, and, on a `public` endpoint, for a bot that may book the hosts (backend/reach.py). Everyone else gets
-  404, so a slug never leaks. A caller never lists bookings, which hold what guests typed, with one exception: a
-  service key with the `bookings` scope, which does that and nothing else.
+  404, so a slug never leaks. A caller reads a booking it made, and never lists bookings, which hold what guests
+  typed, with one exception: a service key with the `bookings` scope, which does that and nothing else.
 - An endpoint with a `booking_url`, the page where guests book, is one the team shares: every person on the
   team reads its title, length, hours, hosts and that address, never its slug, rules, callers or bookings. Bots do not,
   since a public endpoint never names its hosts to one.
@@ -50,6 +51,7 @@ from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
+from functools import partial
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
@@ -67,6 +69,7 @@ from backend import screening as _screening
 from backend import webhooks as _webhooks
 from backend.api_answers.availability import (
     AvailabilityBookingList,
+    AvailabilityBookingRead,
     AvailabilityBookingResult,
     AvailabilityEndpointList,
     AvailabilityEndpointResult,
@@ -82,6 +85,7 @@ from backend.store import H as _H
 from backend.store import Problem, encode
 from clients import judge as _J
 
+from . import booking_reminders
 from . import calendar_api as _calendar_api
 from . import calendar_store as _calendar_store
 from . import gcal_live as _gcal_live
@@ -119,7 +123,7 @@ NEXT_SLOTS = 6
 VIEW_SECONDS = 30
 LIST_BYTES = 256 * 1024
 CONTEXT_BYTES = 4096
-SET, SET_LABEL = "booking-screen", "booking-screen@1"
+SET, SET_LABEL = "booking-screen", "booking-screen@2"
 GATE_SECONDS = 6
 GATE_CALLS = 4
 RULES_MAX = 40
@@ -153,6 +157,16 @@ class Hours(Contract):
     time_zone: str = Field(min_length=1, max_length=64)
 
 
+MinutesBefore = Literal[15, 60, 120, 1440, 2880]
+
+
+class Reminders(Contract):
+    """How long before a booking its booker is reminded, on each channel."""
+
+    email_minutes_before: list[MinutesBefore] = Field(default_factory=lambda: list[MinutesBefore](), max_length=3)
+    sms_minutes_before: list[MinutesBefore] = Field(default_factory=lambda: list[MinutesBefore](), max_length=3)
+
+
 class Policy(Contract):
     """What cutting an endpoint's slots needs, and the form its callers show. Working hours and time away come from each
     host's own calendar settings, which `hours` may narrow; anything else goes in `rules`."""
@@ -169,6 +183,7 @@ class Policy(Contract):
     """upcoming bookings one email address may hold here at a time"""
     add_meet: bool = True
     questions: list[Question] = Field(default_factory=lambda: list[Question](), max_length=20)
+    reminders: Reminders = Field(default_factory=Reminders)
 
 
 class EndpointFields(Contract):
@@ -215,6 +230,12 @@ class BookingCreate(Contract):
     answers: dict[str, str] = Field(default_factory=dict, max_length=40)
     client: Client | None = None
     context: dict[str, Any] = Field(default_factory=dict)
+    host: str | None = Field(default=None, max_length=320)
+    """book this host and no other: `human:<id>`, or the id alone"""
+    guests: list[Annotated[str, Field(max_length=254)]] = Field(default_factory=list, max_length=5)
+    """more people to invite, by email address"""
+    manage_url: str | None = Field(default=None, max_length=500)
+    """the caller's page where this booking is moved or cancelled; everyone invited reads it on the event"""
 
 
 class BookingMove(Contract):
@@ -295,8 +316,9 @@ def _to_change(c: Any, auth: Any, who: Any, slug: str, body: EndpointChange) -> 
             raise _unknown()
     elif ep is None or not _owns(who, ep):
         raise _forbidden()
-    if body.model_fields_set != {"policy"} or not body.policy or not set(body.policy) <= set(TIMES):
-        said = f"You may change this endpoint's times and nothing else of it: a `policy` of {', '.join(TIMES)}"
+    may_set = TIMES if who.role == "bot" else (*TIMES, "reminders")
+    if body.model_fields_set != {"policy"} or not body.policy or not set(body.policy) <= set(may_set):
+        said = f"You may change only a `policy` of this endpoint, with {', '.join(may_set)}"
         raise Problem("forbidden", said, 403)
     return ep, False
 
@@ -336,8 +358,8 @@ def _policy(given: Mapping[str, Any]) -> Row:
     return policy
 
 
-def _booking_url(given: str) -> str:
-    """The page where guests book, as the team will open and send it: https, with a host and no sign-in in it."""
+def _page_url(given: str, said: str) -> str:
+    """A page guests are sent to: https, with a host and no sign-in in it. `said` is the refusal."""
     url = given.strip()
     if not url:
         return ""
@@ -347,7 +369,7 @@ def _booking_url(given: str) -> str:
     except ValueError:
         fine = False
     if not fine or re.search(r"[\s\x00-\x1f<>\"\\]", url):
-        raise Problem("validation", "booking_url is the https address of the page where guests book", 422)
+        raise Problem("validation", said, 422)
     return url
 
 
@@ -407,7 +429,8 @@ def _columns(c: Any, body: EndpointFields) -> Row:
     if body.rules is not None:
         out["rules"] = body.rules.strip()
     if body.booking_url is not None:
-        out["booking_url"] = _booking_url(body.booking_url)
+        said = "booking_url is the https address of the page where guests book"
+        out["booking_url"] = _page_url(body.booking_url, said)
     return out
 
 
@@ -795,6 +818,21 @@ def _open_slots(c: Any, ep: Row, views: list[View], lo: datetime, hi: datetime, 
     return [{"start": cal._z(at), "end": cal._z(at + length)} for at in sorted(found)[:most]]
 
 
+def _chosen(hosts: list[Row], ref: str | None) -> str:
+    """The host a caller asked for by `human:<id>` or by id alone, out of those it may book; '' for no one host."""
+    if not ref:
+        return ""
+    found = next((str(h["ref"]) for h in hosts if ref in (h["ref"], h["id"])), "")
+    if not found:
+        raise Problem("validation", "host is not one of this endpoint's hosts", 422)
+    return found
+
+
+def _only(views: list[View], host: str) -> list[View]:
+    """The one host asked for, out of a read of them all: the kept views are every host's, whoever asked."""
+    return [view for view in views if not host or view.host["ref"] == host]
+
+
 class _Refusal(Problem):
     """A refusal with what the caller does next (`slots`, `booking`) beside `error`, where a booking page reads it."""
 
@@ -803,15 +841,20 @@ class _Refusal(Problem):
         self.payload = {"error": {"code": code, "detail": detail, "retryable": False}, **beside}
 
 
-def _taken(store: Any, ep: Row, hosts: list[Row], near: datetime) -> Problem:
-    """409 with the next open slots from the asked time on."""
-    slots: list[Row] = []
+def _next_open(store: Any, ep: Row, hosts: list[Row], host: str, near: datetime, most: int) -> list[Row]:
+    """The next open slots from a time on, of one host or of them all; none when no calendar could be read."""
     try:
-        views = _views(store, ep, hosts)
+        views = _only(_views(store, ep, hosts), host)
         with store.read() as c:
-            slots = _open_slots(c, ep, views, near, near + timedelta(days=60), NEXT_SLOTS)
+            return _open_slots(c, ep, views, near, near + timedelta(days=60), most)
     except Problem as unread:
         log.warning("no other slots could be offered: %s", unread.code)
+        return []
+
+
+def _taken(store: Any, ep: Row, hosts: list[Row], near: datetime, host: str = "") -> Problem:
+    """409 with the next open slots from the asked time on."""
+    slots = _next_open(store, ep, hosts, host, near, NEXT_SLOTS)
     return _Refusal("slot_taken", "That time was just taken; pick another", slots=slots)
 
 
@@ -821,7 +864,7 @@ def _taken(store: Any, ep: Row, hosts: list[Row], near: datetime) -> Problem:
         "Availability",
         "listAvailabilitySlots",
         "The open slots of an endpoint's hosts together, in UTC, at most 14 days and 1000 slots from `from` "
-        "(YYYY-MM-DD; default now)",
+        "(YYYY-MM-DD; default now); `host` keeps one host's",
         AvailabilitySlots,
         security=[{"bearer": []}, {"serviceKey": []}, {"cookie": []}],
     ),
@@ -832,11 +875,12 @@ def read_slots(
     slug: str,
     start: Annotated[str, Query(alias="from", max_length=40)] = "",
     days: Annotated[int, Query(ge=1, le=14)] = 7,
+    host: Annotated[str, Query(max_length=320)] = "",
 ) -> Row:
     store: Any = deps.store
     with store.read() as c:
         ep, hosts = _door(c, deps.auth, request.state.identity, slug)
-    views = _views(store, ep, hosts)
+    views = _only(_views(store, ep, hosts), _chosen(hosts, host))
     lo = cal._instant(start, "from") if start else _now()
     hi = lo + timedelta(days=days)
     if len(start.strip()) == 10:
@@ -854,7 +898,7 @@ def read_slots(
         "questions": ep["policy"]["questions"],
     }
     if not ep["public"]:
-        shown["hosts"] = [h["name"] for h in hosts]
+        shown["hosts"] = [view.host["name"] for view in views]
     return {
         "endpoint": shown,
         "slots": slots,
@@ -1023,22 +1067,30 @@ class Ask:
     answers: dict[str, str]
     context: str
     ip: str
+    host: str
+    guests: list[str]
+    manage_url: str
 
     def same_as(self, row: Row) -> bool:
         return (
             row["start_at"] == cal._z(self.start)
             and row["booker_email"] == self.email
             and json.loads(row["answers"]) == self.answers
+            and json.loads(row["guests"]) == self.guests
+            and self.host in ("", row["host"])
         )
 
 
-def _ask(body: BookingCreate, policy: Row) -> Ask:
+def _ask(body: BookingCreate, policy: Row, hosts: list[Row]) -> Ask:
     email = body.booker.email.strip().lower()
     if not EMAIL.fullmatch(email):
         raise Problem("validation", "booker.email is not an email address", 422)
     name = " ".join(body.booker.name.split())
     if not name:
         raise Problem("validation", "booker.name is required", 422)
+    guests = list(dict.fromkeys(guest.strip().lower() for guest in body.guests))
+    if not all(EMAIL.fullmatch(guest) for guest in guests):
+        raise Problem("validation", "guests holds something that is not an email address", 422)
     context = encode(body.context)
     if len(context.encode()) > CONTEXT_BYTES:
         raise Problem("validation", "context is at most 4 KB", 422)
@@ -1052,6 +1104,9 @@ def _ask(body: BookingCreate, policy: Row) -> Ask:
         answers=_clean_answers(policy, body.answers),
         context=context,
         ip=body.client.ip.strip() if body.client else "",
+        host=_chosen(hosts, body.host),
+        guests=[guest for guest in guests if guest != email],
+        manage_url=_page_url(body.manage_url or "", "manage_url is the https address of the caller's own page"),
     )
 
 
@@ -1069,13 +1124,15 @@ def _offered(ep: Row, views: list[View], start: datetime) -> bool:
     return start < within and any(start in _grid(v.settings, ep["policy"], start, start + one) for v in views)
 
 
-def _guest_allowed(c: Any, store: Any, who: Any, ep: Row, email: str) -> None:
-    """A public endpoint is for people outside; on a private one a bot invites as it may anywhere else."""
+def _guest_allowed(c: Any, store: Any, who: Any, ep: Row, email: str, *, booker: bool) -> None:
+    """A public endpoint is booked by people outside; on a private one a bot invites as it may anywhere else, and so it
+    does a teammate a booker brings along."""
     found = c.execute("SELECT id FROM humans WHERE lower(email)=?", (email,)).fetchone()
     if ep["public"]:
-        if found:
+        if found and booker:
             raise Problem("validation", "This person is on the team; book them on the calendar instead", 422)
-        return
+        if not found:
+            return
     if who.role != "bot":
         return
     if found:
@@ -1225,6 +1282,8 @@ def _claim(c: Any, who: Any, ep: Row, views: list[View], ask: Ask, token: str) -
                 "request_id": ask.request_id,
                 "manage_hash": _hash(token),
                 "context": ask.context,
+                "guests": encode(ask.guests),
+                "manage_url": ask.manage_url,
             },
         ),
         free,
@@ -1318,10 +1377,10 @@ def _rule_lines(rules: str) -> list[str]:
     return lines[:RULES_MAX]
 
 
-def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free]) -> Row:
-    """What the endpoint's rules say of this booking: allow, warn, hold or decline, the host they send it to, and the
-    rule that decided. The model is asked only when there are rules or a pattern matched; any failure to ask it is a
-    warn, marked unchecked."""
+def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free], busy: list[View]) -> Row:
+    """What the endpoint's rules say of this booking: allow, warn, hold or decline, the host they send it to, free then
+    or `busy`, and the rule that decided. The model is asked only when there are rules or a pattern matched; any failure
+    to ask it is a warn, marked unchecked."""
     answers = json.loads(row["answers"])
     typed = _typed(ep, row["booker_name"], answers)
     patterns = cast("list[str]", screening.pattern_kinds(typed))
@@ -1329,7 +1388,8 @@ def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free]) -> Row:
         return dict(NO_VERDICT)
     suspect = {**NO_VERDICT, "verdict": "warn", "reason": "pattern: " + patterns[0] if patterns else ""}
     start, _ = _span(row)
-    hosts = {f"host_{n}": f for n, f in enumerate(free, 1)}
+    recent = {f.view.host["ref"]: f.recent for f in free}
+    hosts = {f"host_{n}": view for n, view in enumerate([*(f.view for f in free), *busy], 1)}
     rules = {f"rule_{n}": text for n, text in enumerate(_rule_lines(ep["rules"]), 1)}
     try:
         chosen = J.load_set(SET)
@@ -1341,7 +1401,7 @@ def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free]) -> Row:
         else:
             del questions["reason"]
         if rules and len(hosts) > 1:
-            names = {key: f.view.host["name"] for key, f in hosts.items()}
+            names = {key: view.host["name"] for key, view in hosts.items()}
             questions["preferred_host"] = J.with_options(questions["preferred_host"], names)
         else:
             del questions["preferred_host"]
@@ -1350,15 +1410,16 @@ def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free]) -> Row:
             "rules": ep["rules"],
             "public": bool(ep["public"]),
             "slot_start_utc": row["start_at"],
-            "available_hosts": [
+            "hosts": [
                 {
                     "option": key,
-                    "name": f.view.host["name"],
-                    "local_start": start.astimezone(_zone_of(f.view.settings)).strftime("%A %Y-%m-%d %H:%M"),
-                    "time_zone": f.view.settings["time_zone"],
-                    "bookings_last_7_days": f.recent,
+                    "name": view.host["name"],
+                    "free": view.host["ref"] in recent,
+                    "local_start": start.astimezone(_zone_of(view.settings)).strftime("%A %Y-%m-%d %H:%M"),
+                    "time_zone": view.settings["time_zone"],
+                    "bookings_last_7_days": recent.get(view.host["ref"]),
                 }
-                for key, f in hosts.items()
+                for key, view in hosts.items()
             ],
             "booker": {"email_domain": row["booker_email"].rpartition("@")[2], "answers": ""},
         }
@@ -1382,7 +1443,7 @@ def _gate(store: Any, primary: Any, ep: Row, row: Row, free: list[Free]) -> Row:
             verdict, reason = "warn", suspect["reason"]
     except (J.JudgeError, KeyError, TypeError, ValueError) as bad:
         return {**suspect, "error": str(getattr(bad, "code", "") or "shape")}
-    host = picked.view.host["ref"] if picked else ""
+    host = picked.host["ref"] if picked else ""
     return {"verdict": verdict, "host": host, "reason": reason, "scores": scores, "checked": True, "error": ""}
 
 
@@ -1539,15 +1600,27 @@ def _settle(c: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: Map
 
 
 # ----------------------------------------------------------------------------- the Google event
+def _guests(row: Row, host: Row) -> list[str]:
+    """Who else a booking invites, but for the host it went to: they are on it already."""
+    return [guest for guest in json.loads(row["guests"]) if guest != host["email"]]
+
+
 def _event_fields(ep: Row, row: Row, host: Row) -> Row:
     answers = json.loads(row["answers"])
     labels = {q["id"]: q["label"] for q in ep["policy"]["questions"]}
+    notes = "\n".join(f"{labels.get(key, key)}: {value}" for key, value in answers.items())
+    if row["manage_url"]:
+        # The calendar keeps 8000 characters of notes: long answers are cut before the link is.
+        notes = f"{notes[:7000]}\n\nReschedule or cancel: {row['manage_url']}".strip()
     return {
         "title": ep["title"].replace("{name}", row["booker_name"]),
         "start": row["start_at"],
         "end": row["end_at"],
-        "notes": "\n".join(f"{labels.get(key, key)}: {value}" for key, value in answers.items()) or None,
-        "attendees": [{"email": host["email"], "response": "accepted"}, {"email": row["booker_email"]}],
+        "notes": notes or None,
+        "attendees": [
+            {"email": host["email"], "response": "accepted"},
+            *({"email": email} for email in (row["booker_email"], *_guests(row, host))),
+        ],
         "add_meet": ep["policy"]["add_meet"],
         "actor": row["caller"],
         "request": _fingerprint(row["id"]),
@@ -1744,17 +1817,28 @@ NO_KEY_CHANGE = "Not needed: the booking's own status makes a repeated call harm
 DOOR = [{"bearer": []}, {"serviceKey": []}, {"cookie": []}]
 
 
-def _drop_unread(store: Any, row: Row) -> Problem:
-    """The host's calendar would not answer, so the claim is given back: the same request may be sent again."""
+def _release(store: Any, row: Row, why: str) -> bool:
+    """Give a claim back, so the same request may be sent again. Answers whether it was still this request's."""
     with store.transaction() as c:
         gone = c.execute("DELETE FROM availability_bookings WHERE id=? AND status='evaluating'", (row["id"],)).rowcount
         if gone:
-            H.event(c, H.TICO_ACTOR, "availability.booking.unreadable", row["id"], {})
+            H.event(c, H.TICO_ACTOR, "availability.booking." + why, row["id"], {})
             _refund(c, row["id"])
             _forget_views(c)
-    return Problem(
-        "availability_unavailable", "The host's calendar could not be read; try again shortly", 503, retryable=True
-    )
+    return bool(gone)
+
+
+def _elsewhere(store: Any, ep: Row, hosts: list[Row], row: Row, verdict: Row, busy: list[View]) -> None:
+    """Refuse a time whose free hosts are not the one the rules send this booking to, with that host's open slots and
+    the claim given back. A host with none left is passed over, so nobody is turned away for want of them."""
+    host = next((view.host for view in busy if view.host["ref"] == verdict["host"]), None)
+    if host is None or verdict["verdict"] == "decline":
+        return
+    slots = _next_open(store, ep, hosts, host["ref"], _now(), SLOTS_MAX)
+    if slots and _release(store, row, "host_mismatch"):
+        said = f"Based on your details, this call is best with {host['name']}. Here are their open times."
+        beside = {"message": said, "host": {"id": host["ref"], "name": host["name"]}, "slots": slots}
+        raise Problem("host_mismatch", said, 409, extra=beside)
 
 
 def _apply(store: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: Mapping[str, State]) -> None:
@@ -1762,7 +1846,10 @@ def _apply(store: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: 
     with store.transaction(notify=True) as c:
         settled = _settle(c, ep, row, verdict, free, live)
     if settled == "unreadable":
-        raise _drop_unread(store, row)
+        _release(store, row, "unreadable")
+        raise Problem(
+            "availability_unavailable", "The host's calendar could not be read; try again shortly", 503, retryable=True
+        )
     _write(store, row["id"])
 
 
@@ -1772,7 +1859,8 @@ def _apply(store: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: 
         "Availability",
         "bookAvailability",
         "Book an open slot for someone. 200 is confirmed or declined, 202 is held for the endpoint's owner or still "
-        "being written; a taken time is 409 `slot_taken` with the next open `slots`",
+        "being written; a taken time is 409 `slot_taken` with the next open `slots`, and one whose free hosts are not "
+        "the one the rules pick is 409 `host_mismatch` with that `host` and their open `slots` in `error`",
         AvailabilityBookingResult,
         security=DOOR,
         idempotency=NO_KEY,
@@ -1783,33 +1871,37 @@ def book(request: Request, response: Response, deps: Injected, slug: str, body: 
     who = request.state.identity
     with store.read() as c:
         ep, hosts = _door(c, deps.auth, who, slug)
-        ask = _ask(body, ep["policy"])
+        ask = _ask(body, ep["policy"], hosts)
         _company_allows(c)
-        _guest_allowed(c, store, who, ep, ask.email)
+        for email in (ask.email, *ask.guests):
+            _guest_allowed(c, store, who, ep, email, booker=email == ask.email)
         sent = c.execute(
             "SELECT 1 FROM availability_bookings WHERE endpoint_id=? AND caller=? AND request_id=?",
             (ep["id"], who.actor, ask.request_id),
         ).fetchone()
     # A repeated request is answered from its booking, whatever the calendars say now.
-    views = [] if sent else _views(store, ep, hosts)
+    views = [] if sent else _only(_views(store, ep, hosts), ask.host)
     if not sent and not _offered(ep, views, ask.start):
         raise Problem("validation", "start is not one of this endpoint's slots", 422)
     token = "tav_mt_" + secrets.token_urlsafe(24)
     try:
         row, free = store.write(who, lambda c: _claim(c, who, ep, views, ask, token))
     except _NoHost:
-        raise _taken(store, ep, hosts, ask.start) from None
+        raise _taken(store, ep, hosts, ask.start, ask.host) from None
     if free:
         primary = getattr(request.app.state, "judge", None)
+        refs = [f.view.host["ref"] for f in free]
+        busy = [v for v in views if v.busy is not None and v.host["ref"] not in refs and v.host["email"] != ask.email]
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="availability") as pool:
-            calendars = pool.submit(_live, store, ep, row, [f.view.host["ref"] for f in free])
-            verdict = _gate(store, primary, ep, row, free)
+            calendars = pool.submit(_live, store, ep, row, refs)
+            verdict = _gate(store, primary, ep, row, free, busy)
             live = calendars.result()
+        _elsewhere(store, ep, hosts, row, verdict, busy)
         _apply(store, ep, row, verdict, free, live)
     with store.read() as c:
         status = _booking(c, row["id"])["status"]
     if status == "slot_taken":
-        raise _taken(store, ep, hosts, ask.start)
+        raise _taken(store, ep, hosts, ask.start, ask.host)
     return _reply(store, response, row["id"], token=token if free else "", created=bool(free))
 
 
@@ -1923,6 +2015,7 @@ def _claim_move(c: Any, who: Any, ep: Row, views: list[View], old_id: str, start
     if not free:
         raise _NoHost
     kept = ("booker_email", "booker_name", "booker_tz", "answers", "caller", "manage_hash", "context", "verdict")
+    kept += ("guests", "manage_url")
     row = {
         **{key: old[key] for key in kept},
         "id": booking_id,
@@ -1934,6 +2027,59 @@ def _claim_move(c: Any, who: Any, ep: Row, views: list[View], old_id: str, start
         "replaces": old_id,
     }
     return _insert(c, who.actor, row), free
+
+
+def _became(c: Any, booking_id: str) -> str | None:
+    """The booking this one is now, after every move that reached the calendar; None when it never moved."""
+    sql = f"SELECT id FROM availability_bookings WHERE replaces=? AND {_REACHED_SQL}"
+    latest = None
+    while after := c.execute(sql, (latest or booking_id,)).fetchone():
+        latest = str(after["id"])
+    return latest
+
+
+@router.get(
+    PATH + "/{slug}/bookings/{booking_id}",
+    **api_v2(
+        "Availability",
+        "getAvailabilityBooking",
+        "One booking, for whoever made it and who manages the endpoint, by its id or the `request_id` it was made with",
+        AvailabilityBookingRead,
+        security=DOOR,
+    ),
+)
+def read_booking(request: Request, deps: Injected, slug: str, booking_id: str) -> Row:
+    store: Any = deps.store
+    who = request.state.identity
+    with store.read() as c:
+        ep, _ = _door(c, deps.auth, who, slug, archived=True)
+        # Two callers may use one request_id: a booking's own id comes first, then the asker's own booking.
+        found = c.execute(
+            "SELECT * FROM availability_bookings WHERE endpoint_id=? AND (id=? OR request_id=?) "
+            "ORDER BY id=? DESC, caller=? DESC LIMIT 1",
+            (ep["id"], booking_id, booking_id, booking_id, who.actor),
+        ).fetchone()
+        if found is None:
+            raise Problem("not_found", "There is no such booking", 404)
+        row = dict(found)
+        _may_change(c, deps.auth, who, ep, row, "")
+        after = _became(c, row["id"])
+        host = cal._person(c, H.actor_id(row["host"])) if row["google_event_id"] else None
+        return {
+            "booking": {
+                "id": row["id"],
+                # One that moved to another host stays `confirmed` until its old event is gone.
+                "status": "rescheduled" if after and row["status"] == "confirmed" else row["status"],
+                "start": row["start_at"],
+                "end": row["end_at"],
+                "host_id": row["host"] if row["google_event_id"] else None,
+                "host_name": H.person_name(c, row["host"]) if row["google_event_id"] else None,
+                "meet_url": row["meet_url"] or None,
+                "guests": _guests(row, host) if host else json.loads(row["guests"]),
+                "manage_url": row["manage_url"] or None,
+                "replaced_by": after,
+            }
+        }
 
 
 @router.patch(
@@ -2288,9 +2434,61 @@ def _expire(store: Any, booking_id: str) -> None:
             _publish(c, "booking.declined", booking_id, H.TICO_ACTOR)
 
 
+# Each reminder an endpoint asks for whose moment came while its booking stood and the setting was already saved. After
+# an outage only the nearest one goes: a longer notice than one already given is no use.
+_DUE_SQL = """
+SELECT b.id, ch.name AS channel, min(m.value) AS minutes FROM availability_bookings b
+JOIN availability_endpoints e ON e.id=b.endpoint_id
+JOIN (SELECT 'email' AS name UNION ALL SELECT 'sms') ch
+JOIN json_each(e.policy, '$.reminders.' || ch.name || '_minutes_before') m
+WHERE b.status='confirmed' AND b.start_at>:now
+AND strftime('%Y-%m-%dT%H:%M:%SZ', b.start_at, '-' || m.value || ' minutes')
+  BETWEEN max(b.created_at, e.updated_at) AND :now
+AND NOT EXISTS (SELECT 1 FROM availability_reminders r
+  WHERE r.booking_id=b.id AND r.channel=ch.name AND r.minutes_before<=m.value)
+GROUP BY b.id, ch.name ORDER BY b.start_at LIMIT 20"""
+
+
+def _remind(store: Any, booking_id: str, *, channel: str, minutes: int) -> None:
+    """Send one reminder of a booking that still stands. It is recorded in the same write, sent or not, so it never goes
+    twice; one that cannot go is logged and not tried again."""
+    with store.transaction(notify=True) as c:
+        row = _booking(c, booking_id)
+        if row["status"] != "confirmed" or row["reason"] == CANCELLING or _replaced(c, booking_id):
+            return
+        key = (booking_id, channel, minutes)
+        c.execute(
+            "INSERT INTO availability_reminders(booking_id,channel,minutes_before,created_at) VALUES(?,?,?,?)",
+            (*key, H.now()),
+        )
+        c.execute("SAVEPOINT reminder")
+        try:
+            ep, host = _endpoint_of(c, row), cal._person(c, H.actor_id(row["host"]))
+            phone = booking_reminders.typed_phone(ep["policy"]["questions"], json.loads(row["answers"]))
+            reminder = booking_reminders.Reminder(
+                *key,
+                title=_plain_title(ep),
+                start=_span(row)[0].astimezone(cal._zone(row["booker_tz"]) or _zone_of(cal._settings_of(c, host))),
+                host=host,
+                to=row["booker_email"] if channel == "email" else phone,
+                meet_url=row["meet_url"],
+                manage_url=row["manage_url"],
+            )
+            sent = booking_reminders.send(c, store, reminder)
+        except Exception as refused:  # noqa: BLE001 - logged: the booking stands without its reminder
+            c.execute("ROLLBACK TO reminder")
+            log.warning("a reminder of booking %s was not sent: %s", booking_id, refused)
+            sent = ""
+        c.execute("RELEASE reminder")
+        c.execute(
+            "UPDATE availability_reminders SET sent_id=? WHERE booking_id=? AND channel=? AND minutes_before=?",
+            (sent, *key),
+        )
+
+
 def sweep(store: Any, budget: Any = None) -> int:
-    """Finish what a stopped request or an unanswered hold left, until the budget is spent. Answers how many bookings it
-    looked at."""
+    """Finish what a stopped request or an unanswered hold left, and send the reminders that are due, until the budget is
+    spent. Answers how many bookings it looked at."""
     now = H.now()
     work: list[tuple[Callable[[Any, str], None], str]] = []
     with store.read() as c:
@@ -2313,11 +2511,19 @@ def sweep(store: Any, budget: Any = None) -> int:
                 f"(SELECT replaces FROM availability_bookings WHERE replaces IS NOT NULL AND {_REACHED_SQL})",
                 H.shift(now, seconds=-WRITING_SECONDS),
             ),
+            (
+                booking_reminders.withdraw,
+                f"id IN ({booking_reminders.WAITING_SQL}) AND (status<>'confirmed' OR start_at<=? OR id IN "
+                f"(SELECT replaces FROM availability_bookings WHERE replaces IS NOT NULL AND {_REACHED_SQL}))",
+                cal._z(_now()),
+            ),
         ):
             found = c.execute(
                 f"SELECT id FROM availability_bookings WHERE {sql} ORDER BY updated_at LIMIT 20", (cutoff,)
             )
             work += [(step, row["id"]) for row in found]
+        for due in c.execute(_DUE_SQL, {"now": cal._z(_now())}).fetchall():
+            work.append((partial(_remind, channel=due["channel"], minutes=due["minutes"]), due["id"]))
     done = 0
     for step, booking_id in work:
         if not drains.left(budget):
