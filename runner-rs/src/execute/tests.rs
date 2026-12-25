@@ -7192,6 +7192,29 @@ print(json.dumps({'type':'result','subtype':'success','result':'Acme completed o
 #[tokio::test]
 async fn drain_cap_holds_a_fallback_turn_for_review_since_its_side_session_is_never_kept() {
     // Both harnesses resume after an interrupt; only the fallback's side session makes it unresumable.
+    // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
+    let events = drain_cap_holds(json!({
+        "runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot",
+        "fallback": {"harness": "claude", "model": "synthetic-fallback"},
+        "primary_held": "2099-01-01T00:00:00Z"}))
+    .await;
+    assert!(
+        events.iter().any(|e| e["payload"]["fallback"] == "claude"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn drain_cap_holds_a_stateless_chat_for_review_since_it_keeps_no_session() {
+    drain_cap_holds(
+        json!({"runtime": "claude", "harness": "claude", "model": "synthetic", "stateless": true}),
+    )
+    .await;
+}
+
+/// Runs a turn that acted into an update drain's cap, checks it is held for review and not queued to continue, and
+/// returns its events.
+async fn drain_cap_holds(config: Value) -> Vec<Value> {
     let _controls = RunControls;
     let _home = PrivateHome::claude(true);
     RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
@@ -7227,12 +7250,8 @@ else:
         ])
     });
     HOST_CLAUDE.with(|on| on.set(true));
-    let mut attempt = json!({"id": "a-active", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
-                             "conversation": {"id": "c1"}, "message": {"refs": {}},
-                             "config": {"runtime": "pi", "harness": "pi", "model": "synthetic", "session": "bot"}});
-    // The primary's held login sends the turn to its fallback, which acknowledges it and runs.
-    attempt["config"]["fallback"] = json!({"harness": "claude", "model": "synthetic-fallback"});
-    attempt["config"]["primary_held"] = json!("2099-01-01T00:00:00Z");
+    let attempt = json!({"id": "a-active", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+                         "conversation": {"id": "c1"}, "message": {"refs": {}}, "config": config});
     let work = runner.clone().execute(attempt);
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
@@ -7254,7 +7273,7 @@ else:
         seen.lock().unwrap()
     );
     result.unwrap().unwrap();
-    // A side session is not kept, so a continuation would start a fresh thread after the turn acted.
+    // Its session is not kept, so a continuation would start a fresh thread after the turn acted.
     let completions: Vec<Value> = seen
         .lock()
         .unwrap()
@@ -7281,12 +7300,9 @@ else:
             .any(|e| e["payload"]["text"] == crate::drain::HELD),
         "{events:?}"
     );
-    assert!(
-        events.iter().any(|e| e["payload"]["fallback"] == "claude"),
-        "{events:?}"
-    );
     server.abort();
     std::fs::remove_dir_all(dir).ok();
+    events
 }
 
 /// A synthetic Claude process: its first turn says something (it acted) and then the model is at capacity; a turn

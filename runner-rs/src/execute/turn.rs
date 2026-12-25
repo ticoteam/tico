@@ -1716,8 +1716,9 @@ impl Runner {
             && (fallback.is_none() && !side_run || source_saved.is_some())
             && capacity_continue();
         // Generic drain interruptions resume the primary. Other fallback interruptions need the explicit
-        // saved-source contract; the primary session does not contain their work.
-        let resumable = fallback.is_none() && !side_run;
+        // saved-source contract; the primary session does not contain their work. A chat that keeps no session has
+        // nothing to continue either: its next turn would begin again.
+        let resumable = fallback.is_none() && !side_run && !stateless_chat(&attempt);
         // An interrupted turn queued to continue at an update drain's cap ran and may have acted; when it cannot
         // resume, a fresh thread could repeat that, so it is held for review like any interrupt. A claim the drain
         // returned before it started did nothing and still goes back in the queue.

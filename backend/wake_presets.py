@@ -485,16 +485,17 @@ def fresh_session(job, *, stale_fork=False):
 
 
 def paused(c, job):
-    """Whether this released job's last turn started and was paused, as an update does. Its next turn goes on in the
-    session its conversation saved: a fresh one would begin the routine again and could repeat what it did."""
+    """Whether a turn of this released job started and was paused, as an update does. Its later turns go on in the
+    session its conversation saved: a fresh one would begin the routine again and could repeat what it did. Any of its
+    turns counts, so one handed back before it started, or refused by a limit, does not lose the pause before it."""
     if job["wake_class"] not in POLICY_CLASSES or not job["released"] or not job["attempt_id"]:
         return False
-    last = c.execute("SELECT started_at,state,result FROM attempts WHERE id=?", (job["attempt_id"],)).fetchone()
     return bool(
-        last
-        and last["started_at"]
-        and last["state"] == "interrupted"
-        and (H._json(last["result"], None) or {}).get("yielded")
+        c.execute(
+            "SELECT 1 FROM attempts p JOIN attempts a ON a.job_id=p.job_id WHERE p.id=? AND a.started_at IS NOT NULL "
+            "AND a.state='interrupted' AND json_valid(a.result) AND json_extract(a.result,'$.yielded') LIMIT 1",
+            (job["attempt_id"],),
+        ).fetchone()
     )
 
 

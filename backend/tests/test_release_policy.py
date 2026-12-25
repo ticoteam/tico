@@ -510,6 +510,11 @@ def test_a_scheduled_run_paused_by_an_update_continues_its_session_and_counts_as
         turn = claim(api, machine)
         assert turn["job_id"] == routine["id"] and not {"fresh_session", "fork_thread"} & turn.keys()
         assert "paused partway by an update. Check what it already did" in turn["message"]["body"]
+    # Handed back before it started: the pause before it still counts.
+    post(api, f"attempts/{turn['id']}/complete", done, machine["token"])
+    turn = claim(api, machine)
+    assert turn["job_id"] == routine["id"] and not {"fresh_session", "fork_thread"} & turn.keys()
+    assert "paused partway by an update. Check what it already did" in turn["message"]["body"]
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "second-visit"}, machine["token"])
     with api.app.state.store.read() as c:
         row = c.execute("SELECT * FROM jobs WHERE id=?", (routine["id"],)).fetchone()
