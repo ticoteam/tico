@@ -660,7 +660,7 @@ def keep_sessions(c: Any, bot: Any, runner: Any):
             raise E.Problem(
                 "continuation_home",
                 f"A queued turn can only go on in the session saved on {home['label'] if home else 'its computer'}. "
-                "Move this bot once that turn has run",
+                "Let it run there, cancel it, or remove that computer before moving this bot",
                 409,
             )
         done = c.execute(

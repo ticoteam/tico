@@ -1920,7 +1920,7 @@ def unplaced(c, bot):
     return not placed_on or (placed_on["runner_id"] != target and placed_on["return_pending"] != "")
 
 
-TEMPORARY_REFUSALS = ("busy", "removing", "version_conflict")
+TEMPORARY_REFUSALS = ("busy", "continuation_home", "removing", "version_conflict")
 
 
 def bind(c, execution, bot, lasting=False):
