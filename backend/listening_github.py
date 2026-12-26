@@ -14,7 +14,9 @@ the source's cursor, kept in its `snapshot` as JSON (`{"follow": "prs"|"releases
   read carries on where it stopped (`_listing`); the cursor moves on only once the listing is read to its end.
 
 Each item's id is `gh:<owner/repo>#pr:<number>` or `gh:<owner/repo>#release:<id>`, unique in a listening
-(listening_items' UNIQUE (automation_id, native_id)), so a PR read twice is one item. Items never carry a diff.
+(listening_items' UNIQUE (automation_id, native_id)), so a PR read twice is one item. Every read lists the releases
+since the source started, so their ids are also kept in listening_releases, which outlives the items: a release whose
+item was deleted is not new again. Items never carry a diff.
 
 It reads with a token from the team's GitHub App when one can be minted (the repository's own, else the
 installation's, which reads public repositories), otherwise with GitHub's public API.
@@ -24,7 +26,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Protocol, cast
 from urllib.parse import quote
@@ -41,7 +43,7 @@ REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/(?!\.\.?$)[A-Za-z0-9._-]{1
 PER_PAGE = 100
 MAX_PAGES = 5  # pages a read lists; a longer listing carries on at the next read (`_listing`)
 RELEASES_LISTED = 1_000  # GitHub lists only a repository's first 1,000 releases ("Only the first 1000 results")
-TAG_LOOKUPS = 20  # tags past that list a read looks up as releases (`_releases`)
+TAG_LOOKUPS = 20  # tags past that list a read looks up as releases, new tags first (`_releases`)
 MAX_SEGMENTS = 8  # unread stretches a cursor keeps (`_listing`)
 PR_BODY = 1_500
 RELEASE_NOTES = 4_000
@@ -87,6 +89,10 @@ def repo_of(text: object) -> str | None:
 
 def native_id(repo: str, kind: str, key: object) -> str:
     return f"gh:{repo.lower()}#{kind}:{key}"
+
+
+def is_release(native: str) -> bool:
+    return native.startswith("gh:") and "#release:" in native
 
 
 def _fetch(path: str, token: str) -> tuple[int, Mapping[str, str], Any]:
@@ -302,21 +308,26 @@ def _tag_key(tag: str) -> str:
     return hashlib.sha1(tag.encode()).hexdigest()[:12]
 
 
-def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -> Listing:
+def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any], seen: Set[str]) -> Listing:
     """Releases published after `since`, the time the source started (pre-releases too, drafts never).
 
     GitHub lists releases by the date of the commit each was made from, not by when it was published: a release
     published today from an older commit (a backport, an old draft) lies anywhere in the list, and no row marks where
     older publications start. So `since` never moves and each read lists the whole list: a release published since the
-    last read is found by this one, wherever it lies, and one read again is saved once by its id.
+    last read is found by this one, wherever it lies, and one read again is saved once by its id (listening_releases).
 
     GitHub lists only a repository's first RELEASES_LISTED releases. Past them, a release is found by its tag: one call
-    lists every tag, and a tag that is neither a listed release's nor one already looked up (`carry["beyond"]`, a short
-    hash per tag) is looked up as a release, at most TAG_LOOKUPS a read; the rest wait for the next. The first read
-    only notes the tags past the list. A read GitHub refuses part way keeps what it found and says why."""
+    lists every tag, and at most TAG_LOOKUPS a read of those that are not a listed release's are looked up as releases.
+    New tags go first. The rest of the lookups go to tags not settled yet, the longest unchecked first: a release can be
+    published on an old tag, and nothing else shows it. A tag is settled once its release is from before `since` or is
+    in `seen`, the ids already saved: finding one is not saving it, as a pushed item can hold its id (`save`). `carry`
+    keeps a short hash per tag: `released`, the settled ones, never looked up again, and `beyond`, the others, in the
+    order they are next looked up. The first read only notes the tags past the list. A read GitHub refuses part way
+    keeps what it found and says why."""
     found: dict[str, Item] = {}
     listed: set[str] = set()
-    known: set[str] | None = None if carry.get("beyond") is None else {str(k) for k in _list(carry.get("beyond"))}
+    waiting: list[str] | None = None if carry.get("beyond") is None else [str(k) for k in _list(carry.get("beyond"))]
+    released = {str(k) for k in _list(carry.get("released"))}
 
     def take(rows: list[Any]) -> None:
         for release in rows:
@@ -331,7 +342,9 @@ def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -
         return _list(_get(f"/repos/{repo}/releases?per_page={PER_PAGE}&page={n}", token, repo))
 
     def kept() -> dict[str, Any]:
-        return {} if known is None else {"beyond": sorted(known)}
+        if waiting is None:
+            return {}
+        return {"beyond": waiting, **({"released": sorted(released)} if released else {})}
 
     rows = page_of(1)  # a repository Tico can't see is Blocked at once
     take(rows)
@@ -346,31 +359,37 @@ def _releases(repo: str, token: str, since: str | None, carry: dict[str, Any]) -
         refs = _list(_get(f"/repos/{repo}/git/matching-refs/tags", token, repo))
         beyond = {_tag_key(tag): tag for ref in refs if (tag := str(_map(ref).get("ref") or "")[10:]) not in listed}
         if not since:  # the first read: the tags past the list are what was there before
-            known = set(beyond)
+            waiting = sorted(beyond)
             return Listing([], None, kept())
-        known = (known or set()) & set(beyond)  # a tag that came back into the list is dropped
-        lookups = 0
-        for key, tag in sorted(beyond.items(), key=lambda kv: kv[1]):
-            if key in known:
-                continue
-            if lookups >= TAG_LOOKUPS:  # the rest wait for the next read
-                break
-            lookups += 1
-            path = f"/repos/{repo}/releases/tags/{quote(tag, safe='')}"
+        waiting = [key for key in waiting or [] if key in beyond]  # a tag that came back into the list is dropped
+        released &= set(beyond)
+        looked_up = released.union(waiting)
+        new = sorted((key for key in beyond if key not in looked_up), key=lambda key: beyond[key])
+        for key in [*new, *waiting][:TAG_LOOKUPS]:  # the rest wait for the next read
+            path = f"/repos/{repo}/releases/tags/{quote(beyond[key], safe='')}"
             status, headers, body = (FETCH or _fetch)(path, token)
+            settled = False
             if status == 200:
                 take([body])
+                native = native_id(repo, "release", body["id"])
+                settled = native in seen or native not in found
             elif status != 404:  # a tag with no release is 404; anything else is GitHub refusing
                 _answer(status, headers, body, repo)
-            known.add(key)
+            waiting = [k for k in waiting if k != key]
+            if settled:
+                released.add(key)
+            else:
+                waiting.append(key)
     except Refused as refused:  # what was found is kept: `since` stays, so the next read looks again
         return Listing(list(found.values()), None, kept(), (refused.status, refused.error))
     return Listing(list(found.values()), None, kept())
 
 
-def read(target: str, follow: str, snapshot: str | None, now: str, token: str = "") -> Result:
+def read(
+    target: str, follow: str, snapshot: str | None, now: str, token: str = "", seen: Set[str] = frozenset()
+) -> Result:
     """One read: `{status, items, snapshot, error}`, never raising. `snapshot` is the new cursor to keep, or None to
-    keep the old one (GitHub refused the read)."""
+    keep the old one (GitHub refused the read). `seen`: the ids of the releases this listening already saved."""
     repo = repo_of(target)
     if not repo:
         return {"status": "blocked", "items": [], "snapshot": None, "error": "A GitHub source is owner/repo"}
@@ -383,7 +402,7 @@ def read(target: str, follow: str, snapshot: str | None, now: str, token: str = 
     since = (str(cursor.get("since") or "") or None) if same else None
     carry = _map(cursor.get("carry")) if same else {}
     try:
-        listing = _prs(repo, token, since, carry) if follow == "prs" else _releases(repo, token, since, carry)
+        listing = _prs(repo, token, since, carry) if follow == "prs" else _releases(repo, token, since, carry, seen)
     except Refused as refused:
         return {"status": refused.status, "items": [], "snapshot": None, "error": refused.error}
     # GitHub can answer anything (a page that is not a list, a row missing a field): the source says so, the rest read.

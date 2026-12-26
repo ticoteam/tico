@@ -683,6 +683,7 @@ GUARDED_TABLES = frozenset(
         "history_events",
         "listening_sources",
         "listening_items",
+        "listening_releases",
         "registry_metadata",
         "events",
         "refusals",
@@ -1281,6 +1282,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # count(*) from the base table, which the authorizer rightly refuses.
         "listening_sources": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         "listening_items": "id IS NOT NULL" if admin and not bot else "id IS NULL",
+        "listening_releases": "native_id IS NOT NULL" if admin and not bot else "native_id IS NULL",
         # The roster, the sign-in lists and roles, onboarding: for the owner and the Admins.
         # A company file an older release imported (`onboarding.company_file`) holds the owner's words: the owner's.
         # Nor the never-stuck reading's tasks and break sentences (health.NEVER_STUCK_TASKS_KEY): they name tasks an

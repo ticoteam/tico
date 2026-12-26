@@ -2,10 +2,11 @@
 
 A listening is an automation whose trigger is `listening` (backend/automation_flow.py checks its shape). Its sources
 say where posts come from, its Keep and Drop rules which ones matter, and its limits how many are sent on and when.
-Two tables (backend/migrations/baseline.sql, from migration listening_feed):
+Three tables:
 
     listening_sources   one row per source in the trigger, in step with the flow on every save (`sync_sources`)
     listening_items     what the sources saved, and what became of each
+    listening_releases  the GitHub releases seen, by id: kept for the listening's life, after `prune` deletes the item
 
 An item is `new` when saved, then `duplicate` (a copy of one already here), `kept` or `dropped` (the rules, asked of
 the decision model), `sending` (taken by a send whose run has not ended), `sent` (a step of that run delivered it),
@@ -451,10 +452,12 @@ def _source(c, source_id):
     return dict(row)
 
 
-def save(c, source, status, items, now=None, error=""):
+def save(c, source, status, items, now=None, error="", from_github=False):
     """One read of one source: its state and times, and each post not seen before as a `new` item. A post already
-    here (the same `native_id` in this listening) is left alone, so saying it twice adds nothing. Refused while the
-    listening is off."""
+    here (the same `native_id` in this listening) is left alone, so saying it twice adds nothing. A GitHub read lists
+    every release since the source started, so with `from_github` a release is known by `listening_releases`, which
+    outlives its item. An id another source posted is not a release seen: the release is saved once that item is gone.
+    Refused while the listening is off."""
     if status not in READ_STATUSES:
         raise Problem("validation", f"status is one of {', '.join(READ_STATUSES)}", 422)
     now = now or H.now()
@@ -467,9 +470,16 @@ def save(c, source, status, items, now=None, error=""):
     )
     saved = 0
     for item in items:
+        release = from_github and LG.is_release(str(item["native_id"]))
+        known = (source["automation_id"], str(item["native_id"]))
+        if (
+            release
+            and c.execute("SELECT 1 FROM listening_releases WHERE automation_id=? AND native_id=?", known).fetchone()
+        ):
+            continue
         text = str(item.get("text") or "")[:TEXT_MAX]
         title = normalize(item.get("title"))[:300]
-        saved += c.execute(
+        added = c.execute(
             "INSERT OR IGNORE INTO listening_items(id,automation_id,source_id,native_id,url,author,title,text,"
             "posted_at,text_key,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'new',?,?)",
             (
@@ -487,6 +497,9 @@ def save(c, source, status, items, now=None, error=""):
                 now,
             ),
         ).rowcount
+        saved += added
+        if release and added:
+            c.execute("INSERT INTO listening_releases(automation_id,native_id,seen_at) VALUES(?,?,?)", (*known, now))
     fresh = c.execute("SELECT * FROM listening_sources WHERE id=?", (source["id"],)).fetchone()
     return {"source": source_view(fresh, now), "seen": len(items), "saved": saved}
 
@@ -670,16 +683,18 @@ def read_github(store, aid, flow, now, left=None, github=None):
         with store.read() as c:
             if not _taking(c, aid, now):  # turned off or ended while the last source was read
                 return
+            seen = {r[0] for r in c.execute("SELECT native_id FROM listening_releases WHERE automation_id=?", (aid,))}
         repo = LG.repo_of(row["target"]) or ""
         result = LG.read(
-            row["target"], follows.get(row["key"], "prs"), row["snapshot"], now, LG.token_for(github, repo)
+            row["target"], follows.get(row["key"], "prs"), row["snapshot"], now, LG.token_for(github, repo), seen
         )
         items = result["items"]
         with store.transaction() as c:
             try:
                 source = _source(c, row["id"])
                 for start in range(0, max(len(items), 1), MAX_ITEMS):
-                    save(c, source, result["status"], items[start : start + MAX_ITEMS], now, result["error"])
+                    batch = items[start : start + MAX_ITEMS]
+                    save(c, source, result["status"], batch, now, result["error"], from_github=True)
             except Problem:  # removed or turned off while GitHub was read
                 continue
             if result["snapshot"] is not None:
@@ -1219,7 +1234,8 @@ def run_pass(store, at=None, primary=None, github=None):
 
 def prune(c, now=None):
     """Maintenance: sent items go after KEEP_SENT_DAYS, the rest after KEEP_DAYS (the copy check's window), and a
-    removed source once nothing of its is left. An item a run still holds (`sending`) stays until the run settles it."""
+    removed source once nothing of its is left. An item a run still holds (`sending`) stays until the run settles it.
+    The releases a listening has seen go only with the listening."""
     if not H._has_table(c, "listening_items"):
         return 0
     now = now or H.now()
@@ -1231,6 +1247,9 @@ def prune(c, now=None):
     c.execute(
         "DELETE FROM listening_sources WHERE deleted_at IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM listening_items i WHERE i.source_id=listening_sources.id)"
+    )
+    c.execute(
+        "DELETE FROM listening_releases WHERE automation_id IN (SELECT id FROM automations WHERE deleted_at IS NOT NULL)"
     )
     return gone
 

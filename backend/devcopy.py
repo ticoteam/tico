@@ -298,6 +298,8 @@ EMPTY = (
     # A listening's sources are part of its automation (kept with it); the posts they saved never.
     "listening_sources",
     "listening_items",
+    # The releases a listening has seen: kept with its source, whose cursor would otherwise read them all as new.
+    "listening_releases",
     "automation_turn_answers",
     # Task cap counts are today's sends; the caps themselves are kept.
     "task_cap_log",
@@ -339,6 +341,7 @@ AUTOMATIONS = (
     "automations",
     "automation_versions",
     "listening_sources",
+    "listening_releases",
 )
 # Cut to `--days`, in this order: {table: its time column}. A row a kept row still points at stays.
 HISTORY = {
