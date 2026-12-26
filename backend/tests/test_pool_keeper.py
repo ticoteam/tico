@@ -59,8 +59,8 @@ def full(api, r):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE runners SET turns_at_once=1 WHERE id=?", (r["runner_id"],))
         c.execute(
-            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at) VALUES(?,'other',?,'running',?)",
-            ("busy-" + r["runner_id"], r["runner_id"], H.now()),
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at) VALUES(?,?,?,'running',?)",
+            ("busy-" + r["runner_id"], "other-" + r["runner_id"], r["runner_id"], H.now()),
         )
 
 
