@@ -487,6 +487,16 @@ pub fn proxied_tools(tools: &Value) -> String {
     }).collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
 
+/// Standing note for turns running on a Tico cloud machine (runner_support/cloud_machine.py `base`), injected at
+/// runtime rather than written into `AGENTS.md` so bots moved to a Mac or Docker runner never see it.
+fn cloud_machine_note(systemd: bool) -> &'static str {
+    if systemd {
+        "This computer is a dedicated Linux cloud machine where `sudo` needs no password. If a system tool or package is missing, install it with `sudo apt-get install -y <package>` instead of working around it. Check `free -h` and `df -h` before large builds, and keep background work that must outlive a command under `systemd-run --user` (or `tico compute run` for heavy jobs)."
+    } else {
+        "This computer is a dedicated Linux cloud machine. If a system tool or package is missing and `sudo` is available, install it with `sudo apt-get install -y <package>` instead of working around it. Check `free -h` and `df -h` before large builds."
+    }
+}
+
 /// Every line of the prompt in order, each marked with what it is, and the run id it names.
 fn parts(
     attempt: &Value,
@@ -494,6 +504,29 @@ fn parts(
     after: Option<&str>,
     resumed: bool,
     replay: &str,
+) -> (Vec<(Part, String)>, String) {
+    // Keep unit tests (including golden prompt snapshots) independent of whether cargo test runs on a cloud machine;
+    // cloud-machine prompt tests pass explicit flags to `parts_for`.
+    let cloud = cfg!(not(test)) && crate::cloud_machine::detected();
+    parts_for(
+        attempt,
+        names,
+        after,
+        resumed,
+        replay,
+        cloud,
+        crate::sandbox::systemd_booted(),
+    )
+}
+
+fn parts_for(
+    attempt: &Value,
+    names: &Names,
+    after: Option<&str>,
+    resumed: bool,
+    replay: &str,
+    cloud_machine: bool,
+    systemd: bool,
 ) -> (Vec<(Part, String)>, String) {
     let message = &attempt["message"];
     let conversation = &attempt["conversation"];
@@ -528,6 +561,9 @@ fn parts(
     }
     if setup {
         opening.push(SETUP_TURN.into());
+    }
+    if cloud_machine {
+        opening.push(cloud_machine_note(systemd).into());
     }
     let mut lines: Vec<(Part, String)> = opening.into_iter().map(|l| (Part::Standing, l)).collect();
     if !make_page {
@@ -2337,5 +2373,61 @@ mod tests {
                 && loads_agents_md("codex")
                 && !loads_agents_md("antigravity")
         );
+    }
+
+    #[test]
+    fn cloud_machine_turns_get_standing_environment_guidance_once_per_session() {
+        let names = Names {
+            company: "Acme".into(),
+            app: "Tico".into(),
+            assistant: "assistant".into(),
+        };
+        let attempt = json!({"id": "r8", "bot": "ops", "conversation": {"id": "c8", "kind": "task"},
+            "message": {"id": "m8", "from_actor": "human:ana", "body": "Build it"},
+            "task": {"id": "t8", "title": "Build it", "requester": "human:ana"},
+            "config": {"runtime": "claude"}});
+        let build_with = |att: &Value, seen: &Seen, cloud: bool, systemd: bool| {
+            let (lines, run) = parts_for(att, &names, None, false, "", cloud, systemd);
+            assemble(att, &lines, &run, seen, "")
+        };
+
+        let non_cloud = build_with(&attempt, &Seen::default(), false, true);
+        assert!(!non_cloud.text.contains("dedicated Linux cloud machine"));
+        assert!(!non_cloud.text.contains("sudo"));
+
+        let vm = build_with(&attempt, &Seen::default(), true, true);
+        assert!(vm.text.contains("dedicated Linux cloud machine"));
+        assert!(vm.text.contains("`sudo` needs no password"));
+        assert!(vm.text.contains("sudo apt-get install -y <package>"));
+        assert!(vm.text.contains("systemd-run --user"));
+        assert!(vm
+            .standing_lines
+            .iter()
+            .any(|l| l.contains("dedicated Linux cloud machine")));
+
+        // Resumed session with matching standing digest omits the cloud-machine note.
+        let resumed = build_with(
+            &attempt,
+            &Seen {
+                standing: vm.standing.clone(),
+                ..Seen::default()
+            },
+            true,
+            true,
+        );
+        assert!(resumed.text.contains(STANDING_SEEN));
+        assert!(!resumed.text.contains("dedicated Linux cloud machine"));
+
+        // Non-systemd sandbox omits systemd-run and does not promise passwordless sudo.
+        let sandbox = build_with(&attempt, &Seen::default(), true, false);
+        assert!(sandbox.text.contains("dedicated Linux cloud machine"));
+        assert!(!sandbox.text.contains("`sudo` needs no password"));
+        assert!(!sandbox.text.contains("systemd-run --user"));
+
+        // make_page turns stay scratch-only and omit the cloud-machine note.
+        let mut page = attempt.clone();
+        page["make_page"] = json!({"task": {"id": "t8"}});
+        let built_page = build_with(&page, &Seen::default(), true, true);
+        assert!(!built_page.text.contains("dedicated Linux cloud machine"));
     }
 }
