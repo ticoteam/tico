@@ -77,7 +77,8 @@ Wake(k) ==
 (* A machine being deleted is replaced: its key is asked for again beside it. The
    fix counts the old one too; without it, a key left out all it runs. *)
 Replace(k) ==
-    /\ slot[k] = "deleting" /\ ApplyFixes => (Room /\ mode = "on")
+    /\ slot[k] = "deleting"
+    /\ ApplyFixes => (Room /\ mode = "on")
     /\ slot' = [slot EXCEPT ![k] = "asked"]
     /\ broke' = IF mode = "off" THEN broke \cup {"off"} ELSE broke
     /\ UNCHANGED <<mode, up, unsaved, need, idle, cool, late>>

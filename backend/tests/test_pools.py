@@ -95,6 +95,7 @@ def test_a_new_pool_borrows_paid_machines_only_on_a_hosted_server(api, monkeypat
 def test_pool_placement_drain_and_standalone(cloud):
     api = cloud.api
     post(api, "pools", {"name": "Default"})
+    change(api, "PATCH", "pools/default", {"tico_machines_mode": "fixed", "tico_machines_count": 1})
     adopt(cloud, "ops", "shared")
     work(cloud, "ops")
     enrolled = enroll_made(cloud, CM.SHARED)
