@@ -491,7 +491,7 @@ pub fn proxied_tools(tools: &Value) -> String {
 /// runtime rather than written into `AGENTS.md` so bots moved to a Mac or Docker runner never see it.
 fn cloud_machine_note(systemd: bool) -> &'static str {
     if systemd {
-        "This computer is a dedicated Linux cloud machine where `sudo` needs no password. Common CLI and build tools (`rg`, `fd`, `jq`, `gh`, `tmux`, `sqlite3`, `ffmpeg`, `build-essential`) are pre-installed; if a system tool or package is missing, install it with `sudo apt-get install -y <package>` instead of working around it. Check `free -h` and `df -h` before large builds, and keep background work that must outlive a command under `systemd-run --user` (or `tico compute run` for heavy jobs)."
+        "This computer is a dedicated Linux cloud machine where `sudo` needs no password. If a system tool or package is missing, install it with `sudo apt-get install -y <package>` instead of working around it. Check `free -h` and `df -h` before large builds, and keep background work that must outlive a command under `systemd-run --user` (or `tico compute run` for heavy jobs)."
     } else {
         "This computer is a dedicated Linux cloud machine. If a system tool or package is missing and `sudo` is available, install it with `sudo apt-get install -y <package>` instead of working around it. Check `free -h` and `df -h` before large builds."
     }
@@ -505,13 +505,16 @@ fn parts(
     resumed: bool,
     replay: &str,
 ) -> (Vec<(Part, String)>, String) {
+    // Keep unit tests (including golden prompt snapshots) independent of whether cargo test runs on a cloud machine;
+    // cloud-machine prompt tests pass explicit flags to `parts_for`.
+    let cloud = cfg!(not(test)) && crate::cloud_machine::detected();
     parts_for(
         attempt,
         names,
         after,
         resumed,
         replay,
-        crate::cloud_machine::detected(),
+        cloud,
         crate::sandbox::systemd_booted(),
     )
 }
