@@ -79,6 +79,7 @@ struct Screen {
     runner_id: String,
     actor: String,
     control: bool,
+    display: Option<String>,
     generation: u64,
     lease: String,
     ticket: Option<String>,
@@ -284,6 +285,8 @@ enum Action {
         runner_id: String,
         actor: String,
         control: bool,
+        #[serde(default)]
+        display: Option<String>,
         generation: u64,
         mode: String,
     },
@@ -483,9 +486,18 @@ async fn command(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
             runner_id,
             actor,
             control,
+            display,
             generation,
             mode,
         } => {
+            if let Some(d) = display.as_deref() {
+                let valid = d.strip_prefix(':').is_some_and(|n| {
+                    (1..=5).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())
+                });
+                if !valid {
+                    return Err(error(StatusCode::BAD_REQUEST, "invalid display"));
+                }
+            }
             if sid.len() > 128
                 || runner_id.len() > 128
                 || actor.len() > 256
@@ -497,6 +509,7 @@ async fn command(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
                 if s.runner_id != runner_id
                     || s.actor != actor
                     || s.control != control
+                    || s.display != display
                     || s.generation != generation
                     || s.ticket.is_none()
                 {
@@ -539,6 +552,7 @@ async fn command(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
                     runner_id,
                     actor,
                     control,
+                    display,
                     generation,
                     lease: body.lease.clone(),
                     ticket: Some(ticket.clone()),
@@ -563,7 +577,13 @@ async fn command(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         }
         Action::Pending { runner_id } => {
             json!({"sessions": hub.screens.values().filter(|s| s.active && s.runner_id == runner_id && s.runner.is_some())
-            .map(|s| json!({"session_id": s.id, "control": s.control})).collect::<Vec<_>>()})
+            .map(|s| {
+                let mut row = json!({"session_id": s.id, "control": s.control});
+                if let Some(display) = &s.display {
+                    row["display"] = json!(display);
+                }
+                row
+            }).collect::<Vec<_>>()})
         }
         Action::End {
             id: sid,
@@ -1094,5 +1114,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(authed.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn grant_carries_optional_display_to_pending_and_rejects_bad_displays() {
+        let app = App {
+            hub: Arc::new(Mutex::new(Hub::new())),
+            key: Arc::new("k".repeat(32)),
+            python: Arc::new("http://127.0.0.1:1".into()),
+            http: tls::http_builder().build().unwrap(),
+            proxy: tls::http_builder().build().unwrap(),
+            trusted_proxies: Arc::new(Vec::new()),
+            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", app.key).parse().unwrap(),
+        );
+        {
+            let mut hub = app.hub.lock().unwrap();
+            hub.lease = Some(("lease-1".into(), Instant::now()));
+        }
+
+        // Bad display is refused before creating a session.
+        let bad = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":1,"op":"grant","id":"s0","runner_id":"r1","actor":"human:ana","control":false,"display":"bad","generation":0,"mode":"control"}"#,
+        );
+        let err = command(State(app.clone()), headers.clone(), bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+
+        // Valid display passes through grant -> activate -> pending.
+        let good = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":1,"op":"grant","id":"s1","runner_id":"r1","actor":"human:ana","control":false,"display":":121","generation":0,"mode":"control"}"#,
+        );
+        command(State(app.clone()), headers.clone(), good)
+            .await
+            .unwrap();
+        let activate =
+            Bytes::from_static(br#"{"lease":"lease-1","sequence":2,"op":"activate","id":"s1"}"#);
+        command(State(app.clone()), headers.clone(), activate)
+            .await
+            .unwrap();
+        let pending = Bytes::from_static(
+            br#"{"lease":"lease-1","sequence":3,"op":"pending","runner_id":"r1"}"#,
+        );
+        let reply = command(State(app), headers, pending).await.unwrap().0;
+        assert_eq!(
+            reply["sessions"],
+            json!([{"session_id": "s1", "control": false, "display": ":121"}])
+        );
     }
 }

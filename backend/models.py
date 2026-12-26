@@ -685,6 +685,13 @@ class EngineReadiness(Contract):
     note: Annotated[str, BeforeValidator(lambda v: v[:300] if isinstance(v, str) else v), Field(max_length=300)] = ""
 
 
+class ScreenDisplay(Contract):
+    """One active turn's isolated virtual display on a computer (runner-rs/src/screen.rs)."""
+
+    display: Annotated[str, Field(pattern=r"^:[0-9]{1,5}$")]
+    bot: Annotated[str, Field(min_length=1, max_length=128)]
+
+
 class ScreenReadiness(Contract):
     """The computer's screen, when its owner turned it on there (backend/screen.py): its size, or why it cannot run."""
 
@@ -692,6 +699,7 @@ class ScreenReadiness(Contract):
     width: int | None = Field(default=None, ge=1, le=10000)
     height: int | None = Field(default=None, ge=1, le=10000)
     reason: Annotated[str, BeforeValidator(lambda v: v[:200] if isinstance(v, str) else v), Field(max_length=200)] = ""
+    displays: list[ScreenDisplay] = Field(default_factory=list, max_length=64)
 
 
 class BrowserReadiness(Contract):
@@ -1917,6 +1925,7 @@ class PerformanceBatch(_Sampled):
 
 class ScreenSessionStart(Contract):
     control: StrictBool = False
+    display: Annotated[str, Field(pattern=r"^:[0-9]{1,5}$")] | None = None
 
 
 class LoginStart(Contract):

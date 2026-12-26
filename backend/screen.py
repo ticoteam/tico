@@ -49,9 +49,26 @@ def first_offer(c, rid):
         H.event(c, "system", "runner.screen", rid, {"mode": "control", "reason": "first offer"})
 
 
+def displays(row):
+    """Active per-turn virtual displays reported by the computer's last heartbeat (empty on older runners)."""
+    screen = (H._json(row["readiness"], {}) or {}).get("screen") or {}
+    raw = screen.get("displays")
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if isinstance(item, dict) and isinstance(item.get("display"), str) and isinstance(item.get("bot"), str):
+            out.append({"display": item["display"], "bot": item["bot"]})
+    return out
+
+
 def listing(row):
     """The fields a computer's row carries in the Operations and Computers listings."""
-    return {"screen": row["screen"] if row["screen"] in MODES else "off", "screen_available": available(row)}
+    return {
+        "screen": row["screen"] if row["screen"] in MODES else "off",
+        "screen_available": available(row),
+        "screen_displays": displays(row),
+    }
 
 
 def may_change(auth, who, runner):
@@ -195,21 +212,18 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
         if body.control and mode != "control":
             raise Problem("screen_view_only", "This computer's screen is view only", 403)
         width, height = size(runner)
-        session, ticket = sessions.admit(rid, who.actor, body.control, width, height, mode)
+        session, ticket = sessions.admit(rid, who.actor, body.control, width, height, mode, display=body.display)
         admitted.append(session)
-        H.event(
-            c,
-            who.actor,
-            "runner.screen_open",
-            rid,
-            {"session_id": session.id, "control": body.control, "relay_lease": session.relay_lease},
-        )
+        detail = {"session_id": session.id, "control": body.control, "relay_lease": session.relay_lease}
+        if body.display is not None:
+            detail["display"] = body.display
+        H.event(c, who.actor, "runner.screen_open", rid, detail)
         # A `runner` change row is the runner's `screen_open` event (backend/events.py runner_read).
         c.execute(
             "INSERT INTO changes(topic,kind,subject_id,ref,created_at) VALUES('runner','screen_open',?,?,?)",
             (rid, session.id, H.now()),
         )
-        return {
+        answer = {
             "session_id": session.id,
             "ticket": ticket,
             "control": body.control,
@@ -217,6 +231,9 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
             "width": width,
             "height": height,
         }
+        if body.display is not None:
+            answer["display"] = body.display
+        return answer
 
     try:
         result = store.write(who, work)  # never `mutate`: its replay record would keep the ticket

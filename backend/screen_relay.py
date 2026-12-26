@@ -152,9 +152,10 @@ class RemoteRegistry:
             self.healthy = True
         self._reconcile()
 
-    def admit(self, runner_id, actor, control, width, height, mode):
+    def admit(self, runner_id, actor, control, width, height, mode, display=None):
         with self.lock:
             sid = H.new_id()
+            extra = {"display": display} if display is not None else {}
             reply = self._command(
                 "grant",
                 id=sid,
@@ -163,9 +164,10 @@ class RemoteRegistry:
                 control=control,
                 generation=self.generations.get(runner_id, 0),
                 mode=mode,
+                **extra,
             )
             return SimpleNamespace(
-                id=sid, runner_id=runner_id, actor=actor, control=control, relay_lease=self.lease
+                id=sid, runner_id=runner_id, actor=actor, control=control, display=display, relay_lease=self.lease
             ), reply["ticket"]
 
     def publish(self, session):

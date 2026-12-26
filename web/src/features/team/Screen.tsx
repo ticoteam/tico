@@ -64,6 +64,7 @@ export function Screen({ c, mode }: { c: Computer; mode: ScreenMode }) {
   const actors = useActors();
   const setScreen = useAction('computers.setScreen');
   const [attempt, setAttempt] = useState(0);
+  const [selectedDisplay, setSelectedDisplay] = useState<string>('');
   if (!c.online) return <Empty icon="offline" title="It did not answer" />;
   if (!c.screen_available) return <Empty icon="computer" title="This computer has no screen" />;
   if (c.may_manage === false) return <Empty icon="lock" title="Only its owner or an admin can see its screen" />;
@@ -78,25 +79,40 @@ export function Screen({ c, mode }: { c: Computer; mode: ScreenMode }) {
     );
   const control = allowed === 'control' && mode === 'control';
   const busy = actors.filter((a) => a.kind === 'agent' && a.working && c.bots?.includes(a.id.slice(a.id.indexOf(':') + 1)));
+  const turnDisplays = c.screen_displays ?? [];
+  const activeDisplay = selectedDisplay && turnDisplays.some((d) => d.display === selectedDisplay) ? selectedDisplay : '';
+  const displayOptions = [
+    { value: '', label: 'Main' },
+    ...turnDisplays.map((d) => ({ value: d.display, label: `${d.bot} (${d.display})` })),
+  ];
   return (
     <>
       {busy.map((a) => (
         <MateRow key={a.id} actor={a} />
       ))}
-      <Live key={`${c.id}:${control}:${attempt}`} c={c} control={control} onReconnect={() => setAttempt((n) => n + 1)} />
+      {turnDisplays.length > 0 && (
+        <Segmented label="Display" options={displayOptions} value={activeDisplay} onValueChange={setSelectedDisplay} />
+      )}
+      <Live
+        key={`${c.id}:${activeDisplay || 'main'}:${control}:${attempt}`}
+        c={c}
+        control={control}
+        display={activeDisplay || undefined}
+        onReconnect={() => setAttempt((n) => n + 1)}
+      />
     </>
   );
 }
 
 type Phase = { is: 'connecting' } | { is: 'live'; control: boolean; width: number; height: number } | { is: 'ended'; line: string };
 
-/** One session. Mounted again (by key) for a new mode or a reconnect; leaving closes it. */
-function Live({ c, control, onReconnect }: { c: Computer; control: boolean; onReconnect: () => void }) {
+/** One session. Mounted again (by key) for a new mode, display or a reconnect; leaving closes it. */
+function Live({ c, control, display, onReconnect }: { c: Computer; control: boolean; display?: string; onReconnect: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>({ is: 'connecting' });
   const watch = useAction('computers.watchScreen');
   const drive = useAction('computers.controlScreen');
-  const openSession = useEffectEvent(() => (control ? drive : watch).run({ computer: c.id }));
+  const openSession = useEffectEvent(() => (control ? drive : watch).run(display ? { computer: c.id, display } : { computer: c.id }));
   useEffect(() => {
     const target = box.current;
     if (!target) return;
@@ -160,7 +176,7 @@ function Live({ c, control, onReconnect }: { c: Computer; control: boolean; onRe
         // already closed
       }
     };
-  }, [c.id, control]);
+  }, [c.id, control, display]);
   const shape = phase.is === 'live' && phase.width && phase.height ? ({ aspectRatio: `${phase.width} / ${phase.height}` } as CSSProperties) : undefined;
   return (
     <div className="scr" data-target={`screen:${c.id}`} style={shape} aria-label={`The screen of ${c.label}`}>
