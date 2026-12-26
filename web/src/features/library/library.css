@@ -121,6 +121,7 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 .fv-pdf-viewport{padding:var(--s-4);place-items:stretch}
 .fv-pdf-full{min-width:0;min-height:0;display:flex;flex-direction:column;gap:var(--s-2);outline:0;transition:opacity var(--dur-enter) var(--ease)}
 .fv-pdf-full[data-starting-style],.fv-pdf-full[data-ending-style]{opacity:0}
+@starting-style{.fv-pdf-full[data-open]{opacity:0}}   /* drawn already open, as Sign is (Dialog.css) */
 .fv-pdf-bar{flex:none;display:flex;align-items:center;gap:var(--s-2);color:var(--on-scrim);font-size:var(--t-sm)}
 .fv-pdf-bar>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .fv-pdf-bar .ib,.fv-pdf-bar .fv-pdf-count{color:var(--on-scrim)}

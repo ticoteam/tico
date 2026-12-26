@@ -54,6 +54,9 @@ const Said = memo(
   (_, next) => !next.open,
 );
 
+/** What fades of a dialog: its dim and its window. */
+const FADES = '.kit-scrim, .kit-modal';
+
 /** A page that stops drawing its open dialog (`{asking && <Dialog open …>}`) takes it away in one frame. A picture of it,
     which nothing can reach, leaves in its place the way a dialog that closes itself does. */
 function leaveBehind(popup: HTMLElement | null) {
@@ -62,17 +65,30 @@ function leaveBehind(popup: HTMLElement | null) {
   if (!popup?.hasAttribute('data-open') || !popup.getAnimations || !layer || !home || layer.querySelector('iframe, video')) return;
   const picture = layer.cloneNode(true) as HTMLElement;
   const scrolled = [...layer.querySelectorAll('*')].map((el) => el.scrollTop);
+  // one closed while it was still coming in leaves from where it had got to
+  const looks = [...layer.querySelectorAll(FADES)].map((el) => {
+    const { opacity, transform } = getComputedStyle(el);
+    return { opacity, transform };
+  });
   picture.inert = true;
   picture.setAttribute('aria-hidden', 'true');
   // no longer a dialog to what asks whether one is open (lib hasOpenModal), or Escape does nothing while it fades
   for (const el of picture.querySelectorAll('.kit-modal')) el.removeAttribute('role');
+  // nor open, or it would fade in (Dialog.css) where it is to fade out
+  for (const el of picture.querySelectorAll('[data-open]')) el.removeAttribute('data-open');
   queueMicrotask(() => {
     // only hidden for a moment, or gone with the dialog under it, whose picture has it
     if (popup.isConnected || !home.isConnected) return;
     home.append(picture);
     picture.querySelectorAll('*').forEach((el, i) => scrolled[i] && (el.scrollTop = scrolled[i]));
-    void picture.offsetHeight; // drawn open first, so that it has somewhere to leave from
-    for (const el of picture.querySelectorAll('.kit-scrim, .kit-modal')) el.setAttribute('data-ending-style', '');
+    const fading = [...picture.querySelectorAll<HTMLElement>(FADES)];
+    fading.forEach((el, i) => Object.assign(el.style, looks[i]));
+    void picture.offsetHeight; // drawn as it was first, so that it has somewhere to leave from
+    for (const el of fading) {
+      el.style.removeProperty('opacity');
+      el.style.removeProperty('transform');
+      el.setAttribute('data-ending-style', '');
+    }
     // a busy button in it breathes without end: only what ends is waited for
     const ending = picture.getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity);
     void Promise.allSettled(ending.map((a) => a.finished)).then(() => picture.remove());
