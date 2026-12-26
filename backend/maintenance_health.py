@@ -376,7 +376,8 @@ def _runner_checks(c, settings, stuck=None):
                 SETUP,
                 f"{x['label']} has not checked in for {minutes_words(x['minutes'])}",
                 f"Computer {x['label']} was last heard from on {day_time(x['last_seen_at'])}; "
-                f"{counted(x['queued'] + x['dead'], 'job waits', 'jobs wait')} for {_names(c, x['bots'])}{stuck_here}.{left}",
+                f"{counted(x['queued'] + x['dead'] + x['quarantine_held'], 'job waits', 'jobs wait')} "
+                f"for {_names(c, x['bots'])}{stuck_here}.{left}",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "
                 "(`tico-computer status`; `tico-computer restart` starts it again), or move its agents to an online computer.",
             )

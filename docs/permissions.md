@@ -477,6 +477,8 @@ created by a member has Instructions the Team has not reviewed, so it does not g
 - While a Mac or Windows computer has it off and is in no Pool, Tico never picks that computer for a bot by itself, unless it is the
   company's only one: only bots made by the member who enrolled it go there without a person choosing it. An owner or an admin
   can still place any bot there by name.
+- Turning it off stops members' bots that are already there, the company owner's computer included, until an owner or an admin
+  places them there again by name. Turning it on and off again forgets those choices.
 - A bot created by a member can only be placed on **its own owner's computer, or a computer that takes members' bots**.
   With none, it stays planned, and the answer says to ask an admin to place it or to open a computer. Admins may place a member's
   bot on any computer. Placing a member's bot never hands it to the computer's owner: it stays theirs.

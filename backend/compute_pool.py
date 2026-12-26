@@ -339,6 +339,9 @@ def candidate(
 ) -> Row | None:
     """Inspect one eligible offer per home. Discovery prefers homes that need help.
     A claim checks the full wait at that home (base_busy) before moving the bot."""
+    from . import start_places
+
+    places: Any = start_places
     auth: Any = executor.auth  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's auth service
     homes = demand.homes if demand else bases(c)
     if runner["owner_id"] != auth.owner_id(c) and not (
@@ -354,6 +357,8 @@ def candidate(
             continue
         if base["pool_tier"] == 0 and not runner_online.is_online(base["last_seen_at"]):
             continue
+        if places.paused(base):
+            continue  # its work waits until a person resumes it: a pause moves nothing
         found = _candidate_on(
             c,
             executor,

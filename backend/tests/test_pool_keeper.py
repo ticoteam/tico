@@ -4,6 +4,7 @@ import pytest
 
 from backend import cloud_machines as CM, cloud_machines_bases as bases, pool_keeper as PK, pool_scheduler as scheduler
 from backend import start_places
+from backend.store import H
 from backend.tests.helpers.api import get, headers, post, runner
 from backend.tests.helpers.cloud_machines import (
     cloud,  # noqa: F401 - the fixture
@@ -11,6 +12,7 @@ from backend.tests.helpers.cloud_machines import (
 )
 from backend.tests.helpers.cloud_machines_shared import balance, base_computer
 from backend.tests.helpers.pools import add, away, host, pool, report, sample, where
+from backend.tests.helpers.turns_at_once import set_computer
 
 GUIDANCE = "Keep QA off the studio"
 
@@ -53,8 +55,13 @@ def look(cloud, decides):
 
 
 def full(api, r):
+    """Its one turn is taken, by a bot no look may move."""
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (r["runner_id"],))
+        c.execute("UPDATE runners SET turns_at_once=1 WHERE id=?", (r["runner_id"],))
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at) VALUES(?,'other',?,'running',?)",
+            ("busy-" + r["runner_id"], r["runner_id"], H.now()),
+        )
 
 
 def test_it_moves_the_agent_the_guidance_names_and_then_lets_it_rest(cloud):
@@ -89,6 +96,9 @@ def test_without_guidance_it_asks_only_about_a_full_computer(cloud):
     decides = Decides("ops", "spare")
     look(cloud, decides)
     assert decides.read == []
+    set_computer(api, studio, 0)
+    look(cloud, decides)
+    assert (decides.read, where(api)) == ([], studio["runner_id"]), "a paused computer keeps its agents"
     full(api, studio)
     look(cloud, decides)
     assert where(api) == spare["runner_id"]

@@ -3,7 +3,7 @@
 import anyio
 
 from . import area_hooks
-from . import built_on, hubdb_pools, pool_scheduler
+from . import built_on, execution_machines, hubdb_pools, pool_scheduler
 from . import cloud_machines
 from .channel_hooks import CLOSED_COMPLETION, VoicePhase, calls
 from . import runner_online
@@ -680,7 +680,10 @@ def runner_member_bots(request: Request, rid: str, body: M.RunnerMemberBots, dep
         if not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone():
             raise Problem("not_found", "Computer not found", 404)
         c.execute("UPDATE runners SET accepts_member_bots=? WHERE id=?", (int(body.accepts), rid))
-        if not body.accepts:
+        if body.accepts:
+            # Open to every member's bot now: closing it again later must not bring back who was let in before.
+            execution_machines.forget_closed(c, runner_id=rid)
+        else:
             plan_exits.replace_closed(c, rid)
         H.event(c, who.actor, "runner.member_bots", rid, {"accepts": body.accepts})
         return {"accepts_member_bots": body.accepts}

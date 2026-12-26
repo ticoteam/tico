@@ -579,12 +579,13 @@ def silent_computers(c: Any, minutes: Any = SILENT_MINUTES) -> list[dict[str, An
     """Computers that have not checked in for `minutes` while work is queued for their active bots, longest silence
     first: [{id, label, owner_id, last_seen_at, minutes, queued, dead, quarantine_held, moved, blocked, bots}]. `queued`
     can start, `dead` waits behind an interrupted run nobody reviewed, and `quarantine_held` waits for refusal cooldown,
-    as Pipeline splits them. `blocked` is how many of those three its Pool never moves by itself: their bot is pinned
-    there, or its checkout was never published. `moved` is the work its Pool gave other computers since it went
-    silent. A computer that never checked in is setup, not this. A
+    as Pipeline splits them. `blocked` is how many of those three a computer's Pool never moves by itself: their bot is
+    pinned there, or its checkout was never published. Outside a Pool nothing moves by itself, so it is 0. `moved` is
+    the work its Pool gave other computers since it went silent. A computer that never checked in is setup, not this. A
     cloud machine stopped when idle is not silent: it starts when its work can run (cloud_machines.resting)."""
     HE = _HE()
     from .cloud_machines import resting as resting_machines  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .cloud_machines import BASE_ROW
     from .execution import queued_task_sql, unfenced_sql
     from .store import bot_readiness  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .task_quarantine import free_sql  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -595,7 +596,10 @@ def silent_computers(c: Any, minutes: Any = SILENT_MINUTES) -> list[dict[str, An
         f"SELECT r.id, r.label, r.owner_id, r.last_seen_at, "
         f"sum(CASE WHEN ({quarantine_free}) AND NOT ({unfenced_sql()}) THEN 1 ELSE 0 END) dead, "
         f"sum(CASE WHEN NOT ({quarantine_free}) THEN 1 ELSE 0 END) quarantine_held, "
-        "count(j.id) n, a.bot, r.readiness, EXISTS(SELECT 1 FROM assignment_pins p WHERE p.bot=a.bot) pinned "
+        "count(j.id) n, a.bot, r.readiness, EXISTS(SELECT 1 FROM assignment_pins p WHERE p.bot=a.bot) pinned, "
+        "EXISTS(SELECT 1 FROM bot_pools p JOIN compute_pool_members x ON x.pool_id=p.pool_id "
+        "WHERE p.bot=a.bot AND x.runner_id=r.id) pooled, "
+        f"(SELECT m.bot FROM cloud_machines m WHERE m.runner_id=r.id AND {BASE_ROW}) base "
         "FROM runners_with_state r JOIN assignments a ON a.runner_id=r.id JOIN bots b ON b.id=a.bot AND b.state='active' "
         "JOIN jobs j ON j.bot_id=a.bot AND j.state='queued' AND j.held=0 "
         "LEFT JOIN messages m ON m.id=j.message_id LEFT JOIN conversations cv ON cv.id=m.conversation_id "
@@ -603,6 +607,7 @@ def silent_computers(c: Any, minutes: Any = SILENT_MINUTES) -> list[dict[str, An
         (HE.H.shift(HE.H.now(), minutes=-minutes),),
     ).fetchall()
     found: dict[Any, dict[str, Any]] = {}
+    sources: dict[Any, dict[str, Any]] = {}  # by the key a move names it with: a shared Base's own, else the runner id
     for r in rows:
         if r["id"] in resting:
             continue
@@ -622,11 +627,12 @@ def silent_computers(c: Any, minutes: Any = SILENT_MINUTES) -> list[dict[str, An
                 "bots": [],
             },
         )
+        sources[r["base"] or r["id"]] = computer
         computer["queued"] += r["n"] - r["dead"] - r["quarantine_held"]
         computer["dead"] += r["dead"]
         computer["quarantine_held"] += r["quarantine_held"]
         report = HE.read_cache.readiness(c, r["id"], r["readiness"])
-        if r["pinned"] or cast(Any, bot_readiness)(report, r["bot"]).get("published") is not True:
+        if r["pooled"] and (r["pinned"] or cast(Any, bot_readiness)(report, r["bot"]).get("published") is not True):
             computer["blocked"] += r["n"]
         computer["bots"].append(r["bot"])
     if found:
@@ -636,7 +642,7 @@ def silent_computers(c: Any, minutes: Any = SILENT_MINUTES) -> list[dict[str, An
             "WHERE actor=? AND action='cloud_machine.base_moved' AND created_at>=?",
             (HE.H.TICO_ACTOR, min(x["last_seen_at"] for x in found.values())),
         ):
-            computer = found.get(move["source"])
+            computer = sources.get(move["source"])
             if computer and move["created_at"] >= computer["last_seen_at"]:
                 computer["moved"] += move["jobs"] or 0
     return list(found.values())

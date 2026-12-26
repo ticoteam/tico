@@ -46,12 +46,15 @@ def mark_revoked(c, runner_id, at=None, *, execution=None):
 
 def revoke(c, actor, runner_id, *, reason=None, at=None, execution=None):
     """Keep the audit record and remove the registration."""
+    from . import execution_machines
+
     revoked = mark_revoked(c, runner_id, at, execution=execution)
     c.execute(
         "DELETE FROM registry_metadata WHERE key IN (?,?)",
         ("computer-repositories:" + runner_id, "computer-enrolled-as:" + runner_id),
     )
     c.execute("DELETE FROM registry_metadata WHERE key='browser-host' AND value=?", (runner_id,))
+    execution_machines.forget_closed(c, runner_id=runner_id)
     H.event(
         c,
         actor,

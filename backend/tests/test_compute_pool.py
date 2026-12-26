@@ -25,6 +25,7 @@ from backend.tests.helpers.cloud_machines import SIZES, FakeHQ
 from backend.tests.helpers.login_holds import events
 from backend.tests.helpers.model_subscriptions import add, on, pick
 
+from backend.tests.helpers.turns_at_once import set_computer
 from backend.tests.helpers.compute_pool import heartbeat, machine, prepare, saturate_base, SWITCH, PREP
 
 REAL_BASE_BUSY = compute_pool.base_busy
@@ -349,6 +350,15 @@ def test_a_free_base_is_never_drained(api, fleet, monkeypatch):
     moved = claim(api, burst, "ops")
     assert moved and moved["burst_repository"] == "acme/ops"
     assert placement(store) == (burst["runner_id"], 2)
+
+
+def test_a_paused_base_lends_no_bot_to_an_overflow_computer(api, fleet):
+    _, base, burst = fleet
+    queue_prepared(api, burst)
+    set_computer(api, base, 0)
+    assert get(api, PREP, token=burst["token"]) == [] and claim(api, burst) is None
+    set_computer(api, base, 1)
+    assert claim(api, burst)["bot"] == "ops"
 
 
 def test_a_pool_computer_takes_a_second_bot_while_the_first_runs(api, fleet):

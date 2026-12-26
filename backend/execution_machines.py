@@ -124,22 +124,23 @@ def can_run(c: Any, bot: Any, runner: Any, *, automatic: Any = False, placed: An
     goes on another person's computer only while that one takes members' bots.
     `automatic`: Tico picks the computer, so no admin's right to pass consent applies, and it must also be in the bot's
     Pool (`pool`, when the caller asks about one the bot is not in yet), not reserved for other bots, and not `private`.
-    `placed`: the bot is there already. The company owner's computers and one an admin chose for it by name keep it."""
+    `placed`: the bot is there already. A closed computer an admin chose for it by name keeps it, and so does a machine
+    Tico made for it."""
     if runner["revoked_at"]:
         return False
     operator, creator = _made(c, bot)
     own = runner["owner_id"] == operator
-    if placed and (own or runner["owner_id"] == _company_owner(c)):
-        return True
     member = (automatic or not own) and _member_made(c, creator)
     takes = own or (bool(runner["accepts_member_bots"]) if member else runner["owner_id"] == _company_owner(c))
+    if takes and not automatic:
+        return True
     if placed:
         from . import read_cache
 
         chosen = read_cache.metadata(c, CLOSED_PLACEMENT + bot)
-        return takes or bool(chosen and chosen["value"] == runner["id"])
-    if not takes or not automatic:
-        return takes
+        return bool(chosen and chosen["value"] == runner["id"]) or _made_for(c, bot, runner["id"])
+    if not takes:
+        return False
     from . import browser_commands, cloud_machines
 
     home = c.execute("SELECT pool_id FROM compute_pool_members WHERE runner_id=?", (runner["id"],)).fetchone()
@@ -152,6 +153,36 @@ def can_run(c: Any, bot: Any, runner: Any, *, automatic: Any = False, placed: An
     except _E().Problem:
         return False
     return (own and member) or not private(c, runner)
+
+
+def _made_for(c: Any, bot: Any, runner_id: Any) -> bool:
+    """Whether Tico made this machine for the bot: its own, or an overflow computer that borrows its turns. Both are
+    closed to members' bots only so that nobody places another bot there."""
+    from .compute_pool import burst_key
+
+    return any(
+        r["bot"] == bot or burst_key(r["bot"])
+        for r in c.execute("SELECT bot FROM cloud_machines WHERE runner_id=?", (runner_id,))
+    )
+
+
+def keep_closed(c: Any, bot: Any, runner: Any) -> bool:
+    """Record an admin's choice of a closed computer for `bot`, whose own rule would not keep it there: delivery and the
+    claim read it for as long as the placement lasts. Whether there was anything to record."""
+    from . import cloud_machines
+
+    if can_run(c, bot, runner, placed=True):
+        return False
+    cast(Any, cloud_machines).put_meta(c, CLOSED_PLACEMENT + bot, runner["id"])
+    return True
+
+
+def forget_closed(c: Any, *, bot: Any = None, runner_id: Any = None) -> None:
+    """Drop the choice `keep_closed` recorded for this bot, or every one on this computer."""
+    if bot:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (CLOSED_PLACEMENT + bot,))
+    if runner_id:
+        c.execute("DELETE FROM registry_metadata WHERE key GLOB ? AND value=?", (CLOSED_PLACEMENT + "*", runner_id))
 
 
 def _takes_member_bots(c: Any, body: Any, owner: Any) -> bool:
@@ -696,10 +727,8 @@ def assign(
         "updated_by=excluded.updated_by RETURNING *",
         (bot, body.runner_id, generation + 1, E.H.now(), who.actor),
     ).fetchone()
-    # An admin's choice of a closed computer lasts as long as the placement: delivery and the claim read it.
-    c.execute("DELETE FROM registry_metadata WHERE key=?", (CLOSED_PLACEMENT + bot,))
-    if not can_run(c, bot, runner, placed=True):
-        c.execute("INSERT INTO registry_metadata VALUES(?,?)", (CLOSED_PLACEMENT + bot, body.runner_id))
+    forget_closed(c, bot=bot)
+    keep_closed(c, bot, runner)
     if not old or old["runner_id"] != body.runner_id:
         if old:
             c.execute("DELETE FROM burst_guests WHERE bot=? AND runner_id=?", (bot, old["runner_id"]))

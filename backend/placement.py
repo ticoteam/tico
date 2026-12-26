@@ -45,9 +45,17 @@ def candidates(c, bot):
     declared = H._json((BS.one(c, bot) or {"config": "{}"})["config"], {}) or {}
     home = c.execute("SELECT runner_id FROM assignments WHERE bot='botops'").fetchone()
     home = home["runner_id"] if home and not declared.get("materialize") and bot != "botops" else None
-    personal = {r["id"] for r in rows if execution_machines.personal(c, r)}
-    if home in personal and any(
-        r["id"] in online and r["id"] not in personal and has_checkout(c, bot, r) for r in rows
+    at_home = next((r for r in rows if r["id"] == home), None)
+    if (
+        at_home
+        and execution_machines.personal(c, at_home)
+        and any(
+            r["id"] in online
+            and not start_places.paused(r)
+            and has_checkout(c, bot, r)
+            and not execution_machines.personal(c, r)
+            for r in rows
+        )
     ):
         home = None  # Agent Ops's Mac is no reason to load a personal computer while a team computer has the checkout
     return sorted(

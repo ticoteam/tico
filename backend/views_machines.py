@@ -1014,6 +1014,12 @@ def queued_label(
     elif settings and org_turns.admission(c)['at_stop']:  # pyright: ignore[reportUnknownMemberType] - untyped org_turns.admission
         # Admission only: queued labels must not classify every bot's readiness and spend on each chat/status poll.
         label = 'Saved — ' + org_turns.REASON
+    elif c.execute(
+        "SELECT 1 FROM runners WHERE id=? AND turns_at_once=0",
+        (cast("dict[str, Any]", location.get("machine") or {}).get("runner_id"),),
+    ).fetchone():
+        computer = cast("dict[str, Any]", location["machine"] or {}).get("label") or "its computer"
+        label = f"Saved — {computer} is paused; this starts when it's resumed"
     elif cast("dict[str, Any]", location.get("machine") or {}).get("runner_id") and (
         hold := computer_hold(c, location["machine"]["runner_id"], person=human)
     ):

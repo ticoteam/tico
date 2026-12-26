@@ -844,6 +844,9 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         if not why and rid not in asleep and runner_versions.holding_since(c, rid):
             add(rid, phrase("updating"), row['n'], row['oldest'], "updating")
             continue
+        if not why and rid not in asleep and runner and paused(runner):
+            add(rid, PAUSED, row['n'], row['oldest'])
+            continue
         if not why and (rid in asleep or (runner and classify and row['has_payer'])):
             # Paid by follows the job's tool. A sleeping computer's reported readiness may also be stale.
             counted = 0

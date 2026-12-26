@@ -11,6 +11,7 @@ from . import (
     agent_subscriptions,
     bot_settings as BS,
     company_pause,
+    execution_machines,
     holds,
     login_holds,
     model_login,
@@ -260,6 +261,15 @@ def placement(request: Request, bot: str, body: M.BotPlacement, deps: Injected):
         # computer's operator.
         operator = config["owner_id"] if auth.member_bot(c, bot) else runner["owner_id"]
         if current and current["runner_id"] == runner["id"] and config["owner_id"] == operator:
+            # An admin who confirms the closed computer a member's bot is already on means it to run there.
+            if auth.bot_admin(who) and execution_machines.keep_closed(c, bot, runner):
+                H.event(
+                    c,
+                    who.actor,
+                    "bot.placement_changed",
+                    bot,
+                    {"runner": runner["id"], "operator": operator, "sessions_reset": 0},
+                )
             return {
                 "bot": bot,
                 "owner_id": config["owner_id"],
