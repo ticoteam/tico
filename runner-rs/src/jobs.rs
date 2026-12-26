@@ -1633,6 +1633,8 @@ mod tests {
         let inside = "0::/tico.slice/tico-docker.slice/docker-1.scope";
         for tico in [false, true] {
             assert_eq!(pc.takes(tico, inside, Some(4)).await, Ok(Some(4 << 30)));
+            let unkept = pc.takes_unkept(tico).await;
+            assert!(unkept.is_err(), "its own command would have no limit");
         }
         for (elsewhere, limit) in [
             ("0::/system.slice/docker-1.scope", Some(4)),

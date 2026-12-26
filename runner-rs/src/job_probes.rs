@@ -277,6 +277,7 @@ async fn with_docker(
     work: &Result<u64, String>,
     limit: Result<u64, String>,
 ) -> Result<Option<u64>, String> {
+    work.clone()?;
     let why = match capped(computer, limit).await {
         Ok(bytes) => return Ok(Some(bytes)),
         Err(why) => why,
@@ -284,7 +285,6 @@ async fn with_docker(
     if !tico {
         return Err(why);
     }
-    work.clone()?;
     match computer.docker(&VERSION).await {
         Some(_) => Ok(None),
         None => Err("Docker does not answer".into()),
@@ -575,6 +575,11 @@ esac
             std::fs::write(self.dir.join("place"), place).unwrap();
             let limit = limit.map(|gb| gb << 30).ok_or("no slice".into());
             with_docker(&self.computer, tico, &Ok(8 << 30), limit).await
+        }
+
+        /// The same without the slice a Docker job's own command runs in.
+        pub(crate) async fn takes_unkept(&self, tico: bool) -> Result<Option<u64>, String> {
+            with_docker(&self.computer, tico, &Err("no slice".into()), Ok(4 << 30)).await
         }
 
         pub(crate) async fn before(&self, id: &str) -> Result<(), String> {
