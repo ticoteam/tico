@@ -1299,7 +1299,11 @@ mod tests {
             (200, r#"{"stop": true}"#),
         ];
         let (here, seen) = hub(&dir, second).await;
-        run(&here, id, &Notify::new()).await.unwrap();
+        // One that began again would wait for answers this hub does not have.
+        tokio::time::timeout(Duration::from_secs(20), run(&here, id, &Notify::new()))
+            .await
+            .expect("it sends the end it kept")
+            .unwrap();
         let seen = seen.lock().unwrap().clone();
         assert_eq!((seen.len(), ran()), (2, 1));
         assert_eq!(
