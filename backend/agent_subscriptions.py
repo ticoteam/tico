@@ -827,7 +827,7 @@ def resolve(
     if resets:
         reset, held = min(resets)
         hold: Row = HOLD.get(c, "", HOLD.subscription_login(held), runtime, loads) if held else {}
-        if pick["kind"] == "key" and HOLD.key_refused(hold.get("error"), known_api_key=True):
+        if pick["kind"] == "key" and HOLD.key_refused(hold.get("error")):
             return Payment(None, wait_reasons.KEY_REFUSED, key_refused=True)
         when = MS._when(reset.isoformat())
         limited = ""

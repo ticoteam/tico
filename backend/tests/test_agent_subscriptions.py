@@ -814,9 +814,14 @@ def test_a_refused_api_key_is_not_called_a_usage_limit(api, said, refused):
     with api.app.state.store.transaction() as c:
         login_holds.record(c, "", login_holds.subscription_login(key), "claude", H.now(), error=said)
         wait = paid_by.resolve(c, "ops", "claude", "sonnet")
-    assert wait.subscription is None and wait.until
-    assert ("the provider refused this API key" in wait.reason) is refused, wait.reason
-    assert ("next reset" in wait.reason) is not refused
+    assert wait.subscription is None
+    assert wait.key_refused is refused
+    assert (wait.until is None) is refused
+    if refused:
+        assert "Replace it in Settings > Providers" in wait.reason
+        assert not wait.limited
+    else:
+        assert "next reset" in wait.reason
 
 
 def test_a_computers_queued_work_is_read_together_and_says_the_same_as_job_by_job(api):

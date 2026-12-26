@@ -126,8 +126,8 @@ _KEY_RE = re.compile(
 
 
 def key_refused(notice, *, known_api_key=False):
-    """Whether a notice says the provider refused the API key itself: a wait for a reset won't fix it. Claude Code words
-    a refused sign-in the same way, with "Please run /login"; that one is a plan's, not a key's."""
+    """Whether a notice says the provider refused the API key itself. Claude Code can word a refused sign-in the
+    same way, with "Please run /login". That notice needs separate evidence that the attempt used an API key."""
     notice = str(notice or "")
     return bool(_KEY_RE.search(notice)) and (known_api_key or "/login" not in notice)
 

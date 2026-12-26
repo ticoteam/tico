@@ -1529,7 +1529,7 @@ def problem(c, sub, loads=None):
     hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime, loads) if runtime else {}
     if sub["kind"] in API_KINDS and (
         sub["status"] == "needs_reconnect"
-        or ((hold.get("until") or "") > H.now() and login_holds.key_refused(hold.get("error"), known_api_key=True))
+        or ((hold.get("until") or "") > H.now() and login_holds.key_refused(hold.get("error")))
     ):
         return wait_reasons.KEY_REFUSED
     return "Payment past due" if hold and login_holds.payment(hold.get("error")) else ""
@@ -3671,7 +3671,7 @@ def list_subscriptions(request: Request, deps: Injected):
                 sub["removal_agents"] = sum(access[bot]["read"] for bot in removal[sub["id"]])
             else:
                 sub["preview"] = ""
-                if sub["status"] == "needs_reconnect" and sub["status_detail"]:
+                if sub["status_detail"] and sub["status_detail"] != model_key_check.UNCHECKED:
                     sub["status_detail"] = "The provider refused it"
             sub["agents"] = [agent for agent in sub["agents"] if access[agent["id"]]["read"]]
         return {
