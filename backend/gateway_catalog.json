@@ -592,22 +592,18 @@
   {
    "id": "video",
    "name": "Video",
-   "for": "Make a short video from a prompt, with optional first and last frames",
+   "for": "Make a short video from a prompt, with optional reference images or first and last frames",
    "price": "Per second, at cost + 25%",
    "status": "live",
    "tools": [],
    "details": [
     {
-     "label": "Model",
-     "value": "Gemini Omni 1.2 Flash"
+     "label": "Medium",
+     "value": "Muse Video 2 · 4 to 30 seconds · 720p, with audio, reference images"
     },
     {
-     "label": "Length",
-     "value": "3 to 15 seconds"
-    },
-    {
-     "label": "Resolution",
-     "value": "360p to 4K, with audio"
+     "label": "High",
+     "value": "Gemini Omni 1.2 Flash · 3 to 15 seconds · 360p to 4K, with audio, first and last frames"
     },
     {
      "label": "Price",

@@ -1113,20 +1113,47 @@ class GatewayImage(Contract):
 
 
 class GatewayVideo(Contract):
+    model: Literal[
+        "tico-video",
+        "tico-video-medium",
+        "tico-video-high",
+        "tico-video-1.0",
+        "tico-video-medium-1.0",
+        "tico-video-high-1.0",
+    ] = "tico-video"
     prompt: str = Field(min_length=1, max_length=4000)
-    seconds: int = Field(default=8, ge=3, le=15)
+    seconds: int = Field(default=8, ge=3, le=30)
     resolution: Literal["360p", "720p", "1080p", "4k"] = "720p"
-    aspect: Literal["16:9", "9:16"] = "16:9"
+    aspect: Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] = "16:9"
     audio: bool = True
+    images: list[Annotated[str, Field(max_length=3_000_000)]] | None = Field(default=None, max_length=4)
     first_frame: str | None = Field(default=None, max_length=3_000_000)  # a base64 data URL, checked by the Gateway
     last_frame: str | None = Field(default=None, max_length=3_000_000)
     shot: str | None = Field(default=None, max_length=80)  # its name: one charge per shot (backend/paid_renders.py)
 
     @model_validator(mode="after")
-    def frames_are_pictures(self):
-        for frame in (self.first_frame, self.last_frame):
-            if frame is not None and not frame.startswith(("data:image/png;base64,", "data:image/jpeg;base64,")):
-                raise ValueError("a frame is a PNG or JPEG data URL")
+    def frames_and_limits(self):
+        high = self.model in ("tico-video-high", "tico-video-high-1.0", "tico-video-1.0")
+        if high:
+            if not 3 <= self.seconds <= 15:
+                raise ValueError("seconds is 3 to 15 for high")
+            if self.aspect not in ("16:9", "9:16"):
+                raise ValueError("aspect is 16:9 or 9:16 for high")
+            if self.images is not None:
+                raise ValueError("high takes first_frame/last_frame, not reference images")
+            for frame in (self.first_frame, self.last_frame):
+                if frame is not None and not frame.startswith(("data:image/png;base64,", "data:image/jpeg;base64,")):
+                    raise ValueError("a frame is a PNG or JPEG data URL")
+        else:
+            if not 4 <= self.seconds <= 30:
+                raise ValueError("seconds is 4 to 30 for medium")
+            if self.resolution != "720p":
+                raise ValueError("resolution is 720p for medium")
+            if self.first_frame is not None or self.last_frame is not None:
+                raise ValueError("medium takes reference images, not first_frame/last_frame")
+            for ref in self.images or ():
+                if not ref.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
+                    raise ValueError("a reference image is a PNG, JPEG or WebP data URL")
         return self
 
 
