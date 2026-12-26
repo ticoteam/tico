@@ -20,8 +20,8 @@ writes nothing.
 - Remove (`down`), down to the policy's floor and never below 1, nothing being made or emptied, DOWN_AFTER_ADD after an
   add and DOWN_COOLDOWN after any change, when each of the last QUIET_DAYS days (with that much ledger kept) had no
   waiting turn and at most QUIET_OVF overflow VM-minutes, the Bases left would still average FIT_USED of their disk
-  used at most, and the busiest hour of those days used at most FIT_PEAK of their turn places. `drain` empties and
-  deletes the highest Base.
+  used at most, and the busiest hour of those days used at most FIT_PEAK of their places for routine work. `drain`
+  empties and deletes the highest Base.
 - Take back (`create_failed`), at once and whatever the cooldowns: the highest Base when Tico added it and HQ will not
   make it (`cloud_machines.base_open`). `drain` sends its first bot back and deletes its row.
 
@@ -178,7 +178,8 @@ def quiet(c: Any, at: Any, pid="default"):
 
 def fits(c: Any, at: Any, keys: Any):
     """Whether the work on Bases `keys` fits on all but the last: their used disk within FIT_USED of the rest's disks,
-    and the busiest hour of the last QUIET_DAYS within FIT_PEAK of the rest's turn places."""
+    and the busiest hour of the last QUIET_DAYS within FIT_PEAK of the rest's places for routine work
+    (start_places.routine_limit)."""
     CM = _CM()
     rows = [CM.row(c, k) for k in keys]
     if not all(r and r["runner_id"] for r in rows):

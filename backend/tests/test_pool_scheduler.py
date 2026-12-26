@@ -686,7 +686,8 @@ def test_hybrid_placement_prefers_capacity_then_byo(cloud):
     assert post(api, "bots/ops/place", {"pool": pid})["computer"] == "BYO"
     assert where(api) == spare["runner_id"]
     with cloud.store.transaction() as c:
-        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
+        # One of three places is taken and one is kept for people: room for one more routine turn.
+        c.execute("UPDATE runners SET turns_at_once=3 WHERE id=?", (local["runner_id"],))
         assert scheduler.options(c, pid, "cpo")[0]["id"] == local["runner_id"]
 
 
