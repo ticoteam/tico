@@ -1919,12 +1919,8 @@ impl Runner {
             );
         if !blocked {
             if let Some(follower) = crate::follow::shared() {
-                // Closed while this decides: an update starts the moment nothing runs, and no job may begin under it.
-                blocked = !self.jobs.close(true)
-                    && follower
-                        .blocks_claims(!self.is_idle(workers.is_empty()))
-                        .await;
-                self.jobs.close(restarting || follower.draining());
+                let active = !self.is_idle(workers.is_empty());
+                blocked = follower.holds_claims(&self.jobs, active, restarting).await;
                 if !follower.draining() {
                     self.drain.end();
                 } // a timed-out drain can release claims in this tick

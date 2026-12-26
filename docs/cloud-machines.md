@@ -429,6 +429,8 @@ and fails with "This turn used more than N GB of memory and was stopped" (catego
 and the other turns go on, and the kernel picks a turn before the runner when the machine as a whole runs short.
 Those scopes, and the ones of Pool jobs, are in `tico-work.slice`, which holds all of them together to 90% of RAM less
 what `tico-docker.slice` has. A machine that cannot make that slice keeps the turns' own scopes without it.
+A machine whose image has no `tico-docker.slice` still takes `--docker` jobs, one at a time: the job's command is in
+`tico-work.slice`, but its containers have no memory limit until the machine is made again from a newer image.
 `TICO_TURN_MEMORY_MAX` (`12G`, `70%`) and `TICO_TURN_CPU_QUOTA` (`400%`, `0` for none) in the runner's environment
 change the ceiling, and `TICO_TURN_LIMITS=0` turns it off. When the scope cannot be made, the runner logs
 `turn_limits_unavailable` once and turns run without limits, as they do on every other computer

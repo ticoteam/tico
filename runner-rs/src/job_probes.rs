@@ -4,9 +4,11 @@
 //!   (crate::turn_limits) and its user cannot reach Docker: no Docker socket or local port answers it, nor does Docker
 //!   through `docker` or `sudo`. A container started from such a job would hold memory that no limit of the job counts.
 //!   Until a computer passes, its jobs run as they did before (`crate::jobs::CAPABILITY`).
-//! - A Docker job is taken only where the daemon puts containers in `tico-docker.slice`, which has a memory limit of its
-//!   own, checked with a container. Nothing here makes that slice or sets up the daemon: that takes root, so it comes
-//!   with the computer.
+//! - A Docker job is taken where the daemon puts containers in `tico-docker.slice`, which has a memory limit of its own,
+//!   checked with a container, or by what the daemon is set to while it has no image to start one from. Nothing here
+//!   makes that slice or sets up the daemon: that takes root, so it comes with the computer.
+//! - A Tico machine (crate::cloud_machine) whose image does not set that up takes Docker jobs all the same, with no limit
+//!   to report: one at a time, its command in the shared slice, and what it leaves removed or counted as anywhere else.
 //! - The limits stop work that uses more than was expected. They do not hold a command that sets out to leave them: it
 //!   runs as the user whose systemd manager keeps them.
 //! - What a Docker job leaves in Docker is removed by its Compose project and its `tico.job` label. Any other container,
@@ -34,12 +36,12 @@ const FIRST: Duration = Duration::from_secs(20);
 const PROBE_NAME: &str = "tico-probe-";
 
 /// One look at this computer: the memory limit jobs share with turns, or why a job without Docker is not kept apart;
-/// and Docker's own limit, where it has one.
+/// and Docker's own limit if it has one, or why no Docker job is taken.
 #[derive(Clone, Debug)]
 struct Look {
     work: Option<u64>,
     plain: Result<(), String>,
-    docker: Option<u64>,
+    docker: Result<Option<u64>, String>,
 }
 
 /// What the last heartbeat told the hub, so a job placed by it is started by the same.
@@ -58,12 +60,12 @@ pub fn plain() -> bool {
         .is_some_and(|l| l.plain.is_ok())
 }
 
-/// Whether Docker has a memory limit of its own here.
-pub fn capped_docker() -> bool {
+/// Whether Docker jobs are taken here.
+pub fn takes_docker() -> bool {
     TOLD.lock()
         .unwrap()
         .as_ref()
-        .is_some_and(|l| l.docker.is_some())
+        .is_some_and(|l| l.docker.is_ok())
 }
 
 /// Whether the heartbeat says `PLAIN`.
@@ -96,7 +98,7 @@ pub async fn report(state: &Path, closing: bool, docker_job: bool) -> Value {
     let told = TOLD.lock().unwrap().clone();
     let left = match docker_job {
         true => Some(0),
-        false => settle(&Computer::this(), state).await,
+        false => after(&Computer::this(), state).await,
     };
     said(told, left, closing)
 }
@@ -106,40 +108,46 @@ fn said(look: Option<Look>, left: Option<usize>, closing: bool) -> Value {
     let look = look.unwrap_or(Look {
         work: None,
         plain: Err("not checked yet".into()),
-        docker: None,
+        docker: Err("not checked yet".into()),
     });
     let why = look.plain.as_ref().err().cloned().unwrap_or_default();
     json!({
         "plain": look.plain.is_ok(),
         "why": why.chars().take(200).collect::<String>(),
-        "docker": look.docker.is_some() && left == Some(0),
+        "docker": look.docker.is_ok() && left == Some(0),
         "residue": left.unwrap_or(0),
         "closing": closing,
         "work_bytes": look.work,
-        "docker_bytes": look.docker,
+        "docker_bytes": look.docker.ok().flatten(),
     })
 }
 
 async fn look(computer: &Computer) -> Look {
     let work = turn_limits::work_bytes();
+    let tico = crate::cloud_machine::detected();
     Look {
         plain: kept_apart(computer, &work).await,
-        docker: capped(computer, turn_limits::docker_bytes()).await.ok(),
+        docker: with_docker(computer, tico, &work, turn_limits::docker_bytes()).await,
         work: work.ok(),
     }
 }
 
 /// Where a job's user could find Docker on this computer.
-struct Computer {
+#[derive(Clone)]
+pub struct Computer {
     path: String,
     home: String,
     docker_host: Option<String>,
     sockets: Vec<PathBuf>,
     ports: Vec<u16>,
+    /// What this computer's own daemon is set to.
+    daemon: PathBuf,
 }
 
+const VERSION: [&str; 3] = ["version", "--format", "{{.Server.Version}}"];
+
 impl Computer {
-    fn this() -> Computer {
+    pub fn this() -> Computer {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let home = var("HOME").unwrap_or_else(|| "/".into());
         // SAFETY: geteuid has no preconditions.
@@ -163,6 +171,7 @@ impl Computer {
             home,
             sockets,
             ports: vec![2375, 2376],
+            daemon: "/etc/docker/daemon.json".into(),
         }
     }
 
@@ -203,6 +212,19 @@ impl Computer {
     async fn docker(&self, args: &[&str]) -> Option<String> {
         self.ask(&self.which("docker")?, args, "/").await.ok()?
     }
+
+    /// Whether the daemon's settings put its containers in Docker's slice.
+    fn set_to_slice(&self) -> bool {
+        let read = std::fs::read(&self.daemon).ok();
+        let doc: Option<Value> = read.and_then(|b| serde_json::from_slice(&b).ok());
+        let parent = doc.as_ref().and_then(|d| d["cgroup-parent"].as_str());
+        // By its name with Docker's systemd driver, by its path with the other one.
+        self.docker_host.is_none()
+            && parent.is_some_and(|p| {
+                p == turn_limits::DOCKER_SLICE
+                    || turn_limits::DOCKER_SLICE.rsplit('/').next() == Some(p)
+            })
+    }
 }
 
 /// Whether a job without Docker is kept apart: `work` is the memory it would share with turns.
@@ -222,10 +244,9 @@ async fn kept_apart(computer: &Computer, work: &Result<u64, String>) -> Result<(
             return Err(format!("a job reaches Docker at port {port}"));
         }
     }
-    let version = ["version", "--format", "{{.Server.Version}}"];
     if let Some(docker) = computer.which("docker") {
         if computer
-            .ask(&docker, &version, &computer.home)
+            .ask(&docker, &VERSION, &computer.home)
             .await?
             .is_some()
         {
@@ -234,7 +255,7 @@ async fn kept_apart(computer: &Computer, work: &Result<u64, String>) -> Result<(
     }
     if let Some(sudo) = computer.which("sudo") {
         // `-l` answers without a password when any command may be run without one.
-        let docker = [["-n", "docker"].as_slice(), version.as_slice()].concat();
+        let docker = [["-n", "docker"].as_slice(), VERSION.as_slice()].concat();
         for args in [
             ["-n", "true"].as_slice(),
             ["-n", "-l"].as_slice(),
@@ -246,6 +267,28 @@ async fn kept_apart(computer: &Computer, work: &Result<u64, String>) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Docker's own memory limit where Docker jobs are taken, None on a machine of `tico` that has none yet, or why they are
+/// not taken. `work`: the limit their commands run under.
+async fn with_docker(
+    computer: &Computer,
+    tico: bool,
+    work: &Result<u64, String>,
+    limit: Result<u64, String>,
+) -> Result<Option<u64>, String> {
+    let why = match capped(computer, limit).await {
+        Ok(bytes) => return Ok(Some(bytes)),
+        Err(why) => why,
+    };
+    if !tico {
+        return Err(why);
+    }
+    work.clone()?;
+    match computer.docker(&VERSION).await {
+        Some(_) => Ok(None),
+        None => Err("Docker does not answer".into()),
+    }
 }
 
 /// Docker's memory limit, once a container started here is seen under it. `limit`: what its slice says.
@@ -262,8 +305,13 @@ async fn capped(computer: &Computer, limit: Result<u64, String>) -> Result<u64, 
         .await
         .ok_or("Docker does not answer")?;
     let wanted = std::env::var("TICO_RUNNER_PROBE_IMAGE").ok();
-    let image = crate::readiness_extra::pick_image(&images, wanted.as_deref())
-        .ok_or("Docker has no image to check with")?;
+    let Some(image) = crate::readiness_extra::pick_image(&images, wanted.as_deref()) else {
+        // A new computer holds no image, and none is pulled to look: the first job brings one, and the next look uses it.
+        return match images.trim().is_empty() && computer.set_to_slice() {
+            true => Ok(limit),
+            false => Err("Docker has no image to check with".into()),
+        };
+    };
     let name = format!("{PROBE_NAME}{}", uuid::Uuid::new_v4().simple());
     // With the computer's cgroup namespace the container reads its place as the computer sees it.
     let run = [
@@ -396,12 +444,8 @@ async fn remove(computer: &Computer, id: &str) {
 
 /// Remember what Docker holds before job `id` starts in it. An error: Docker does not answer, or an earlier job left
 /// something in it.
-pub async fn before(state: &Path, id: &str) -> Result<(), String> {
-    note_before(&Computer::this(), state, id).await
-}
-
-async fn note_before(computer: &Computer, state: &Path, id: &str) -> Result<(), String> {
-    match settle(computer, state).await {
+pub async fn before(computer: &Computer, state: &Path, id: &str) -> Result<(), String> {
+    match after(computer, state).await {
         Some(0) => {}
         Some(n) => return Err(format!("an earlier job left {n} things in Docker")),
         None => return Err("Docker does not answer".into()),
@@ -418,11 +462,7 @@ async fn note_before(computer: &Computer, state: &Path, id: &str) -> Result<(), 
 
 /// Remove what the last Docker job marked as its own, once it has ended, and count what else it left; None when Docker
 /// does not answer.
-pub async fn after(state: &Path) -> Option<usize> {
-    settle(&Computer::this(), state).await
-}
-
-async fn settle(computer: &Computer, state: &Path) -> Option<usize> {
+pub async fn after(computer: &Computer, state: &Path) -> Option<usize> {
     let _one = LEFTOVERS.lock().await;
     let mut known = Leftovers::read(state);
     if known.job.is_none() && known.left.is_empty() {
@@ -448,7 +488,7 @@ pub(crate) mod tests {
     /// A computer whose `docker` and `sudo` are scripts. Docker's objects are files under `held`, named `kind.id,label`.
     pub(crate) struct Fake {
         pub dir: PathBuf,
-        computer: Computer,
+        pub computer: Computer,
     }
 
     const DOCKER: &str = r#"#!/bin/sh
@@ -459,7 +499,7 @@ list() { for f in "$1".*; do [ -e "$f" ] || continue; f=${f#"$1".}
 gone() { kind=$1; shift; for id in "$@"; do rm -f "$kind.$id",*; done; }
 case "$1 $2" in
   "version "*) echo 27.0;;
-  "images "*) echo "sha256:1 busybox:latest";;
+  "images "*) [ -e ../bare ] || echo "sha256:1 busybox:latest";;
   "run "*) cat ../place;;
   "ps -a") list ps "";;
   "ps -aq") list ps "${4#label=}";;
@@ -486,6 +526,7 @@ esac
                 docker_host: None,
                 sockets: vec![dir.join("docker.sock")],
                 ports: vec![],
+                daemon: dir.join("daemon.json"),
             };
             let fake = Fake { dir, computer };
             // Both stand in front of the ones the computer that runs the test may have.
@@ -524,27 +565,31 @@ esac
             kept_apart(&self.computer, &work).await
         }
 
-        pub(crate) async fn capped(&self, place: &str) -> Result<u64, String> {
+        /// Whether Docker jobs are taken where a container is seen at `place` and Docker's slice allows `limit` GB.
+        pub(crate) async fn takes(
+            &self,
+            tico: bool,
+            place: &str,
+            limit: Option<u64>,
+        ) -> Result<Option<u64>, String> {
             std::fs::write(self.dir.join("place"), place).unwrap();
-            capped(&self.computer, Ok(4 << 30)).await
+            let limit = limit.map(|gb| gb << 30).ok_or("no slice".into());
+            with_docker(&self.computer, tico, &Ok(8 << 30), limit).await
         }
 
         pub(crate) async fn before(&self, id: &str) -> Result<(), String> {
-            note_before(&self.computer, &self.state(), id).await
+            before(&self.computer, &self.state(), id).await
         }
 
         pub(crate) async fn after(&self) -> Option<usize> {
-            settle(&self.computer, &self.state()).await
+            after(&self.computer, &self.state()).await
         }
 
-        /// The `docker` this computer's heartbeat says, for what it has left.
+        /// The `docker` this computer's heartbeat says, for what it has left, where Docker has no limit to report.
         pub(crate) async fn admits(&self) -> bool {
-            let look = Look {
-                work: Some(1 << 30),
-                plain: Ok(()),
-                docker: Some(4 << 30),
-            };
-            said(Some(look), self.after().await, false)["docker"] == true
+            let said = said(Some(seen(Ok(()), Ok(None))), self.after().await, false);
+            assert_eq!(said["docker_bytes"], Value::Null);
+            said["docker"] == true
         }
     }
 
@@ -554,12 +599,22 @@ esac
         }
     }
 
+    fn seen(plain: Result<(), String>, docker: Result<Option<u64>, String>) -> Look {
+        Look {
+            work: Some(1 << 30),
+            plain,
+            docker,
+        }
+    }
+
     /// Say what this computer proved, for a test of what goes by it.
     pub(crate) fn tell(plain: Option<bool>) {
-        *TOLD.lock().unwrap() = plain.map(|ok| Look {
-            work: Some(1 << 30),
-            plain: ok.then_some(()).ok_or_else(|| "no".into()),
-            docker: None,
-        });
+        let no = || "no".to_string();
+        *TOLD.lock().unwrap() = plain.map(|ok| seen(ok.then_some(()).ok_or_else(no), Err(no())));
+    }
+
+    /// Say that Docker jobs are taken here, with no limit of Docker's own.
+    pub(crate) fn tell_docker() {
+        *TOLD.lock().unwrap() = Some(seen(Err("a job reaches Docker".into()), Ok(None)));
     }
 }

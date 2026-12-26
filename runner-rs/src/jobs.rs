@@ -80,6 +80,8 @@ struct Inner {
     held: HashMap<String, Held>,
     /// This computer is about to restart: nothing starts that a restart would have to wait for.
     closing: bool,
+    #[cfg(test)]
+    closed: u32,
     /// The job that ends to free the disk, and why it does, until it is gone.
     victim: Option<(String, &'static str)>,
 }
@@ -155,6 +157,13 @@ fn records(state: &Path) -> PathBuf {
     state.join("compute-jobs")
 }
 
+const CHECKOUT: &str = ".checkout";
+
+/// Where the repository of job `id` is fetched, before the job's user gets its files.
+fn checkout(state: &Path, id: &str) -> PathBuf {
+    records(state).join(format!("{id}{CHECKOUT}"))
+}
+
 /// The same key for the same word about the same assignment, so the hub counts it once however often it is sent.
 fn key(what: &str, id: &str, assigned_at: &str) -> String {
     let digest = crate::gitrun::sha256_hex(format!("{what} {id} {assigned_at}").as_bytes());
@@ -169,6 +178,10 @@ struct Here {
     root: PathBuf,
     /// The runner's own state.
     state: PathBuf,
+    /// Where its jobs find Docker.
+    computer: crate::job_probes::Computer,
+    /// `keeping`, but for a test: a computer that runs those may have no slice to keep a job in.
+    keep: fn(&ComputeJob) -> Result<Keeping, End>,
 }
 
 /// How a job ended, before it is told to the hub.
@@ -238,7 +251,17 @@ impl Jobs {
     pub fn close(&self, closing: bool) -> bool {
         let mut inner = self.inner.lock().unwrap();
         inner.closing = closing;
+        #[cfg(test)]
+        {
+            inner.closed += u32::from(closing);
+        }
         inner.held.values().any(|h| h.holds_restart)
+    }
+
+    /// How often it was said that this computer is about to restart.
+    #[cfg(test)]
+    pub(crate) fn closed(&self) -> u32 {
+        self.inner.lock().unwrap().closed
     }
 
     pub fn holds_restart(&self) -> bool {
@@ -296,6 +319,18 @@ impl Jobs {
         true
     }
 
+    /// Whether Docker is free for job `id`: from here on it is that job's, until it ended and what it left was counted.
+    fn takes_docker(&self, id: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.held.iter().any(|(other, h)| h.docker && other != id) {
+            return false;
+        }
+        if let Some(held) = inner.held.get_mut(id) {
+            held.docker = true;
+        }
+        true
+    }
+
     /// Run what the hub lists and is not running yet, and stop what it lists no more or asks to stop. Call it with
     /// each heartbeat's list in turn: an older list would stop a newer job.
     pub fn take(self: &Arc<Self>, client: &Client, state_dir: &Path, listed: Vec<ListedJob>) {
@@ -313,7 +348,13 @@ impl Jobs {
                 state.clone(),
             );
             tokio::spawn(async move {
-                if clear(folder, id).await {
+                let private = checkout(&state, &id);
+                // What a runner that stopped while it fetched the job's repository left.
+                let fetched = match tokio::fs::remove_dir_all(&private).await {
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    Ok(()) => true,
+                };
+                if clear(folder, id).await && fetched {
                     Kept::forget(&state, &place.1);
                 } else {
                     tokio::time::sleep(CLEAR_AGAIN).await;
@@ -347,6 +388,8 @@ impl Jobs {
                 client: client.clone(),
                 root: root.clone(),
                 state: state.clone(),
+                computer: crate::job_probes::Computer::this(),
+                keep: keeping,
             };
             tokio::spawn(async move {
                 let _place = Place(here.jobs.clone(), job.id.clone());
@@ -428,7 +471,10 @@ fn left_behind(root: &Path, records: &Path, listed: &[ListedJob]) -> Vec<String>
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .map(|name| name.trim_end_matches(".json").to_string())
+        .map(|name| {
+            let id = name.strip_suffix(".json").or(name.strip_suffix(CHECKOUT));
+            id.unwrap_or(&name).to_string()
+        })
         .filter(|name| uuid::Uuid::parse_str(name).is_ok())
         .filter(|name| !listed.iter().any(|j| j.id == *name))
         .collect();
@@ -526,7 +572,8 @@ async fn cut_off(
     let restartable = job.restartable == Some(true);
     let mut gone = !still_running(&job.id);
     if job.docker == Some(true) {
-        gone &= crate::job_probes::after(&here.state).await.is_some();
+        let left = crate::job_probes::after(&here.computer, &here.state).await;
+        gone &= left.is_some();
     }
     if restartable && !gone {
         // Said only once it is so: the hub may start the command again on another computer at once.
@@ -565,15 +612,15 @@ async fn start(
                     Some(end) => end,
                     None => {
                         log(&format!("job[{}]: stopped, the hub did not answer", job.id));
+                        // Its containers are no processes of the job, and the hub may soon start it elsewhere.
+                        clean_docker(here, job).await;
                         return Ok(None);
                     }
                 },
             }
         }
     };
-    if job.docker == Some(true) && job.assigned_at.is_some() {
-        crate::job_probes::after(&here.state).await;
-    }
+    clean_docker(here, job).await;
     let (output, end) = match pack(folder).await {
         Ok(output) => (output, end),
         Err(why) => (Vec::new(), noted(end, &why)),
@@ -594,8 +641,16 @@ async fn start(
     Ok(Some(receipt))
 }
 
-/// Whether the command may begin here now. Not before a restart that would cut it off, nor in a Docker that has no
-/// limit or still holds what an earlier job left: the hub hears both in the heartbeat and takes the job back.
+/// Remove what a Docker job marked as its own in Docker, and count what else it left there.
+async fn clean_docker(here: &Here, job: &ComputeJob) {
+    if job.docker == Some(true) && job.assigned_at.is_some() {
+        crate::job_probes::after(&here.computer, &here.state).await;
+    }
+}
+
+/// Whether the command may begin here now. Not before a restart that would cut it off, nor in a Docker that is closed to
+/// jobs, still another job's or holds what an earlier one left: the hub hears of it in the heartbeat and takes the job
+/// back.
 async fn ready(here: &Here, job: &ComputeJob) -> bool {
     if job.assigned_at.is_none() {
         return true;
@@ -606,10 +661,10 @@ async fn ready(here: &Here, job: &ComputeJob) -> bool {
     if job.docker != Some(true) {
         return true;
     }
-    if !crate::job_probes::capped_docker() {
+    if !crate::job_probes::takes_docker() || !here.jobs.takes_docker(&job.id) {
         return false;
     }
-    let before = crate::job_probes::before(&here.state, &job.id).await;
+    let before = crate::job_probes::before(&here.computer, &here.state, &job.id).await;
     here.jobs.note(&job.id, |h| h.docker = before.is_ok());
     if let Err(why) = &before {
         log(&format!("job[{}]: not started: {why}", job.id));
@@ -711,7 +766,7 @@ async fn prepare(
         if let Err(e) = crate::isolation::mkdir(&here.root, 0o700) {
             return Ok(Err(format!("No folder for it: {e}")));
         }
-        let private = records(&here.state).join(format!("{}.checkout", job.id));
+        let private = checkout(&here.state, &job.id);
         let at = job.assigned_at.as_deref();
         match crate::job_repo::checkout(&here.client, path, at, source, &private, folder).await {
             Ok(()) => {}
@@ -885,7 +940,7 @@ async fn watch(
     stop: &Notify,
     tail: &Arc<Mutex<Vec<u8>>>,
 ) -> Option<End> {
-    let how = match keeping(job) {
+    let how = match (here.keep)(job) {
         Ok(how) => how,
         Err(end) => return Some(end),
     };
@@ -1019,6 +1074,8 @@ mod tests {
             client,
             root: dir.0.join("jobs"),
             state: dir.0.join("state"),
+            computer: crate::job_probes::Computer::this(),
+            keep: keeping,
         }
     }
 
@@ -1213,12 +1270,35 @@ mod tests {
         for name in [id, gone, ended] {
             std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();
         }
+        let fetching = "44444444-4444-4444-8444-444444444444";
+        for name in [id, fetching] {
+            std::fs::create_dir(records.join(format!("{name}.checkout"))).unwrap();
+        }
         let listed = [ListedJob {
             id: id.into(),
             stop: false,
             assigned_at: None,
         }];
-        assert_eq!(left_behind(&dir.0, &records, &listed), [gone, ended]);
+        assert_eq!(
+            left_behind(&dir.0, &records, &listed),
+            [gone, ended, fetching]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_checkout_a_stopped_runner_left_is_deleted() {
+        let dir = Folder::new();
+        let private = checkout(&dir.0, id());
+        std::fs::create_dir_all(private.join("objects")).unwrap();
+        let jobs: Arc<Jobs> = Arc::default();
+        jobs.take(&silent(&dir).client, &dir.0, vec![]);
+        let gone = async {
+            while private.exists() || jobs.busy() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(20), gone).await;
+        assert!(waited.is_ok(), "it is still there");
     }
 
     const AT: &str = "2026-12-26T10:00:00.000001Z";
@@ -1548,19 +1628,43 @@ mod tests {
         );
         tell(None);
 
-        // Docker jobs need a container seen under Docker's own limit.
-        assert_eq!(
-            pc.capped("0::/tico.slice/tico-docker.slice/docker-1.scope")
-                .await,
-            Ok(4 << 30)
-        );
-        for elsewhere in [
-            "0::/system.slice/docker-1.scope",
-            "0::/",
-            "0::/tico.slice/tico-docker.slice-2/x",
-        ] {
-            assert!(pc.capped(elsewhere).await.is_err(), "{elsewhere}");
+        // Docker jobs need a container seen under Docker's own limit, but on a Tico machine, whose image may not set
+        // one yet.
+        let inside = "0::/tico.slice/tico-docker.slice/docker-1.scope";
+        for tico in [false, true] {
+            assert_eq!(pc.takes(tico, inside, Some(4)).await, Ok(Some(4 << 30)));
         }
+        for (elsewhere, limit) in [
+            ("0::/system.slice/docker-1.scope", Some(4)),
+            ("0::/", Some(4)),
+            ("0::/tico.slice/tico-docker.slice-2/x", Some(4)),
+            (inside, None),
+        ] {
+            assert!(
+                pc.takes(false, elsewhere, limit).await.is_err(),
+                "{elsewhere}"
+            );
+            assert_eq!(pc.takes(true, elsewhere, limit).await, Ok(None));
+        }
+        // A new computer has no image to start a container from: what its daemon is set to counts, with the slice there.
+        std::fs::write(pc.dir.join("bare"), "").unwrap();
+        for (parent, counts) in [
+            ("system.slice", false),
+            ("tico-docker.slice", true),
+            ("/tico.slice/tico-docker.slice", true),
+        ] {
+            assert!(!counts || pc.takes(false, "", Some(4)).await.is_err());
+            let set = json!({ "cgroup-parent": parent }).to_string();
+            std::fs::write(pc.dir.join("daemon.json"), set).unwrap();
+            let found = pc.takes(false, "", Some(4)).await;
+            assert_eq!(found.ok(), counts.then_some(Some(4 << 30)), "{parent}");
+            assert!(pc.takes(false, "", None).await.is_err());
+            std::fs::remove_file(pc.dir.join("daemon.json")).unwrap();
+        }
+        std::fs::remove_file(pc.dir.join("bare")).unwrap();
+        std::fs::write(pc.dir.join("stopped"), "").unwrap();
+        assert!(pc.takes(true, "", None).await.is_err(), "no Docker answers");
+        std::fs::remove_file(pc.dir.join("stopped")).unwrap();
 
         // A job's Compose project and what it labelled go when it ends; what was there before is never touched.
         let how = Keeping {
@@ -1608,6 +1712,69 @@ mod tests {
         std::fs::remove_file(pc.dir.join("stopped")).unwrap();
         assert!(pc.admits().await, "it opens again by itself");
         assert_eq!(pc.before("next").await, Ok(()));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // held only to keep other tests' capabilities out of this one
+    async fn a_docker_job_cut_off_from_its_hub_leaves_no_container_and_one_runs_at_a_time() {
+        use crate::job_probes::tests::{tell, tell_docker, Fake};
+        let id = id();
+        let _turn = crate::lanes::holding();
+        let (dir, pc) = (Folder::new(), Fake::new());
+        pc.docker();
+        // Docker jobs are taken with no limit of Docker's own, as on a Tico machine whose image sets none yet.
+        tell_docker();
+        let began = dir.0.join("began");
+        let command = format!("touch {}; sleep 900", began.display());
+        let docker = |id| -> ComputeJob {
+            decode(serde_json::from_str(assignment(id, &command, AT, false, true)).unwrap())
+                .unwrap()
+        };
+        let (mut here, _) = hub(&dir, vec![OK]).await;
+        (here.computer, here.state) = (pc.computer.clone(), pc.state());
+        here.keep = |_| {
+            Ok(Keeping {
+                parent: vec![],
+                docker: true,
+            })
+        };
+        for held in [id, "other"] {
+            let mut inner = here.jobs.inner.lock().unwrap();
+            inner.held.insert(held.into(), Held::default());
+        }
+        let (job, folder, stop) = (docker(id), here.root.join(id), Notify::new());
+        let silence = async {
+            let begins = async {
+                while !began.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let waited = tokio::time::timeout(Duration::from_secs(20), begins).await;
+            assert!(waited.is_ok(), "it never began");
+            pc.make("ps.web", &format!("com.docker.compose.project=tico-{id}"));
+            pc.make("ps.tool", &format!("tico.job={id}"));
+            assert!(!ready(&here, &docker("other")).await, "Docker is taken");
+            assert_eq!(pc.holds().len(), 2, "and nobody touches what is in it");
+            tokio::time::pause();
+            tokio::time::advance(CUT_OFF).await;
+            tokio::time::resume();
+        };
+        let running = start(&here, "x", &folder, &job, &stop);
+        let both = async { tokio::join!(running, silence).0 };
+        let ended = tokio::time::timeout(CUT_OFF + Duration::from_secs(60), both).await;
+        assert!(matches!(ended, Ok(Ok(None))), "no end is known");
+        assert!(pc.holds().is_empty(), "{:?}", pc.holds());
+
+        // What it left unmarked closes Docker to the next one.
+        here.jobs.note(id, |h| h.docker = false);
+        pc.before(id).await.unwrap();
+        pc.make("ps.stray", "");
+        assert!(!ready(&here, &docker("other")).await);
+        std::fs::remove_file(pc.dir.join("held/ps.stray,")).unwrap();
+        assert!(ready(&here, &docker("other")).await);
+        tell(Some(false));
+        assert!(!ready(&here, &docker("other")).await, "closed to them all");
+        tell(None);
     }
 
     #[tokio::test]
