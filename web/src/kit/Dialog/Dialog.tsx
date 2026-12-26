@@ -66,6 +66,8 @@ function leaveBehind(popup: HTMLElement | null) {
   picture.setAttribute('aria-hidden', 'true');
   // no longer a dialog to what asks whether one is open (lib hasOpenModal), or Escape does nothing while it fades
   for (const el of picture.querySelectorAll('.kit-modal')) el.removeAttribute('role');
+  // nor open, or it would fade in (Dialog.css) where it is to fade out
+  for (const el of picture.querySelectorAll('[data-open]')) el.removeAttribute('data-open');
   queueMicrotask(() => {
     // only hidden for a moment, or gone with the dialog under it, whose picture has it
     if (popup.isConnected || !home.isConnected) return;

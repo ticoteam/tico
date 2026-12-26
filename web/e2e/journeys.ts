@@ -1561,3 +1561,42 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   expect(await setupOf(capOnly)).toBe('declined');
   clean(page);
 });
+
+for (const [size, options] of [['a computer', DESKTOP], ['a phone', PHONE]] as const) {
+  test(`${size}: a dialog fades in and out, kept on its page or drawn only while open`, async ({ browser, hub }) => {
+    const page = await open(browser, hub, '/tags', options);
+    // each fade of a dialog's window or its dim as the browser starts it: what fades, from and to which opacity
+    await page.evaluate(() => {
+      const fades: string[] = [];
+      Object.assign(window, { fades });
+      // slowed to a second, so that a busy machine still reads each one before it ends
+      for (const time of ['--dur', '--dur-enter', '--dur-leave']) document.documentElement.style.setProperty(time, '1s');
+      document.addEventListener('transitionrun', (e) => {
+        const el = e.target as HTMLElement;
+        if (e.propertyName !== 'opacity' || !el.matches('.kit-modal, .kit-scrim')) return;
+        const fade = el.getAnimations().find((a) => (a as CSSTransition).transitionProperty === 'opacity');
+        const steps = (fade?.effect as KeyframeEffect | undefined)?.getKeyframes().map((k) => k.opacity);
+        fades.push(`${el.matches('.kit-modal') ? 'window' : 'dim'} ${steps?.join(' to ')}`);
+      });
+    });
+    const fades = () => page.evaluate(() => (window as unknown as { fades: string[] }).fades.splice(0).sort());
+    const fadesBothWays = async (name: string) => {
+      const dialog = page.getByRole('dialog', { name });
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveCSS('opacity', '1');
+      expect(await fades(), `${name} fades in`).toEqual(['dim 0 to 1', 'window 0 to 1']);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.kit-modal')).toHaveCount(0);
+      expect(await fades(), `${name} fades out`).toEqual(['dim 1 to 0', 'window 1 to 0']);
+    };
+    await target(page, 'tags:new').click();
+    await fadesBothWays('New tag'); // drawn only while open
+    await page.evaluate(() => {
+      history.pushState(null, '', '/settings/computers');
+      dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await page.getByRole('button', { name: 'New pool' }).click();
+    await fadesBothWays('New pool'); // always on its page
+    clean(page);
+  });
+}
