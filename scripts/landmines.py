@@ -1702,6 +1702,18 @@ def _is_port_zero_bind(node):
     return isinstance(port, ast.Constant) and port.value == 0
 
 
+def _only_reports(call):
+    """True for a call that shows its arguments (print, log, logger.info) and so does not keep a socket in use."""
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id in ("print", "log", "str", "repr")
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id in ("log", "logger", "logging")
+    )
+
+
 def ephemeral_port_races(path, text):
     if "getsockname" not in text:
         return []
@@ -1740,6 +1752,8 @@ def ephemeral_port_races(path, text):
                     ):
                         sock_used_as_server = True
                         break
+                    if _only_reports(sub):
+                        continue
                     if any(isinstance(a, ast.Name) and a.id in sock_vars for a in sub.args) or any(
                         isinstance(kw.value, ast.Name) and kw.value.id in sock_vars for kw in sub.keywords
                     ):

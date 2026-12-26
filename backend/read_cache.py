@@ -293,6 +293,11 @@ _CHECK_SHAPES: bool = False
 
 def _check_primed_row(statement: str, row: Any) -> None:
     """Fail fast (under tests) when a primed row's shape disagrees with the SELECT statement it is cached under."""
+    if not hasattr(row, "keys") and not isinstance(row, tuple):
+        raise ValueError(
+            f"read_cache primed non-row value of type {type(row).__name__!r} for {statement!r}; "
+            f"use read_cache.value() for scalars or read_cache.one_col()/projected() for rows"
+        )
     expected_len, expected_names = _select_projection(statement)
     if expected_len is None and expected_names is None:
         return
@@ -314,16 +319,8 @@ def _check_primed_row(statement: str, row: Any) -> None:
                 f"read_cache primed row has {len(actual)} column(s), expected {expected_len} for {statement!r}"
             )
         return
-    if isinstance(row, tuple):
-        if expected_len is not None and len(row) != expected_len:
-            raise ValueError(
-                f"read_cache primed tuple has length {len(row)}, expected {expected_len} for {statement!r}"
-            )
-        return
-    raise ValueError(
-        f"read_cache primed non-row value of type {type(row).__name__!r} for {statement!r}; "
-        f"use read_cache.value() for scalars or read_cache.one_col()/projected() for rows"
-    )
+    if expected_len is not None and len(row) != expected_len:
+        raise ValueError(f"read_cache primed tuple has length {len(row)}, expected {expected_len} for {statement!r}")
 
 
 def prime(c: Any, statement: str, found: Mapping[tuple[Any, ...], PrimedRow | tuple[Any, ...] | None]) -> None:
