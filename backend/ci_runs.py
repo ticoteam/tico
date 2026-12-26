@@ -49,6 +49,8 @@ RESERVE_HOURS = 12  # a permit's reserve frees itself when its run never reports
 SWEEP_HOURS = 6  # the runs created this far back are listed each sweep
 PAGES = 5  # 100 runs a page
 SWEEP_SECONDS = 30.0  # a pass reads jobs no longer than this; the rest wait for the next pass
+SETTLE_SECONDS = 10.0  # a permit request reads GitHub no longer than this (remote.py waits 30 s for its answer)
+SETTLE_PAGES = 10  # GitHub lists a search's newest 1,000 runs and no more
 SWEEP_FAILURES = 3  # after this many failed job reads GitHub is in trouble: the rest wait for the next pass
 REMOTE_TITLE = re.compile(r"Remote run ([0-9a-f]{12})")
 REMOTE_ID = re.compile(r"[0-9a-f]{12}")
@@ -138,6 +140,8 @@ def price(jobs: list[dict[str, Any]], rate: float) -> tuple[int, int]:
     """(job-minutes, cents) of a finished run's jobs. Each job bills whole minutes, as GitHub does."""
     minutes, cents = 0, 0
     for job in jobs:
+        if "runner_id" in job and not job["runner_id"]:
+            continue  # cancelled while it queued: no machine ran it, whatever times GitHub gives it
         start, end = _parse_ts(job.get("started_at") or ""), _parse_ts(job.get("completed_at") or "")
         if start is None or end is None or end <= start:
             continue
@@ -199,6 +203,18 @@ def digest_line(c: sqlite3.Connection, at: str | None = None) -> str | None:
 
 
 # ---------------------------------------------------------------------------------------------------- the permit
+def _no_room(c: sqlite3.Connection, task: dict[str, Any], reserve: int, cap: int, at: str) -> str:
+    """Why a run holding `reserve` cents may not start on this ticket now; "" when it may."""
+    if ticket_used(c, task["id"]) >= cap:
+        return f"ticket {task['number'] or task['id']} has used its {cap} VM-minutes"
+    found, share = area_hooks.finance().ci_day_share(c, at)
+    book = area_hooks.finance().ci_book(c)
+    if share is not None and found is not None and book is not None:
+        if area_hooks.finance().ci_day_spent(c, book, found, at) + reserve > share:
+            return f"today's CI share (${share / 100:,.2f}) has no room for this run"
+    return ""
+
+
 def _refusal(
     c: sqlite3.Connection,
     who: str,
@@ -310,15 +326,10 @@ def permit(
     reserve = cents_for(body.minutes, body.cpus, rate)
     cap = ticket_cap(c, body.task_id, minutes_per_ticket)
     used = ticket_used(c, body.task_id)
-    if used >= cap:
-        why = f"ticket {task['number'] or task['id']} has used its {cap} VM-minutes"
+    if why := _no_room(c, task, reserve, cap, at):
         return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
     found, share = area_hooks.finance().ci_day_share(c, at)
     book = area_hooks.finance().ci_book(c)
-    if share is not None and found is not None and book is not None:
-        if area_hooks.finance().ci_day_spent(c, book, found, at) + reserve > share:
-            why = f"today's CI share (${share / 100:,.2f}) has no room for this run"
-            return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
     hold_id = ""
     if share is not None and found is not None and book is not None and reserve > 0:
         allowed, hold_id = area_hooks.finance().ci_reserve(
@@ -476,6 +487,82 @@ def sweep_fetch(
     return read, failed
 
 
+def _outstanding(c: sqlite3.Connection, task_id: str, at: str) -> set[str]:
+    """The remote ids of the ticket's permitted runs that no sweep has priced yet, while their reserve still holds."""
+    rows = c.execute(
+        "SELECT remote_id FROM ci_runs WHERE task_id=? AND kind='builder' AND status='permitted' AND seen_at='' "
+        "AND created_at >= ?",
+        (task_id, _shift(at, hours=-RESERVE_HOURS)),
+    ).fetchall()
+    return {str(row["remote_id"]) for row in rows}
+
+
+def settle_fetch(
+    github_app: "GitHubApp | None",
+    repo: str,
+    at: str,
+    waiting: set[str],
+    clock: Callable[[], float] = time.monotonic,
+) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """The runs of `waiting` (remote ids) that GitHub says have finished, with their jobs. The list is read newest first,
+    until every one of them is found: other tickets' runs can fill any number of its pages. Each run is read by itself,
+    since the list can lag behind a run that has just ended. Outside any write."""
+    if not repo or github_app is None or not waiting:
+        return []
+    begun = clock()
+    token = cast(str, cast(Any, github_app).mint([repo], {"actions": "read"})[0])
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
+    since = _shift(at, hours=-RESERVE_HOURS)[:19] + "Z"
+    left = set(waiting)
+    read: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for page in range(1, SETTLE_PAGES + 1):
+        status, body = _github_get(
+            github_app,
+            f"/repos/{repo}/actions/workflows/remote-run.yml/runs",
+            headers,
+            {"created": ">=" + since, "per_page": 100, "page": page},
+        )
+        if status != 200:
+            raise RuntimeError(f"GitHub would not list the remote runs ({status})")
+        listed: list[dict[str, Any]] = body.get("workflow_runs") or []
+        for row in listed:
+            found = REMOTE_TITLE.search(str(row.get("display_title") or ""))
+            if not found or found.group(1) not in left:
+                continue
+            if clock() - begun > SETTLE_SECONDS:
+                return read
+            left.remove(found.group(1))
+            status, run = _github_get(github_app, f"/repos/{repo}/actions/runs/{row['id']}", headers, {})
+            if status == 200 and run.get("status") == "completed":
+                read.append((run, _jobs(github_app, repo, row["id"], headers)))
+        if not left or len(listed) < 100 or clock() - begun > SETTLE_SECONDS:
+            break
+    return read
+
+
+def settle_ticket(
+    store: "Store", github_app: "GitHubApp | None", repo: str, body: Permit, rate: float, minutes: int, at: str
+) -> None:
+    """Before a permit is refused for want of room, the ticket's finished runs that the sweep has not reached count what
+    they really used: a run cancelled in the queue frees its whole estimate. scripts/remote.py asks again seconds after
+    it cancels a run, minutes ahead of the sweep. GitHub's word is what counts, never the builder's, and when GitHub
+    does not answer the estimates stand."""
+    with _read(store) as c:
+        task = _task(c, body.task_id)
+        if task is None or not _no_room(
+            c, task, cents_for(body.minutes, body.cpus, rate), ticket_cap(c, body.task_id, minutes), at
+        ):
+            return
+        waiting = _outstanding(c, body.task_id, at)
+    try:
+        fetched = settle_fetch(github_app, repo, at, waiting)
+    except (Problem, RuntimeError, ValueError):  # unreachable, refused, or not JSON
+        return
+    if fetched:
+        with _write(store) as c:
+            sweep_record(c, fetched, rate, at)
+
+
 def sweep_known(c: sqlite3.Connection) -> set[str]:
     return {str(r["github_run_id"]) for r in c.execute("SELECT github_run_id FROM ci_runs WHERE seen_at != ''")}
 
@@ -575,6 +662,18 @@ def ci_permit(request: Request, body: Permit, deps: Injected) -> Any:
         task = _task(c, body.task_id)
         if task is not None:
             may_ask(c, who, auth, task)
+
+    with _read(deps.store) as c:
+        asker(c)  # before GitHub is read for this ticket
+    settle_ticket(
+        deps.store,
+        request.app.state.github_app,
+        settings.release_repo,
+        body,
+        settings.ci_rate_per_job_minute,
+        settings.ci_minutes_per_ticket,
+        _now(),
+    )
 
     def work(c: sqlite3.Connection) -> dict[str, Any]:
         return permit(c, who.actor, body, settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket, _now())

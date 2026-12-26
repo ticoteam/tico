@@ -44,7 +44,7 @@ def test_cleanup_leaves_resources_this_run_did_not_make(tmp_path):
     assert result.stdout.count('::warning::') == 7
     assert '::error::attempt 8/8 failed' in result.stdout
 
-    removed = []
+    removed, untagged = [], []
     for line in log.read_text().splitlines():
         words = line.split()
         if words[:2] == ['rm', '-f']:
@@ -53,6 +53,13 @@ def test_cleanup_leaves_resources_this_run_did_not_make(tmp_path):
             removed += words[2:]
         elif words[:2] == ['compose', '-p'] and 'down' in words:
             removed.append(words[2])
+        elif words[0] == 'rmi':
+            untagged += words[1:]
     assert removed and not FIXED & set(removed), removed
     suffixes = {re.search(r'-([0-9a-f]{8})$', name).group(1) for name in removed}
     assert len(suffixes) == 1, removed
+    # A published image in the local cache may be another journey's previous release.
+    assert untagged and not [image for image in untagged if image.startswith('ghcr.io/')], untagged
+    # The updater prunes this run's own tag of the previous release, so the files are handed back with the published one.
+    handed_back = [line for line in log.read_text().splitlines() if '--entrypoint chown' in line]
+    assert len(handed_back) == 1 and ' ghcr.io/ticoteam/tico:v0.6.450 ' in handed_back[0]

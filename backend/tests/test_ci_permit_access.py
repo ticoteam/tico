@@ -130,6 +130,38 @@ def test_a_run_id_already_used_on_another_ticket_is_refused_not_replayed(api):
     assert builder_runs(api, mine["id"]) == []
 
 
+def test_a_full_ticket_asks_github_about_its_cancelled_runs_before_it_refuses(api, monkeypatch):
+    from types import SimpleNamespace
+
+    row = ticket(api)
+    attempt = run_on(api, row)
+    body = {"task_id": row["id"], "cpus": 4, "minutes": 60}
+    sent = [f"{next(_ids):012x}" for _ in range(3)]
+
+    def permitted(remote_id):
+        r = api.post("/api/v2/ci/permits", json={**body, "remote_id": remote_id}, headers=headers(attempt["token"]))
+        assert r.status_code == 200, r.text
+        return r.json()["allowed"]
+
+    def github(method, path, headers=None, params=None):
+        runs = [
+            {"id": n, "display_title": f"Remote run {remote_id}", "path": "remote-run.yml", "status": "completed"}
+            for n, remote_id in enumerate(sent[:2], 1)
+        ]
+        if path.endswith("/remote-run.yml/runs"):
+            answer = {"workflow_runs": runs}
+        elif path.endswith("/jobs"):
+            answer = {"jobs": [{"runner_id": 0, "labels": ["tico-public-8cpu-x64"]}]}
+        else:
+            answer = runs[int(path.rsplit("/", 1)[-1]) - 1]
+        return SimpleNamespace(status_code=200, json=lambda: answer)
+
+    app = SimpleNamespace(mint=lambda repos, permissions: ("token", 0), _call=github)
+    monkeypatch.setattr(api.app.state, "github_app", app)
+    monkeypatch.setattr(api.app.state.store.settings, "release_repo", "ticoteam/tico")
+    assert [permitted(remote_id) for remote_id in sent] == [True, True, True]
+
+
 def test_the_managers_nudge_on_a_private_ticket_names_no_title(api, monkeypatch):
     from backend import ci_runs
 

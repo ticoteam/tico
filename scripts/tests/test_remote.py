@@ -406,27 +406,104 @@ def test_a_run_that_never_shows_up_exits_76(monkeypatch, tmp_path, capsys):
     assert 'did not appear' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('pool, moves', [('true', True), ('false', False)])
-def test_a_4_cpu_run_github_does_not_start_in_two_minutes_moves_to_the_pool(monkeypatch, tmp_path, pool, moves):
-    dispatched = stub_remote(monkeypatch, tmp_path, artifact='0')
-    stubbed, sent, cancelled = remote.subprocess.run, [], []
+def queues(monkeypatch, tmp_path, stopped, *, pool='true', hosted=None, on_cancel='cancelled', steps=()):
+    """GitHub with the machines in `stopped` ('github', 'pool') starting nothing for 15 minutes, and remote-run.yml's
+    choice of machine. A cancelled run ends 20 seconds after the request, as `on_cancel`: 'cancelled', or 'success' for
+    a job that started first. `steps` are the cancelled job's (name, conclusion) pairs, none when no machine took it.
+    Returns the dispatches (their inputs and machine) and when each cancel was asked for."""
+    current = stub_remote(monkeypatch, tmp_path, artifact='0')
+    stubbed, sent, cancelled, ends = remote.subprocess.run, [], [], {}
 
     def run(argv, **kwargs):
+        now = remote._monotonic()
         if argv[:3] == ['gh', 'variable', 'get']:
-            return reply(pool + '\n')
+            value = {'TICO_CI_POOL': pool, 'TICO_CI_HOSTED': hosted}[argv[3]]
+            if value is None:
+                return SimpleNamespace(returncode=1, stdout='', stderr=f'variable {argv[3]} was not found')
+            return reply(value + '\n')
         if argv[:3] == ['gh', 'run', 'cancel']:
-            cancelled.append(argv[3])
+            cancelled.append(now - sent[-1]['at'])
+            ends[len(sent)] = now + 20
             return reply('')
-        if argv[:3] == ['gh', 'run', 'view'] and dispatched['cpus'] == '4' and remote._monotonic() < 600:
-            return reply(json.dumps({'status': 'queued', 'conclusion': ''}))
+        if argv[:3] == ['gh', 'run', 'view'] and argv[-1] == 'jobs':
+            return reply(json.dumps({'jobs': [{'steps': [{'name': n, 'conclusion': c} for n, c in steps]}]}))
+        if argv[:3] == ['gh', 'run', 'view'] and sent[-1]['machine'] in stopped:
+            end = ends.get(len(sent))
+            if end is not None and now >= end:
+                return reply(json.dumps({'status': 'completed', 'conclusion': on_cancel}))
+            if end is not None or now - sent[-1]['at'] < 900:
+                started = end is not None and on_cancel == 'success'
+                return reply(json.dumps({'status': 'in_progress' if started else 'queued', 'conclusion': ''}))
         answer = stubbed(argv, **kwargs)
         if argv[:3] == ['gh', 'workflow', 'run']:
-            sent.append(dispatched['cpus'])
+            # Nothing of an earlier run may still be able to start when the next one is sent.
+            assert all(n in ends and now >= ends[n] for n in range(1, len(sent) + 1))
+            machine = 'github' if current['cpus'] == '4' and hosted != 'false' else 'pool'
+            sent.append({**current, 'machine': machine, 'at': now})
         return answer
 
     monkeypatch.setattr(remote.subprocess, 'run', run)
+    return sent, cancelled
+
+
+@pytest.mark.parametrize('pool, moves', [('true', True), ('false', False)])
+def test_a_4_cpu_run_github_does_not_start_in_two_minutes_moves_to_the_pool(monkeypatch, tmp_path, pool, moves):
+    sent, cancelled = queues(monkeypatch, tmp_path, {'github'}, pool=pool)
     assert remote.main(COMMAND) == 0
-    assert (sent, cancelled) == ((['4', '8'], ['99']) if moves else (['4'], []))
+    assert [run['cpus'] for run in sent] == (['4', '8'] if moves else ['4'])
+    assert len(cancelled) == moves
+
+
+@pytest.mark.parametrize(
+    'cpus, stopped, pool, expected',
+    [
+        ('8', {'pool'}, 'true', [('8', '40'), ('4', '60')]),  # the pool stopped, or its daily limit is reached
+        # GitHub is full too: the run waits there, and never goes round.
+        ('8', {'pool', 'github'}, 'true', [('8', '40'), ('4', '60')]),
+        ('4', {'pool', 'github'}, 'true', [('4', '40'), ('8', '40'), ('4', '60')]),
+        ('8', {'pool'}, 'false', [('8', '40')]),  # RunsOn's run, which keeps waiting
+    ],
+)
+def test_a_run_the_pool_does_not_start_goes_to_github_once(monkeypatch, tmp_path, cpus, stopped, pool, expected):
+    sent, cancelled = queues(monkeypatch, tmp_path, stopped, pool=pool)
+    assert remote.main(['--cpus', cpus, '--minutes', '40', *COMMAND]) == 0
+    assert [(run['cpus'], run['minutes']) for run in sent] == expected
+    assert len(cancelled) == len(sent) - 1  # the last run is never cancelled
+    assert len({(run['ref'], run['command'], run['setup']) for run in sent}) == 1
+    assert len({run['id'] for run in sent}) == len(sent)
+    if pool == 'true':
+        assert sent[-1]['machine'] == 'github' and 300 <= cancelled[-1] < 360
+
+
+def test_a_job_that_starts_as_it_is_cancelled_and_finishes_is_not_run_again(monkeypatch, tmp_path):
+    sent, cancelled = queues(monkeypatch, tmp_path, {'pool'}, on_cancel='success')
+    assert remote.main(['--cpus', '8', *COMMAND]) == 0
+    assert len(sent) == len(cancelled) == 1
+
+
+@pytest.mark.parametrize(
+    'steps, sends',
+    [
+        ([('Set up job', 'success'), ('Run the command', 'cancelled')], 1),  # stopped part-way: it may have written
+        ([('Set up job', 'success')], 1),  # GitHub does not say what became of the command
+        ([('Install', 'cancelled'), ('Run the command', 'skipped')], 2),  # stopped during setup
+    ],
+)
+def test_a_cancelled_run_is_sent_again_only_if_its_command_never_began(monkeypatch, tmp_path, steps, sends):
+    sent, _ = queues(monkeypatch, tmp_path, {'pool'}, steps=steps)
+    remote.main(['--cpus', '8', *COMMAND])
+    assert len(sent) == sends
+
+
+def test_the_workflow_still_names_the_step_that_runs_the_command():
+    assert f'- name: {remote.COMMAND_STEP}\n' in (ROOT / '.github/workflows/remote-run.yml').read_text()
+
+
+def test_a_run_stays_in_the_pool_while_4_cpu_runs_go_there_too(monkeypatch, tmp_path, capsys):
+    sent, cancelled = queues(monkeypatch, tmp_path, {'pool'}, hosted='false')
+    assert remote.main(['--cpus', '8', *COMMAND]) == 0
+    assert len(sent) == 1 and not cancelled
+    assert 'keeps waiting' in capsys.readouterr().err
 
 
 def test_a_run_still_going_after_two_hours_exits_76(monkeypatch, tmp_path, capsys):

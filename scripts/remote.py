@@ -11,8 +11,11 @@ calls it when TICO_HEAVY_REMOTE=1. At most TICO_REMOTE_MAX (8 by default; 0 mean
 runs go at once: a run past that waits up to 20 minutes for a slot, then exits without dispatching. A run
 on 4 CPUs is free on GitHub's runner; one on 8 is billed by the minute, and Tico's CI permit (below) is what limits that
 spend. A 4-CPU run that GitHub has not started after two minutes moves to an 8-CPU machine of Tico's CI pool, while the
-repository variable TICO_CI_POOL is `true`. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
-dispatched but ended without the command's result).
+repository variable TICO_CI_POOL is `true`. A run the pool has not started after five minutes (it stopped, or its daily
+limit is reached) goes to GitHub's 4-CPU runner and stays there, unless TICO_CI_HOSTED is `false`: 4-CPU runs go to the
+pool too then, so the run keeps its place. A run moves only once GitHub reports it cancelled with its command never
+begun, so a command starts once at most. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched,
+76 when it was dispatched but ended without the command's result).
 
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
 (backend/ci_runs.py): when its ticket has used its build-time minutes, or today's CI share is used up, the run is not
@@ -53,6 +56,7 @@ def _now():
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = 'remote-run.yml'
+COMMAND_STEP = 'Run the command'  # its step there
 TAIL = 200
 CAP = 8  # remote runs of this repository at once; TICO_REMOTE_MAX overrides it
 WAIT_LIMIT = 20 * 60  # seconds a dispatch waits for a free slot
@@ -61,6 +65,7 @@ BUSY = ('queued', 'in_progress', 'waiting', 'pending')
 EX_NOT_DISPATCHED = 75  # EX_TEMPFAIL: no run started, so the command never ran; trying again later can work
 EX_NO_RESULT = 76  # EX_PROTOCOL: a run started, but it ended without the command's exit code
 START_LIMIT = 2 * 60  # seconds a 4-CPU run waits for GitHub's runner before it moves to the CI pool
+POOL_START_LIMIT = 5 * 60  # seconds the CI pool has for the same (a machine takes about one) before GitHub gets the run
 RUN_LIMIT = 2 * 60 * 60  # seconds a dispatched run may take to finish, queue time included
 EXIT_CODES = """exit codes:
   the command's own code   it ran to the end (0 on success; 124 when --minutes ran out)
@@ -198,21 +203,48 @@ def find_run(run_id, deadline):
     fail(EX_NO_RESULT, f'dispatched, but "{title}" did not appear; see the Remote run workflow in Actions')
 
 
-def move_to_pool(run):
-    """Cancels a run GitHub has not started, when Tico's CI pool can take it. False leaves the run waiting."""
+def repository_variable(name):
+    """The repository variable's value, '' when it is not set, None when GitHub does not say."""
+    result = subprocess.run(['gh', 'variable', 'get', name], cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode:
+        return '' if 'not found' in (result.stderr or '').lower() else None
+    return result.stdout.strip()
 
-    def ask(*args):
-        return subprocess.run(['gh', *args], cwd=ROOT, capture_output=True, text=True, check=False)
 
-    pool = ask('variable', 'get', 'TICO_CI_POOL')
-    if pool.returncode or pool.stdout.strip() != 'true':
+def leave_queue(run, cpus):
+    """Asks GitHub to cancel a run that no machine has started, so it can go elsewhere: from GitHub to Tico's CI pool,
+    or back. Only while the pool is on: without it an 8-CPU run waits for RunsOn, and a 4-CPU one has nowhere else to
+    go. An 8-CPU run also needs GitHub's runners on: with TICO_CI_HOSTED=false remote-run.yml sends 4 CPUs to the same
+    pool. False leaves the run waiting; True means the request was taken, not that the run has ended."""
+    if repository_variable('TICO_CI_POOL') != 'true':
         return False
-    return ask('run', 'cancel', str(run['databaseId'])).returncode == 0
+    if cpus == '8' and repository_variable('TICO_CI_HOSTED') in ('false', None):
+        print(
+            'remote: the CI pool has started no machine, and 4-CPU runs are not known to go to GitHub '
+            '(TICO_CI_HOSTED); the run keeps waiting',
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    cancel = ['gh', 'run', 'cancel', str(run['databaseId'])]
+    return subprocess.run(cancel, cwd=ROOT, capture_output=True, text=True, check=False).returncode == 0
 
 
-def wait(run, overflow=False):
-    """The run's conclusion. With `overflow`, None when GitHub did not start it in START_LIMIT and it was cancelled."""
-    last = None
+def command_never_began(run):
+    """Whether a run that GitHub ended as cancelled stopped before its command. A job no machine took has no steps, and
+    one stopped during setup has its command step skipped. Any other answer counts as begun."""
+    jobs = json.loads(gh('run', 'view', str(run['databaseId']), '--json', 'jobs', poll=True))['jobs']
+    return all(
+        not job['steps'] or [step['conclusion'] for step in job['steps'] if step['name'] == COMMAND_STEP] == ['skipped']
+        for job in jobs
+    )
+
+
+def wait(run, start_limit=None, cpus='4'):
+    """The run's conclusion. None when no machine started it in `start_limit` seconds and GitHub has since ended it as
+    cancelled before its command began, so sending the command again cannot run it twice. A job that starts while the
+    cancellation is on its way may finish, or be stopped part-way: then what the run did is the answer."""
+    last, leaving = None, False
     started = _monotonic()
     deadline = started + RUN_LIMIT
     while True:
@@ -221,17 +253,18 @@ def wait(run, overflow=False):
             print(f'remote: {view["status"]}', file=sys.stderr, flush=True)
             last = view['status']
         if view['status'] == 'completed':
-            return view['conclusion']
-        if overflow and view['status'] != 'in_progress' and _monotonic() - started >= START_LIMIT:
-            if move_to_pool(run):
+            if leaving and view['conclusion'] == 'cancelled' and command_never_began(run):
                 return None
-            overflow = False
+            return view['conclusion']
+        if start_limit and view['status'] != 'in_progress' and _monotonic() - started >= start_limit:
+            leaving = leave_queue(run, cpus)
+            start_limit = None
         if _monotonic() >= deadline:
             fail(
                 EX_NO_RESULT,
                 f'run {run["databaseId"]} was still {view["status"]} after {RUN_LIMIT // 3600} hours; giving up on it',
             )
-        _sleep(30)
+        _sleep(5 if leaving else 30)
 
 
 def remote_cap():
@@ -346,11 +379,12 @@ def permit(run_id, cpus, minutes, environ=os.environ):
     return ' '.join(str(answer.get('message') or 'Remote run refused').split())
 
 
-def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None):
+def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None, stay=False):
     """Run `command` on a fresh VM against the pushed `ref` (HEAD) and wait for it: (exit code, the run's log folder).
     The code is None when the VM never ran the command to the end (setup failed, canceled, timed out, or the Spot
     VM was reclaimed). `echo` prints the command's last lines here, as `remote.py` itself does. A stop before the
-    dispatch exits with EX_NOT_DISPATCHED instead of returning."""
+    dispatch exits with EX_NOT_DISPATCHED instead of returning. `stay` keeps a run where it waits: it has been to the CI
+    pool already."""
     cap = remote_cap()
     try:
         ref = git('rev-parse', ref or 'HEAD')
@@ -395,10 +429,21 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_p
     )
     found = find_run(run_id, _monotonic() + 120)
     print(f'remote: {found["url"]}', file=sys.stderr, flush=True)
-    conclusion = wait(found, overflow=cpus == '4')
+    start_limit = None if stay else START_LIMIT if cpus == '4' else POOL_START_LIMIT
+    conclusion = wait(found, start_limit=start_limit, cpus=cpus)
     if conclusion is None:
-        print("remote: GitHub's runners are full; starting again on Tico's CI pool", file=sys.stderr, flush=True)
-        return run(command, setup=setup, cpus='8', minutes=minutes, ref=ref, echo=echo, pre_push_head=pre_push_head)
+        again = {'setup': setup, 'ref': ref, 'echo': echo, 'pre_push_head': pre_push_head}
+        if cpus == '4':
+            print("remote: GitHub's runners are full; starting again on Tico's CI pool", file=sys.stderr, flush=True)
+            return run(command, cpus='8', minutes=minutes, **again)
+        # Half the CPUs: a time limit chosen for 8 gets up to twice as long, within the workflow's 60 minutes.
+        minutes = max(minutes, min(60, minutes * 2))
+        print(
+            f"remote: Tico's CI pool started no machine; starting again on GitHub's 4 vCPUs, with {minutes} minutes",
+            file=sys.stderr,
+            flush=True,
+        )
+        return run(command, cpus='4', minutes=minutes, stay=True, **again)
     logs = ROOT / '.remote-runs' / run_id
     logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as scratch:

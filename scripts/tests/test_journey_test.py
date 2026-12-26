@@ -47,6 +47,14 @@ def test_a_failed_step_says_why_above_the_step_table(tmp_path):
     assert why in '\n'.join(result.stdout.splitlines()[-40:])
 
 
+@pytest.mark.parametrize('previous', ['v0.6.458', 'v0.6.589', 'v0.6.590-rc.1'])
+def test_a_local_candidate_has_the_version_the_release_check_builds(tmp_path, previous):
+    from scripts.release_checks import local_candidate
+
+    result, _ = run_journey(tmp_path, previous)
+    assert f'-> {local_candidate(previous)}' in result.stdout
+
+
 def test_a_reason_only_on_stderr_reaches_the_summary(tmp_path):
     """A step can fail on what Docker, curl or Python printed to stderr without a line of its own (a runner container
     that did not start, a response that was not JSON): the summary carries the last of the step's stderr too."""
