@@ -544,6 +544,178 @@ def test_the_inbox_setup_audit_lists_each_event_for_those_who_may_read_it(api, a
     assert other["rows"] == []
 
 
+def test_setup_details_follow_the_readers_rights(api):
+    box = mailbox(api)
+    nobody_manages_ops(api)
+    saved = {"blocked_recipients": ["sales.example"], "owner_handles": ["owner@acme.example"]}
+    requested = {"blocked_recipients": ["support.example"], "owner_handles": ["ops@acme.example"]}
+    owner = Identity("human:ana", "owner", "ana@acme.example")
+    store = api.app.state.store
+
+    def save_policy(values):
+        with store.transaction() as c:
+            S.update_policy(c, owner, "bot:ops", S.PolicyUpdate(**values))
+
+    def check_policy(policy, entries):
+        assert policy == {key: {"before_hidden": True, "after": values} for key, values in entries.items()}
+
+    def check_setup(view, entries):
+        assert "content_sha256" not in view
+        assert "waiting_sends" not in view["kept"]
+        check_policy(view["policy"], entries)
+        check_policy(
+            {line["setting"]: {k: v for k, v in line.items() if k != "setting"} for line in view["lines"]}, entries
+        )
+
+    def check_history(rows, entries):
+        assert rows
+        for row in rows:
+            event = row["after"]
+            assert "content_sha256" not in event and "kept_sends" not in event
+            check_policy(event["policy"], entries)
+
+    who = headers("cara-test")
+    path = "/api/v2/bots/ops/mail-setups"
+    body = {"mailbox": ANA, "policy": requested}
+    save_policy(requested)
+    first = api.post(path, headers=who, json=body)
+    assert first.status_code == 200, first.text
+    save_policy(saved)
+    second = api.post(path, headers=headers("cara-test"), json=body)
+    assert second.status_code == 200, second.text
+    setup = second.json()
+    for key in setup.keys() - {"id", "created_at", "expires_at"}:
+        assert setup[key] == first.json()[key], key
+    check_setup(setup, requested)
+    assert api.post(path, headers=who, json=body).json() == first.json()
+    assert api.post(path, headers=headers("cara-test"), json=body).json() == setup
+
+    detail = f"/api/v2/mail-setups/{setup['id']}"
+    for listing in (path, f"/api/v2/mailboxes/{box['id']}/mail-setups"):
+        entries = api.get(listing, headers=who).json()["setups"]
+        assert [entry["id"] for entry in entries] == [setup["id"]]
+        check_setup(entries[0], requested)
+    full = api.get(detail, headers=headers()).json()
+    for key in saved:
+        assert full["policy"][key] == {"before": saved[key], "after": saved[key] + requested[key]}
+    assert confirm(api, full, sha="0" * 64).status_code == 409
+    assert confirm(api, full).json()["state"] == "active"
+    assert all(state(api)[1][key] == saved[key] + requested[key] for key in saved)
+
+    def check_all_history(entries):
+        visible = api.get(detail, headers=who).json()
+        check_setup(visible, entries)
+        check_history(visible["history"], entries)
+        assert [row["after"]["event"] for row in visible["history"]] == ["proposed", "refused", "confirmed", "applied"]
+        page = api.get(f"/api/v2/email/inboxes/{ANA}/setup-audit?limit=1", headers=who).json()
+        assert page["rows"][0]["after"]["event"] == "applied" and page["next"]
+        check_history(page["rows"], entries)
+        team_audit = api.get("/api/v2/audit", params={"object": f"mail_setup:{setup['id']}"}, headers=who).json()
+        check_history(team_audit["rows"], entries)
+
+    check_all_history(requested)
+    # A stored setup from before the request entries were recorded has the same audit row shape.
+    with store.transaction() as c:
+        row = MS._row(c, setup["id"])
+        content = MS._content(row)
+        del content["requested_lists"]
+        MS._set(c, row["id"], content=S.dump(content), content_hash=MS._hash(content))
+    check_all_history({key: [] for key in requested})
+
+
+def test_setup_receipts_use_the_readers_current_rights(api):
+    mailbox(api)
+    bot_owner(api, "cara")
+    path = "/api/v2/bots/ops/mail-setups"
+    who = headers("cara-test")
+    body = {"mailbox": ANA, "policy": {"daily_cap": 20}}
+    first = api.post(path, headers=who, json=body).json()
+    assert first["may_confirm"] and first["content_sha256"]
+    nobody_manages_ops(api)
+    replay = api.post(path, headers=who, json=body).json()
+    assert replay["id"] == first["id"] and not replay["may_confirm"] and not replay["may_decline"]
+    assert "content_sha256" not in replay
+
+
+def test_setup_confirmation_checks_reader_rights_first(api):
+    mailbox(api)
+    nobody_manages_ops(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+    reader = headers("cara-test")
+    for key in S.LISTS:
+        proposal = api.post(
+            "/api/v2/bots/ops/mail-setups",
+            headers=headers("cara-test"),
+            json={"mailbox": ANA, "policy": {key: ["office@acme.example"]}},
+        )
+        assert proposal.status_code == 200, proposal.text
+        sid = proposal.json()["id"]
+        with store.transaction() as c:
+            who = auth.identity_for_actor(c, "human:cara")
+            # A reader without permission is refused without accessing confirmation content.
+            with pytest.raises(MS.Refusal) as denied:
+                MS.confirm(c, auth, who, sid, None)
+            assert denied.value.status == 403 and denied.value.code == "forbidden"
+            assert denied.value.detail == "You do not have permission to confirm this mail setup"
+            row = MS._row(c, sid)
+            MS._audit(c, row, MS.REFUSED, who.actor, {"rule": "forbidden", "why": "Manager approval required"})
+
+        detail = f"/api/v2/mail-setups/{sid}"
+        full = api.get(detail, headers=headers()).json()
+        limited = api.get(detail, headers=reader).json()
+        assert full["history"][-1]["after"]["why"] == "Manager approval required"
+        assert limited["history"][-1]["after"]["why"] == "This action requires permission on the mail setup"
+
+
+@pytest.mark.parametrize("ending", ["revoked", "expired", "changed"])
+def test_ended_setup_details_follow_the_readers_rights(api, ending):
+    mailbox(api)
+    nobody_manages_ops(api)
+    reader = headers("cara-test")
+    owner = Identity("human:ana", "owner", "ana@acme.example")
+    store = api.app.state.store
+    with store.transaction() as c:
+        S.update_policy(c, owner, "bot:ops", S.PolicyUpdate(**{key: ["office@acme.example"] for key in S.LISTS}))
+    restored = "blocked_recipients" if ending == "expired" else "owner_handles"
+    requested = {key: ["office@acme.example" if key == restored else "support@acme.example"] for key in S.LISTS}
+    proposal = api.post(
+        "/api/v2/bots/ops/mail-setups",
+        headers=reader,
+        json={"mailbox": ANA, "policy": {**requested, "what": "replies_and_new"}},
+    )
+    assert proposal.status_code == 200, proposal.text
+    sid = proposal.json()["id"]
+    detail = f"/api/v2/mail-setups/{sid}"
+    full = api.get(detail, headers=headers()).json()
+    assert confirm(api, full).json()["state"] == "active"
+    if ending == "expired":
+        with store.transaction() as c:
+            MS._set(c, sid, ends_at=H.shift(H.now(), minutes=-1))
+        MS.sweep(store)
+    else:
+        if ending == "changed":
+            with store.transaction() as c:
+                S.update_policy(c, owner, "bot:ops", S.PolicyUpdate(**{key: ["sales@acme.example"] for key in S.LISTS}))
+        response = api.post(f"{detail}/revoke", headers=headers())
+        assert response.status_code == 200, response.text
+
+    full = api.get(detail, headers=headers()).json()
+    if ending == "changed":
+        assert set(full["result"]["changed_since"]) == set(S.LISTS)
+    else:
+        assert restored in full["result"]["restored"]
+        assert full["result"]["kept_looser"] == [key for key in S.LISTS if key != restored]
+    limited = api.get(detail, headers=reader).json()
+    assert limited["state"] == ("expired" if ending == "expired" else "revoked")
+    expected = {"restored": ["what"], "kept_looser": [], "changed_since": []}
+    assert limited["result"] == expected
+    audit_page = api.get(f"/api/v2/email/inboxes/{ANA}/setup-audit", headers=reader).json()
+    for row in (limited["history"][-1], audit_page["rows"][0]):
+        assert row["after"]["event"] == limited["state"]
+        assert {key: row["after"][key] for key in expected} == expected
+
+
 # --------------------------------------------------------------- after review: the queue pass after a setup applies
 def test_a_queue_pass_keeps_a_waiting_send_and_its_ok_and_dispatch_still_enforces(inbox, agent_ops, monkeypatch):
     """A setup that turns the bot to Never: the next pass over the queue leaves the send waiting for its OK as it was,

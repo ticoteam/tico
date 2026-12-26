@@ -357,8 +357,7 @@ class SetupRequest(Contract):
 
 
 def _normal_policy(c, bot, address, body):
-    """{key: after} for the bot layer, refused for a key a setup does not set. Recipient lists are merged into what is
-    in force already, so a setup never drops a blocked recipient or an owner handle."""
+    """The bot-layer values and the requested list entries. The write merges the lists into what is in force."""
     values = body.model_dump(exclude_none=True)
     values.pop("inherit", None)
     if body.inherit:
@@ -376,13 +375,11 @@ def _normal_policy(c, bot, address, body):
             raise Problem("policy", "Invalid " + key, 422)
     if values.get("approvers") and any(not MA._Facts(c).person(pid) for pid in values["approvers"]):
         raise Problem("policy", "Approvers must be people on the team", 422)
+    requested_lists = {key: S.entries(values[key]) for key in S.LISTS if key in values}
     current = _effective(c, address, bot)
-    for key in S.LISTS:
-        if key in values:
-            values[key] = S.entries([*current[key], *values[key]])
-    if not values:
-        return {}
-    return values
+    for key, entries in requested_lists.items():
+        values[key] = S.entries([*current[key], *entries])
+    return values, requested_lists
 
 
 def prepare(c, auth, who, bot, body):
@@ -398,7 +395,7 @@ def prepare(c, auth, who, bot, body):
     box = _mailbox(c, body.mailbox)
     if body.access is not None and body.access not in MA.GRANT_LEVELS:
         raise Problem("invalid", "access is read or read_write", 422)
-    values = _normal_policy(c, bot, box["address"], body.policy)
+    values, requested_lists = _normal_policy(c, bot, box["address"], body.policy)
     if body.access is None and not values:
         raise Problem("invalid", "A setup names an access level or at least one sending policy value", 422)
     ends_at = None
@@ -436,6 +433,8 @@ def prepare(c, auth, who, bot, body):
         "loosens": loosens,
         "parts": [part for part, needed in (("access", access), ("policy", values)) if needed],
     }
+    if requested_lists:
+        content["requested_lists"] = requested_lists
     now = H.now()
     waiting = c.execute(
         "SELECT * FROM mail_setups WHERE bot_id=? AND mailbox_id=? AND state='proposed'", (bot, box["id"])
@@ -607,16 +606,19 @@ def confirm(c, auth, who, sid, body):
                 403,
             ),
         )
-    _standing(c, row, who)
-    if body.content_sha256 != row["content_hash"]:
-        raise refuse(c, row, who, Problem("changed", "This setup is not the one you were shown", 409))
     content = _content(row)
+    held = _held_parts(auth, c, who, content)
+    if not _may_read_full(auth, c, who, content, row, held):
+        raise refuse(c, row, who, Problem("forbidden", "You do not have permission to confirm this mail setup", 403))
+    _standing(c, row, who)
     confirms = json.loads(row["confirms"] or "{}")
-    mine = [p for p in content["parts"] if p not in confirms and holds(auth, c, content, p, who.actor)]
+    mine = [p for p in held if p not in confirms]
     if not mine:
         left = [p for p in content["parts"] if p not in confirms]
         names = " and ".join(who_can(c, content, p) for p in left)
         raise refuse(c, row, who, Problem("forbidden", "Only " + names + " may confirm this setup", 403))
+    if body.content_sha256 != row["content_hash"]:
+        raise refuse(c, row, who, Problem("changed", "This setup is not the one you were shown", 409))
     now = H.now()
     for part in mine:
         confirms[part] = {"by": who.actor, "at": now}
@@ -911,8 +913,79 @@ def sweep(store, at=None):
 
 
 # ------------------------------------------------------------------------------------------------------- view
+def _held_parts(auth, c, who, content):
+    return [p for p in content["parts"] if holds(auth, c, content, p, who.actor)]
+
+
+def _may_read_full(auth, c, who, content, row, held=None):
+    return _may_revoke(auth, c, who, content, row) or bool(_held_parts(auth, c, who, content) if held is None else held)
+
+
+def _list_change(content, key):
+    # Entries come from the request, independent of membership in the saved lists. Older setups have no such record.
+    return {"before_hidden": True, "after": content.get("requested_lists", {}).get(key, [])}
+
+
+def _policy_view(policy, content):
+    return {key: _list_change(content, key) if key in S.LISTS else change for key, change in policy.items()}
+
+
+def _limited_outcome(fields):
+    return {
+        key: [setting for setting in value if setting not in S.LISTS]
+        if key in ("restored", "kept_looser", "changed_since")
+        else value
+        for key, value in fields.items()
+    }
+
+
+def _limit_view(out, content):
+    out.pop("content_sha256", None)
+    out["kept"].pop("waiting_sends", None)
+    out["may_confirm"] = out["may_decline"] = False
+    out["policy"] = _policy_view(out["policy"], content)
+    out["lines"] = [
+        {"setting": line["setting"], **_list_change(content, line["setting"])} if line["setting"] in S.LISTS else line
+        for line in out["lines"]
+    ]
+    out["loosens"] = [key for key in out["loosens"] if key not in S.LISTS]
+    if out.get("result") is not None:
+        out["result"] = _limited_outcome(out["result"])
+    if "owner_handles" in content["policy"] and not any(key != "access" for key in out["loosens"]):
+        for part in out["parts"]:
+            if part["part"] == "policy":
+                part["who_can"] = "a person who manages " + content["bot"] + " (an admin may be needed)"
+    return out
+
+
+def _event_view(event, content):
+    after = _limited_outcome(event["after"] or {})
+    after.pop("content_sha256", None)
+    after.pop("kept_sends", None)
+    after["policy"] = _policy_view(after.get("policy", {}), content)
+    if after.get("rule") == "forbidden":
+        after["why"] = "This action requires permission on the mail setup"
+    return {**event, "after": after}
+
+
+def _shown_event(c, auth, who, setup, event):
+    content = _content(setup)
+    return event if _may_read_full(auth, c, who, content, setup) else _event_view(event, content)
+
+
+def audit_event(c, auth, who, event):
+    """Apply the setup's current reader rights to an event in the team audit."""
+    try:
+        setup = _row(c, event["object"].removeprefix("mail_setup:"))
+    except Problem:
+        return {**event, "after": None}
+    if not _readers(auth, c, who, setup):
+        return {**event, "after": None}
+    return _shown_event(c, auth, who, setup, event)
+
+
 def view(c, auth, row, *, who, history=False):
-    """The whole record as `who` reads it: `may_confirm` and `may_decline` say which of the card's buttons are theirs
+    """The record as `who` reads it: `may_confirm` and `may_decline` say which of the card's buttons are theirs
     (a part they hold that still waits; any part they hold)."""
     content = _content(row)
     confirms = json.loads(row["confirms"] or "{}")
@@ -923,12 +996,10 @@ def view(c, auth, row, *, who, history=False):
         change = content["effective"].get(key) or {}
         lines.append({"setting": key, "before": change.get("before"), "after": change.get("after")})
     eff_mode = content["effective"]["mode"]
-    held = [p for p in content["parts"] if holds(auth, c, content, p, who.actor)]
+    held = _held_parts(auth, c, who, content)
+    full = _may_read_full(auth, c, who, content, row, held)
     waits = row["state"] == "proposed"
     kept = _kept(c, content)
-    if not (held or _may_revoke(auth, c, who, content, row)):
-        # Someone who only asked for it: how much mail waits on another person's mailbox is not theirs to learn.
-        del kept["waiting_sends"]
     out = {
         "id": row["id"],
         "state": row["state"],
@@ -961,8 +1032,12 @@ def view(c, auth, row, *, who, history=False):
         "result": json.loads(row["result"]) if row["result"] else None,
         "created_at": row["created_at"],
     }
+    if not full:
+        _limit_view(out, content)
     if history:
-        out["history"] = list(reversed(audit_log.rows(c, obj="mail_setup:" + row["id"], limit=200)["rows"]))
+        present = None if full else lambda event: _event_view(event, content)
+        events = audit_log.rows(c, obj="mail_setup:" + row["id"], limit=200, present=present)["rows"]
+        out["history"] = list(reversed(events))
     return out
 
 
@@ -999,8 +1074,7 @@ def _the_bot(who, row):
 
 
 def shown(c, auth, who, row, *, history=False):
-    """A setup as `who` may read it: the whole record (with its history when asked) for a person who may confirm,
-    revoke or asked for it; the resulting settings for the bot itself; None for anyone else."""
+    """A person's view with its history when asked, the bot's own resulting settings, or None."""
     if _readers(auth, c, who, row):
         return view(c, auth, row, who=who, history=history)
     if _the_bot(who, row):
@@ -1009,35 +1083,29 @@ def shown(c, auth, who, row, *, history=False):
 
 
 def audit_page(c, auth, who, mailbox, before="", limit=audit_log.LIMIT):
-    """One mailbox's setup events, newest first, for the setups `who` may read in full; paged and capped as
+    """One mailbox's setup events, newest first, for the setups `who` may read; paged and capped as
     audit_log.rows."""
     box = MA._row(c, mailbox)
     if not box:
         raise Problem("not_found", "Mailbox not found", 404)
-    objects = [
-        "mail_setup:" + row["id"]
-        for row in c.execute("SELECT * FROM mail_setups WHERE mailbox_id=? ORDER BY created_at DESC", (box["id"],))
+    objects = {
+        "mail_setup:" + row["id"]: row
+        for row in c.execute("SELECT * FROM mail_setups WHERE mailbox_id=?", (box["id"],))
         if _readers(auth, c, who, row)
-    ]
+    }
+
+    def present(event):
+        return _shown_event(c, auth, who, objects[event["object"]], event)
+
     sql = "SELECT * FROM audit_log WHERE object IN (SELECT value FROM json_each(?))"
-    args = [json.dumps(objects)]
+    args = [json.dumps(list(objects))]
     if before:
         at, _, row_id = before.partition("|")
         sql += " AND (created_at<? OR (created_at=? AND id<?))"
         args += [at, at, row_id]
     limit = max(1, min(int(limit or audit_log.LIMIT), 200))
-    found = [
-        audit_log._row(r) for r in c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1))
-    ]
-    rows, used = [], 256
-    for row in found[:limit]:
-        size = len(json.dumps(row, default=str).encode()) + 1
-        if rows and used + size > audit_log.LIST_BYTES:
-            break  # the first row of a page always fits
-        used += size
-        rows.append(row)
-    last = rows[-1] if len(rows) < len(found) else None
-    return {"rows": rows, "next": last and last["created_at"] + "|" + last["id"]}
+    found = c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1)).fetchall()
+    return audit_log.page(found, limit, present=present)
 
 
 def may_show(c, auth, who, sid):
@@ -1061,13 +1129,28 @@ def may_show(c, auth, who, sid):
 router = api_routing.router()
 
 
+def _receipt(deps, who, out):
+    """A saved mutation answer can predate the reader's current rights."""
+    if out.get("dry_run"):
+        return out
+    with deps.store.read() as c:
+        who = deps.auth.fresh_identity(c, who)
+        row = _row(c, out["id"])
+        if not _readers(deps.auth, c, who, row):
+            raise Problem("not_found", "Setup not found", 404)
+        content = _content(row)
+        if not _may_read_full(deps.auth, c, who, content, row):
+            return _limit_view(out, content)
+    return out
+
+
 @router.post("/api/v2/bots/{bot}/mail-setups")
 def prepare_route(request: Request, bot: str, body: SetupRequest, deps: Injected):
     """Prepare one setup of a bot's access to a mailbox and its sending policy: a person, or Agent Ops for one.
     Nothing changes until each part is confirmed by its person's own click."""
     who = request.state.identity
     _who_prepares(who)
-    return deps.mutate(request, body, lambda c: prepare(c, deps.auth, who, bot, body))
+    return _receipt(deps, who, deps.mutate(request, body, lambda c: prepare(c, deps.auth, who, bot, body)))
 
 
 @router.get("/api/v2/bots/{bot}/mail-setups")
@@ -1090,7 +1173,7 @@ def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
 
 @router.get("/api/v2/mailboxes/{mid}/mail-setups")
 def mailbox_list_route(request: Request, mid: str, deps: Injected):
-    """A mailbox's active and proposed setups that the reader may read in full, newest first: what its page shows with
+    """A mailbox's active and proposed setups the reader may read, newest first: what its page shows with
     History and Revoke, a setup that only sets a bot's sending policy (no access, so no agent of the mailbox)
     included."""
     who = request.state.identity
@@ -1120,7 +1203,7 @@ def read_route(request: Request, sid: str, deps: Injected):
 
 @router.get("/api/v2/email/inboxes/{mailbox}/setup-audit")
 def audit_route(request: Request, mailbox: str, deps: Injected, before: str = "", limit: int = audit_log.LIMIT):
-    """One mailbox's setup events, newest first, for the setups you may read in full."""
+    """One mailbox's setup events, newest first, for the setups you may read."""
     with deps.store.read() as c:
         return audit_page(c, deps.auth, request.state.identity, mailbox, before, limit)
 
@@ -1129,17 +1212,19 @@ def audit_route(request: Request, mailbox: str, deps: Injected, before: str = ""
 def confirm_route(request: Request, sid: str, body: Confirm, deps: Injected):
     """Confirm the parts of a setup you hold the right for, by your own click; the last confirm applies it."""
     who = request.state.identity
-    return _audited(deps, lambda: deps.mutate(request, body, lambda c: confirm(c, deps.auth, who, sid, body)))
+    out = _audited(deps, lambda: deps.mutate(request, body, lambda c: confirm(c, deps.auth, who, sid, body)))
+    return _receipt(deps, who, out)
 
 
 @router.post("/api/v2/mail-setups/{sid}/decline")
 def decline_route(request: Request, sid: str, deps: Injected):
     who = request.state.identity
-    return _audited(deps, lambda: deps.mutate(request, Empty(), lambda c: decline(c, deps.auth, who, sid)))
+    out = _audited(deps, lambda: deps.mutate(request, Empty(), lambda c: decline(c, deps.auth, who, sid)))
+    return _receipt(deps, who, out)
 
 
 @router.post("/api/v2/mail-setups/{sid}/revoke")
 def revoke_route(request: Request, sid: str, deps: Injected):
     """Revoke a setup as one step: what it set goes back, never looser than now; values changed since are named."""
     who = request.state.identity
-    return deps.mutate(request, Empty(), lambda c: revoke(c, deps.auth, who, sid))
+    return _receipt(deps, who, deps.mutate(request, Empty(), lambda c: revoke(c, deps.auth, who, sid)))

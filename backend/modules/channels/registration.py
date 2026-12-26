@@ -194,6 +194,9 @@ class Mail:
     def has_setup_card(self, c: Any, setup_id: str, actor: str) -> bool:
         return bool(_mail_setup.has_card(c, setup_id, actor))
 
+    def show_setup_event(self, c: Any, auth: Any, who: Any, event: dict[str, Any]) -> dict[str, Any]:
+        return dict(_mail_setup.audit_event(c, auth, who, event))
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:
