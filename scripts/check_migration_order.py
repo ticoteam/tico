@@ -89,8 +89,10 @@ def content_errors(added, contents, *, init_source=None, head_files=(), retired=
 
     if init_source is not None and head_files:
         bindings = _py_top_level_bindings(init_source)
-        present_files = {Path(p).name for p in head_files if NAME.fullmatch(p)} - set(retired)
-        known_files = present_files | set(retired)
+        disk_files = {Path(p).name for p in head_files if NAME.fullmatch(p)}
+        # retired.txt lists versions, which are file names without the extension.
+        present_files = {name for name in disk_files if Path(name).stem not in retired}
+        known_files = disk_files | set(retired)
         known_stems = {Path(name).stem for name in known_files}
         prereqs = bindings.get("CUTOVER_PREREQUISITES")
         if isinstance(prereqs, ast.Dict):
@@ -107,7 +109,7 @@ def content_errors(added, contents, *, init_source=None, head_files=(), retired=
                             if elt.value not in present_files:
                                 found.append(
                                     f"{DIRECTORY}/__init__.py: CUTOVER_PREREQUISITES prerequisite {elt.value!r} "
-                                    "is not the full name (with .sql or .py) of a migration file still in the directory"
+                                    "is not the full name (with .sql or .py) of a migration file in the directory that is not retired"
                                 )
         fk_tables = bindings.get("FOREIGN_KEY_TABLES")
         if isinstance(fk_tables, ast.Dict):

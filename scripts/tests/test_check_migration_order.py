@@ -228,8 +228,8 @@ def test_a_cutover_prerequisite_must_name_a_file_the_loader_can_open(prerequisit
         [],
         {},
         init_source=f"CUTOVER_PREREQUISITES = {{'20261226000002_b': ({prerequisite!r},)}}\n",
-        head_files=paths("20261226000001_a.sql", "20261226000002_b.py"),
-        retired=["20261117023225_floor.sql"],
+        head_files=paths("20261117023225_floor.sql", "20261226000001_a.sql", "20261226000002_b.py"),
+        retired=["20261117023225_floor"],  # retired.txt lists versions, without the extension
     )
     assert len(found) == 1
     assert repr(prerequisite) in found[0]
