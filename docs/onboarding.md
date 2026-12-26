@@ -135,7 +135,8 @@ The first run's tools card (`web/src/features/start/ToolsPick.tsx`, `backend/set
 an Other name's id is made from it) and the setup record keeps them as `tools.named`, with `tools.answered` `done`;
 **Skip** sends `skip` and keeps nothing (`answered` `skipped`). The answer lives on the record, so a reload shows the
 step answered. Tico's own Tasks pick and None keep nothing. A name the key detector reads as a key is refused with 422
-`looks_like_key`, "Names only, no keys", and nothing is saved. Once setup is complete the step changes nothing.
+`looks_like_key`, "Names only, no keys", whatever its length, and nothing is saved. Once setup is complete the step
+changes nothing.
 
 Finishing setup makes, once each (a second finish or a reload makes nothing twice):
 

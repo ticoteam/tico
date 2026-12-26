@@ -19,8 +19,9 @@ twice.
 Until a named tool is connected, Tools lists it under "Named in setup" (`index_rows`, kind `named`, the owner only) as
 Not connected. A pick is connected (`connected`) when an API tool of that tool (`_same`: its vendor, and for one product
 of a vendor with several, such as Google Calendar, that product) reads Working or Works (limited), or, for Slack, when
-Slack's app is connected. After each check of an API tool (`checked`, from api_tools.check_tool) and when Slack's app
-connects (slack_app.report), a Connect task whose tool now reads connected is done by itself, and the row leaves Tools.
+Slack's app is connected. After each check of an API tool (`checked`, from the two places that write a check's rows,
+api_tools._record_checks and mcp_connect.check) and when Slack's app connects (slack_app.report), a Connect task whose
+tool now reads connected is done by itself, and the row leaves Tools.
 
 A company a setup file made before files were retired (`completed` with `live_owed`) still answers the step in its
 first run: the answer is saved and the owner's finish makes its tasks and rule, without laying the company out again.
@@ -102,6 +103,9 @@ def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
     repeats dropped. A name that reads as a key is refused whole."""
     from . import task_text_keys
 
+    # Before any limit: a key is refused as a key, however long it is and however many names came with it.
+    if any(task_text_keys.found(" ".join(str(item.get(f) or "").split())) for item in named for f in ("name", "id")):
+        raise Problem("looks_like_key", KEY_REFUSED, 422)
     if len(named) > NAMED_MAX:
         raise Problem("validation", f"At most {NAMED_MAX} tools", 422)
     out: dict[str, dict[str, Any]] = {}
@@ -111,8 +115,6 @@ def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
             str(item.get("id") or ""),
             " ".join(str(item.get("name") or "").split()),
         )
-        if task_text_keys.found(name) or task_text_keys.found(pick):
-            raise Problem("looks_like_key", KEY_REFUSED, 422)
         if row not in ROWS or not name or len(name) > NAME_MAX:
             raise Problem(
                 "validation", f"A tool is a name of at most {NAME_MAX} characters on one of the card's rows", 422
@@ -316,8 +318,8 @@ def settle(c: Any) -> list[str]:
 
 
 def checked(store: Any, tool_id: str = "") -> list[str]:
-    """After a check wrote its rows (api_tools.check_tool), or Slack's app connected (`tool_id` empty). Never fails
-    the caller."""
+    """After a check wrote its rows (api_tools._record_checks, mcp_connect.check), or Slack's app connected (`tool_id`
+    empty). Never fails the caller."""
     try:
         with store.transaction() as c:
             if tool_id:
