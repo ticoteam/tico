@@ -1,10 +1,18 @@
-import { useState } from 'react';
+import { createContext, useContext, useId, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
 import { fmtDate } from '@/lib/format';
 import { answerRuleBreak, undoRuleBreak } from './queries';
 import type { RuleBreak } from './types';
+
+/** When true (Inbox thread cards), unanswered actionable Warn rule checks start folded behind a one-line Review
+    disclosure so rule calibration does not compete with Inbox triage. */
+export const CompactRuleBreaks = createContext(false);
+
+/** Provided by `Conversation` so expanding a compact rule check unpins a bottom-anchored list and brings the expanded
+    check into view after measurement. */
+export const RevealRuleCheck = createContext<((el: HTMLElement) => void) | null>(null);
 
 /* A Warn rule's break on a bot's message (backend/rule_breaks.py; Spec "Rule warning asks Block or Don't block"): in
    place of the warning line the server put before the words, the question "Your rule "<rule>" would block this" with
@@ -38,6 +46,11 @@ export function answerLine(b: RuleBreak): string {
 
 /** One break's question, or its answer, as `onChange` keeps it. `shown`/`onShow`: a folded message's Show message. */
 export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChange: (b: RuleBreak) => void; shown?: boolean; onShow?: (shown: boolean) => void }) {
+  const compact = useContext(CompactRuleBreaks);
+  const reveal = useContext(RevealRuleCheck);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'block' | 'pass' | 'undo' | null>(null);
   const [error, setError] = useState('');
@@ -47,7 +60,10 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
     setError('');
     try {
       const now = what === 'undo' ? await undoRuleBreak(b.id) : await answerRuleBreak(b.id, what, note);
-      if (what === 'undo') setNote('');
+      if (what === 'undo') {
+        setNote('');
+        setExpanded(true);
+      }
       onChange(now);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Not saved. Try again.');
@@ -56,11 +72,37 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
     }
   };
   const open = !b.answer;
+  const collapsible = compact && open && b.may_answer;
+  if (collapsible && !expanded) {
+    return (
+      <div ref={boxRef} className="rule-check is-compact" role="group" aria-label="Rule check" data-target={`rule-break:${b.id}`}>
+        <div className="rule-check-acts">
+          <span className="rule-check-line">May break a rule</span>
+          <button
+            type="button"
+            className="line-act"
+            aria-expanded={false}
+            onClick={() => {
+              setExpanded(true);
+              if (boxRef.current) reveal?.(boxRef.current);
+            }}
+          >
+            Review
+          </button>
+        </div>
+        {error && (
+          <p className="rule-check-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className={['rule-check', b.answer && `is-${b.answer}`].filter(Boolean).join(' ')} role="group" aria-label="Rule check" data-target={`rule-break:${b.id}`}>
+    <div ref={boxRef} className={['rule-check', b.answer && `is-${b.answer}`].filter(Boolean).join(' ')} role="group" aria-label="Rule check" data-target={`rule-break:${b.id}`}>
       <p className="rule-check-line">{answerLine(b)}</p>
       {open && b.may_answer && (
-        <div className="rule-check-acts">
+        <div id={collapsible ? panelId : undefined} className="rule-check-acts">
           <Button variant="primary" busy={busy === 'block'} disabled={!!busy} onClick={() => void act('block')}>
             Yes, block
           </Button>
@@ -68,6 +110,11 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
             Don't block
           </Button>
           <Field label="Note" labelHidden placeholder="Note (optional)" value={note} onValueChange={setNote} disabled={!!busy} />
+          {collapsible && (
+            <button type="button" className="line-act" aria-expanded aria-controls={panelId} onClick={() => setExpanded(false)}>
+              Hide
+            </button>
+          )}
         </div>
       )}
       {!open && (onShow || b.may_undo) && (

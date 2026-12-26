@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
-import { Conversation, MessageBones, rowsOf, timelineQuery } from '@/conversation';
+import { CompactRuleBreaks, Conversation, MessageBones, rowsOf, timelineQuery } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
 import { AnswerDone, askOf, AskSlot, Decision, decisionShownQuery, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
@@ -261,7 +261,9 @@ export function ThreadBody({ item }: { item: InboxItem }) {
   if (!item.thread_id) return null;
   return (
     <div className="ibx-body ibx-chat">
-      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} focus={item.focus_message_id ?? null} />
+      <CompactRuleBreaks.Provider value>
+        <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} focus={item.focus_message_id ?? null} />
+      </CompactRuleBreaks.Provider>
     </div>
   );
 }
@@ -426,7 +428,9 @@ export function SideChatBody({ threadId, onUseInEmail }: { threadId: string; onU
 
   return (
     <div className="ibx-body ibx-chat ibx-side-chat" data-testid="inbox-side-chat">
-      <Conversation id={threadId} variant="side" title="Team chat" canPost={false} />
+      <CompactRuleBreaks.Provider value>
+        <Conversation id={threadId} variant="side" title="Team chat" canPost={false} />
+      </CompactRuleBreaks.Provider>
       {onUseInEmail && candidate && (
         <div className="ibx-use-mail" role="region" aria-label="Copy reply into email">
           <span className="ibx-use-mail-label">Copy latest team message to email reply</span>

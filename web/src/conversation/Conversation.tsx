@@ -28,6 +28,7 @@ import { foldDoneRuns, type DoneRun } from './doneRuns';
 import { foldQuietDays, quietDayOf, reportsQuiet, type QuietDay, type Report } from './quiet';
 import { isDoneLine } from './taskDots';
 import { Face, LeftRunningLine, LiveRow, Message, ReplyLine, whoOf } from './Message';
+import { RevealRuleCheck } from './RuleBreaks';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { unnamedWords } from '@/lib/actors';
@@ -49,6 +50,11 @@ const READ_PX = 24;
 /** Scrolled up past this, the asks over the box (Tico's chips) fade away. More than their own height, so the room
     they give back cannot bring the chat to its end again. */
 const UP_PX = 120;
+/** When a chat opens anchored on a specific message (`focus`), show Jump to latest once this much sits below the fold
+    so newer updates off the bottom of a short Inbox card are never hidden without a cue. */
+const FOCUS_JUMP_PX = 80;
+/** Same-sender messages this far apart (or with missing/out-of-order timestamps) start a new author/time header. */
+const CONT_GAP_MS = 15 * 60 * 1000;
 /** A row's guess before it is measured. */
 const ROW_PX = 60;
 /** Pages a jump loads before it asks where its message is: one that is gone stops there, any other is paged back to,
@@ -296,8 +302,13 @@ function itemsOf(today: Date, rows: ChatMessage[], answering: Answering[], me: s
     if (dids.length || m.refs?.fault) last = null;
     if (!saysSomething(m)) continue;
     // a task's comments are a log: each has its author row (where a phone's Reply sits), never run on from the one above;
-    // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it
-    const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
+    // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it; a gap of
+    // CONT_GAP_MS or more (or missing/reversed times) also starts a fresh header so later updates never fuse under an
+    // earlier ask's timestamp.
+    const prevAt = last ? timeOf(last.created_at) : Infinity;
+    const curAt = timeOf(m.created_at);
+    const withinGap = Number.isFinite(prevAt) && Number.isFinite(curAt) && curAt >= prevAt && curAt - prevAt < CONT_GAP_MS;
+    const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via && withinGap;
     const ask = attached.get(m.id);
     out.push({ k: 'msg', key: m.id, m, cont, prev: prevMsg, ...(ask && { ask }) });
     if (ask?.node) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
@@ -784,13 +795,17 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     if (!s) return;
     const off = s.fromEnd();
     const up = off > UP_PX ? true : off <= READ_PX ? false : where.up;
-    const far = off > s.height();
+    const farThreshold = focus ? Math.min(s.height(), FOCUS_JUMP_PX) : s.height();
+    const far = off > farThreshold;
     if (up === where.up && far === where.far) return;
     const newest = items.findLast((it) => it.k === 'msg')?.key ?? '';
     setPlace({ id, up, far, seen: far ? (where.far ? where.seen : newest) : '' });
   };
   const fresh = where.far ? newSince(items, where.seen, myId) : 0;
-  const toLatest = () => scroller.current?.scrollToEnd(motionLevel() !== 'off');
+  const toLatest = () => {
+    go();
+    scroller.current?.scrollToEnd(motionLevel() !== 'off');
+  };
 
   /* ---- read up to the last message shown, while it is in view; a view of a task's thread, or its Comments, never does
      (its page does) */
@@ -829,7 +844,10 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     landed.current = true;
     const g = go();
     frameId.current = requestAnimationFrame(() => {
-      if (g === nav.current && scroller.current?.scrollToKey(focusKey)) setLit(focusKey);
+      if (g === nav.current && scroller.current?.scrollToKey(focusKey)) {
+        setLit(focusKey);
+        followPlace();
+      }
     });
   });
   useEffect(() => land(), [drawn, focusKey, items.length]);
@@ -903,25 +921,35 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // the row a jump or a deep link landed on, lit for a moment (an ask's answers light their message too)
   const litClass = (it: Item) => (lit && (it.key === lit || (it.k === 'msg' && it.ask && `ask:${it.ask.key}` === lit)) ? 'is-lit' : undefined);
 
+  const revealRuleCheck = (el: HTMLElement) => {
+    scroller.current?.unpin();
+    requestAnimationFrame(() => {
+      scroller.current?.reveal(el);
+      followPlace();
+    });
+  };
+
   const list = (
     <ChatPlace value={variant === 'tico' ? undefined : (chat ?? `thread:${id}`)}>
-      <VirtualList
-        key={id}
-        ref={scroller}
-        items={items}
-        getKey={(it) => it.key}
-        itemClassName={litClass}
-        estimateSize={ROW_PX}
-        measure
-        anchor="end"
-        role="log"
-        label={`Chat with ${name}`}
-        className={comments ? 'chat-body is-comments' : 'chat-body'}
-        onScroll={() => {
-          readAtEnd();
-          followPlace();
-          retryOlder();
-        }}
+      <RevealRuleCheck.Provider value={revealRuleCheck}>
+        <VirtualList
+          key={id}
+          ref={scroller}
+          items={items}
+          getKey={(it) => it.key}
+          itemClassName={litClass}
+          estimateSize={ROW_PX}
+          measure
+          anchor="end"
+          role="log"
+          label={`Chat with ${name}`}
+          className={comments ? 'chat-body is-comments' : 'chat-body'}
+          onScroll={() => {
+            readAtEnd();
+            followPlace();
+            retryOlder();
+          }}
+          onResize={focus ? followPlace : undefined}
         onReachStart={() => {
           // told again on every draw at the start: a read that failed waits for a scroll (retryOlder), and a blank page's
           // next one is read by the effect above, which a second ask would cancel and start again
@@ -1016,6 +1044,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           return it.under ? <div className="msg-under">{message}</div> : message;
         }}
       />
+      </RevealRuleCheck.Provider>
     </ChatPlace>
   );
 

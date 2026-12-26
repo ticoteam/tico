@@ -300,10 +300,11 @@ button.head-name:focus-visible{outline-offset:var(--focus-gap-in)}
 /* a Warn rule's question on a bot's message, or its answer (RuleBreaks.tsx) */
 .rule-checks{display:grid;gap:var(--s-2);margin:var(--s-1) 0 var(--s-2)}
 .rule-check{display:grid;gap:var(--s-1h);padding:var(--s-2) var(--s-3);border:1px solid var(--line);border-radius:var(--r-card)}
-.rule-check.is-block,.rule-check.is-pass{padding:0;border:0}
+.rule-check:is(.is-block,.is-pass,.is-compact){padding:0;border:0}
 .rule-check-line{margin:0;font-size:var(--t-sm)}
-.rule-check.is-block .rule-check-line,.rule-check.is-pass .rule-check-line{font-size:var(--t-xs);color:var(--muted)}
+.rule-check:is(.is-block,.is-pass,.is-compact) .rule-check-line{font-size:var(--t-xs);color:var(--muted)}
 .rule-check-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
+.rule-check-acts .line-act{flex:none;font-size:var(--t-xs)}
 .rule-check-error{margin:0;font-size:var(--t-xs);color:var(--ink-2)}
 
 /* ---------- a task's Comments (R1 to R4) ---------- */
