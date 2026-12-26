@@ -339,24 +339,59 @@ def mail_setup(world):
     """POST /_e2e/mail-setup: Agent Ops, asked by Dana, prepares one setup of Builder Claude on her inbox (read and
     write, replies and new, known addresses, 20 a day, ending 31 Jan 2027). The product posts Dana its Confirm card
     (mail_setup.post_cards): the fixture never does, so a product that stops posting fails the journey. With
-    `?policy_only=1` the setup only sets its daily cap to 10 and grants no access. Only the mail setup journey calls
-    it; it answers the setup's id. `later` puts that many newer messages from Agent Ops under the card."""
+    `?policy_only=1` the setup only sets its daily cap to 10 and grants no access. `later` puts that many newer messages
+    from Agent Ops under the card. With `?mandate=1` it drafts a mandate with those limits instead, posted the same way;
+    with `?use=<mandate>` Agent Ops prepares the setup under that one, in a run Dana's newest message to it started.
+    Only the mail setup and mandate journeys call it; it answers the setup's or the mandate's id."""
     from backend.auth import Identity
     from backend.store import H
 
+    from backend.modules.channels.mail import mail_mandate as MM
     from backend.modules.channels.mail import mail_setup as MS
 
     agent_ops = Identity("human:" + DANA_ID, "owner", email=BOX, via="botops")
 
-    def prepare(policy_only: bool = False, later: int = 0):
+    def prepare(policy_only: bool = False, later: int = 0, mandate: bool = False, use: str = ""):
         from backend.store import Problem
 
         try:
-            return _prepare(policy_only, later)
+            return _use(use) if use else _prepare(policy_only, later, mandate)
         except (RuntimeError, Problem, sqlite3.Error) as e:  # said to the journey, which prints it with its failure
             return JSONResponse({"error": repr(e)}, status_code=500)
 
-    def _prepare(policy_only, later):
+    def _use(mandate):
+        now = H.now()
+        with world.store.transaction() as c:
+            job = c.execute(
+                "SELECT j.id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? AND m.sender_id=? "
+                "ORDER BY m.created_at DESC LIMIT 1",
+                (H.FLEET_MAINTAINER, "human:" + DANA_ID),
+            ).fetchone()["id"]
+            runner = c.execute("SELECT id FROM runners LIMIT 1").fetchone()["id"]
+            c.execute(
+                "INSERT INTO attempts(id, job_id, bot_id, runner_id, generation, token_hash, state, lease_until, "
+                "created_at) VALUES('mandate-run',?,?,?,1,'mandate-run','running',?,?)",
+                (job, H.FLEET_MAINTAINER, runner, now, now),
+            )
+            run = Identity(
+                "human:" + DANA_ID,
+                "owner",
+                email=BOX,
+                via="botops",
+                task_actor="bot:" + H.FLEET_MAINTAINER,
+                attempt_id="mandate-run",
+            )
+            body = MS.SetupRequest(
+                mailbox=BOX,
+                access="read_write",
+                policy={"what": "replies_and_new", "to": "known_addresses", "daily_cap": 20},
+                mandate=mandate,
+            )
+            auth = world.app.state.auth
+            done = MM.use(c, auth, run, mandate, CLAUDE_ID, body)
+        return JSONResponse({"setup": done["id"], "state": done["state"], "why": done.get("mandate_refused", "")})
+
+    def _prepare(policy_only, later, mandate):
         with world.store.transaction() as c:
             if not c.execute("SELECT 1 FROM bots WHERE id=?", (H.FLEET_MAINTAINER,)).fetchone():
                 c.execute(
@@ -364,6 +399,17 @@ def mail_setup(world):
                     (H.FLEET_MAINTAINER, H.FLEET_MAINTAINER),
                 )
                 c.execute("INSERT INTO bot_config(bot,owner_id) VALUES(?,?)", (H.FLEET_MAINTAINER, DANA_ID))
+        if mandate:
+            limits = {"access": "read_write", "what": "replies_and_new", "to": "known_addresses", "daily_cap": 20}
+            asked = {
+                "agent": H.FLEET_MAINTAINER,
+                "mailbox": BOX,
+                "limits": limits,
+                "expires_at": H.shift(H.now(), days=30),
+            }
+            with world.store.transaction() as c:
+                drafted = MM.draft(c, world.app.state.auth, agent_ops, CLAUDE_ID, MM.Draft.model_validate(asked))
+            return JSONResponse({"mandate": drafted["id"]})
         body = {
             "mailbox": BOX,
             "access": "read_write",

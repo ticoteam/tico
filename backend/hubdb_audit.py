@@ -120,6 +120,12 @@ RUN = contextvars.ContextVar("hub_run", default="")
 SESSION: contextvars.ContextVar[tuple[str, str | None] | None] = contextvars.ContextVar("hub_session", default=None)
 
 
+# What a person is posting in this request, by the routes a person writes messages through (`typed_by`): {auth, who, text,
+# attached}. The first message in their name takes it (hubdb_messages._write_message), so a message Tico, a replay, Slack
+# or a bot writes never carries it. It is never read from what a client sent.
+TYPED: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("hub_typed", default=None)
+
+
 # A task write made without a run token still attributes its refusal to the task being changed.
 REFUSAL_TASK = contextvars.ContextVar("hub_refusal_task", default=None)
 

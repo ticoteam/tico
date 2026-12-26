@@ -1835,6 +1835,8 @@ export interface MailSetup {
   applied_at: string | null;
   ended_at: string | null;
   ended_by: string | null;
+  /** The owner's mandate Agent Ops applied it under, when nobody confirmed it. */
+  mandate?: { id: string; signers: Record<string, string>; expires_at: string } | null;
   /** failed: {value, why}; voided: {why}; revoked or expired: {restored, kept_looser, changed_since}. */
   result: { value?: string; why?: string; restored?: string[]; kept_looser?: string[]; changed_since?: string[] } | null;
   created_at: string;
@@ -1874,6 +1876,7 @@ const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', bod
     // Its history gained an event; the bot's and the mailbox's lists show its new state.
     void queryClient.invalidateQueries({ queryKey: mailSetupQuery(id).queryKey });
     void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setups'] });
+    void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-mandates'] }); // one it was made under ends with it
     if (answer.state === 'active' || verb === 'revoke') {
       // What it set, or put back: the bot's mail line and the mailbox's page read again.
       void queryClient.invalidateQueries({ queryKey: botMailQuery(answer.bot).queryKey });
@@ -1886,3 +1889,74 @@ const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', bod
 export const confirmMailSetup = (id: string, sha: string) => decideMailSetup(id, 'confirm', { content_sha256: sha });
 export const declineMailSetup = (id: string) => decideMailSetup(id, 'decline', {});
 export const revokeMailSetup = (id: string) => decideMailSetup(id, 'revoke', {});
+
+/* ---------------------------------------------------------------- an owner's mandate for those setups
+   (backend/modules/channels/mail/mail_mandate.py): signed once by the owner, by a click or a typed yes, it lets Agent Ops apply a
+   setup of one bot on one mailbox inside its limits, until it ends. */
+
+export interface MailMandate {
+  id: string;
+  state: 'draft' | 'active' | 'declined' | 'voided' | 'revoked' | 'expired' | string;
+  /** The agent it names, and the bot it covers: ids. */
+  agent: string;
+  bot: string;
+  mailbox: string;
+  content_sha256: string;
+  /** The loosest value allowed for each setting it covers. */
+  limits: { setting: string; limit: unknown }[];
+  expires_at: string;
+  drafted_by: string;
+  requested_by: string;
+  parts: { part: string; who_can: string; signed_by: string | null; signed_at: string | null; how?: string | null }[];
+  /** Which of the card's buttons are the reader's. */
+  may_sign: boolean;
+  may_decline: boolean;
+  may_revoke: boolean;
+  /** The setups made under it, newest first (the newest few), and how many there were. */
+  uses: { setup: string; at: string; asked_by: string; state: string }[];
+  uses_total: number;
+  signed_at: string | null;
+  ended_at: string | null;
+  ended_by: string | null;
+  result: { why?: string } | null;
+  created_at: string;
+}
+
+const MANDATES = ['settings', 'mail-mandates'];
+
+export const mailMandateQuery = (id: string) =>
+  queryOptions({
+    queryKey: [...MANDATES, 'one', id],
+    queryFn: ({ signal }) => api.get<MailMandate>(`/api/v2/mail-mandates/${enc(id)}`, { signal }),
+  });
+
+/** A bot's, or a mailbox's, active and drafted mandates the reader may read. */
+export const mailMandatesQuery = (of: 'bots' | 'mailboxes', id: string) =>
+  queryOptions({
+    queryKey: [...MANDATES, of, id],
+    queryFn: ({ signal }) => api.get<{ mandates: MailMandate[] }>(`/api/v2/${of}/${enc(id)}/mail-mandates`, { signal }).then((r) => r.mandates),
+  });
+
+const decideMailMandate = (id: string, verb: 'sign' | 'decline' | 'revoke', body: object) =>
+  write({
+    key: mailMandateQuery(id).queryKey,
+    wait: true,
+    optimistic: (v: MailMandate | undefined) => v,
+    settle: (v: MailMandate | undefined, answer: MailMandate) => ({ ...v, ...answer }),
+    send: (idempotencyKey) => api.post<MailMandate>(`/api/v2/mail-mandates/${enc(id)}/${verb}`, body, { idempotencyKey }),
+  }).then((answer) => {
+    void queryClient.invalidateQueries({ queryKey: MANDATES });
+    if (verb === 'revoke') {
+      // Its setup ended with it: the setups, the bot's mail line and the mailbox's page read again.
+      void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setups'] });
+      void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setup'] });
+      void queryClient.invalidateQueries({ queryKey: botMailQuery(answer.bot).queryKey });
+      void queryClient.invalidateQueries({ queryKey: ['tools'] });
+    }
+    return answer;
+  });
+
+/** Bound to what the person was shown, as a setup's confirm is. */
+export const signMailMandate = (id: string, sha: string) => decideMailMandate(id, 'sign', { content_sha256: sha });
+export const declineMailMandate = (id: string) => decideMailMandate(id, 'decline', {});
+export const revokeMailMandate = (id: string) => decideMailMandate(id, 'revoke', {});

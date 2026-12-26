@@ -354,6 +354,27 @@ def session_of(agent: Any, sender: Any = None):
         H.SESSION.reset(token)
 
 
+@contextmanager
+def typed_by(auth: Any, who: Any, text: Any, attached: Any = False):
+    """The message `who` posts inside is the one this request carries, typed as `text`, with files when `attached`."""
+    H = _H()
+    token = H.TYPED.set({"auth": auth, "who": who, "text": str(text or ""), "attached": bool(attached)})
+    try:
+        yield
+    finally:
+        H.TYPED.reset(token)
+
+
+def _typed(actor: Any) -> "dict[str, Any] | None":
+    """What `typed_by` says of the message `actor` writes now, taken once."""
+    H = _H()
+    typed = H.TYPED.get()
+    if not typed or typed["who"].actor != actor:
+        return None
+    H.TYPED.set(None)
+    return typed
+
+
 def session_stamp(conn: Any, actor: Any, conv: Any, refs: Any):
     """The agent whose session a message `actor` writes in `conv` belongs to, or None for a comment. Only in a task's
     own thread: what a writer named (`session_of`), else, for a run's own tool call (RUN), its agent when it writes
@@ -398,6 +419,7 @@ def _write_message(
     turn_post: bool = False,
 ) -> Any:
     H = _H()
+    typed = _typed(actor)
     if actor == "bot:librarian":
         body = H.librarian_text(body)
     if conv and ("closed_at" not in conv or conv.get("closed_at")):
@@ -412,8 +434,14 @@ def _write_message(
     if (H.VIA.get() or H.BY_TOKEN.get()) and H.is_human(actor):
         # The Assistant, Agent Ops or a personal token wrote this for the person: not by their hand (delegated).
         refs = {**(refs or cast("dict[Any, Any]", {})), "via": H.VIA.get() or "token"}
-    from . import wake_rules
+    from . import channel_hooks, wake_rules
 
+    # A reply to a mailbox mandate Tico asked a person to sign: the word yes alone is for Tico, so it starts no run.
+    answers = None
+    if in_reply_to and not outside and (H.is_human(actor) or H.is_bot(actor)):
+        answers = channel_hooks.mail().mandate_reply(conn, in_reply_to, typed["text"] if typed else body)
+        if answers and answers["yes"]:
+            refs = {**(refs or cast("dict[Any, Any]", {})), "quiet": True}
     if actor == H.TICO_ACTOR and str(target).startswith("bot:") and H.is_human(cast(Any, wake_rules).CAUSE.get()):
         # Tico's notice of a person's own act keeps who acted: the request's cause ends with it, and the reply
         # rule at the turn's end (execution.quiet_recheck) must still see that a person is owed the answer.
@@ -573,6 +601,8 @@ def _write_message(
         from . import task_effects
 
         task_effects.relay_assistant_reply(conn, written, conv)
+    if answers or typed:
+        channel_hooks.mail().person_wrote(conn, typed, written, answers)
     return {**written, "warnings": mention_warnings} if mention_warnings else written
 
 

@@ -162,6 +162,29 @@ class Mail(Protocol):
         """Whether Tico already posted this setup's Confirm card to `actor`."""
         ...
 
+    def mandate_reply(self, c: Any, message_id: str, text: str) -> dict[str, Any] | None:
+        """What a reply with `text` to this message answers, when Tico asked a person there to sign a mailbox mandate:
+        {draft, yes}, `yes` when it is the word yes alone. None for any other message."""
+        ...
+
+    def person_wrote(self, c: Any, typed: Any, message: Any, answers: Any) -> None:
+        """A message was just written: a reply to a mandate's draft (`answers`) is answered, and one its signer typed to
+        the agent is noted. `typed` is what the request says of it (hubdb_messages.typed_by), None when no person did."""
+        ...
+
+    def mandate_yes_lost(self, c: Any, who: Any, message_id: str, text: str, held: bool) -> None:
+        """A reply that was not written (`held` by a company rule, or refused): a yes to a mandate's draft is answered."""
+        ...
+
+    def turned_away(self, store: Any, who: Any, path: str, problem: Any) -> None:
+        """The request guard refused this caller's write before its route ran: a try at signing or ending a mandate is
+        recorded."""
+        ...
+
+    def mandate_reply_edited(self, c: Any, message: Any) -> None:
+        """A message was just edited: one that now says yes to a mandate's draft signs nothing, and is told so."""
+        ...
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:

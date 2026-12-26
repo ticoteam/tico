@@ -38,6 +38,7 @@ from . import (
     api_routing,
     app_view,
     brand_icons,
+    channel_hooks,
     cloud_access,
     comment_lend,
     counsel,
@@ -1027,6 +1028,7 @@ class _Guard:
             ):
                 raise
             return as_is
+        request.state.caller = who  # who signed in, for a refusal below: `identity` is set once the gates passed
         if who.support:
             # Again on the path as sent, still percent-encoded: the gate then reads the address the router
             # will, not a decoded one that could differ from it.
@@ -1402,6 +1404,14 @@ class _Guard:
         if exc.code == "bot_archived" and exc.extra.get("bot"):
             # The archived bot's agent is still using its credential: Health says so (views.operation_issues).
             await asyncio.get_running_loop().run_in_executor(None, agents.note_archived, self.store, exc.extra["bot"])
+        caller = getattr(exc, "caller", None) or getattr(request.state, "caller", None)
+        if caller is not None and exc.status == 403 and request.method not in READS:
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    None, channel_hooks.mail().turned_away, self.store, caller, request.url.path, exc
+                )
+            except Exception:  # the refusal stands and answers the same when its record cannot be written
+                logging.getLogger("tico.request").exception("a refused try could not be recorded")
         # A browser opening a page goes to the login screen; API calls keep their 401.
         path = request.url.path
         page = (

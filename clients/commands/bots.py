@@ -214,6 +214,18 @@ def bot_mail_setup(api, args):
 
 
 @tool(
+    "tico_bot_mail_mandate",
+    "Read the mandates over a bot's mail setup: what an owner lets Agent Ops apply without a confirm each time, with "
+    "the mailbox, each limit, the end date and its uses. Read only: a mandate is signed, declined and revoked by a "
+    "person's own click, never here. You read those the person you work for may read.",
+    {"slug": _s("The bot"), "mandate": {"type": "boolean", "description": "Read the mandates"}},
+    required=("slug",),
+)
+def bot_mail_mandate(api, args):
+    return api.get(f"bots/{args['slug']}/mail-mandates")
+
+
+@tool(
     "tico_bot_owners",
     "Add or remove people who own a bot, as the person who asked you (any owner may). The creator "
     "is the first; whoever it reports up to and the admins are owners without being listed.",
@@ -1265,14 +1277,21 @@ BOT = (
     ),
     Command(
         "bot mail",
-        "show or set whether a bot sends mail on its own (a person only), or read its active mail setup",
-        tools=("tico_bot_mail_setup",),
+        "show or set whether a bot sends mail on its own (a person only), or read its mail setup or mandate",
+        tools=("tico_bot_mail_setup", "tico_bot_mail_mandate"),
         args=(
             Arg("outbound_send", "--send", action=argparse.BooleanOptionalAction),
             Arg("setup", "--setup", action="store_true"),
+            Arg("mandate", "--mandate", action="store_true"),
         ),
-        exclusive=(("setup", "outbound_send"),),
-        tool_for=lambda f: "tico_bot_mail_setup" if f.get("setup") else "tico_bot_mail",
+        exclusive=(("setup", "mandate", "outbound_send"),),
+        tool_for=lambda f: (
+            "tico_bot_mail_setup"
+            if f.get("setup")
+            else "tico_bot_mail_mandate"
+            if f.get("mandate")
+            else "tico_bot_mail"
+        ),
         example="tico bot mail builder --no-send",
     ),
     Command(

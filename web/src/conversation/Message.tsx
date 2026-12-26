@@ -354,23 +354,33 @@ const InlineGoogleConnect = lazyRetry(() => import('@/features/library/exports')
     backend/connect_cards.py): to any person who reads it but its sender, until it is deleted. Each card reads the
     setup with the reader's own rights, so one they may not read says in one line that it cannot be opened. */
 export function mailSetupsShown(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined): string[] {
+  return cardsShown(m, me, 'mail_setup:');
+}
+
+/** The ids of one kind of card (`<prefix><id>` in `refs.shows`) a message shows its reader. */
+function cardsShown(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined, prefix: string): string[] {
   const shows: unknown = m.refs?.shows;
   if (m.deleted || !me?.startsWith('human:') || m.sender_id === me || !Array.isArray(shows)) return [];
-  return shows.filter((s): s is string => typeof s === 'string' && s.startsWith('mail_setup:') && s.length > 11).map((s) => s.slice(11));
+  return shows.filter((s): s is string => typeof s === 'string' && s.startsWith(prefix) && s.length > prefix.length).map((s) => s.slice(prefix.length));
 }
 
 // Loaded when first shown, as the Google card is: the card is the settings feature's.
 const MailSetupCard = lazyRetry(() => import('@/features/settings/exports').then((m) => ({ default: m.MailSetupCard })));
+const MailMandateCard = lazyRetry(() => import('@/features/settings/exports').then((m) => ({ default: m.MailMandateCard })));
 
 /** The Connect Google card a message shows, in place. */
 function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {
   const setups = mailSetupsShown(m, me);
-  if (!connectsGoogle(m, me) && !setups.length) return null;
+  const mandates = cardsShown(m, me, 'mail_mandate:');
+  if (!connectsGoogle(m, me) && !setups.length && !mandates.length) return null;
   return (
     <Suspense fallback={null}>
       {connectsGoogle(m, me) && <InlineGoogleConnect />}
       {setups.map((id) => (
         <MailSetupCard key={id} id={id} />
+      ))}
+      {mandates.map((id) => (
+        <MailMandateCard key={id} id={id} />
       ))}
     </Suspense>
   );

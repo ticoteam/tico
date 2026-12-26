@@ -510,9 +510,11 @@ def _written(c, by, row, bot, before, level, setup=""):
     )
 
 
-def grant(c, actor, mailbox_id, grantee_type, grantee_id, level, setup=""):
+def grant(c, actor, mailbox_id, grantee_type, grantee_id, level, setup="", mandate=None):
     """Give a person or a bot `level` on a mailbox (or change the level it has). Only the mailbox's person, or an
-    admin for a shared inbox. `setup` is the mail setup being applied, when one gives it. Returns the access row."""
+    admin for a shared inbox. `setup` is the mail setup being applied, when one gives it; `mandate` the owner's mandate
+    it is applied under (mail_mandate.under): `actor`, its signer, holds the right, and every record names its agent.
+    Returns the access row."""
     row = _require_row(c, mailbox_id)
     p, facts = _manager(c, actor, row, "share this mailbox")
     if row["status"] != "active":
@@ -538,7 +540,7 @@ def grant(c, actor, mailbox_id, grantee_type, grantee_id, level, setup=""):
         "SELECT * FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type=? AND grantee_id=?",
         (row["id"], grantee_type, ident),
     ).fetchone()
-    by = _actor_ref(actor)
+    by = "bot:" + mandate["agent"] if mandate else _actor_ref(actor)
     if found:
         c.execute(
             "UPDATE mailbox_accesses SET level=?, granted_by=?, updated_at=? WHERE id=?", (level, by, now, found["id"])
@@ -556,7 +558,13 @@ def grant(c, actor, mailbox_id, grantee_type, grantee_id, level, setup=""):
         by,
         "mailbox.access_granted",
         row["id"],
-        {"address": row["address"], "grantee": f"{grantee_type}:{ident}", "level": level, "before": before},
+        {
+            "address": row["address"],
+            "grantee": f"{grantee_type}:{ident}",
+            "level": level,
+            "before": before,
+            **({"mandate": mandate} if mandate else {}),
+        },
     )
     if grantee_type == "bot":
         _written(c, by, row, ident, before, level, setup)

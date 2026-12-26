@@ -228,8 +228,9 @@ def listed(values, address):
     )
 
 
-def update_policy(c, who, scope, body, setup=""):
-    """Write one scope's rules. `setup` is the mail setup being applied, when one writes them (mail_setup)."""
+def update_policy(c, who, scope, body, setup="", mandate=None):
+    """Write one scope's rules. `setup` is the mail setup being applied, when one writes them (mail_setup); `mandate`
+    the owner's mandate it is applied under (mail_mandate.under), whose agent every record then names."""
     values = body.model_dump(exclude_none=True)
     inherit = values.pop("inherit")
     for key in values.keys() & CAP_SCOPES.keys():
@@ -249,6 +250,7 @@ def update_policy(c, who, scope, body, setup=""):
     if any(not access._Facts(c).person(pid) for pid in values.get("approvers", [])):
         raise Problem("policy", "Approvers must be people on the team", 422)
     kind, _, ref = scope.partition(":")
+    by = "bot:" + mandate["agent"] if mandate else who.actor
     before = saved(c, scope)
     if inherit:
         c.execute("DELETE FROM email_sending_policies WHERE scope=?", (scope,))
@@ -260,14 +262,15 @@ def update_policy(c, who, scope, body, setup=""):
         c.execute(
             "INSERT INTO email_sending_policies VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET "
             "settings=excluded.settings,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
-            (scope, dump({**current, **values}), H.now(), who.actor),
+            (scope, dump({**current, **values}), H.now(), by),
         )
     if kind == "bot":
         after = saved(c, scope)
         event = mail_values.APPLIED if setup else mail_values.CHANGED
         for key in values if setup else DEFAULTS:
-            mail_values.record(c, who.actor, ref, key, before.get(key), after.get(key), setup=setup, event=event)
-    H.event(c, who.actor, "email.policy", scope, {"fields": sorted(values), "inherit": inherit})
+            mail_values.record(c, by, ref, key, before.get(key), after.get(key), setup=setup, event=event)
+    said = {"fields": sorted(values), "inherit": inherit}
+    H.event(c, by, "email.policy", scope, {**said, "mandate": mandate} if mandate else said)
 
 
 def sends_on_own(c, bot):

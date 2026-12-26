@@ -23,6 +23,7 @@ from .api_answers.conversations import ChatResult, Message, ThreadMessagePreview
 import asyncio
 import json
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -320,6 +321,30 @@ def _task_session(c, who, conversation_id, to):
         if not may_direct(c, who, task):
             raise Problem("delivery", "Only someone on this task can message its agents", 403)
     return to
+
+
+def typed(c, auth, who, body, write):
+    """`write()`, the message `who` posts with this request in their own words (hubdb_messages.typed_by). Every route a
+    person writes a message through calls this, and nothing else does: a replay of a held message is not typed again."""
+    with H.typed_by(auth, who, body.text, body.attachments):
+        out = write()
+    reply = getattr(body, "in_reply_to", None)
+    if reply and out.get("held"):
+        channel_hooks.mail().mandate_yes_lost(c, who, reply, body.text, True)
+    return out
+
+
+@contextmanager
+def _answering(deps, who, body, preview=False):
+    """A reply this route refuses is not written, so nothing else tells its sender: a yes to a mandate is answered on its
+    own, then the refusal goes out as it always did."""
+    try:
+        yield
+    except Problem as problem:
+        if body.in_reply_to and not preview and not problem.retryable:
+            with deps.store.transaction() as c:
+                channel_hooks.mail().mandate_yes_lost(c, who, body.in_reply_to, body.text, False)
+        raise
 
 
 def _reply_check(c, auth, who, thread_id, body):
@@ -1283,7 +1308,8 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
             threads.require(c, threads.viewer(deps.auth, who), target, write=True)
             _no_task_to(c, target, body)
     if target:
-        rc = check(deps.store, deps.auth, services(request).rule_check, who, target, body, preview=preview)
+        with _answering(deps, who, body, preview):
+            rc = check(deps.store, deps.auth, services(request).rule_check, who, target, body, preview=preview)
     else:  # the poster's first message to that agent: the DM is made with it, only if it goes
         start, rc = dm_start(deps.store, services(request).rule_check, who, body)
 
@@ -1297,28 +1323,33 @@ def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadP
             _delivery_refs(c, deps.auth, who, body, destination) if body.delivery and destination else (None, {})
         )
         shared = shared_files(c, request.app.state.files, who, body.attachments)
-        message = threads.post(
-            c,
-            v,
-            destination,
-            body.text,
-            kind=body.kind,
-            refs={**body.refs, **marks} if marks else body.refs,
-            parent_message_id=body.parent_message_id,
-            to_actor=body.to,
-            checked=rc,
-            reach=True,
-            in_reply_to=replying,
-            attachments=shared or None,
-            **({"start": start} if start else {}),
-        )
+
+        def write():
+            return threads.post(
+                c,
+                v,
+                destination,
+                body.text,
+                kind=body.kind,
+                refs={**body.refs, **marks} if marks else body.refs,
+                parent_message_id=body.parent_message_id,
+                to_actor=body.to,
+                checked=rc,
+                reach=True,
+                in_reply_to=replying,
+                attachments=shared or None,
+                **({"start": start} if start else {}),
+            )
+
+        message = typed(c, deps.auth, who, body, write)
         if "id" not in message:  # held: post wrote nothing and answers with the hold
             return message
         out = _thread_message(message)
         out["reply_to"] = threads.reply_quotes(c, v, [out]).get(out["id"])
         return {**out, "sent_as": _sent_as(c, way, message)} if way else out
 
-    sent = deps.mutate(request, body, work)
+    with _answering(deps, who, body, preview):
+        sent = deps.mutate(request, body, work)
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a shared picture, video or PDF is queued for its preview
     return sent
@@ -2008,19 +2039,27 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
     request.state.write_preview = body.dry_run
     if body.dry_run and body.attachments:
         raise Problem("dry_run_attachments", "Check the message without attachments in a dry run", 422)
-    rc = s.message_checks(who, body, retry=None if body.dry_run else s.saved_retry(request, who))
+    with _answering(deps, who, body, body.dry_run):
+        rc = s.message_checks(who, body, retry=None if body.dry_run else s.saved_retry(request, who))
 
-    with visuals.preparing(
-        deps.store,
-        who,
-        request.app.state.files,
-        request.app.state.blobs,
-        body.attachments,
-        resolve_conversation=lambda c: _destination_room(c, deps.auth, who, body, s.named_destination),
-        request=request,
-        skip=bool(rc and org_rule_check.holds(rc)),
-    ) as prepared:
-        return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc, prepared=prepared))
+    with (
+        _answering(deps, who, body, body.dry_run),
+        visuals.preparing(
+            deps.store,
+            who,
+            request.app.state.files,
+            request.app.state.blobs,
+            body.attachments,
+            resolve_conversation=lambda c: _destination_room(c, deps.auth, who, body, s.named_destination),
+            request=request,
+            skip=bool(rc and org_rule_check.holds(rc)),
+        ) as prepared,
+    ):
+        return deps.mutate(
+            request,
+            body,
+            lambda c: typed(c, deps.auth, who, body, lambda: s.message_write(c, who, body, rc, prepared=prepared)),
+        )
 
 
 @messages_router.get("/api/v2/messages/{mid}", **api_v2("Conversations", "getMessage", "One message", Message))
@@ -2064,7 +2103,7 @@ def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
 
     def work(c, prepared):
         cleared = topic_change.apply(c, deps.settings, who, bot, topic)
-        message = s.message_write(c, who, sent, rc, prepared=prepared)
+        message = typed(c, deps.auth, who, sent, lambda: s.message_write(c, who, sent, rc, prepared=prepared))
         if "id" not in message:
             return message  # held by an org rule: the answer is the hold alone, and nothing was sent
         # What the check tells the sender (a warning) rides beside the message, not in it.

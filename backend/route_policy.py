@@ -346,6 +346,10 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", rf"bots/{_S}/mail-setups", support_cap="none", agent_ops="do", assistant="person"),
     _p("POST", rf"mail-setups/{_S}/(?:confirm|decline)", support_cap="none", assistant="person"),
     _p("POST", rf"mail-setups/{_S}/revoke", support_cap="none", agent_ops="do", assistant="person"),
+    # An owner's standing mandate for those setups (mail_mandate.py): Agent Ops drafts it for a person; only the
+    # person's own signed-in click signs, declines or revokes it here (a typed yes signs on the message routes).
+    _p("POST", rf"bots/{_S}/mail-mandates", support_cap="none", agent_ops="do", assistant="person"),
+    _p("POST", rf"mail-mandates/{_S}/(?:sign|decline|revoke)", support_cap="none", assistant="person"),
     _p("POST", rf"bots/{_S}/model", support_cap="app", agent_ops="do"),
     _p("POST", rf"bots/{_S}/fallback", support_cap="app", agent_ops="do"),
     _p("POST", rf"bots/{_S}/task-model", support_cap="app"),

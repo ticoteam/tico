@@ -172,6 +172,20 @@ def _looser_anywhere(c, bot, scope, key, before_layer, after_layer):
     )
 
 
+def _tightest_before(c, bot, scope, key, layer, candidate):
+    """The value to leave on the bot when its rule cannot go back as it was, since that would loosen it on one mailbox
+    or on sends from no inbox: the tightest that `candidate` gives anywhere and the rule now exceeds, or None. A bot's
+    rule overrides the ones under it, so this is no looser than now on any of them."""
+    if key not in (*ORDER, *HIGHER_LOOSER, *LOWER_LOOSER):
+        return None
+    found = None
+    for box in (*scope, ""):
+        now, was = _effective(c, box, bot, layer)[key], _effective(c, box, bot, candidate)[key]
+        if looser(key, was, now) and (found is None or looser(key, was, found)):
+            found = was
+    return found
+
+
 def _assess(c, bot, address, values, layer):
     """What `values` on the bot layer do from `layer`: the mailboxes they reach, the named mailbox's effective values
     before and after, and the keys they loosen anywhere in that reach. Prepared once, checked again at apply."""
@@ -351,6 +365,7 @@ def _audited(deps, call):
 # ---------------------------------------------------------------------------------------------------- prepare
 class SetupRequest(Contract):
     mailbox: str = Field(min_length=3, max_length=320)
+    mandate: str | None = Field(default=None, max_length=80)  # apply it under this owner's mandate (mail_mandate.use)
     access: str | None = None
     policy: S.PolicyUpdate = Field(default_factory=S.PolicyUpdate)
     ends_at: str | None = Field(default=None, max_length=40)
@@ -385,8 +400,9 @@ def _normal_policy(c, bot, address, body):
     return values
 
 
-def prepare(c, auth, who, bot, body):
-    """Prepare one setup: nothing changes. Returns its view."""
+def prepare(c, auth, who, bot, body, post=True):
+    """Prepare one setup: nothing changes. `post=False`: the caller posts its card when one is needed (mail_mandate).
+    Returns its view."""
     preparer, requester = _who_prepares(who)
     bot = _bot_id(c, bot)
     if preparer == "bot:" + bot or requester == "bot:" + bot:
@@ -444,7 +460,8 @@ def prepare(c, auth, who, bot, body):
         # The same call again (a retry): the setup that waits, with what is confirmed of it, asked of whoever holds a
         # part still open today.
         if old["content_hash"] == _hash(content) and not _lapsed(c, dict(old)):
-            _reconcile_cards(auth, c, dict(old), content)
+            if post:
+                _reconcile_cards(auth, c, dict(old), content)
             return view(c, auth, dict(old), who=requester_who)
     asked = _to_ask(auth, c, content, content["parts"])
     # A new proposal for the same bot and mailbox replaces one still waiting.
@@ -474,7 +491,8 @@ def prepare(c, auth, who, bot, body):
     )
     row = _row(c, sid)
     _audit(c, row, "proposed", preparer, via="botops" if preparer != requester else None)
-    post_cards(c, row, asked)
+    if post:
+        post_cards(c, row, asked)
     return view(c, auth, row, who=requester_who)
 
 
@@ -505,16 +523,34 @@ def _to_ask(auth, c, content, parts):
 
 
 def post_cards(c, row, people):
-    """Tico's message with the setup's Confirm card, one to each of `people`, in the caller's transaction: a card that
-    cannot be posted undoes the setup too. It goes in their private chat with Agent Ops, read by them alone (never a
-    bot's shared Home); without an Agent Ops bot, in Tico's own notices to them."""
-    refs = {"shows": [connect_cards.MAIL_SETUP + row["id"]]}
+    """The setup's Confirm card, to each of `people`."""
+    post_card(c, connect_cards.MAIL_SETUP + row["id"], people, CARD_WORDS)
+
+
+def post_card(c, card, people, words, in_reply_to=None, extra=None):
+    """Tico's message with a mail setup's or a mandate's card, one to each of `people`, in the caller's transaction: a
+    card that cannot be posted undoes the setup too. It goes in their private chat with Agent Ops, read by them alone
+    (never a bot's shared Home); without an Agent Ops bot, in Tico's own notices to them. Returns the messages."""
+    refs = {"shows": [card], **(extra or {})}
     agent_ops = H.bot(c, AGENT_OPS)
+    said = []
     for actor in people:
         room = None
         if agent_ops and agent_ops.get("state") != "archived":
             room = threads.dm(c, actor, [H.bot_actor(AGENT_OPS)], private=True)["id"]
-        H.say(c, H.TICO_ACTOR, actor, CARD_WORDS, conversation_id=room, kind="notice", refs=refs)
+        said.append(
+            H.say(
+                c,
+                H.TICO_ACTOR,
+                actor,
+                words,
+                conversation_id=room,
+                kind="notice",
+                refs=refs,
+                in_reply_to=in_reply_to,
+            )
+        )
+    return said
 
 
 def _reconcile_cards(auth, c, row, content):
@@ -627,21 +663,24 @@ def confirm(c, auth, who, sid, body):
     return view(c, auth, row, who=who)
 
 
-def _apply(c, auth, row):
-    """Re-check every confirmer's right and every before value, then write it all, or record which one failed."""
+def _apply(c, auth, row, under=None):
+    """Re-check every confirmer's right and every before value, then write it all, or record which one failed. `under`
+    is the owner's mandate it is applied under (mail_mandate): its signers' rights carry it, nobody confirmed it, and
+    every record names the agent and the mandate."""
     content = _content(row)
     confirms = json.loads(row["confirms"])
+    holders = under["signers"] if under else {part: confirm["by"] for part, confirm in confirms.items()}
     failed = _stale(c, content)
     failed = failed and {"value": failed, "why": "changed since it was prepared"}
     for part in content["parts"]:
         if failed:
             break
-        if not holds(auth, c, content, part, confirms[part]["by"]):
+        if not holds(auth, c, content, part, holders[part]):
             failed = {"value": part, "why": "the person who confirmed it no longer holds that right"}
     if not failed:
         c.execute("SAVEPOINT mail_setup_apply")
         try:
-            _write(c, row["id"], content, confirms)
+            _write(c, row["id"], content, holders, under)
         except PartFailed as e:
             c.execute("ROLLBACK TO mail_setup_apply")
             failed = {"value": e.part, "why": e.problem.detail}
@@ -653,7 +692,10 @@ def _apply(c, auth, row):
         return row
     kept = _keep_waiting(c, row, content)
     row = _set(c, row["id"], state="active", applied_at=H.now())
-    _audit(c, row, "applied", "system", {"confirms": confirms, "kept_sends": len(kept)})
+    if under:
+        _audit(c, row, "applied", "bot:" + under["agent"], {"mandate": under, "kept_sends": len(kept)}, via="mandate")
+    else:
+        _audit(c, row, "applied", "system", {"confirms": confirms, "kept_sends": len(kept)})
     return row
 
 
@@ -681,18 +723,21 @@ class _Who:
         self.via = ""
 
 
-def _write(c, sid, content, confirms):
+def _write(c, sid, content, holders, under=None):
     """The bot's policy layer, then its access row: a failure in either undoes both (the caller's savepoint)."""
     bot, box = content["bot"], content["mailbox"]
     if content["policy"]:
         values = {key: change["after"] for key, change in content["policy"].items()}
         try:
-            S.update_policy(c, _Who(confirms["policy"]["by"]), "bot:" + bot, S.PolicyUpdate(**values), setup=sid)
+            S.update_policy(
+                c, _Who(holders["policy"]), "bot:" + bot, S.PolicyUpdate(**values), setup=sid, mandate=under
+            )
         except Problem as e:
             raise PartFailed("policy", e) from e
     if content["access"]:
         try:
-            MA.grant(c, confirms["access"]["by"], box["id"], "bot", bot, content["access"]["after"], setup=sid)
+            level = content["access"]["after"]
+            MA.grant(c, holders["access"], box["id"], "bot", bot, level, setup=sid, mandate=under)
         except Problem as e:
             raise PartFailed("access", e) from e
 
@@ -721,7 +766,7 @@ def decline(c, auth, who, sid):
 
 # ----------------------------------------------------------------------------------------------------- revoke
 def _undo(c, row, actor):
-    """Put back what the setup changed and still holds, never looser than now. Returns {restored, kept_looser,
+    """Put back what the setup changed and still holds, never looser than now or than before it. Returns {restored, kept_looser,
     changed_since}; the last names what a newer setup or a hand holds."""
     content = _content(row)
     bot, box = content["bot"], content["mailbox"]
@@ -762,6 +807,9 @@ def _undo(c, row, actor):
             candidate[key] = value
         if _looser_anywhere(c, bot, scope, key, layer, candidate):
             out["kept_looser"].append(key)
+            tight = _tightest_before(c, bot, scope, key, layer, candidate)
+            if tight is not None:
+                restore[key] = tight
             continue
         restore[key] = value
     if restore:
@@ -776,7 +824,7 @@ def _undo(c, row, actor):
             "settings=excluded.settings,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
             ("bot:" + bot, S.dump(current), H.now(), "mail_setup"),
         )
-        out["restored"] += sorted(restore)
+        out["restored"] += sorted(key for key in restore if key not in out["kept_looser"])
     after = _now_values(c, content)
     ended = {key: (now["policy"][key], after["policy"][key]) for key in content["policy"]}
     if content["access"]:
@@ -809,6 +857,8 @@ def revoke(c, auth, who, sid, *, why=""):
         )
     if row["state"] != "active":
         raise Problem("not_active", "This setup is " + row["state"], 409)
+    from . import mail_mandate  # it reads this module
+
     kept = _keep_waiting(c, row, content)
     actor = "system" if why else who.actor
     result = _undo(c, row, actor)
@@ -822,6 +872,7 @@ def revoke(c, auth, who, sid, *, why=""):
         ended_by=actor,
         result=S.dump(result),
     )
+    mail_mandate.setup_ended(c, sid, why, actor, None if why else (who.via or None))
     event = "expired" if expired else "revoked"
     _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if why else (who.via or None))
     return view(c, auth, row, who=who) if auth else None
@@ -849,6 +900,9 @@ def end_for(c, why, *, bot="", mailbox_id="", person_id=""):
             _audit(
                 c, _set(c, found["id"], state="voided", result=S.dump({"why": why})), "voided", "system", {"why": why}
             )
+    from . import mail_mandate  # it reads this module
+
+    mail_mandate.end_for(c, why, bot=bot, mailbox_id=mailbox_id, person_id=person_id)
     return len(rows)
 
 
@@ -908,6 +962,9 @@ def sweep(store, at=None):
         auth.settings = copy.copy(store.settings)
         auth.sync_access(c)
         _flag_lost_rights(c, auth)
+        from . import mail_mandate  # it reads this module
+
+        mail_mandate.sweep(c, auth)
 
 
 # ------------------------------------------------------------------------------------------------------- view
@@ -929,6 +986,9 @@ def view(c, auth, row, *, who, history=False):
     if not (held or _may_revoke(auth, c, who, content, row)):
         # Someone who only asked for it: how much mail waits on another person's mailbox is not theirs to learn.
         del kept["waiting_sends"]
+    from . import mail_mandate  # it reads this module
+
+    mandate = mail_mandate.under(c, row["id"])
     out = {
         "id": row["id"],
         "state": row["state"],
@@ -936,7 +996,7 @@ def view(c, auth, row, *, who, history=False):
         "mailbox": content["mailbox"]["address"],
         "mailbox_kind": content["mailbox"]["kind"],
         "content_sha256": row["content_hash"],
-        "lines": lines,
+        "lines": (mandate and mail_mandate.lines(c, row["id"])) or lines,
         "policy": content["policy"],
         "access": content["access"],
         "loosens": content["loosens"],
@@ -954,6 +1014,7 @@ def view(c, auth, row, *, who, history=False):
         "may_confirm": waits and any(p not in confirms for p in held),
         "may_decline": waits and bool(held),
         "kept": kept,
+        "mandate": mandate,
         "expires_at": row["expires_at"],
         "applied_at": row["applied_at"],
         "ended_at": row["ended_at"],
@@ -1064,10 +1125,18 @@ router = api_routing.router()
 @router.post("/api/v2/bots/{bot}/mail-setups")
 def prepare_route(request: Request, bot: str, body: SetupRequest, deps: Injected):
     """Prepare one setup of a bot's access to a mailbox and its sending policy: a person, or Agent Ops for one.
-    Nothing changes until each part is confirmed by its person's own click."""
+    Nothing changes until each part is confirmed by its person's own click, or an owner's `mandate` covers it all."""
     who = request.state.identity
     _who_prepares(who)
-    return deps.mutate(request, body, lambda c: prepare(c, deps.auth, who, bot, body))
+
+    def work(c):
+        if not body.mandate:
+            return prepare(c, deps.auth, who, bot, body)
+        from . import mail_mandate  # it reads this module
+
+        return mail_mandate.use(c, deps.auth, who, body.mandate, bot, body)
+
+    return deps.mutate(request, body, work)
 
 
 @router.get("/api/v2/bots/{bot}/mail-setups")
