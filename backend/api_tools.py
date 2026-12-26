@@ -1401,7 +1401,6 @@ def check_tool(store, vault, tool_id):
     reads Key rejected now gets its Reconnect task, and one that reads Working ends it (backend/reconnect_tasks.py)."""
     rows = _check_tool(store, vault, tool_id)
     reconnect_tasks.checked(store, tool_id)
-    setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     return rows
 
 
@@ -1475,6 +1474,7 @@ def _record_checks(store, tool_id, results):
             )
             if ends is not None:
                 _keep_end_date(c, key["id"], ends, revision)
+    setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
 

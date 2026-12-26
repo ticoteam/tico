@@ -86,8 +86,9 @@ export const tools = defineAction({
   title: 'Name the tools you use',
   kind: 'change',
   tico: false,
+  // No limit on the names here: the server checks every one for a key first, then their count and length.
   input: z.strictObject({
-    named: z.array(z.strictObject({ id: z.string().check(z.maxLength(40)), name: z.string().check(z.minLength(1), z.maxLength(40)), row: z.enum(['chat', 'tasks', 'crm', 'also', 'other'] as const) })).check(z.maxLength(12)),
+    named: z.array(z.strictObject({ id: z.string().check(z.maxLength(40)), name: z.string().check(z.minLength(1)), row: z.enum(['chat', 'tasks', 'crm', 'also', 'other'] as const) })),
     skip: z.boolean(),
   }),
   can: () => isOwner(),

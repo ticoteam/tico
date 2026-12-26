@@ -76,6 +76,7 @@ def onboarding_tools(request: Request, body: M.SetupTools, deps: Injected):
     mutate = deps.mutate
     onboarding: Onboarding = request.app.state.onboarding
     who = request.state.identity
+    onboarding.refuse_tool_keys(who, body)
     return mutate(request, body, lambda c: onboarding.name_tools(c, who, body))
 
 

@@ -5,6 +5,7 @@ task ends itself once its tool's check passes. A repeat of the finish makes noth
 
 import datetime
 import json
+import threading
 
 from backend import api_tools, setup_tools
 from backend.store import H
@@ -88,6 +89,37 @@ def test_a_key_typed_as_a_name_is_refused_and_nothing_is_saved(environment):
     assert done.json()["error"]["detail"] == "Names only, no keys"
     assert "sk_live" not in done.text  # never repeated, whole or in part
     assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"]["named"] == [SLACK]
+
+
+def test_a_key_longer_than_a_name_or_among_too_many_names_is_still_refused_as_a_key(environment):
+    api = environment()
+    long_key = "sk-ant-api03-" + "Zx9Qw7Er5T" * 9  # made up
+    typed = lambda text: {"id": "", "name": text, "row": "other"}  # noqa: E731
+    for named in (
+        [typed(long_key)],
+        [typed(f"Tool {n}") for n in range(12)] + [typed(long_key)],
+        [typed("our tool " * 1000 + long_key)],
+        [typed(f"Tool {n}") for n in range(60)] + [typed(long_key)],
+    ):
+        done = api.put("/api/v2/setup/tools", json={"named": named, "skip": False}, headers=signed_in())
+        assert done.status_code == 422, done.text
+        assert done.json()["error"]["code"] == "looks_like_key"
+        assert "Zx9Qw7" not in done.text
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"] == {"named": [], "answered": ""}
+
+
+def test_a_key_is_refused_while_another_write_holds_the_store(environment):
+    """The key check reads up to a whole request, so it runs before the write starts and never holds other writes."""
+    api = environment()
+    body = {"named": [{"id": "", "name": "sk-ant-api03-" + "Zx9Qw7Er5T" * 9, "row": "other"}], "skip": False}
+    answers = []
+    send = threading.Thread(
+        target=lambda: answers.append(api.put("/api/v2/setup/tools", json=body, headers=signed_in())), daemon=True
+    )
+    with api.app.state.store.transaction():
+        send.start()
+        send.join(20)
+        assert [a.json()["error"]["code"] for a in answers] == ["looks_like_key"]
 
 
 def test_finishing_gives_one_connect_task_each_a_named_row_each_and_the_tasks_tool_rule(environment):

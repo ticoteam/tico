@@ -47,7 +47,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from pydantic import Field, SecretStr
 
-from . import api_routing, egress, mcp_client, oauth_refresh, outbound_tls
+from . import api_routing, egress, mcp_client, oauth_refresh, outbound_tls, setup_tools
 from . import store as _store
 from . import tool_access as TA
 from . import tool_services as _tool_services
@@ -632,6 +632,7 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             }
             c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(found), tool_id))
             _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+    setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
 

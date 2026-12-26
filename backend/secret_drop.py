@@ -10,6 +10,7 @@ file's own tests (test_secret_drop.py, test_task_text_keys.py), so those cases p
   RULES                      the rule file, read once
   normalize(text)            NFKC, zero-width characters removed: what both sides scan
   scan(text)                 [Item]: each secret found, in text order
+  holds(text)                whether `scan` would find any, stopping at the first
   guarded(c, thread)         whether a thread is a person's conversation with the Tools page's owner
   refuse(c, thread, author, text, via)  raises 422 looks_like_key when the backstop refuses the text
 
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Iterator
 
 RULES_PATH = Path(__file__).with_name("secret_rules.json")
 TOOLS_PAGE = "tools"
@@ -75,8 +77,7 @@ def _prefixed(service: str, base: str) -> str:
     return (_env_name(service) + "_" + base) if service and not base.startswith(_env_name(service) + "_") else base
 
 
-def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
-    found: list[Item] = []
+def _certain(text: str, rule: dict[str, Any]) -> "Iterator[Item]":
     for m in _re(str(rule["re"]), str(rule.get("flags", ""))).finditer(text):
         group = next((g for g in cast("list[int]", rule["group"]) if m.start(g) >= 0), -1)
         if group < 0 or m.end(group) <= m.start(group):
@@ -92,21 +93,25 @@ def _certain(text: str, rule: dict[str, Any]) -> list[Item]:
         name = rule.get("name") or _prefixed(service, str(rule.get("base", "")))
         if kind == "Login":
             kind = (service + " login") if service else "Login"
-        found.append(
-            {
-                "tier": "certain",
-                "rule": rule["id"],
-                "kind": kind,
-                "service": service,
-                "name": name,
-                "type": rule["type"],
-                "username": username,
-                "start": m.start(group),
-                "end": m.end(group),
-                "value": value,
-            }
-        )
-    return found
+        yield {
+            "tier": "certain",
+            "rule": rule["id"],
+            "kind": kind,
+            "service": service,
+            "name": name,
+            "type": rule["type"],
+            "username": username,
+            "start": m.start(group),
+            "end": m.end(group),
+            "value": value,
+        }
+
+
+def holds(text: str) -> bool:
+    """Whether `scan` would find a secret. It stops at the first, where `scan` compares each match with every one
+    before it: for a long text that only has to be refused."""
+    t = normalize(text)
+    return any(True for rule in cast("list[dict[str, Any]]", rules()["certain"]) for _ in _certain(t, rule))
 
 
 def scan(text: str) -> list[Item]:

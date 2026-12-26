@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from backend import egress, mcp_connect, oauth_refresh
-from backend.store import Store
+from backend.store import H, Store
 from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner
 from backend.tests.helpers.credentials import setup
 
@@ -612,3 +612,51 @@ def test_a_long_name_from_a_listing_made_before_names_were_kept_whole_needs_a_fr
     assert api.patch(path, json={"only_reads_on": ["count_errors"]}, headers=headers("ana-test")).status_code == 200
     post(api, "api-tools/acme-errors/check", {})
     assert api.patch(path, json={"only_reads_on": [exact]}, headers=headers("ana-test")).status_code == 200
+
+
+def named_in_setup(api, name, pick):
+    """The Connect task of a tool the owner named under Other in setup, on a finished setup record."""
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Connect " + name, "", "human:ana", lint=False)
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
+        named = [{"id": pick, "name": name, "row": "other"}]
+        record = {
+            **(json.loads(row[0]) if row else {}),
+            "tools": {"named": named, "answered": "done", "made": {pick: task["id"]}},
+        }
+        c.execute(
+            "INSERT INTO registry_metadata VALUES('onboarding',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(record),),
+        )
+    return task["id"]
+
+
+def status_of(api, task_id):
+    with api.app.state.store.read() as c:
+        return H.task(c, task_id)["status"]
+
+
+def test_a_tool_added_with_a_token_that_works_ends_its_connect_task_at_once(api, server):
+    server(oauth=False)
+    task = named_in_setup(api, "Acme Errors", "acme-errors")
+    refused = {"name": "Acme Errors", "url": MCP, "auth": "token", "token": "acme-synthetic-wrong-token-1"}
+    wrong = post(api, "mcp-tools", refused)
+    assert status_of(api, task) == "open"  # a refused token is not connected
+    assert api.delete("/api/v2/api-tools/" + wrong["id"], headers=headers()).status_code == 200
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    assert status_of(api, task) == "done"
+
+
+def test_a_sign_in_that_works_ends_its_connect_task(api, server, monkeypatch):
+    fake = server(oauth=True, dcr=True, token=None)
+    task = named_in_setup(api, "Acme Errors", "acme-errors")
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "oauth"})
+    query, code = fake.authorize(post(api, "api-tools/acme-errors/sign-in", {})["authorize_url"])
+    assert status_of(api, task) == "open"  # added, not signed in yet
+    checks, soon = [], mcp_connect.check_soon
+    monkeypatch.setattr(mcp_connect, "check_soon", lambda *args: checks.append(soon(*args)))
+    api.get(mcp_connect.CALLBACK_PATH, params={"code": code, "state": query["state"]}, follow_redirects=False)
+    [check] = checks
+    check.join(60)
+    assert not check.is_alive()
+    assert status_of(api, task) == "done"

@@ -60,6 +60,15 @@ const ALSO: readonly Pick[] = [
 /** The names typed under Other: comma separated, each once. */
 const othersIn = (text: string) => [...new Set(text.split(',').map((n) => n.trim()).filter(Boolean))];
 
+/** The limit the names pass, if any. Read only after the server's answer: it alone knows a key, and a key longer than a
+    name is refused as a key. */
+const over = (named: readonly Pick[]) =>
+  named.some((n) => n.name.length > MAX_NAME)
+    ? `A name is at most ${MAX_NAME} characters`
+    : named.length > MAX_PICKS
+      ? `At most ${MAX_PICKS} tools`
+      : null;
+
 function Chip({ name, on, onPress }: { name: string; on: boolean; onPress: () => void }) {
   return (
     <Button variant="quiet" className={on ? 'setup-pick is-on' : 'setup-pick'} aria-pressed={on} onClick={onPress}>
@@ -86,11 +95,9 @@ export function ToolsPick({ failed }: { failed: string }) {
 
   const send = async (skip: boolean) => {
     setError(null);
-    if (!skip && named.some((n) => n.name.length > MAX_NAME)) return setError(`A name is at most ${MAX_NAME} characters`);
-    if (!skip && named.length > MAX_PICKS) return setError(`At most ${MAX_PICKS} tools`);
     const r = await save.run({ named: skip ? [] : named, skip });
     // Nothing is kept on a refusal: the card stays for another go.
-    if (!r.ok) setError(r.error === 'looks_like_key' ? KEYLIKE : failed);
+    if (!r.ok) setError(r.error === 'looks_like_key' ? KEYLIKE : (over(skip ? [] : named) ?? failed));
   };
 
   return (
