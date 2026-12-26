@@ -33,7 +33,7 @@ the Host header to that port: the company's domain, its aliases (`--alias`) and 
 companies. The visuals host is `<slug>-visuals.<domain>` (`visual_host` in its record, TICO_VISUAL_ORIGIN in its .env),
 so its chat pages show live, unless its carried settings (`--env-file`) set TICO_VISUAL_ORIGIN themselves. cloudflared
 sends `*.<domain>` to the router, and before that wildcard, each company host it does not match (it matches exactly one
-label: hub.tico.team yes; a.b.tico.team, tidy.rocks no). `add` and `remove` rewrite that list when it changes and
+label: hub.tico.team yes; a.b.tico.team, portal.acme.example no). `add` and `remove` rewrite that list when it changes and
 restart cloudflared then (it reads its config only when it starts; every company drops for those seconds). DNS for such
 a host (a proxied CNAME to the tunnel, or a record of its own that points elsewhere today) is staff's job. Containers
 cannot reach the EC2 metadata service (a DOCKER-USER rule, first in its chain, that `init` installs and `add` checks), so

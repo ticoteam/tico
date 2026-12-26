@@ -47,9 +47,9 @@ describe('recent views', () => {
 
   it('lists a view two addresses show by the same trail once, the newest, and not when it is the one open', () => {
     noteView(view('page:/company/finance', 'Company', 'Finance'));
-    noteView(view('page:/team/legal-owner', 'Team', 'Legal Owner', "legal@tidy.com's inbox"));
+    noteView(view('page:/team/legal-owner', 'Team', 'Legal Owner', "legal@acme.example's inbox"));
     noteView(view('page:/company/finance/finance', 'Company', 'Finance'));
-    noteView(view('page:/team/bot:7', 'Team', 'Legal Owner', "legal@tidy.com's inbox"));
+    noteView(view('page:/team/bot:7', 'Team', 'Legal Owner', "legal@acme.example's inbox"));
     noteView(view('page:/library/docs', 'Library', 'Docs'));
     setRecentHere(ME, 'page:/library/docs');
     const { result } = renderHook(() => useRecentViews());
@@ -58,7 +58,7 @@ describe('recent views', () => {
     expect(keys()).toHaveLength(5);
     // open on one address, the other address of the same view is not listed either
     act(() => setRecentHere(ME, 'page:/company/finance'));
-    expect(result.current.map((r) => r.trail.join(' › '))).toEqual(['Library › Docs', "Team › Legal Owner › legal@tidy.com's inbox"]);
+    expect(result.current.map((r) => r.trail.join(' › '))).toEqual(['Library › Docs', "Team › Legal Owner › legal@acme.example's inbox"]);
   });
 
   it('keeps the last view of each as it was last seen: its address and its trail', () => {

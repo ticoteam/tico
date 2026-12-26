@@ -135,8 +135,8 @@ def _old(api, bot="cpo", days=30):
 
 
 def test_a_bot_made_with_a_repository_github_already_had_clones_it_and_a_filled_in_default_name_does_not(api, gh):
-    """TIDY, Nov 17: video-producer was made with TIDYAPP/emp-video-producer, which already existed. Creation stored it
-    but never recorded the choice, so its computer was sent no repository and every turn failed."""
+    """When a bot is created with an existing repository name (e.g. Acme/emp-video-producer), creation must record the
+    explicit choice so its computer receives the repository and turns succeed."""
     _ready(api, gh)
     old = _old(api)
     _sync(api, gh, **{"emp-video-producer": {"created_at": old}, "bot-scout": {"created_at": old}})
@@ -177,8 +177,8 @@ def _claims(api):
 
 
 def test_the_sync_gives_a_moved_bot_its_repository_back_only_when_nothing_says_it_is_someone_elses(api, gh):
-    """TIDY, Nov 13-18: its bots were recreated on a new server with their September `TIDYAPP/emp-<slug>`
-    repositories. GitHub made those before the bots existed here, so each committed on its computer only."""
+    """When bots are recreated on a new server pointing at older existing `Acme/emp-<slug>` repositories created before
+    the bots existed on this server, sync reclaims those repositories only when nothing says they belong to someone else."""
     _ready(api, gh)
     with api.app_state.store.transaction() as c:
         # cmo was `marketing` there: its URL names the repository it had under that slug. cpo and newbie are named in

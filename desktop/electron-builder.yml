@@ -25,6 +25,11 @@ directories:
 files:
   - dist/**
   - package.json
+extraResources:
+  - from: ../LICENSE
+    to: LICENSE
+  - from: ../NOTICE
+    to: NOTICE
 asar: true
 protocols:
   - name: Tico

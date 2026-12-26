@@ -203,7 +203,7 @@ function useHeld(parts: readonly TrailPart[]): readonly TrailPart[] | undefined 
   return holds ? whole : parts;
 }
 
-/* The trail on the frame's ground, over the sheets: "TIDY › Tasks › Legal › <task>". A part goes where the menu
+/* The trail on the frame's ground, over the sheets: "Acme › Tasks › Legal › <task>". A part goes where the menu
    would; when the step before in history is that very page, it goes back to it instead, so a board comes back with its
    filters and place. */
 export function Trail({ parts: next }: { parts: readonly TrailPart[] }) {

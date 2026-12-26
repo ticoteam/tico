@@ -27,7 +27,7 @@ and the decision model deciding who a DM or a mention is for. The code is
 A DM is a front door to whichever bot the message is for, never a human's private Tico
 thread (`docs/threads.md`); those threads are untouched. The human's profile in Tico
 (`#/person/<id>/slack`) shows those DMs, including their replies. A bot that messages a
-human in Tico (Legal saying something to Thomaz) is posted through the same Tico Slack
+human in Tico (Legal saying something to Ben) is posted through the same Tico Slack
 app into their DM, so it shows up there too.
 
 ## How a message is routed

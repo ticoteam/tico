@@ -411,7 +411,7 @@ python3 -m setup cell add --company ticoteam --own-domain --domain hub.tico.team
   companies that are not removed. Passing `--alias` replaces the saved list; `--alias ""` alone clears it; leaving it
   out keeps it. The router sends the domain, every alias and the visuals host to the server's port.
 - **The tunnel and DNS.** Cloudflare's `*.<domain>` matches exactly one label: `hub.tico.team` and `runner.tico.team`
-  yes; `a.b.tico.team` or `tidy.rocks` no. `add` and `remove` write every host it misses into the tunnel's routes,
+  yes; `a.b.tico.team` or `portal.acme.example` no. `add` and `remove` write every host it misses into the tunnel's routes,
   ahead of the wildcard, and restart the tunnel when that list changes (cloudflared reads its routes only when it
   starts, so every company drops for a few seconds; a restart that fails puts the old routes back, and the next run
   tries again). DNS is staff's job: give each such host a proxied CNAME to the tunnel (`<tunnel id>.cfargotunnel.com`),

@@ -1032,3 +1032,63 @@ def test_a_hold_is_told_apart_before_main_red_hears_of_it_so_it_never_replaces_a
     assert "Hand this run to main-red.yml" not in _hand_off({"release-check": "failure"}, held)
     assert "Hand this run to main-red.yml" in _hand_off({"release-check": "failure"}, {})  # the check failed: told
     assert "Hand this run to main-red.yml" in _hand_off({"release-check": "success"}, {})
+
+
+def test_validation_pick_allows_missing_previous_tag_in_fresh_repo_and_fails_on_api_errors(tmp_path):
+    """When validating the first release of a freshly cut-over repo against a prior GHCR tag whose git tag lives in the
+    archived repo, a 404 on the previous tree treats base_marker as empty while non-404 API errors and candidate markers
+    still fail."""
+    ci, _ = _workflow("ci.yml")
+    pick = next(step["run"] for step in ci["jobs"]["candidate"]["steps"] if step.get("id") == "pick")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        '  *git/trees/v0.6.599) echo "$PREV_OUT" >&2; exit "$PREV_EXIT" ;;\n'
+        '  *git/trees/*) printf "%s" "$CAND_OUT"; exit 0 ;;\n'
+        "esac\n"
+        "exit 2\n"
+    )
+    gh.chmod(0o755)
+    sha = "a" * 40
+    base_env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REPOSITORY": "acme/tico",
+        "SHA": sha,
+        "PREVIOUS": "v0.6.599",
+        "VERSION": "v1.0.0",
+        "ANCHOR": "",
+        "CARRIED": "",
+        "OMIT": "false",
+    }
+
+    def run_pick(out, prev_out, prev_exit, cand_out):
+        return subprocess.run(
+            ["bash", "-e", "-c", pick],
+            cwd=tmp_path,
+            env={
+                **base_env,
+                "GITHUB_OUTPUT": str(out),
+                "PREV_OUT": prev_out,
+                "PREV_EXIT": str(prev_exit),
+                "CAND_OUT": cand_out,
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    # 404 on previous tag + no candidate marker -> succeeds (fresh repo first release)
+    out = tmp_path / "out1"
+    ok = run_pick(out, "gh: Not Found (HTTP 404)", 1, "")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert f"sha={sha}\nprevious=v0.6.599\nversion=v1.0.0\n" == out.read_text()
+
+    # 404 on previous tag + candidate has browser-security marker -> still requires omit_previous_page_assets=true
+    refused = run_pick(tmp_path / "out2", "gh: Not Found (HTTP 404)", 1, "deadbeef")
+    assert refused.returncode == 1 and "omit_previous_page_assets=true" in refused.stdout
+
+    # Non-404 API error on previous tag -> fails loudly instead of silently skipping
+    errored = run_pick(tmp_path / "out3", "gh: Internal Server Error (HTTP 500)", 1, "")
+    assert errored.returncode == 1 and "Could not read v0.6.599 tree" in errored.stdout
