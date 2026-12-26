@@ -926,14 +926,17 @@ def own_sign_in(c: Any, bot: Any, settings: Any = None) -> str:
 
 def free_turn(c: Any, bot: Any, location: Any, human: Any = False) -> str:
     """The computer where no turn can start now, or '': its start places are all taken by running and starting turns
-    (start_places.held), or it already holds as many claimed turns as it may lease (start_places.live_limit)."""
+    (start_places.held), or it already holds as many claimed turns as it may lease (start_places.live_limit). Work no
+    person asked for (not `human`) finds it full one place sooner (start_places.routine_limit)."""
     machine: dict[str, Any] = location.get("machine") or {}
     row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (machine.get("runner_id"),)).fetchone()
     if not row:
         return ""
-    from .start_places import held, live, live_limit, turn_limit  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: held, live, live_limit, turn_limit
+    from .start_places import held, live, live_limit, routine_full, turn_limit  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: held, live, live_limit, routine_full, turn_limit
 
     rid = machine["runner_id"]
+    if not human:
+        return (machine.get("label") or "its computer") if routine_full(c, row) else ""
     full = sum(cast("Mapping[Any, int]", held(c, rid)).values()) >= cast("int", turn_limit(row)) or sum(
         cast("Mapping[Any, int]", live(c, rid)).values()
     ) >= cast("int", live_limit(row))

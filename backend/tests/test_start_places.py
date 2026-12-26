@@ -380,6 +380,112 @@ def test_a_persons_message_on_an_overloaded_computer_still_needs_a_free_turn(api
     }
 
 
+def routine(api, n):
+    """The first `n` synthetic attempts answer another bot, not a person."""
+    for i in range(n):
+        sent_by(api, f'message-{i}', 'bot:finance')
+
+
+def limit(api, computer, turns):
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE runners SET turns_at_once=? WHERE id=?', (turns, computer['runner_id']))
+
+
+def counts(api, computer):
+    from backend import start_places
+
+    with api.app.state.store.read() as c:
+        rid = computer['runner_id']
+        return sum(start_places.held(c, rid).values()), sum(start_places.live(c, rid).values())
+
+
+def finish(api, aid):
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id=?", (aid,))
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id=?", (aid,))
+
+
+def test_person_turn_starts_in_reserved_slot_within_hard_turn_limit(api):
+    """Routine work on a computer of three holds two places and five of its six leases, so a person's message is both
+    claimed and started at once. The hard limit still holds the next person's message, and routine work never takes
+    the place back."""
+    computer = waiters(api, n=3, running=2)
+    routine(api, 5)
+    limit(api, computer, 3)
+    for bot in ('finance', 'cpo', 'doc-updater'):
+        assign(api, computer, bot)
+    ready(api, computer, ['ops', 'finance', 'cpo', 'doc-updater'])
+    sent_by(api, post(api, 'chat/doc-updater', {'text': 'Older routine work'})['id'], 'bot:ops')
+    assert counts(api, computer) == (2, 5)
+    assert claim(api, computer) is None, 'routine work takes neither the last place nor the last lease'
+    assert post(api, 'attempts/attempt-0/start-place', {}, computer['token'])['reserved'] is False
+
+    post(api, 'chat/finance', {'text': 'Close the books'})
+    person = claim(api, computer)
+    assert person['bot'] == 'finance' and person['start_reserved']
+    assert post(api, f"attempts/{person['id']}/started", {'thread_id': 'person'}, computer['token'])['started']
+    assert counts(api, computer) == (3, 6)
+
+    post(api, 'chat/cpo', {'text': 'Review the contract'})
+    assert claim(api, computer) is None, 'the hard limits hold a person too'
+    finish(api, 'attempt-0')
+    second = claim(api, computer)
+    assert second['bot'] == 'cpo' and not second.get('start_reserved')
+    assert counts(api, computer) == (3, 6)
+
+    # The first place to free is the waiting person's, though the routine turns were claimed first.
+    finish(api, 'attempt-3')
+    assert post(api, 'attempts/attempt-1/start-place', {}, computer['token'])['reserved'] is False
+    assert post(api, f"attempts/{second['id']}/start-place", {}, computer['token'])['reserved']
+    assert counts(api, computer)[0] == 3
+
+
+def test_a_computer_of_one_turn_gives_its_first_freed_place_to_the_waiting_person(api):
+    from backend import start_places
+
+    computer = waiters(api, n=2, running=1)
+    routine(api, 1)
+    limit(api, computer, 1)
+    for i in (0, 1):
+        assert post(api, f'attempts/attempt-{i}/start-place', {}, computer['token'])['reserved'] is False
+    finish(api, 'attempt-2')
+    assert post(api, 'attempts/attempt-0/start-place', {}, computer['token'])['reserved'] is False
+    assert post(api, 'attempts/attempt-1/start-place', {}, computer['token'])['reserved']
+    finish(api, 'attempt-1')
+    assert post(api, 'attempts/attempt-0/start-place', {}, computer['token'])['reserved'], 'routine work still runs'
+    limits = {n: start_places.routine_limit({'capacity': 9, 'turns_at_once': n}) for n in (0, 1, 2, 40)}
+    assert limits == {0: 0, 1: 1, 2: 1, 40: 39}
+
+
+@pytest.mark.parametrize('hold', ['memory', 'paused', 'company'])
+def test_the_place_kept_for_people_still_obeys_every_hold(api, hold):
+    computer = waiters(api, n=0, running=2)
+    routine(api, 2)
+    limit(api, computer, 3)
+    assign(api, computer, 'finance')
+    ready(api, computer, ['ops', 'finance'])
+    post(api, 'chat/finance', {'text': 'Close the books'})
+    if hold == 'memory':
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE runners SET platform='linux' WHERE id=?", (computer['runner_id'],))
+        memory(api, computer, 0.96)
+    elif hold == 'paused':
+        limit(api, computer, 0)
+    else:
+        from backend.tests.helpers.org_turns import one_person
+
+        one_person(api)
+        post(api, 'settings/turn-levels', {'warning_per_person': 1, 'stop_per_person': 2})
+    assert claim(api, computer) is None
+    if hold == 'memory':
+        memory(api, computer, 0.3)
+    elif hold == 'paused':
+        limit(api, computer, 3)
+    else:
+        post(api, 'settings/turn-levels', {'warning_per_person': 8, 'stop_per_person': 9})
+    assert claim(api, computer)['bot'] == 'finance'
+
+
 def test_an_overloaded_computer_hands_out_a_persons_chat_but_not_a_bots_message(api):
     """The claim holds the queue on an overloaded computer, or one with turns waiting to start there, except for a
     person's own message: before, a person's chat never reached a start place to be let through."""

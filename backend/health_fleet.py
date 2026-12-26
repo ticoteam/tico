@@ -757,7 +757,14 @@ def _waiting(
         HE.RUNNER_READINESS_SQL,
         {(str(r["id"]),): HE.read_cache.one_col("readiness", r["readiness"]) for r in live_runners},
     )
+    # Routine work also stops one place short of that, the place kept for a person's message.
     full = {
+        r["id"]
+        for r in live_runners
+        if held_now.get(r["id"], 0) >= cast(Any, start_places).routine_limit(r)
+        or live_now.get(r["id"], 0) >= cast(Any, start_places).routine_live_limit(r)
+    }
+    full_for_people = {
         r["id"]
         for r in live_runners
         if held_now.get(r["id"], 0) >= cast(Any, start_places).turn_limit(r)
@@ -975,7 +982,8 @@ def _waiting(
             refused, first, person = HE._fenced_queue_reason(row, refused, first, person)
             # A running turn only explains this queue when it holds the queued lane. Free task
             # lanes still get the claim's actual refusal, even while another lane runs.
-            idle = where[0] not in full and not (refused == 'lane_held' and slug in busy)
+            no_slot = where[0] in (full_for_people if person else full)
+            idle = not no_slot and not (refused == 'lane_held' and slug in busy)
             if idle and not refused:
                 if not (first and first < (person_cutoff if person else cutoff)):
                     continue  # the job the claim would take is young: the older ones wait behind it or are held
@@ -999,7 +1007,7 @@ def _waiting(
             # until its person's Send (backend/setup_drafts.py).
             resting = idle and reason in ("task_wait", "draft_wait")
             slow.append(
-                {**row, "reason": reason if idle else "busy", "wait_reason": "no_slot" if where[0] in full else "busy"}
+                {**row, "reason": reason if idle else "busy", "wait_reason": "no_slot" if no_slot else "busy"}
                 | (
                     {"resting": True, "runner_id": where[0], "runtime": report.get("runtime") or ""}
                     if resting

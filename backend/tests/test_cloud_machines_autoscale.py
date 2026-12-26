@@ -385,7 +385,7 @@ def test_no_base_is_removed_unless_every_condition_holds(cloud, case):
     if case == "overflow":
         ledger(cloud, (96, {"peak": 1}), (5, {"ovf": 61}))
     if case == "peak":
-        ledger(cloud, (96, {"peak": 1}), (30, {"peak": 3}))  # Base 1 alone takes 4 turns: 60% is 2.4
+        ledger(cloud, (96, {"peak": 1}), (30, {"peak": 2}))  # Base 1 alone takes 3 routine turns: 60% is 1.8
     balance(cloud)
     assert count(cloud) == 2
 
