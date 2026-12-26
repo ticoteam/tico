@@ -475,10 +475,16 @@ def _given_rows(c, runner_ids=None):
     only = f" AND g.runner_id IN ({','.join('?' * len(runner_ids))})" if runner_ids is not None else ""
     for r in c.execute(
         "SELECT g.runner_id AS runner_id,g.runtime AS runtime,g.person AS person,s.id,s.name,s.kind,s.revision,"
-        "s.status,s.owner_id,l.access_expires_at AS access_expires_at " + _GIVEN_FROM + only + " ORDER BY g.rowid",
+        "s.status,s.owner_id,s.credential_at,l.access_expires_at AS access_expires_at "
+        + _GIVEN_FROM
+        + only
+        + " ORDER BY g.rowid",
         list(runner_ids or ()),
     ):
-        sub = {k: r[k] for k in ("id", "name", "kind", "revision", "status", "owner_id", "access_expires_at")}
+        sub = {
+            k: r[k]
+            for k in ("id", "name", "kind", "revision", "status", "owner_id", "credential_at", "access_expires_at")
+        }
         if r["person"]:
             sub = {**{k: v or "" for k, v in sub.items()}, "person": r["person"], "members": []}
             people.add(r["person"])
@@ -544,10 +550,26 @@ def _held(c, sid, runtime, loads=None):
     return login_holds.holding(c, "", login_holds.subscription_login(sid), runtime, loads=loads) == "held"
 
 
-def _hold_end(c, sid, runtime, loads=None):
+def subscription_hold(c, sid, runtime, loads=None):
     from . import login_holds
 
-    return login_holds.get(c, "", login_holds.subscription_login(sid), runtime, loads).get("until") or ""
+    return login_holds.get(c, "", login_holds.subscription_login(sid), runtime, loads)
+
+
+def _hold_end(c, sid, runtime, loads=None):
+    return subscription_hold(c, sid, runtime, loads).get("until") or ""
+
+
+def api_key_refused(sub, hold):
+    from . import login_holds
+
+    return sub["kind"] in API_KINDS and (
+        sub["status"] == "needs_reconnect"
+        or (
+            (not hold.get("since") or hold["since"] >= (sub.get("credential_at") or ""))
+            and login_holds.key_refused(hold.get("error"), known_api_key=True)
+        )
+    )
 
 
 def _expired(c, sub, runtime, exits=None):
@@ -565,14 +587,17 @@ def _expired(c, sub, runtime, exits=None):
 def available(c, sub, runtime, loads=None, *, exits=None):
     """Whether a plan can sign a turn in now: not waiting to be reconnected, not held at its usage limit until a reset,
     of that runtime, with a current access token for logins whose refresh is managed by Tico."""
-    return (
+    eligible = (
         bool(sub)
         and bool(sub.get("id"))
         and sub["status"] != "needs_reconnect"
         and KINDS.get(sub["kind"], {}).get("runtime") == runtime
         and not _expired(c, sub, runtime, exits)
-        and not _held(c, sub["id"], runtime, loads)
     )
+    if not eligible:
+        return False
+    hold = subscription_hold(c, sub["id"], runtime, loads)
+    return not hold or (not api_key_refused(sub, hold) and (hold.get("until") or "") <= H.now())
 
 
 def pick_key(sub, usage):
@@ -1526,11 +1551,8 @@ def problem(c, sub, loads=None):
     from . import login_holds
 
     runtime = (KINDS.get(sub["kind"]) or {}).get("runtime", "")
-    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime, loads) if runtime else {}
-    if sub["kind"] in API_KINDS and (
-        sub["status"] == "needs_reconnect"
-        or ((hold.get("until") or "") > H.now() and login_holds.key_refused(hold.get("error")))
-    ):
+    hold = subscription_hold(c, sub["id"], runtime, loads) if runtime else {}
+    if api_key_refused(sub, hold):
         return wait_reasons.KEY_REFUSED
     return "Payment past due" if hold and login_holds.payment(hold.get("error")) else ""
 
@@ -2259,6 +2281,7 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
             _follow(c, settings, who.actor, sub["owner_id"])
             return view(c, row(c, sid))
         if body.secret is not None:
+            runtime = KINDS[sub["kind"]]["runtime"]
             retired = ""
             keyed = []
             if converting:
@@ -2309,7 +2332,11 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
             # A replacement may be another account. Release its usage hold for a probe and restart its own runs.
             from . import login_holds
 
-            login_holds.try_now(c, "", login_holds.subscription_login(sid), KINDS[sub["kind"]]["runtime"])
+            login = login_holds.subscription_login(sid)
+            if api_key_refused(sub, subscription_hold(c, sid, runtime)):
+                login_holds.clear(c, "", login, runtime, how="superseded", note="The API key was replaced.")
+            else:
+                login_holds.try_now(c, "", login, runtime)
             stopped = sum(quarantine_stops.restart(c, a, f"{sub['name']} was reconnected") for a in paid_attempts)
             H.event(c, who.actor, "subscription.updated", sid, {"secret_changed": True, "stopped": stopped})
             if kind == "claude_login" or codex_upkeep:
@@ -3178,12 +3205,18 @@ def _status(c, sid, status, detail=""):
 
 
 def key_rejection(
-    c: sqlite3.Connection, attempt_id: str, runtime: str, body: Completion, errors: Callable[[], list[str]]
+    c: sqlite3.Connection,
+    attempt_id: str,
+    runtime: str,
+    body: Completion,
+    errors: Callable[[], list[str]],
+    *,
+    checkout: str | None = None,
 ) -> AuthRejected | None:
     """Attribute a terminal authentication failure to the API key handed to this attempt."""
     from . import login_holds
 
-    if body.outcome != "failed":
+    if body.outcome != "failed" and checkout != "unpublished":
         return None
     runtime = body.auth_rejected.runtime if body.auth_rejected else body.fallback or runtime
     if not (

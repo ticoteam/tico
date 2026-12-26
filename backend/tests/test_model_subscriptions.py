@@ -94,6 +94,72 @@ def test_an_unreachable_key_check_saves_the_key_with_an_unchecked_status(api):
     assert sub["status_detail"] == MS.model_key_check.UNCHECKED
 
 
+@pytest.mark.parametrize(("status", "code"), [(401, "missing_scope"), (429, "rate_limit_exceeded")])
+def test_an_inconclusive_key_check_saves_the_key_with_an_unchecked_status(api, status, code):
+    setup(api)
+    api.app.state.model_key_check_transport = httpx.MockTransport(
+        lambda _: httpx.Response(status, json={"error": {"code": code}})
+    )
+    saved = add(api, "openai_key", "sk-acme-made-up")
+    assert saved["available"] and saved["status_detail"] == MS.model_key_check.UNCHECKED
+
+
+@pytest.mark.parametrize(
+    ("kind", "expired"), [("anthropic_key", False), ("anthropic_key", True), ("claude_token", False)]
+)
+def test_legacy_claude_refusal_has_a_replacement_action_only_for_saved_keys(api, kind, expired):
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    key = kind == "anthropic_key"
+    sid = add(api, kind, "sk-ant-made-up" if key else TOKEN)["id"]
+    m = machine(api, signed_in=True)
+    pick(api, "ops", "claude", sid, kind="key" if key else "plan")
+    chat = post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    store = api.app.state.store
+    hit = H.shift(H.now(), hours=-1 if expired else 0)
+    with store.transaction() as c:
+        if expired:
+            c.execute("UPDATE model_subscriptions SET credential_at=? WHERE id=?", (H.shift(hit, seconds=-1), sid))
+        login_holds.record(
+            c,
+            "",
+            login_holds.subscription_login(sid),
+            "claude",
+            hit,
+            error="Invalid API key · Please run /login",
+        )
+        queue_refusals.observe(c, store.settings)
+    [sub] = listed(api)
+    [blocked] = get(api, f"threads/{chat['conversation_id']}/bot-status")["bots"]
+    assert claim(api, m) is None
+    if key:
+        assert sub["problem"] and not sub["available"]
+        assert blocked["code"] == "payer_key_refused" and not blocked.get("until")
+        assert blocked["fix"] == {"href": "/settings/providers", "label": "Replace API key"}
+        renamed = post(api, f"model-subscriptions/{sid}", {"name": "Acme key"})
+        assert renamed["problem"] and not renamed["available"]
+        replaced = post(api, f"model-subscriptions/{sid}", {"secret": "sk-ant-replacement"})
+        assert replaced["available"] and not replaced["problem"]
+        if expired:
+            # An older server cut the hold short on replacement but left its error behind.
+            with store.transaction() as c:
+                login_holds.record(
+                    c,
+                    "",
+                    login_holds.subscription_login(sid),
+                    "claude",
+                    hit,
+                    error="Invalid API key · Please run /login",
+                )
+            assert listed(api)[0]["available"] and not listed(api)[0]["problem"]
+        assert claim(api, m)
+    else:
+        assert not sub["problem"]
+        assert blocked["code"] == "payer_wait" and blocked.get("until")
+        assert blocked["fix"]["label"] == "Switch model"
+
+
 @pytest.mark.parametrize(
     ("kind", "secret", "runtime", "model", "failure_code"),
     [
@@ -115,12 +181,19 @@ def test_a_key_refused_on_a_turn_needs_replacing_and_the_queued_chat_can_resume(
     turn = claim(api, m)
     assert turn["attempt_credential"]["id"] == sid
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "refused-key"}, m["token"])
+    notice = "Invalid API key · Please run /login" if runtime == "claude" else "Incorrect API key provided"
+    post(
+        api,
+        f"attempts/{turn['id']}/events",
+        {"events": [{"seq": 1, "kind": "error", "payload": {"error": notice, "code": failure_code}}]},
+        m["token"],
+    )
     post(
         api,
         f"attempts/{turn['id']}/complete",
         {
             "outcome": "failed",
-            "last_seq": 0,
+            "last_seq": 1,
             "failure": {"kind": "permission_error", "code": failure_code, "retryable": False},
         },
         m["token"],
@@ -138,6 +211,36 @@ def test_a_key_refused_on_a_turn_needs_replacing_and_the_queued_chat_can_resume(
     replaced = post(api, f"model-subscriptions/{sid}", {"secret": secret + "-replacement"})
     assert replaced["available"] and not replaced["problem"]
     assert claim(api, m)["job_id"] == turn["job_id"]
+
+
+def test_a_key_refused_after_output_is_replaced_without_replaying_the_turn(api):
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    sid = add(api, "anthropic_key", "sk-ant-made-up")["id"]
+    m = machine(api, signed_in=True)
+    pick(api, "ops", "claude", sid, kind="key")
+    chat = post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    turn = claim(api, m)
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "partly-answered"}, m["token"])
+    post(
+        api,
+        f"attempts/{turn['id']}/events",
+        {
+            "events": [
+                {"seq": 1, "kind": "delta", "payload": {"text": "I reviewed the account."}},
+                {"seq": 2, "kind": "error", "payload": {"error": "Invalid API key · Please run /login"}},
+            ]
+        },
+        m["token"],
+    )
+    post(api, f"attempts/{turn['id']}/complete", {"outcome": "failed", "last_seq": 2}, m["token"])
+    assert listed(api)[0]["status"] == "needs_reconnect"
+    messages = get(api, f"threads/{chat['conversation_id']}/timeline?flat=1")["messages"]
+    [notice] = [message["body"] for message in messages if "Replace it in Settings" in message["body"]]
+    assert "saved for review" in notice
+    post(api, f"model-subscriptions/{sid}", {"secret": "sk-ant-replacement"})
+    assert claim(api, m) is None
 
 
 def test_owners_and_admins_save_the_company_subscriptions_and_nobody_reads_a_value(api):

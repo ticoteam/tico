@@ -803,7 +803,7 @@ def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch
         ("Incorrect API key provided: sk-proj-0000", True),
         ("unexpected status 401 Unauthorized: invalid_api_key", True),
         ("API key expired. Please renew the API key.", True),
-        ("Invalid API key · Please run /login", False),
+        ("Invalid API key · Please run /login", True),
         ("You've hit your weekly limit · resets 3pm", False),
     ],
 )

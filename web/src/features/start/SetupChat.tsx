@@ -6,7 +6,7 @@ import { meQuery } from '@/data';
 import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
-import { cloudMachinesQuery, providerReady, providersQuery, subscriptionsQuery, uncheckedKey, type SignInKind } from '@/features/settings/routing';
+import { cloudMachinesQuery, isApiKey, providerReady, providersQuery, subscriptionsQuery, uncheckedKey, type SignInKind } from '@/features/settings/routing';
 import { computersQuery } from '@/features/team/routing';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -57,6 +57,7 @@ const PLANS = [
 ] as const satisfies readonly { kind: SignInKind; runtime: string; name: string }[];
 /** How often a card waiting for a computer looks for one. */
 const COMPUTER_POLL_MS = 3000;
+const KEY_STATUS_POLL_MS = 5000;
 
 /** The keys this server can hold (backend/model_subscriptions.py KINDS, and Tico's own OpenRouter key): Gemini has a plan
     and no key. */
@@ -118,7 +119,18 @@ function useTouchLine(): string {
 }
 
 function Chat({ me, record }: { me: Me; record: SetupRecord }) {
-  const subs = useQuery(subscriptionsQuery);
+  const subs = useQuery({
+    ...subscriptionsQuery,
+    refetchInterval: (query) => {
+      const deadline = subscriptionsQuery.refetchInterval(query);
+      // Another tab can use the saved key and learn it was refused before Setup finishes.
+      if (query.state.data?.subscriptions.some((s) => isApiKey(s) && providerReady(s))) {
+        return Math.min(deadline || KEY_STATUS_POLL_MS, KEY_STATUS_POLL_MS);
+      }
+      return deadline;
+    },
+    refetchIntervalInBackground: false,
+  });
   const openRouter = !!useQuery(providersQuery).data?.openrouter_connected;
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
@@ -287,8 +299,8 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
       {broken && !kind && (
         <span className="f-err" role="status">
           {`${broken.name}: ${broken.problem || 'reconnect it'}`}
-          {(broken.kind === 'anthropic_key' || broken.kind === 'openai_key') && (
-            <> <Link href="/settings/providers">Open Providers</Link></>
+          {isApiKey(broken) && (
+            <> <Link href="/settings/providers">{broken.status === 'needs_reconnect' ? 'Replace API key' : 'Open Providers'}</Link></>
           )}
         </span>
       )}

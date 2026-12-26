@@ -402,7 +402,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     skipped = body.outcome == "interrupted" and not row["stop_requested_at"] and E.held_before_start(c, row)
     # Read once, and only by a turn that did not complete: nothing below changes a failed turn's error events.
     limit_errors = functools.cache(lambda: E.limit_errors(c, aid))
-    key_rejection = E.model_subscriptions.key_rejection(c, aid, row["handed_runtime"], body, limit_errors)
+    key_rejection = E.model_subscriptions.key_rejection(
+        c, aid, row["handed_runtime"], body, limit_errors, checkout=checkout
+    )
     if key_rejection:
         body = body.model_copy(update={"auth_rejected": key_rejection, "limited": False})
     unstarted = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
@@ -984,11 +986,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
             and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
         )
-    # New structured 401s take a timed login hold. An explicit account-verification step and legacy
-    # credential-repair reports still go through sign-in repair.
+    # A structured plan 401 takes a timed hold unless it asks to verify the account. A refused API key
+    # needs replacement even when an unpublished checkout keeps the run held for recovery.
     rejection = (
         body.auth_rejected
-        if body.outcome == "failed"
+        if (body.outcome == "failed" or key_rejection)
         and not stopped
         and (key_rejection or not E.login_holds.shared_failure(body.failure) or E.verify_link(c, aid) is not None)
         else None
@@ -1450,7 +1452,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 conv,
                 actor,
                 "The provider refused this API key.",
-                "[Replace it in Settings > Providers](/settings/providers).",
+                f"[Replace it in Settings > Providers](/settings/providers). {next_step}",
                 "api_key_refused",
             )
         else:

@@ -743,8 +743,10 @@ def resolve(
         return Payment(None, f"{payer_label()}: choose a model this provider can run")
     if not rows:
         return Payment(None, f"{payer_label()}: no provider for {MS.RUNTIME_LABELS.get(runtime, runtime)}")
-    if pick["kind"] == "key" and rows[0]["status"] == "needs_reconnect":
-        return Payment(None, wait_reasons.KEY_REFUSED, key_refused=True)
+    if pick["kind"] == "key":
+        sub = rows[0]
+        if MS.api_key_refused(sub, MS.subscription_hold(c, sub["id"], runtime, loads)):
+            return Payment(None, wait_reasons.KEY_REFUSED, key_refused=True)
     eligible: list[tuple[bool, datetime, str, str, Row]] = []
     full: list[tuple[bool, datetime, str, str, Row]] = []
     resets: list[tuple[datetime, str]] = []
@@ -827,8 +829,6 @@ def resolve(
     if resets:
         reset, held = min(resets)
         hold: Row = HOLD.get(c, "", HOLD.subscription_login(held), runtime, loads) if held else {}
-        if pick["kind"] == "key" and HOLD.key_refused(hold.get("error")):
-            return Payment(None, wait_reasons.KEY_REFUSED, key_refused=True)
         when = MS._when(reset.isoformat())
         limited = ""
         if HOLD.payment(hold.get("error")):

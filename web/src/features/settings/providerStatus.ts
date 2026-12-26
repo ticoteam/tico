@@ -11,8 +11,9 @@ export function limitReset(s: Subscription) {
 
 export const needsReconnect = (s: Subscription) => s.status === 'needs_reconnect' || s.expired;
 
-export const uncheckedKey = (s: Subscription) =>
-  (s.kind === 'anthropic_key' || s.kind === 'openai_key') && s.status === 'new' && !!s.status_detail;
+export const isApiKey = (s: Subscription) => s.kind === 'anthropic_key' || s.kind === 'openai_key';
+
+export const uncheckedKey = (s: Subscription) => isApiKey(s) && s.status === 'new' && !!s.status_detail;
 
 export const atUsageLimit = (s: Subscription) => s.usage?.used_pct != null && s.usage.used_pct >= USAGE_LIMIT_PCT;
 
