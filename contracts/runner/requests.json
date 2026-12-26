@@ -677,6 +677,40 @@
    "title": "ContainerExecReadiness",
    "type": "object"
   },
+  "DiskCleanupBlocker": {
+   "additionalProperties": false,
+   "description": "What the clean-up left of one kind for one cause, never a path (runner-rs/src/disk_clean.rs `block`).",
+   "properties": {
+    "bytes": {
+     "minimum": 0,
+     "title": "Bytes",
+     "type": "integer"
+    },
+    "cause": {
+     "maxLength": 40,
+     "title": "Cause",
+     "type": "string"
+    },
+    "count": {
+     "minimum": 0,
+     "title": "Count",
+     "type": "integer"
+    },
+    "kind": {
+     "maxLength": 40,
+     "title": "Kind",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "cause",
+    "count",
+    "bytes"
+   ],
+   "title": "DiskCleanupBlocker",
+   "type": "object"
+  },
   "DiskCleanupClass": {
    "additionalProperties": false,
    "properties": {
@@ -694,6 +728,19 @@
      "maxLength": 40,
      "title": "Kind",
      "type": "string"
+    },
+    "reclaimed_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reclaimed Bytes"
     }
    },
    "required": [
@@ -712,6 +759,14 @@
      "maxLength": 40,
      "title": "At",
      "type": "string"
+    },
+    "blocked": {
+     "items": {
+      "$ref": "#/$defs/DiskCleanupBlocker"
+     },
+     "maxItems": 10,
+     "title": "Blocked",
+     "type": "array"
     },
     "classes": {
      "items": {
@@ -745,6 +800,14 @@
      "default": false,
      "title": "Still Low",
      "type": "boolean"
+    },
+    "volumes": {
+     "items": {
+      "$ref": "#/$defs/DiskCleanupVolume"
+     },
+     "maxItems": 4,
+     "title": "Volumes",
+     "type": "array"
     }
    },
    "required": [
@@ -755,6 +818,33 @@
     "freed_bytes"
    ],
    "title": "DiskCleanupReadiness",
+   "type": "object"
+  },
+  "DiskCleanupVolume": {
+   "additionalProperties": false,
+   "properties": {
+    "free_after_bytes": {
+     "minimum": 0,
+     "title": "Free After Bytes",
+     "type": "integer"
+    },
+    "free_before_bytes": {
+     "minimum": 0,
+     "title": "Free Before Bytes",
+     "type": "integer"
+    },
+    "name": {
+     "maxLength": 20,
+     "title": "Name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "free_before_bytes",
+    "free_after_bytes"
+   ],
+   "title": "DiskCleanupVolume",
    "type": "object"
   },
   "DiskReadiness": {

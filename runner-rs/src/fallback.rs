@@ -508,6 +508,15 @@ pub fn server_takes_browser() -> bool {
     SERVER_BROWSER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the server takes a clean-up report's `volumes`, `blocked` and `reclaimed_bytes`
+/// (`readiness_disk_cleanup_details`): an older one refuses the whole report.
+static SERVER_CLEANUP_DETAILS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn server_takes_cleanup_details() -> bool {
+    SERVER_CLEANUP_DETAILS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the server takes a readiness runtime row's `listed_models` (`readiness_listed_models`): an older one refuses
 /// it.
 static SERVER_LISTED_MODELS: std::sync::atomic::AtomicBool =
@@ -575,6 +584,10 @@ pub fn remember(config: &Value) {
     );
     SERVER_BROWSER.store(
         config["readiness_browser"] == true,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    SERVER_CLEANUP_DETAILS.store(
+        config["readiness_disk_cleanup_details"] == true,
         std::sync::atomic::Ordering::Relaxed,
     );
     SERVER_RELATIONSHIP_LANES.store(
