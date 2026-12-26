@@ -391,7 +391,11 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
         **({"restart": True} if restart_asked else {}),
         # The turns whose kept harness process it ends now, with all it left running (backend/kept_sessions.py).
         **({"end_kept": end_kept} if end_kept else {}),
-        **({"compute_jobs": compute_jobs.for_runner(c, who.runner_id)} if takes_jobs else {}),
+        **(
+            {"compute_jobs": compute_jobs.for_runner(c, who.runner_id, readiness.get("compute"), body.compute_running)}
+            if takes_jobs
+            else {}
+        ),
     }
 
 

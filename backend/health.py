@@ -1942,6 +1942,19 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                         [_fix("Open Computers", "#/settings", "devices")],
                     )
                 )
+            left = (computer.get("compute") or {}).get("residue") or 0
+            if computer["online"] and left:
+                checks.append(
+                    _check(
+                        "compute_residue:" + computer["id"],
+                        "Docker jobs",
+                        "warn",
+                        f"{computer['label']}: a Docker job left {left} container{'s' if left != 1 else ''}, volumes or "
+                        "networks behind without its label, so no Docker job runs there. Remove them on that computer "
+                        "and it takes Docker jobs again by itself.",
+                        [_fix("Open Computers", "#/settings", "devices")],
+                    )
+                )
             engine = computer.get("engine") or {}
             if computer["online"] and engine.get("name") == "python":
                 checks.append(

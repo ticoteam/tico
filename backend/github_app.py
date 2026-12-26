@@ -2929,6 +2929,28 @@ def token_grants(c, bot, org, default_owner=""):
     return TokenGrants(grants, repo, own_unused, reads.missing, homes)
 
 
+def job_repo(c, service, deps, who, attempt_id, repo):
+    """`repo`, spelled as granted, when `who` may have it fetched for a Pool job: a bot by its own grants alone (not the
+    rights of whoever asked it, nor Agent Ops' wider reach), an owner or admin by the team's ticked repositories. Being
+    in the Pool grants none."""
+    from . import rooms
+
+    row = service.row(c)
+    if not row:
+        raise Problem("conflict", "GitHub is not connected, so a job cannot fetch a repository", 409)
+    if who.role == "bot":
+        if attempt_id and rooms.personal_attempt(c, deps.settings.assistant_bot, attempt_id):
+            raise Problem("forbidden", "A person's own chat gets no repository", 403)
+        found = token_grants(c, H.actor_id(who.actor), row["org"], deps.settings.github_owner)
+        names = [g["full_name"] for g in found.grants]
+    else:
+        names = R.Reads(c, []).all_ticked(row["org"]).values()
+    granted = next((name for name in names if name.lower() == repo.lower()), None)
+    if not granted or granted.split("/")[0].lower() != row["org"].lower():
+        raise Problem("forbidden", f"You have no access to {repo}", 403)
+    return granted
+
+
 def writes_with_token(c, settings, bot, org, attempt_id=None):
     """{owner/name lowercased: "write" | "read"} the token route would give `bot` this turn (`token_grants`), a
     reviewer bot's write on its own repository only (the reviewer App authors no product commits). None when the turn

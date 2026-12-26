@@ -282,6 +282,24 @@ BUILD_WAIT = "builds at once"
 PLAN_WAIT = "a plan turn limit"
 
 
+# The memory one more turn is taken to need where turns and Pool jobs share a computer's limit.
+TURN_MEMORY = 1024**3
+
+
+def crowded(c, runner):
+    """Whether one more turn beside the Pool jobs on this computer could need more memory than the one limit it holds
+    turns and jobs to (runner-rs/src/turn_limits.rs `tico-work.slice`). The jobs' memory is already promised to them. A
+    computer without that limit, or without jobs, is held by its measured memory alone; one turn always runs."""
+    limit = (readiness_document(runner["readiness"]).get("compute") or {}).get("work_bytes")
+    turns = sum(held(c, runner["id"]).values()) if limit else 0
+    if not turns:
+        return False
+    jobs = c.execute(
+        "SELECT coalesce(sum(memory_gb),0) FROM compute_jobs WHERE state='running' AND runner_id=?", (runner["id"],)
+    ).fetchone()[0]
+    return bool(jobs) and jobs * 1024**3 + (turns + 1) * TURN_MEMORY > limit
+
+
 def build_limit(runner):
     """The most turns this computer may run at once on tasks with a worktree on it: one per BUILD_DISK_BYTES of its
     reported disk, at least BUILD_FLOOR, or BUILD_UNKNOWN without a disk report. Never more than `turn_limit`."""
@@ -605,6 +623,9 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
         waiting(c, aid, PLAN_WAIT, place=place)
         return {'reserved': False, 'waiting': PLAN_WAIT}
+    if not harness_allocated and crowded(c, runner):
+        waiting(c, aid, MEMORY_HOLD, place=place)
+        return {'reserved': False, 'waiting': MEMORY_HOLD}
     capacity = turn_limit(runner)
     # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet. The order
     # decides nothing on a full computer or for a person's turn, so it is read only when it can.

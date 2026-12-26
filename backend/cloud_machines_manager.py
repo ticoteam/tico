@@ -25,6 +25,14 @@ def _CM() -> Any:
     return cloud_machines
 
 
+def _machine_destroyed(c: Any, runner_id: str | None):
+    """HQ confirmed this computer's machine is gone: its Pool jobs may start elsewhere (compute_jobs.lost)."""
+    from . import compute_jobs
+
+    if runner_id:
+        compute_jobs.machine_destroyed(c, runner_id)
+
+
 def _got(row: dict[str, Any] | None) -> dict[str, Any]:
     """`row` where the code reads it, typed: a missing row raises TypeError there, as subscripting None did before the
     split. It keeps the type checker on every read of a row `CM.row` may not find (`_CM()` is untyped)."""
@@ -733,6 +741,8 @@ class Manager:
                     managed = current["burst_managed"]
                     if managed and machine["state"] in CM.DEAD:
                         self.finish_burst_launch(c, current, at, failed=True)
+                    if machine["state"] == "deleted" and current["runner_id"]:
+                        _machine_destroyed(c, current["runner_id"])
                     if CM.burst_key(key) and machine["state"] in CM.DEAD and current["runner_id"]:
                         CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
                         CM.save(c, key, last_error=machine["last_error"])
@@ -893,6 +903,7 @@ class Manager:
         if intent["reason"] == "never_enrolled":
             CM.count_enrollment_failure(c, intent["bot"], intent["machine_id"])
         if intent["runner_id"]:
+            _machine_destroyed(c, intent["runner_id"])
             c.execute("DELETE FROM compute_pool_members WHERE tier=1 AND runner_id=?", (intent["runner_id"],))
             CM.mark_revoked(c, intent["runner_id"], execution=self.execution if CM.burst_key(intent["bot"]) else None)
         current = CM.row(c, intent["bot"])
@@ -1407,6 +1418,7 @@ class Manager:
                         CM.deletion_retry(c, current["machine_id"])
                     else:
                         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
+                        _machine_destroyed(c, current["runner_id"])
                         live = CM.row(c, key)
                         if (
                             cooldown
@@ -1634,6 +1646,7 @@ class Manager:
                 live = CM.row(c, key)
                 # Only the machine HQ said it does not know: a replacement made meanwhile is left alone.
                 if live and live["machine_id"] == current["machine_id"]:
+                    _machine_destroyed(c, live["runner_id"])
                     if burst and live and live["burst_managed"]:
                         self.finish_burst_launch(c, live, at, failed=True)
                     CM.deleted(c, live, CM.H.TICO_ACTOR, replacing=not CM.burst_key(key), execution=self.execution)

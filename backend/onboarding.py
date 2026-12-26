@@ -572,6 +572,9 @@ def config_view(c, settings, who=None):
         value["readiness_listed_models"] = True
         # And a listed model's `legacy` (runner-rs/src/fallback.rs server_takes_listed_legacy).
         value["readiness_listed_legacy"] = True
+        # And what it proved about Pool jobs, with the jobs it holds and the newer capability (`compute`,
+        # `compute_running`, `compute_jobs_v2`; runner-rs/src/fallback.rs server_takes_compute_jobs).
+        value["readiness_compute_jobs"] = True
         # Where a bucket's objects open (TICO_S3_VIEW_URLS): the UI links s3:// URIs, `hub` rewrites them before sending.
         value["s3_view_urls"] = dict(settings.s3_view_urls)
         # Pages and SVG from Tico file hosting: the desktop app follows a frame to this origin, only on its signed
