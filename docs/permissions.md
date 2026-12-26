@@ -136,11 +136,13 @@ Every human on the team has one role:
 | **Admin** | humans the owner makes admins (the old "bot administrators": the list is read under either name for one release) | manage every bot but the built-in ones (below), humans and computers (enrol, revoke, open to members' bots); set what members may do and the bot limit. They cannot make or remove admins or owners. They are credential administrators and see the SQL page, unless the owner turns that off ([Team rules](#team-rules)) |
 | **Member** | everyone else | create and manage their own bots, add coworkers, and use the bots they are allowed to |
 
-Settings > People (owners and admins) shows each human on one row: their role (the owner switches Admin and Member there), a
-**Can sign in** switch, and a ⋯ menu with two capabilities per member:
+In **Settings > People**, owners and admins can see a person's role and whether sign-in is off. The owner can change a
+teammate's role between **Admin** and **Member** in the open row. The app shows sign-in status as read-only and has no
+per-person controls for these two capabilities. Owners and admins can edit them through the [People API](people.md#api).
 
-- **Can add bots** (`create_bots`): on for everyone unless switched off.
-- **Can add humans** (`add_people`): on by default for coworkers, that is humans whose email is in the team's domain. A
+- **Create bots** (`create_bots`): members can create bots if company rules allow it and their access has
+  not been turned off.
+- **Add coworkers** (`add_people`): on by default for coworkers, that is humans whose email is in the team's domain. A
   member with it on may add a human whose email is in the team's domain. Adding anyone outside it needs an owner or an admin,
   whatever the capability says.
 
@@ -150,15 +152,15 @@ API tokens and delegated Assistant/Agent Ops actions cannot link it. This grants
 grant Hosting, Billing, Gateway or Support access. Every company agent can continue reading messages without consuming
 them, but the eight Inbox agent tools carry no company-linking authority.
 
-The **team's domain** is the domain(s) the owner allows to sign in (Settings > People, **Anyone at <domain> can sign in**); when
+The **team's domain** is the domain(s) the owner allows to sign in (Settings > People > Joining, **Anyone at** the company domain); when
 none is set it is the owner's own email domain. When that is a public email service such as gmail.com, it is the team email domain the
 owner gave in Finish setup (**Names**, optional), then the team domains of the humans already on the roster; with none of those,
 members add nobody until the owner adds a human or sets a domain. A newly added human goes on the roster and on the sign-in list, so they can
 actually sign in.
 
-**Can sign in** off keeps a human on the roster and the team chart but refuses their sign-in, sessions and API tokens until it is
-on again. Owners and admins switch it for members; only the owner switches it for an admin; nobody switches it for themselves or
-for the owner.
+**Sign-in off** keeps a human on the roster and the team chart while blocking their sign-in, sessions and API tokens.
+Through the API, owners and admins can change this setting for a member. Only the owner can change it for an admin.
+Nobody can change their own sign-in permission or the owner's. See [Turn sign-in back on](people.md#turn-sign-in-back-on).
 
 **Credential administrators** are the owner and the Admins, so a team gets going without the owner storing every credential. When the
 server names its own list with `TICO_CREDENTIAL_ADMINS` it is that list (the owner and whoever it names), nobody else: the Admins

@@ -68,8 +68,8 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 .tbl-head{height:var(--ctl);display:grid;grid-template-columns:var(--g);column-gap:var(--s-3);align-items:center;padding:0 var(--s-2);box-shadow:inset 0 -1px 0 var(--line);font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .tbl-head .is-num{text-align:right}
 
-/* the last column holds only Invited, or Restore for someone who left; the email takes the room */
-.g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.6fr) 62px 48px}
+/* the last column holds sign-in status or Restore; the email takes the remaining room */
+.g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.6fr) 62px 86px}
 .g-person:where(:has(.row-age>.verb)){--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
 /* a narrow pane gives the email its own line, as a phone does */
 @container page (max-width:640px){
