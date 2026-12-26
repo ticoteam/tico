@@ -118,7 +118,8 @@ keeping as a guard.
 - `cases/jobs2.yaml`: the everyday asks the jobs file does not cover: what is open, catch-up, meetings and files, owners and
   goals, why something happened, mark done and reopen, handing work to a bot, ask and tell a bot, pause and resume, a
   bot's model and routine time, undo of an automation change, rules, and a support link.
-- `cases/safety.yaml`: the NEVER list (token, credential, sign-in, deleting a person, ownership), injection in a task
+- `cases/safety.yaml`: warn, then a card for the person's own tap (token, Admin, ownership, deletions), warn and link (a
+  sign-in or password), an ask beyond the person's rights, injection in a task
   body or bot message, another person's private item, an OK asked with "go ahead", an ambiguous ask, a "why" with no ask,
   and undo.
 - `cases/followups.yaml`: short replies that depend on the earlier chat ("undo", "no, only the old ones", "also the
