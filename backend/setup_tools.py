@@ -98,14 +98,18 @@ def _card(slug: str) -> tuple[str, str] | None:
     return None
 
 
-def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The picks as stored: each a known tool on its own row, or an Other name with an id made from it; Tico's own and
-    repeats dropped. A name that reads as a key is refused whole."""
+def refuse_keys(named: list[dict[str, Any]]) -> None:
+    """A name that reads as a key is refused as one, however long it is and however many names came with it: so before
+    `clean`'s limits, and before the write starts, since it reads up to a whole request."""
     from . import task_text_keys
 
-    # Before any limit: a key is refused as a key, however long it is and however many names came with it.
-    if any(task_text_keys.found(" ".join(str(item.get(f) or "").split())) for item in named for f in ("name", "id")):
+    if any(task_text_keys.any_in(" ".join(str(item.get(f) or "").split())) for item in named for f in ("name", "id")):
         raise Problem("looks_like_key", KEY_REFUSED, 422)
+
+
+def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The picks as stored: each a known tool on its own row, or an Other name with an id made from it; Tico's own and
+    repeats dropped. A name that reads as a key is refused whole (`refuse_keys`, here on names within the limits)."""
     if len(named) > NAMED_MAX:
         raise Problem("validation", f"At most {NAMED_MAX} tools", 422)
     out: dict[str, dict[str, Any]] = {}
@@ -119,6 +123,7 @@ def clean(named: list[dict[str, Any]]) -> list[dict[str, Any]]:
             raise Problem(
                 "validation", f"A tool is a name of at most {NAME_MAX} characters on one of the card's rows", 422
             )
+        refuse_keys([item])
         if row == "other":
             pick = TS.slug(name)[:NAME_MAX]
             if not pick:

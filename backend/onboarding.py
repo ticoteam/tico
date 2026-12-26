@@ -834,6 +834,12 @@ class Onboarding:
         H.event(c, who.actor, "onboarding.saved", "", {"selected": sorted(selected)})
         return self.view(c, who)
 
+    def refuse_tool_keys(self, who, body):
+        """Before `name_tools`' write starts: a key among the names (setup_tools.refuse_keys), told to the owner alone."""
+        self._owner(who)
+        if not body.skip:
+            setup_tools.refuse_keys([item.model_dump() for item in body.named])
+
     def name_tools(self, c, who, body):
         """Setup's "What tools do you use?" step: Done with the names, or Skip (backend/setup_tools.py)."""
         self._owner(who)

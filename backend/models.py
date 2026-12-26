@@ -1247,7 +1247,7 @@ class OnboardingDraft(Contract):
 
 class SetupToolName(Contract):
     """One tool the owner named in setup's "What tools do you use?" step: a card tool (`id` from its row) or an Other
-    name (`id` empty, made from the name). Names only. No length limit here: setup_tools.clean checks for a key first,
+    name (`id` empty, made from the name). Names only. No length limit here: setup_tools.refuse_keys runs first,
     then NAME_MAX, so a key is refused as a key however long the text around it. The request's own size limit holds."""
 
     id: str = Field(default="", max_length=40)

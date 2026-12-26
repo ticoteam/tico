@@ -69,6 +69,11 @@ def found(text: str) -> list[dict[str, Any]]:
     return [{"rule": i["rule"], "start": i["start"], "end": i["end"]} for i in secret_drop.scan(text)]
 
 
+def any_in(text: str) -> bool:
+    """Whether `found` would find a key, stopping at the first."""
+    return secret_drop.holds(text)
+
+
 def _strings(value: Any, path: str = "") -> list[tuple[str, str]]:
     """Each string in a JSON body with the field it sits in (`note`, `answer.value`): every field, so a text field a
     route adds later is checked too. Keys of an object are names, not text."""
