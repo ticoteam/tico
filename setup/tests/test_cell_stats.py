@@ -17,6 +17,7 @@ import pytest
 from backend import flight, flight_file, migrations
 from setup import cell, cell_stats as cs
 from setup.cell import Result
+from setup.tests.helpers.cell import before_run
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = 1_793_361_600.0  # 2026-10-30T12:00:00Z
@@ -1010,16 +1011,14 @@ def test_profile_runs_py_spy_on_the_server_by_its_host_pid_and_ranks_its_stacks(
     (data / "server.pid").write_text("57")
     fake_process(box, 4100, 1)
     fake_process(box, 4150, 57)
-    run = box.run
 
-    def spy(argv, timeout=20, cwd=None):
+    def spy(argv):
         if argv[0].endswith("/py-spy"):
             box.calls.append(list(argv))
             Path(argv[argv.index("--output") + 1]).write_text(stacks)
             return Result(0)
-        return run(argv, timeout, cwd)
 
-    box.run = spy
+    before_run(box, spy)
     stacks = ""
     r = cs.run_tool(box, "profile", {"company": "boatyard", "seconds": 10})
     assert r["ok"] and "(0 samples" in r["output"] and len(r["output"].splitlines()) == 1  # an idle server
@@ -1289,10 +1288,7 @@ def test_push_prunes_once_an_hour_from_the_core_it_runs_from(box):
 def test_a_full_disk_still_pushes_and_prunes(box, monkeypatch):
     enrolled(box)
     pruned = []
-    real = box.run
-    box.run = lambda argv, timeout=20, cwd=None: (
-        pruned.append(argv) or Result(0, '{"ok": true}\n') if argv[-1] == "prune" else real(argv, timeout, cwd)
-    )
+    before_run(box, lambda argv: pruned.append(argv) or Result(0, '{"ok": true}\n') if argv[-1] == "prune" else None)
 
     def full(*a, **k):
         raise OSError(28, "No space left on device")
