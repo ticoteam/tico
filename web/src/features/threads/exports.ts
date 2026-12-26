@@ -26,5 +26,6 @@ export {
   type UpdateTab,
   type Cadence,
   type LatestUpdates,
+  type MissedUpdate,
 } from './queries';
 import { lazyRetry } from '@/kit/lazyRetry';
