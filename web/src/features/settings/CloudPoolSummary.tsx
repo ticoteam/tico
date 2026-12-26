@@ -59,9 +59,9 @@ function isSelected(open: string | undefined, runnerId: string | null | undefine
   return !!runnerId && (open === runnerId || open === `computer:${runnerId}`);
 }
 
-function MachineRow({ b, selected, draining, blocked }: { b: CloudPoolBase; selected: boolean; draining?: boolean; blocked?: string }) {
-  const stateLabel = STATES[b.state] ?? b.state;
-  const quiet = b.state !== 'running' && b.state !== 'Online';
+function MachineRow({ b, selected, draining, blocked, paused }: { b: CloudPoolBase; selected: boolean; draining?: boolean; blocked?: string; paused?: boolean }) {
+  const stateLabel = paused ? 'Paused' : STATES[b.state] ?? b.state;
+  const quiet = paused || b.state !== 'running' && b.state !== 'Online';
   const hasDisk = b.disk_free_pct !== null;
   const usedPct = hasDisk ? Math.max(0, Math.min(100, 100 - b.disk_free_pct!)) : 0;
   const warn = !!b.problem || b.low_disk;
@@ -372,7 +372,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
         const healthy = pool.members.some((m) => m.online && !m.draining) || cloud?.health === 'healthy';
         const row = (m: PoolComputer) => (
           <MachineRow key={m.runner_id} b={bases.get(m.runner_id) ?? reading(m, byId.get(m.runner_id))}
-            draining={m.draining} blocked={m.blocked} selected={isSelected(open, m.runner_id)} />
+            draining={m.draining} blocked={m.blocked} paused={byId.get(m.runner_id)?.turns_at_once === 0} selected={isSelected(open, m.runner_id)} />
         );
         return (
           <section key={pool.id} className="cpool-card" aria-label={pool.name} data-target={pool.is_default ? 'setting:cloud-pool' : `pool:${pool.id}`}>
@@ -400,7 +400,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
                 const cls = `row g-cpool-base${selected ? ' is-selected' : ''}`;
                 const content = <>
                   <RowName title={o.label} provider={o.provider} runtime={o.runtime} />
-                  <span className="row-cell cpool-live">Overflow</span>
+                  <span className="row-cell cpool-live">{o.runner_id && byId.get(o.runner_id)?.turns_at_once === 0 ? 'Paused' : 'Overflow'}</span>
                   <span className="cpool-disk">Temporary burst</span>
                   <span className="row-fig">{o.guests} visiting</span>
                   {o.runner_id && <Icon name="panel" />}

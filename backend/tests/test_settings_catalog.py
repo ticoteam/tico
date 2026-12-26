@@ -69,6 +69,16 @@ def test_every_place_the_server_and_tico_name_is_on_the_screen():
     assert not wrong, "\n".join(wrong)
 
 
+def test_record_settings_link_to_the_named_record():
+    assert settings_catalog.link_for(ENTRY("people.person.add_people"), target={"person": "kim"}) == (
+        "#/person/kim/settings"
+    )
+    assert settings_catalog.link_for(ENTRY("bot.fallback"), target={"bot": "acme-agent"}) == "#/bot/acme-agent/settings"
+    assert settings_catalog.link_for(ENTRY("computer.turns_at_once"), target={"computer": "test-runner"}) == (
+        "#/settings/computers?open=computer:test-runner"
+    )
+
+
 def _owner(via="botops"):
     return SimpleNamespace(role="owner", via=via, actor="human:ana-test")
 

@@ -5,6 +5,7 @@ import { configQuery, meQuery, selfHosted } from '@/data';
 import { ModulesSettings } from '@/features/modules/exports';
 import { IssueSyncSettings } from '@/features/sync/exports';
 import { AddAgentButton } from '@/features/team/exports';
+import { agentsQuery, computersQuery, machineLabel } from '@/features/team/routing';
 import { Empty } from '@/kit/Empty';
 import { Search } from '@/kit/Field';
 import { Link as To } from '@/kit/Link';
@@ -140,13 +141,34 @@ function useLanding(part: string | undefined, ready: boolean) {
   }, [part, ready, navigate]);
 }
 
+function useSettingPlaces(q: string, admin: boolean, billing: boolean): Place[] {
+  const hits = findPlaces(q, admin, billing);
+  const wants = (kind: Place['forEach']) => hits.some((h) => h.forEach === kind);
+  const people = useQuery({ ...accessQuery, enabled: wants('person') }).data?.people;
+  const agents = useQuery({ ...agentsQuery, enabled: wants('agent') }).data;
+  const computers = useQuery({ ...computersQuery, enabled: wants('computer') }).data;
+  const targets = {
+    person: (people ?? []).filter((p) => p.role === 'member' && !p.left).map((p) => ({ id: p.id, name: p.name })),
+    agent: (agents ?? []).filter((a) => a.my_access?.read !== false).map((a) => ({ id: a.slug, name: a.display_name ?? a.slug })),
+    computer: (computers ?? []).map((c) => ({ id: c.id, name: machineLabel(c.label || c.id) })),
+  };
+  return hits.flatMap((hit) => {
+    const kind = hit.forEach;
+    if (!kind || !targets[kind].length) return [hit];
+    return targets[kind].map(({ id, name }) => ({
+      name: `${hit.name} · ${name}`,
+      to: kind === 'computer' ? `${hit.to}?open=computer:${encodeURIComponent(id)}` : `/team/${encodeURIComponent(id)}?tab=settings`,
+    }));
+  });
+}
+
 function Results({ hits, at, onPick }: { hits: Place[]; at: number; onPick: () => void }) {
   if (hits.length === 0) return <Empty icon="search" title="No settings found" />;
   return (
     <Section name="Results" count={hits.length}>
       {hits.map((h, i) => (
         <To
-          key={h.to}
+          key={`${h.to}:${h.name}`}
           href={h.to}
           className={i === at ? 'row set-link is-selected' : 'row set-link'}
           aria-current={i === at ? 'true' : undefined}
@@ -221,7 +243,7 @@ export function SettingsPage({
   const searching = !!q.trim();
   const admin = useAdminAccess();
   const billing = useBilling();
-  const hits = findPlaces(q, admin === true, billing);
+  const hits = useSettingPlaces(q, admin === true, billing);
   // The result the arrow keys are on; Enter opens it (the first when none is).
   const results = useRef<HTMLDivElement>(null);
   const keys = (e: KeyboardEvent) => {

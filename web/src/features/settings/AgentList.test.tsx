@@ -1026,6 +1026,43 @@ describe('Settings › Agents › a computer', () => {
 });
 
 describe('Settings › Computers', () => {
+  it('keeps the saved turn limit when a pause is cancelled or refused', async () => {
+    serve((url) => {
+      if (url === '/api/v2/operations') return ok({ computers: [{ ...MACHINES[0], turns_at_once: 12, turn_limit: 12 }] });
+      if (url.endsWith('/turns-at-once')) return { status: 403, body: { error: { code: 'forbidden', detail: 'Only admins may pause it' } } };
+      return undefined;
+    });
+    show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
+    const limit = await screen.findByRole('combobox', { name: 'Turns at once' });
+    const pause = async () => {
+      fireEvent.click(limit);
+      const option = await screen.findByRole('option', { name: 'Pause' });
+      fireEvent.pointerDown(option, { pointerType: 'mouse' });
+      fireEvent.click(option);
+      return within(await screen.findByRole('alertdialog', { name: 'Pause this computer?' }));
+    };
+    fireEvent.click((await pause()).getByRole('button', { name: 'Cancel' }));
+    expect(sent.filter((r) => r.url.endsWith('/turns-at-once'))).toHaveLength(0);
+    fireEvent.click((await pause()).getByRole('button', { name: 'Pause' }));
+    expect(await screen.findByText('Only admins may pause it')).toBeTruthy();
+    expect(limit.textContent).toBe('12');
+  });
+
+  it('reads a paused computer for a member without offering its turn limit editor', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:p1', role: 'member' });
+    serve((url) => {
+      if (url === '/api/v2/access') return { status: 403, body: {} };
+      if (url === '/api/v2/operations') return ok({ computers: [{ ...MACHINES[0], turns_at_once: 0, turn_limit: 0 }] });
+      return undefined;
+    });
+    show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
+    const row = await screen.findByRole('link', { name: /^Shared One/ });
+    expect(within(row).getByText('Paused')).toBeTruthy();
+    const panel = within(await screen.findByRole('complementary', { name: 'Shared One' }));
+    expect(panel.getAllByText('Paused')).toHaveLength(2);
+    expect(panel.queryByRole('combobox', { name: 'Turns at once' })).toBeNull();
+  });
+
   it('lists each active computer once with its reported kind, state, version and agent count @s1075', async () => {
     const computers = [
       { id: 'r1', label: 'Shared One', cloud_machine: { shared: true }, online: true, version: '0.0.9', bots: ['a1', 'b2'] },

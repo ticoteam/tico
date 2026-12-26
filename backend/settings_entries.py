@@ -24,6 +24,7 @@ GENERAL, PEOPLE, COMPUTERS, AGENTS, PROVIDERS, ACCOUNT, SECURITY = (
     for section in ("General", "People", "Computers", "Agents", "Providers", "Account", "Security")
 )
 REPOS, GATEWAY, TOKENS = GENERAL + " > Repositories", PROVIDERS + " > Tico Gateway", ACCOUNT + " > API tokens"
+PERSON_PERMISSIONS = "The person's page > Info > Permissions"
 RULES, BUDGETS = "Alignment > Rules > Defaults", "Alignment > Access & Budgets"
 SYSTEM_JOBS, HOOKS_IN = "Automations > Routines > System jobs", "Automations > Routines > Webhooks"
 APPS = "Library > Apps"
@@ -410,25 +411,27 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "people.person.create_bots",
-        "A person may create agents",
-        PEOPLE,
+        "Can create agents",
+        PERSON_PERMISSIONS,
         "admin",
         "confirm",
         "POST",
         "access/humans/{person}",
         "create_bots",
         card=_card("people"),
+        target_card="#/person/{person}/settings",
     ),
     S(
         "people.person.add_people",
-        "A person may add people",
-        PEOPLE,
+        "Can add people",
+        PERSON_PERMISSIONS,
         "admin",
         "confirm",
         "POST",
         "access/humans/{person}",
         "add_people",
         card=_card("people"),
+        target_card="#/person/{person}/settings",
     ),
     S(
         "people.person.left",
@@ -654,13 +657,14 @@ ENTRIES = TEAM_RULES + [
     S(
         "computer.turns_at_once",
         "Turns at once",
-        COMPUTERS,
+        COMPUTERS + " > The computer's panel",
         "admin",
         "direct",
         "POST",
         "computers/{computer}/turns-at-once",
         value="json",
-        card=_card("devices"),
+        card=_card("computers"),
+        target_card="#/settings/computers?open=computer:{computer}",
     ),
     S(
         "computer.browser_exit",
@@ -803,14 +807,15 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.fallback",
         "Fallback model",
-        AGENT_PAGE,
+        AGENT_PAGE + " > Info",
         "bot",
         "direct",
         "POST",
         "bots/{bot}/fallback",
         "fallback",
         "text",
-        _card("bots"),
+        _card("agents"),
+        target_card="#/bot/{bot}/settings",
     ),
     S(
         "bot.task_model",

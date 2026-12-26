@@ -26,6 +26,7 @@ import type { Tab } from './actions';
 import { ComputerPage } from './ComputerPage';
 import { bareId, historyOf, managedPipelines, modelLine, ownedStages, ownedThings, runFigures, startOfWeek, teamOf, type HistLine } from './model';
 import { ModelPicker } from './ModelPicker';
+import { FallbackModel } from './FallbackModel';
 import { OwnsRow } from './Owns';
 import { PaidBy } from './PaidBy';
 import { ReposSection } from './Repos';
@@ -548,6 +549,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
               <LabelValue label="Model" onEdit={manage ? () => setEditing('model') : undefined}>
                 {row ? modelLine(row, models?.models) : ''}
               </LabelValue>
+              <FallbackModel key={slug} agent={row} detail={detail.data} models={models} />
               {!row?.agent && <PaidBy bot={botId} />}
               <LabelValue label="Budgets">
                 <Link href={`/permissions?tab=caps&scope=${encodeURIComponent(`bot:${slug}`)}`}>Open in Access & Budgets</Link>

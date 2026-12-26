@@ -12,6 +12,7 @@ import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
 import { poolsQuery } from './queries';
+import { ComputerTurnLimit } from './ComputerTurnLimit';
 import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 // The Settings kind has no panel prop (List and Record do); the slot itself draws it beside the page.
@@ -25,7 +26,8 @@ const SCREEN: { value: Mode; label: string }[] = [
   { value: 'control', label: 'Control' },
 ];
 
-export function computerState(c: { online: boolean; restarting?: unknown }): string {
+export function computerState(c: Pick<Computer, 'online' | 'restarting' | 'turns_at_once'>): string {
+  if (c.turns_at_once === 0) return 'Paused';
   return c.restarting ? 'Restarting' : c.online ? 'Online' : 'Offline';
 }
 
@@ -137,6 +139,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
           <Facts label={label}>
             <LabelValue label="State">{computerState(c)}</LabelValue>
             <LabelValue label="Kind">{computerKind(c)}</LabelValue>
+            <ComputerTurnLimit computer={c} admin={admin} />
             {admin && !autoOverflow && (!c.cloud_machine || c.cloud_machine.shared) && <Membership computer={c} />}
             {c.cloud_machine?.size && <LabelValue label="Size">{c.cloud_machine.size}</LabelValue>}
             {c.cloud_machine?.placement && <LabelValue label="Place">{c.cloud_machine.placement}</LabelValue>}

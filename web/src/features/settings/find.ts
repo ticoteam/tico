@@ -14,6 +14,7 @@ export interface Place {
   to: string;
   /** Only an owner or admin may change it. */
   admin?: boolean;
+  forEach?: 'person' | 'agent' | 'computer';
 }
 
 const SECTION_WORDS: Record<SectionId, string> = {
@@ -46,6 +47,10 @@ export const SETTINGS: readonly Place[] = [
   line('general', 'page-owners', 'Page owners', '', 'admin'),
   line('general', 'repositories', 'Repositories', 'github git code', 'admin'),
   line('general', 'privacy', 'Privacy', 'share stats usage count telemetry', 'admin'),
+  { name: 'Can add people', to: '/settings/people', admin: true, forEach: 'person' },
+  { name: 'Can create agents', to: '/settings/people', admin: true, forEach: 'person' },
+  { name: 'Fallback model', to: '/settings/agents', forEach: 'agent' },
+  { name: 'Turns at once', to: '/settings/computers', forEach: 'computer' },
   line('people', 'joining', 'Who can join', 'sign up domain', 'admin'),
   line('people', 'directory-sync', 'Directory sync', 'google workspace microsoft entra azure okta scim sso', 'admin'),
   line('agents', 'defaults', 'Default models', 'new agent meetings', 'admin'),

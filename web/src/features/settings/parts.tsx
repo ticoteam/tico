@@ -113,7 +113,7 @@ export function SwitchLine({
   disabled,
 }: {
   label: string;
-  detail?: string;
+  detail?: ReactNode;
   checked: boolean;
   onChange: (on: boolean) => void;
   target?: string;

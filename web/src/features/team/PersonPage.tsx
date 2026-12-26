@@ -1,9 +1,10 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { useAction } from '@/actions';
+import { refusalFor, useAction } from '@/actions';
 import { configQuery, meQuery, useActorIdentity, useActors, type Actor } from '@/data';
 import { nodePlanQuery, PlanChip } from '@/features/alignment/exports';
 import { goalLink, goalsTreeQuery } from '@/features/company/exports';
+import { SwitchLine } from '@/features/settings/exports';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
@@ -11,6 +12,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Row, TaskRow } from '@/kit/Row';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { toast } from '@/kit/Toast';
 import { FiguresStrip, Record as RecordPage, Section } from '@/pagekinds';
 import { useNeedsYou } from '@/features/tasks/routing';
 import { bareId, slackTitle, startOfMonth, teamOf } from './model';
@@ -24,8 +26,10 @@ import {
   openTasksQuery,
   peopleQuery,
   reachLine,
+  setMemberPermission,
   slackQuery,
   teammateAccessQuery,
+  type AccessPerson,
   type SlackThread,
 } from './queries';
 
@@ -175,6 +179,41 @@ const PERMISSIONS = [
   { value: 'admin', label: 'Admin' },
 ];
 
+function MemberPermissions({ person, companyAllowsAgents }: { person: AccessPerson; companyAllowsAgents: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const change = async (field: 'create_bots' | 'add_people', enabled: boolean) => {
+    setSaving(true);
+    try {
+      await setMemberPermission(person.id, field, enabled);
+    } catch (error) {
+      toast(refusalFor(error, "Couldn't save permission"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="member-permissions">
+      <SwitchLine
+        label="Can create agents"
+        target="setting:member-create-agents"
+        checked={companyAllowsAgents && person.create_bots === true}
+        disabled={saving || !companyAllowsAgents}
+        detail={!companyAllowsAgents && (
+          <>Off in <Link href="/rules?panel=defaults">Company defaults</Link> under “Members add agents and keys”.</>
+        )}
+        onChange={(on) => void change('create_bots', on)}
+      />
+      <SwitchLine
+        label="Can add people"
+        target="setting:member-add-people"
+        checked={person.add_people === true}
+        disabled={saving}
+        onChange={(on) => void change('add_people', on)}
+      />
+    </div>
+  );
+}
+
 function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: Head }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
@@ -232,6 +271,9 @@ function PersonSettings({ actor, id, head }: { actor: Actor; id: string; head: H
                 action={admin && role.role !== 'owner' && !self ? 'people.setRole' : undefined}
                 input={(r) => ({ person: id, role: r })}
               />
+            )}
+            {admin && role?.role === 'member' && (
+              <MemberPermissions key={id} person={role} companyAllowsAgents={access?.rules?.members_add_bots_and_keys !== false} />
             )}
             {reach?.you?.manage && (
               <LabelValue label="Access" onEdit={() => setEditing('access')}>

@@ -53,7 +53,11 @@ def refused_naming_the_sizes(answer):
 
 def test_a_fallback_keeps_its_own_window_and_a_size_off_the_list_is_refused(api, small_window):
     ops_on_sonnet(api)
-    assert set_fallback(api, {**NEON, "compact_at": 300_000})["fallback"]["compact_at"] == 300_000
+    assert get(api, "bots/ops")["fallback"] is None
+    changed = set_fallback(api, {**NEON, "compact_at": 300_000})
+    assert changed["fallback"]["compact_at"] == 300_000
+    detail = get(api, "bots/ops")
+    assert (detail["fallback"], detail["revision"]) == (changed["fallback"], changed["revision"])
     assert saved_fallback(api)["compact_at"] == 300_000
     refused_naming_the_sizes(set_fallback(api, {**NEON, "compact_at": 350_000}, expected=422))
     assert saved_fallback(api)["compact_at"] == 300_000

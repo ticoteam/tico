@@ -2,6 +2,7 @@ import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import type { BotFallbackSetting } from '@/api/schema';
 import { useAction } from '@/actions';
 import { useDirectory } from '@/data';
 import { Button } from '@/kit/Button';
@@ -10,7 +11,7 @@ import { FoldButton } from '@/kit/SectionHead';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { effortLabel, modelName, needsNewerCodex, pickable, routeTo, startEffort } from './model';
-import { agentQuery, COMPACT_AT, computersQuery, modelsQuery, type AgentRow } from './queries';
+import { agentQuery, COMPACT_AT, computersQuery, modelsQuery, type AgentRow, type FallbackPick } from './queries';
 import './team.css';
 
 const COMPACT = [
@@ -25,26 +26,28 @@ const COMPACT = [
 export function ModelPicker({
   agent,
   also = [],
+  fallback,
   open,
   onOpenChange,
 }: {
   agent: AgentRow;
   /** The computer's "All agents" row: the same pick for these too. */
   also?: readonly AgentRow[];
+  fallback?: { saved: BotFallbackSetting | null; onSave: (pick: FallbackPick) => void };
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const { data } = useQuery({ ...modelsQuery, enabled: open });
-  const detail = useQuery({ ...agentQuery(agent.slug), enabled: open && !also.length }).data;
+  const detail = useQuery({ ...agentQuery(agent.slug), enabled: open && !fallback && !also.length }).data;
   // The computer the agents are on ("All agents" are all on one): a model its Codex is too old for is marked.
   const computer = useQuery({ ...computersQuery, enabled: open }).data?.find((c) => c.id === agent.machine?.runner_id);
   const codex = computer?.readiness?.runtimes?.codex;
   const apply = useAction('agents.setModel');
   const compactAt = useAction('agents.setCompact');
   // A batch starts with no harness chosen, so each agent stays on its own unless one is picked.
-  const [harness, setHarness] = useState(also.length ? '' : (agent.harness ?? ''));
-  const [model, setModel] = useState(agent.model || agent.resolved_model || '');
-  const [effort, setEffort] = useState(agent.reasoning_effort ?? '');
+  const [harness, setHarness] = useState(fallback ? fallback.saved?.harness ?? '' : also.length ? '' : agent.harness ?? '');
+  const [model, setModel] = useState(fallback ? fallback.saved?.model ?? '' : agent.model || agent.resolved_model || '');
+  const [effort, setEffort] = useState(fallback ? fallback.saved?.reasoning_effort ?? '' : agent.reasoning_effort ?? '');
   const [more, setMore] = useState(false);
   const [compact, setCompact] = useState<string | null>(null);
   const savedCompact = detail?.compact_at ? String(detail.compact_at) : '';
@@ -59,13 +62,16 @@ export function ModelPicker({
     ...(all.every((a) => own(a) === own(agent)) ? { harness: own(agent) } : {}),
     ...(all.every((a) => modelOf(a) === modelOf(agent)) ? { model: modelOf(agent) } : {}),
   };
-  const { models: usable, harnesses } = pickable(data, { ...keep, managed: also.length > 0 });
-  const models = usable.filter((m) => !harness || !m.harnesses || m.harnesses.includes(harness));
+  const { models: usable, harnesses } = pickable(data, fallback ? { managed: true } : { ...keep, managed: also.length > 0 });
+  const selectedHarness = fallback && !harnesses.some((h) => h.id === harness) ? '' : harness;
+  const models = usable.filter((m) => !selectedHarness || !m.harnesses || m.harnesses.includes(selectedHarness));
   const chosen = models.find((m) => m.id === model);
   const efforts = chosen?.efforts ?? [];
 
   // A new model starts at its own default, never an effort carried over from another model.
-  const saved = also.length ? {} : { model: modelOf(agent), effort: agent.reasoning_effort };
+  const saved = fallback
+    ? { model: fallback.saved?.model, effort: fallback.saved?.reasoning_effort }
+    : also.length ? {} : { model: modelOf(agent), effort: agent.reasoning_effort };
   const pickHarness = (h: string) => {
     setHarness(h);
     const fits = usable.filter((m) => !m.harnesses || m.harnesses.includes(h));
@@ -84,8 +90,20 @@ export function ModelPicker({
   // A turn under way keeps the model it started on: the person is told before Apply that the change waits for the next.
   const busy = useDirectory((d) => moving.some((a) => !!d.byId[a.id]?.working)) ?? false;
   const compactChanged = compactNow !== savedCompact;
+  const fallbackHarness = selectedHarness || (chosen && harnesses.find((h) => !chosen.harnesses || chosen.harnesses.includes(h.id))?.id);
+  const sameFallbackModel = fallback?.saved?.model === model && fallback?.saved?.harness === fallbackHarness;
+  const canSaveFallback = !!chosen && !!fallbackHarness && (!sameFallbackModel || effort !== fallback?.saved?.reasoning_effort);
   const save = async () => {
     onOpenChange(false);
+    if (fallback) {
+      if (fallbackHarness) fallback.onSave({
+        harness: fallbackHarness,
+        model,
+        ...(effort ? { effort } : {}),
+        ...(sameFallbackModel && fallback.saved?.compact_at != null ? { compact_at: fallback.saved.compact_at } : {}),
+      });
+      return;
+    }
     // Both edits advance the same configuration revision. The model change must use the revision from compact-at.
     if (compactChanged) {
       const result = await compactAt.run({ slug: agent.slug, at: compactNow ? Number(compactNow) : null });
@@ -102,13 +120,13 @@ export function ModelPicker({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Model"
+      title={fallback ? "Fallback model" : "Model"}
       actions={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!model || (modelChanged ? !chosen : !compactChanged)}
+            disabled={fallback ? !canSaveFallback : !model || (modelChanged ? !chosen : !compactChanged)}
             onClick={() => save()}
           >
             Apply
@@ -119,7 +137,7 @@ export function ModelPicker({
       {harnesses.length > 1 && (
         <div className="f">
           <span className="f-label">Harness</span>
-          <Segmented className="is-fill" label="Harness" options={harnesses.map((h) => ({ value: h.id, label: h.name }))} value={harness} onValueChange={pickHarness} />
+          <Segmented className="is-fill" label="Harness" options={harnesses.map((h) => ({ value: h.id, label: h.name }))} value={selectedHarness} onValueChange={pickHarness} />
         </div>
       )}
       <div className="f">
@@ -132,7 +150,7 @@ export function ModelPicker({
                 <Radio.Root value={m.id} className="radio-box" />
                 <span className="mp-name">{modelName(m.label)}</span>
                 {update && <em title={`${computer?.label ?? 'Its computer'} has Codex ${update.installed}: update Codex there to run this model`}>Needs Codex {update.min}</em>}
-                {m.id === data?.default?.model && <em>Default</em>}
+                {!fallback && m.id === data?.default?.model && <em>Default</em>}
               </label>
             );
           })}
@@ -144,13 +162,13 @@ export function ModelPicker({
           <Segmented className="is-fill" label="Effort" options={['', ...efforts].map((e) => ({ value: e, label: effortLabel(e) }))} value={effort} onValueChange={setEffort} />
         </div>
       )}
-      {busy && (
+      {!fallback && busy && (
         <p className="mp-note" role="note">
           {also.length ? 'Agents working now finish their turn on their current model;' : `${agent.display_name || 'This agent'} is working now: this turn finishes on its current model;`} the new default model applies from the next turn (task overrides keep their own).
         </p>
       )}
-      {!also.length && <FoldButton name="More" open={more} onToggle={() => setMore(!more)} />}
-      {more && !also.length && <Select label="Compact" options={COMPACT} value={compactNow} onValueChange={setCompact} />}
+      {!fallback && !also.length && <FoldButton name="More" open={more} onToggle={() => setMore(!more)} />}
+      {!fallback && more && !also.length && <Select label="Compact" options={COMPACT} value={compactNow} onValueChange={setCompact} />}
     </Dialog>
   );
 }

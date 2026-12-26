@@ -162,7 +162,10 @@ SCHEMAS.update(
                     "type": ["object", "null"],
                     "description": "On a shared copy: the original's session settings",
                 },
-                "fallback": {"type": ["object", "null"], "description": "On a shared copy: the original's fallback"},
+                "fallback": {
+                    "type": ["object", "null"],
+                    "description": "The stored fallback, inherited on shared copies",
+                },
                 "temp": "b",
                 "output_style": {"enum": ["Concise", "Explanatory", "Learning", "Proactive", None]},
                 "verbosity": {"enum": ["low", "medium", "high", None]},
@@ -211,6 +214,10 @@ SCHEMAS.update(
             },
             required=["slug", "display_name", "state", "owners", "access"],
         ),
+        "BotFallbackSetting": obj(
+            {"harness": "s", "model": "s", "reasoning_effort": "s", "runtime": "s", "compact_at": "i"},
+            required=["harness", "model", "reasoning_effort", "runtime"],
+        ),
         "BotDetail": obj(
             {
                 "id": {
@@ -236,6 +243,8 @@ SCHEMAS.update(
                     "type": ["integer", "null"],
                     "description": "Its settings' revision (null with none saved): a definition write sends it back",
                 },
+                "shared_from": {"type": "string", "description": "The original bot id for a shared copy, else empty"},
+                "fallback": {"oneOf": [ref("BotFallbackSetting"), {"type": "null"}]},
                 "compact_at": {
                     "type": ["integer", "null"],
                     "description": "For a caller who can read it: where its conversation compacts, in tokens",

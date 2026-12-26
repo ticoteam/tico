@@ -123,7 +123,7 @@ function settingsAddress(tab: string, card: string, q: URLSearchParams): string 
   if (!section) return '/settings'; // the old app opened General for a name it did not know
   if (section === 'limits') return '/limits';
   const who = q.get('who');
-  if (section === 'providers') return at('/settings/providers', { open: q.get('open') });
+  if (section === 'providers' || section === 'computers') return at(`/settings/${section}`, { open: q.get('open') });
   return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who: who.startsWith('bot:') ? 'agents' : 'people' } : {});
 }
 

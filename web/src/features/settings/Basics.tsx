@@ -292,6 +292,11 @@ function PersonOpen(props: { p: AccessPerson; mayEdit: boolean; youOwn: boolean;
             (ROLE[p.owner ? 'owner' : p.role] ?? p.role)
           )}
         </Line>
+        {p.role === 'member' && (
+          <Line label="Permissions">
+            <Link to="/team/$who" params={{ who: p.id }} search={{ tab: 'settings' }}>Open person settings</Link>
+          </Line>
+        )}
         <LabelValue label="Signs in">{p.sign_in ? 'Yes' : 'Not yet'}</LabelValue>
       </Facts>
       {((mayEdit && !p.owner) || mayHand || myEmail) && (

@@ -24,7 +24,7 @@ from . import (
 )
 from . import runner_online
 from .bot_rows import BotRows
-from .harnesses import output_style, resolve_harness, verbosity
+from .harnesses import normalize_fallback, output_style, resolve_harness, verbosity
 from .settings_admin import SettingsAdmin, compact_at as compact_at_of
 from .store import H, P, Problem, repo_url
 from .api_contract import api_v2
@@ -184,9 +184,10 @@ def _bot_view(
                     "runtime": declared.get("runtime") or "",
                     "effort": declared.get("reasoning_effort") or "",
                     "session": declared.get("session"),
-                    "fallback": declared.get("fallback"),
                 }
             )
+        if level["read"] and needs("fallback"):
+            row["fallback"] = declared.get("fallback")
         row.update(
             {
                 "description": config["description"] or "",
@@ -488,6 +489,7 @@ def bot_detail(request: Request, deps: Injected, bot: str):
         )
         if config and level["read"]:
             value["goals"] = config["goals"] or ""
+            value["fallback"] = normalize_fallback(value.get("fallback"))
         if level["read"]:
             value["cant_run"] = _cant_run(c, bot, who)
             # What stops its queued work, in the chat's words with the claim's code and fix (#3967 AC-9).
