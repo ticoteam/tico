@@ -1783,11 +1783,21 @@ const BUILD: &[&str] = &[
 ];
 
 pub fn build_file(name: &str) -> bool {
+    let (parent, file) = name.rsplit_once('/').unwrap_or(("", name));
+    if parent.split('/').any(|p| p == ".tanstack") {
+        // Without --directory, Git reports a nested repository as one entry ending in a slash.
+        return !file.is_empty();
+    }
     let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
     parts.iter().any(|p| BUILD.contains(p) || p.ends_with(".egg-info") || p.ends_with(".pyc"))
         || parts.windows(2).any(|w| w[0] == ".terraform" && (w[1] == "providers" || w[1] == "plugin-cache"))
         // Tauri regenerates `gen/schemas`; `gen/apple` and `gen/android` hold mobile projects and signing files, and a bare `gen` may be source.
         || parts.windows(2).any(|w| w[0] == "gen" && w[1] == "schemas")
+        // The API and ty generators own only these files, not the contents of their parent directories.
+        || matches!(
+            (parent.rsplit('/').next().unwrap_or_default(), file),
+            (_, "routeTree.gen.ts") | ("api", "schema.d.ts") | (".ty", "baseline.json")
+        )
 }
 
 /// fnmatch of a lowercased file name against `.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `*.p12`.
@@ -4627,7 +4637,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_merged_tree_holding_only_files_the_checks_write_is_removed() {
+    async fn finished_checkout_cleanup_removes_generated_files_and_preserves_other_work() {
         let folder = temp_folder("generated-only");
         let (workspace, remote, clone) = (
             folder.0.join("workspace"),
@@ -4659,10 +4669,13 @@ mod tests {
                 clone.to_str().unwrap(),
             ],
         );
-        // The repository's rules for the two files its checks write, committed on main.
         std::fs::write(
             clone.join(".gitignore"),
-            "/ruff-baseline.toml\n/ui/types/api.d.ts\n",
+            concat!(
+                "/ruff-baseline.toml\n/ui/types/api.d.ts\n",
+                "/web/src/routeTree.gen.ts\n/web/.tanstack/\n/web/src/api/schema.d.ts\n/.ty/baseline.json\n",
+                "/.env.local\n/notes.txt\n/web/src/schema.d.ts\n",
+            ),
         )
         .unwrap();
         std::fs::write(clone.join("file"), "base\n").unwrap();
@@ -4691,9 +4704,23 @@ mod tests {
             ],
         );
         // The task's pull request is merged and its branch is pushed; the checks left only their ignored files.
-        std::fs::create_dir_all(path.join("ui/types")).unwrap();
-        std::fs::write(path.join("ruff-baseline.toml"), "[lint]\n").unwrap();
-        std::fs::write(path.join("ui/types/api.d.ts"), "export {};\n").unwrap();
+        sh(&path, &["push", "-q", "origin", "tico/12345678-build"]);
+        let generated = [
+            "ruff-baseline.toml",
+            "ui/types/api.d.ts",
+            "web/src/routeTree.gen.ts",
+            "web/.tanstack/tmp/routes",
+            "web/src/api/schema.d.ts",
+            ".ty/baseline.json",
+        ];
+        let write_generated = || {
+            for name in generated {
+                let file = path.join(name);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "generated\n").unwrap();
+            }
+        };
+        write_generated();
         assert_eq!(
             sh(&path, &["status", "--porcelain"]),
             "",
@@ -4714,6 +4741,81 @@ mod tests {
         .unwrap();
         assert_eq!(state, "removed");
         assert!(!path.exists());
+
+        sh(
+            &base,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                path.to_str().unwrap(),
+                "tico/12345678-build",
+            ],
+        );
+        write_generated();
+        for name in [".env.local", "notes.txt", "web/src/schema.d.ts"] {
+            let file = path.join(name);
+            std::fs::write(&file, "keep me\n").unwrap();
+            let error = act(&workspace, &mut row, "remove", &test_env(), &[], || async {
+                true
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error.text(), "kept: ignored files", "{name}");
+            assert_eq!(sh(&path, &["status", "--porcelain"]), "", "{name}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me\n");
+            for name in generated {
+                assert_eq!(
+                    std::fs::read_to_string(path.join(name)).unwrap(),
+                    "generated\n",
+                    "{name}",
+                );
+            }
+            std::fs::remove_file(file).unwrap();
+        }
+
+        // A closed task's tracked edits still go to the snapshot before the checkout is removed.
+        std::fs::write(path.join("file"), "unsaved edit\n").unwrap();
+        let state = act(&workspace, &mut row, "remove", &test_env(), &[], || async {
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(state, "removed");
+        assert!(!path.exists());
+        let wip = wip_branch(&Value::Object(row));
+        assert_eq!(
+            sh(&remote, &["show", &format!("{wip}:file")]),
+            "unsaved edit"
+        );
+        assert_eq!(sh(&remote, &["show", "tico/12345678-build:file"]), "base");
+        assert_eq!(
+            sh(
+                &remote,
+                &["diff", "--name-only", "tico/12345678-build", &wip]
+            ),
+            "file"
+        );
+    }
+
+    #[test]
+    fn finished_checkout_cleanup_matches_only_the_generated_directory_or_files() {
+        assert!(build_file("web/.tanstack/tmp/routes"));
+        assert!(build_file("routeTree.gen.ts"));
+        for name in [
+            "web/.tanstack",
+            "web/.tanstack/",
+            "web/.tanstack/nested/",
+            "web/.tanstack/node_modules/nested/",
+            "web/src/routeTree.gen.ts/notes.txt",
+            "web/src/api/nested/schema.d.ts",
+            "web/src/api/schema.d.ts/notes.txt",
+            ".ty/notes.txt",
+            ".ty/nested/baseline.json",
+            ".ty/baseline.json/notes.txt",
+        ] {
+            assert!(!build_file(name), "{name}");
+        }
     }
 
     #[tokio::test]

@@ -919,6 +919,40 @@ fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[tokio::test]
+async fn session_cleanup_keeps_a_nested_repository_in_the_tanstack_cache() {
+    let tmp = Tmp::new();
+    let (projects, main) = bot_checkout(&tmp.0);
+    std::fs::write(main.join(".git/info/exclude"), "/web/.tanstack/\n").unwrap();
+    let env = turn_env(&tmp.0, &[]);
+    let session = sessions::path_for(&projects, "ops", "nested");
+    assert_eq!(
+        sessions::ensure(&main, &session, "nested", &env)
+            .await
+            .unwrap()
+            .1,
+        ""
+    );
+    let nested = session.join("web/.tanstack/nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    sh(&nested, &["init", "-q"]);
+    let draft = nested.join("draft.txt");
+    std::fs::write(&draft, "local commit").unwrap();
+    sh(&nested, &["add", "draft.txt"]);
+    sh(&nested, &["commit", "-qm", "Local work"]);
+    std::fs::write(&draft, "uncommitted edit").unwrap();
+
+    let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
+    let snapshot = sessions::save_session_wip(&session, &admin, "nested", &env).await;
+    assert!(
+        matches!(&snapshot, Err(crate::gitrun::Fault::Io(message)) if message == "session contains a nested repository"),
+        "{snapshot:?}"
+    );
+    assert!(!sessions::remove(&main, &session, "nested", &env).await);
+    assert_eq!(sh(&nested, &["show", "HEAD:draft.txt"]), "local commit");
+    assert_eq!(std::fs::read_to_string(draft).unwrap(), "uncommitted edit");
+}
+
+#[tokio::test]
 async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_its_work() {
     let tmp = Tmp::new();
     let (projects, main) = bot_checkout(&tmp.0);
@@ -1362,7 +1396,14 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
             main.to_str().unwrap(),
         ],
     );
-    std::fs::write(main.join(".gitignore"), "node_modules/\nnotes/\n").unwrap();
+    std::fs::write(
+        main.join(".gitignore"),
+        concat!(
+            "node_modules/\nnotes/\n",
+            "/web/src/routeTree.gen.ts\n/web/.tanstack/\n/web/src/api/schema.d.ts\n/.ty/baseline.json\n",
+        ),
+    )
+    .unwrap();
     sh(&main, &["add", ".gitignore"]);
     sh(&main, &["commit", "-qm", "ignore"]);
     sh(&main, &["push", "-q", "origin", "HEAD:main"]);
@@ -1378,8 +1419,17 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
         );
     }
     // Pushed and clean, or holding only a build folder: they go, branch and all.
-    std::fs::create_dir_all(make("built").join("node_modules/pkg")).unwrap();
-    std::fs::write(make("built").join("node_modules/pkg/index.js"), "x").unwrap();
+    for name in [
+        "node_modules/pkg/index.js",
+        "web/src/routeTree.gen.ts",
+        "web/.tanstack/tmp/routes",
+        "web/src/api/schema.d.ts",
+        ".ty/baseline.json",
+    ] {
+        let file = make("built").join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "generated\n").unwrap();
+    }
     // A change, a commit no remote has, or a file a turn kept out of Git: they stay.
     std::fs::write(make("changed").join("AGENT.md"), "# edited\n").unwrap();
     std::fs::write(make("ahead").join("work.md"), "w\n").unwrap();
