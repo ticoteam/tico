@@ -112,6 +112,8 @@ Open the link in your browser: Tico's setup chat opens.
   every other setting stays as it is. Running it again never adds a computer.
 - If the computer cannot start, Tico keeps running and the installer says how to add it from **Settings > Computers >
   Add computer**. A default runner that already serves another Tico server on this computer is left as it is.
+- If a new Tico tab stays blank, close another Tico tab. Over plain http a browser keeps at most six connections to one
+  address, and each open Tico tab uses one. An install over HTTPS with HTTP/2 does not have this limit.
 
 A local install has no public address, and it can still link to your Tico company (**Settings > General > Tico company**,
 with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico models and billing. It shows there as
