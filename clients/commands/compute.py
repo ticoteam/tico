@@ -23,7 +23,7 @@ RUN = {
     "hours": {"type": "number", "description": "Hours it may run (1, at most 24)"},
     "docker": {
         "type": "boolean",
-        "description": "It needs Docker: only a computer that keeps Docker under a memory limit takes it. Run containers as your own user (--user) so the files they leave can be deleted",
+        "description": "It needs Docker: only a Tico machine, or a computer that keeps Docker under a memory limit, takes it. Run containers as your own user (--user) so the files they leave can be deleted",
     },
     "restartable": {
         "type": "boolean",

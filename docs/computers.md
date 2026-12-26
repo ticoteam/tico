@@ -434,10 +434,12 @@ tico compute stop <job>
 - One computer runs at most four jobs, one of them with `--docker`. One agent or person runs at most three at once, one
   of them with `--docker`, and whoever has the fewest running goes first.
 - `--docker` sends the job to a computer that keeps Docker under a memory limit of its own, with its daemon's containers
-  in `tico-docker.slice`. Where no computer of the Pool does, the job waits and says so. Compose projects are named
-  `tico-<job>`: Tico removes them, and anything labelled `tico.job=<job>`, when the job ends. Anything else the job
-  leaves in Docker closes that computer to Docker jobs, with a **Docker jobs** warning in Health, until it is removed.
-  Use `--user "$(id -u):$(id -g)"`: files root leaves in the job's folder cannot be deleted.
+  in `tico-docker.slice`. A Tico machine whose image does not set that limit yet takes them too, one at a time, with
+  nothing capping what its containers use. Where no computer of the Pool does either, the job waits and says so.
+  Compose projects are named `tico-<job>`: Tico removes them, and anything labelled `tico.job=<job>`, when the job
+  ends. Anything else the job leaves in Docker closes that computer to Docker jobs, with a **Docker jobs** warning in
+  Health, until it is removed. Use `--user "$(id -u):$(id -g)"`: files root leaves in the job's folder cannot be
+  deleted.
 - On a computer with systemd, agents' turns and jobs share one memory limit (`tico-work.slice`, 90% of its memory less
   what Docker has), and swap is off for them. A job without `--docker` also has to be unable to reach Docker, with
   `sudo` included; once one computer of the Pool passes both checks, such jobs go only to computers that do.
@@ -458,6 +460,7 @@ tico compute stop <job>
 - A job whose computer is not heard from for 30 minutes ends **failed** the same way, `--restartable` or not, since it may
   still be running there. One that had not begun goes to another computer.
 - A job gets no Tico token and no saved credential. It runs as the same system user as the agents' turns.
+- An agent starts jobs as itself. Agent Ops and a person's Assistant cannot start one in that person's name.
 - An agent uses only its own Pool, and sees only its own jobs. Owners and admins can use any Pool with `--pool`.
   Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.
 - Jobs and their files are deleted seven days after they end.

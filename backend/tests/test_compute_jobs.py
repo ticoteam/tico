@@ -3,11 +3,14 @@
 import base64
 import time
 
+import pytest
+
 from backend import bot_settings, performance
 from backend import compute_jobs as CJ
 from backend.execution import DRAINING_SQL
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, runner, setup_attempt
+from backend.tests.helpers.assistant import assistant_turn, turn_message
 from backend.tests.helpers.pools import sample
 
 GB = 1024**3
@@ -460,6 +463,7 @@ def test_runner_job_payload_receipt_replay_and_fencing(api, monkeypatch):
     monkeypatch.setattr(CJ, "_now", lambda: at + CJ.GONE_SECONDS - 5)
     proved(api, holder, running=[listed[1]])
     monkeypatch.undo()
+    keeper.last = at + CJ.GONE_SECONDS  # this server looked the whole time
     keeper.one_pass(at + CJ.GONE_SECONDS + 5)
     assert ended(api, moving) == ("failed", CJ.UNKNOWN)
     assert shown(api, twice)["state"] == "running"
@@ -573,6 +577,132 @@ def test_private_repo_ref_job_fetches_authorized_sha_without_credentials(api, mo
         c.execute("DELETE FROM bot_repo_access WHERE bot='ops'")
     post(api, path, held, token=only["token"], expected=403)
     assert len(minted) == 1, "an access taken away since stops the fetch"
+
+
+def connected(api, monkeypatch):
+    """GitHub is connected with one ticked repository, which agent ops reads. Returns what tokens were asked for."""
+    service, minted = api.app.state.github_app, []
+
+    def mint(names, permissions, **more):
+        minted.append(names)
+        return "ghs_synthetic", H.shift(H.now(), seconds=3600), names, False, False
+
+    monkeypatch.setattr(service, "row", lambda c=None: {"slug": "test-app", "org": "Acme"})
+    monkeypatch.setattr(service, "mint_reachable", mint)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO repositories(id,full_name,enabled,updated_at) VALUES(?,'Acme/product',1,?)",
+            (H.new_id(), H.now()),
+        )
+        bot_settings.update(c, "ops", {"repo_access_mode": "chosen"})
+        c.execute("UPDATE bot_config SET repo='Acme/bot-ops' WHERE bot='ops'")
+        c.execute("INSERT INTO bot_repo_access VALUES('ops','Acme/product','write')")
+    return minted
+
+
+def test_nobody_starts_a_job_by_the_grants_of_the_person_an_agent_works_for(api, monkeypatch):
+    from backend import github_app, route_policy
+    from backend.auth import Identity
+    from backend.store import Problem
+
+    pool(api, "only")
+    connected(api, monkeypatch)
+    private = {"repo": "Acme/product", "ref": "a" * 40}
+    assert ask(api, **private)["repo"] == "Acme/product", "the person reads it themself"
+    _, turn = assistant_turn(api, "ana-test")
+    for cited in ({}, {"X-Tico-On-Behalf-Of": turn_message(api, turn)}):
+        for body in ({"command": "true"}, {"command": "true", **private}):
+            answer = api.post("/api/v2/compute/jobs", json=body, headers={**headers(turn["token"]), **cited})
+            assert answer.status_code == 403, answer.text
+    assert route_policy.assistant_verdict("POST", "/api/v2/compute/jobs", {"command": "true"}) == "person"
+    # Agent Ops for a person, a person's Assistant, and its page request, which names no agent.
+    acts = Identity("human:ana", "owner", via="botops", task_actor="bot:botops", attempt_id=turn["id"])
+    assistant = Identity("human:ana", "owner", via="assistant", task_actor="bot:assistant", attempt_id=turn["id"])
+    for who in (acts, assistant, Identity("human:ana", "owner", via="assistant", attempt_id=turn["id"])):
+        with pytest.raises(Problem) as refused:
+            CJ.own_ask(who)
+        assert refused.value.status == 403
+    CJ.own_ask(Identity("human:ana", "owner"))
+    CJ.own_ask(Identity("bot:ops", "bot", task_actor="bot:ops", attempt_id="a1"))
+    # The repository check stands on its own: a job kept from such a chat is refused its token as well.
+    state = api.app.state
+    with state.store.read() as c, pytest.raises(Problem) as refused:
+        github_app.job_repo(c, state.github_app, state.deps, assistant, turn["id"], "Acme/product")
+    assert "own chat" in str(refused.value)
+
+
+def test_an_agent_paused_or_kept_apart_since_it_asked_gets_no_repository_token(api, monkeypatch):
+    (only,) = pool(api, "only")
+    minted = connected(api, monkeypatch)
+    proved(api, only)
+    _, _, attempt = setup_attempt(api)
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("INSERT OR REPLACE INTO bot_pools(bot,pool_id,updated_at) VALUES('ops','default',?)", (H.now(),))
+    job = ask(api, token=attempt["token"], repo="Acme/product", ref="a" * 40)
+    path = f"runners/compute/{job['id']}/repo-token"
+    held = {"assigned_at": shown(api, job)["assigned_at"]}
+
+    def fetch(expected):
+        return post(api, path, held, token=only["token"], expected=expected)
+
+    assert fetch(200)["token"] == "ghs_synthetic"
+    for state in ("paused", "archived"):
+        with store.transaction() as c:
+            c.execute("UPDATE bots SET state=? WHERE id='ops'", (state,))
+        fetch(403)
+    with store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE id='ops'")
+        kept = bot_settings.read(c, "ops").get("harness")
+        bot_settings.update(c, "ops", {"harness": "pi"})
+    fetch(403)
+    with store.transaction() as c:
+        bot_settings.update(c, "ops", {"harness": kept})
+    fetch(200)
+    assert len(minted) == 2
+
+
+def test_a_machine_that_no_longer_waits_for_a_job_takes_none_of_its_actors_turns(api):
+    (only,) = pool(api, "only")
+    sample(api, only, free_disk=20)
+    post(api, "pools", {"name": "Other"})
+    jobs = [ask(api) for _ in range(CJ.RUNNING_PER_ACTOR)]
+    for job in jobs:
+        change(api, job, woke="_shared")
+    assert ask(api, pool="other")["reason"] == CJ.OWN_TURN, "a machine was woken for each of the three"
+    look(api)
+    assert [shown(api, j)["woke"] for j in jobs] == [None] * 3, "no machine keeps a place for them"
+    free = ask(api, pool="other")
+    assert free["reason"] == "Waiting for a computer that can run jobs", "so they hold up nothing elsewhere"
+    change(api, jobs[0], woke="_shared")
+    sample(api, only)
+    look(api)
+    assert [(r["state"], r["woke"]) for r in (shown(api, j) for j in jobs)] == [("running", None)] * 3
+    # It already waits for its actor's turn, and still lets go of a machine and of the wait that adds one.
+    look(api)
+    assert ended(api, free) == ("queued", CJ.OWN_TURN)
+    change(api, free, woke="_shared", short_at=H.now())
+    look(api)
+    row = shown(api, free)
+    assert (row["reason"], row["woke"], row["short_at"]) == (CJ.OWN_TURN, None, None)
+
+
+def test_a_server_that_slept_does_not_end_the_jobs_it_heard_nothing_of(api, monkeypatch):
+    (only,) = pool(api, "only")
+    proved(api, only)
+    job = ask(api)
+    report(api, only, job, starting=True, assigned_at=shown(api, job)["assigned_at"])
+    at = [CJ._now()]
+    monkeypatch.setattr(CJ, "_now", lambda: at[0])
+    keeper = CJ.Upkeep(api.app.state.store)
+    keeper.one_pass()
+    at[0] += CJ.GONE_SECONDS + 1
+    keeper.one_pass()
+    assert ended(api, job)[0] == "running", "nobody was there to hear its computer"
+    for _ in range(CJ.GONE_SECONDS // CJ.LOOK + 1):
+        at[0] += CJ.LOOK
+        keeper.one_pass()
+    assert ended(api, job) == ("failed", CJ.UNKNOWN), "awake that long, silence counts"
 
 
 def test_an_agent_hears_in_its_chat_once_that_its_job_is_stuck_and_again_when_it_ends(api):

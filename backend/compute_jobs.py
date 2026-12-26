@@ -19,9 +19,11 @@
   actor with the fewest running is served first. A computer reports its load late, so each job just given to it also
   counts CPU_PER_JOB of its CPU.
 - A job without Docker prefers the computers that proved it is kept in their memory slice and out of Docker (PLAIN); a
-  Docker job runs only where Docker has a memory limit of its own (runner-rs/src/job_probes.rs).
+  Docker job runs only where Docker has a memory limit of its own, or on a Tico machine whose image does not set that
+  limit yet (`takes_docker`, runner-rs/src/job_probes.rs).
 - A `repo` at a `ref` is one the actor reads by its own grants. The runner fetches it with a token for that alone
-  (`repo_token`); the job never sees the token.
+  (`repo_token`); the job never sees the token. Nobody starts a job for somebody else (`own_ask`): it would run by the
+  other one's grants.
 - The agent that asked is woken, on the task or in the chat it asked from, when its job ends and once when it has
   waited STUCK_SECONDS, so it can ask for less or say what it needs.
 - An agent whose own turns need more room asks to move (`moves`): the same queue finds the computer, the move happens once
@@ -201,18 +203,29 @@ def unpacked(text):
     return data
 
 
-def pool_for(c, deps, who, asked):
-    """The Pool a job may use: an agent's own, or for an admin the one they name."""
-    if who.role != "bot":
-        return pools.find(c, asked or "default")
+def own_ask(who):
+    """Refuse a call an agent makes in a person's name: the person's Pools and repositories are not the agent's."""
+    if (who.task_actor and who.task_actor != who.actor) or (who.role != "bot" and who.attempt_id):
+        raise Problem("forbidden", "An agent runs jobs as itself, never for the person it is working for", 403)
+
+
+def shares_user(c, bot):
+    """Refuse an agent whose turns are kept apart from the others: a job as the shared bot user reaches more."""
     from clients import harness_manifests
 
     from . import gateway_connection
 
-    bot = who.actor.removeprefix("bot:")
     config = bot_settings.read(c, bot)
     if harness_manifests.of(config).get("isolated_user") or gateway_connection.is_tico(config.get("model")):
         raise Problem("forbidden", "This agent's runs are kept apart from the others, so it cannot run jobs", 403)
+
+
+def pool_for(c, deps, who, asked):
+    """The Pool a job may use: an agent's own, or for an admin the one they name."""
+    if who.role != "bot":
+        return pools.find(c, asked or "default")
+    bot = who.actor.removeprefix("bot:")
+    shares_user(c, bot)
     own = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
     if not own:
         raise Problem("conflict", "This agent is not in a Pool; an admin can place it in one", 409)
@@ -220,6 +233,13 @@ def pool_for(c, deps, who, asked):
     if asked and asked not in (found["id"], found["slug"]):
         raise Problem("forbidden", "An agent runs jobs only on its own Pool", 403)
     return found
+
+
+def takes_docker(m):
+    """Whether this computer takes Docker jobs: its runner says so. One too old to say is taken at its Docker's word on a
+    Tico machine, whose Docker serves this company alone; on any other computer it is not."""
+    says = (m.get("doc") or {}).get("compute") or {}
+    return pool_scheduler.docker(m) and (says.get("docker") is True if says else bool(m["tier"]))
 
 
 def room(c, pid, at):
@@ -279,7 +299,7 @@ def room(c, pid, at):
                 "plain": CAPABILITY in speaks and PLAIN in speaks,
                 "fetches": bool(says),
                 "closing": bool(says.get("closing")),
-                "capped_docker": pool_scheduler.docker(m) and says.get("docker") is True,
+                "capped_docker": takes_docker(m),
                 "docker_bytes": says.get("docker_bytes") or 0,
                 "work_bytes": says.get("work_bytes") or 0,
                 "jobs": len(commands),
@@ -330,7 +350,7 @@ def unfit(m, job):
     memory = job["memory_gb"] * GB
     if why := refusal(m, memory, job["disk_gb"] * GB):
         return why
-    if job["docker"] and memory > m["docker_bytes"]:
+    if job["docker"] and m["docker_bytes"] and memory > m["docker_bytes"]:
         return "memory"
     if m["work_bytes"] and (
         m["jobs_memory"] + memory > m["work_bytes"] / 2
@@ -369,8 +389,7 @@ def wants_machine(c, pool):
     size = size_of(CM.sizes(c, provider), name)
     memory, disk = memory_of(size) / 2, (size.get("disk_gb") or 0) * GB * FRESH_DISK
     docker = any(j["docker"] for j in jobs) and any(
-        m["tier"] and pool_scheduler.docker(m) and ((m.get("doc") or {}).get("compute") or {}).get("docker") is True
-        for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
+        m["tier"] and takes_docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
     )
     fit = (
         j for j in jobs if j["memory_gb"] * GB <= memory and j["disk_gb"] * GB <= disk and (docker or not j["docker"])
@@ -646,7 +665,8 @@ def place(c, pid, execution=None):
         if turns.full(job):
             # Its own jobs hold it up, so it keeps no machine awake and is no reason to add one.
             c.execute(
-                "UPDATE compute_jobs SET reason=?,woke=NULL,short_at=NULL WHERE id=? AND reason<>?",
+                """UPDATE compute_jobs SET reason=?,woke=NULL,short_at=NULL
+                WHERE id=? AND (reason<>? OR woke IS NOT NULL OR short_at IS NOT NULL)""",
                 (OWN_TURN, job["id"], OWN_TURN),
             )
             continue
@@ -672,6 +692,9 @@ def place(c, pid, execution=None):
                 c.execute("UPDATE compute_jobs SET woke=? WHERE id=?", (rest["member"]["key"], job["id"]))
                 take(rest, job)
             turns.count(job)
+        elif job["woke"] and not job["moves"]:
+            # No machine holds a place for it any more. A move keeps its machine up until the agent's turn ends.
+            c.execute("UPDATE compute_jobs SET woke=NULL WHERE id=?", (job["id"],))
         since = (job["short_at"] or now) if lacks and (chosen or not rest) else None
         if since != job["short_at"]:
             c.execute("UPDATE compute_jobs SET short_at=? WHERE id=?", (since, job["id"]))
@@ -693,7 +716,8 @@ def place(c, pid, execution=None):
             continue
         best = fits[0]
         c.execute(
-            "UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,started_at=NULL,reason='' WHERE id=?",
+            """UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,started_at=NULL,woke=NULL,reason=''
+            WHERE id=?""",
             (best["id"], H.now(), job["id"]),
         )
         take(best, job)
@@ -720,6 +744,7 @@ class Upkeep:
         at = _now() if at is None else at
         if at - self.last > 4 * LOOK:  # this server slept: no computer could check in meanwhile
             self.since = at
+            heard.clear()
         self.last = at
         with self.store.read() as c:
             if not c.execute(
@@ -840,6 +865,7 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
     from . import github_app
 
     who = request.state.identity
+    own_ask(who)
     mine(deps, who)
     files = keep(request, unpacked(body.files_base64), "input.tar.gz") if body.files_base64 else None
     # The files' digest stands for them in the retry receipt, so a retry is matched without hashing the bytes again.
@@ -1041,6 +1067,10 @@ def repo_token(request: Request, job: str, body: ComputeFetch, deps: Injected):
             else SimpleNamespace(role="bot", actor=row["actor"])
         )
         mine(deps, asked_by)
+        if row["bot"]:
+            if (H.bot(c, row["bot"]) or {}).get("state") != "active":
+                raise Problem("forbidden", "The agent that asked for this job is paused or archived", 403)
+            shares_user(c, row["bot"])
         repo = github_app.job_repo(c, service, deps, asked_by, row["attempt_id"], row["repo"])
     value, expires, _, cached, _ = cast(
         tuple, service.mint_reachable([repo], github_app.READ_PERMISSIONS, include_cache_status=True)
