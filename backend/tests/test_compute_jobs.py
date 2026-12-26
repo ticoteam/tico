@@ -30,6 +30,28 @@ def pool(api, *labels):
     return made
 
 
+def proved(api, r, *, running=(), **says):
+    """A beat of a runner that proved a plain job is kept apart, and that its Docker has a limit of its own."""
+    says = {"plain": True, "docker": True, "work_bytes": 14 * GB, "docker_bytes": 6 * GB, **says}
+    exec_ = {"ok": True, "seconds": 0.1, "error": "", "checked_at": H.now()}
+    return beat(
+        api,
+        r,
+        capabilities=[CJ.CAPABILITY, *([CJ.PLAIN] if says["plain"] else [])],
+        readiness={"schema_version": 1, "container_exec": exec_, "compute": says},
+        compute_running=[{"id": j["id"], "assigned_at": j["assigned_at"]} for j in running],
+    )["compute_jobs"]
+
+
+def report(api, r, job, expected=200, **said_):
+    return post(api, "runners/compute/" + job["id"], {"state": "running", **said_}, token=r["token"], expected=expected)
+
+
+def ended(api, job):
+    row = get(api, "compute/jobs/" + job["id"])
+    return row["state"], row["reason"]
+
+
 def look(api, *, up=True):
     """One pass of the server's loop; `up`: it has been there long enough to know a computer is gone."""
     keeper = CJ.Upkeep(api.app.state.store)
@@ -63,7 +85,9 @@ def test_the_least_busy_computer_with_room_runs_it_and_its_files_come_back(api):
     job = ask(api, about="Count the listings", files_base64=sent, memory_gb=4)
     assert (job["state"], job["computer"], job["name"]) == ("running", "idle", "python3")
     assert beat(api, busy)["compute_jobs"] == []
-    assert beat(api, idle)["compute_jobs"] == [{"id": job["id"], "stop": False}]
+    terms = {"docker": False, "disk_gb": 5.0, "restartable": False, "repo": None, "ref": None}
+    terms["assigned_at"] = shown(api, job)["assigned_at"]
+    assert beat(api, idle)["compute_jobs"] == [{"id": job["id"], "stop": False, **terms}]
     path = "runners/compute/" + job["id"]
     get(api, path, token=busy["token"], expected=404)
     assert get(api, path, token=idle["token"]) == {
@@ -71,14 +95,15 @@ def test_the_least_busy_computer_with_room_runs_it_and_its_files_come_back(api):
         "command": "python3 count.py",
         "memory_gb": 4.0,
         "hours": 1.0,
+        **terms,
         "files_base64": sent,
     }
     assert post(api, path, {"state": "running", "starting": True}, token=idle["token"]) == {"stop": False}
     out = base64.b64encode(b"output").decode()
     end = {"state": "done", "exit_code": 0, "log": "42\n", "output_base64": out}
     assert post(api, path, end, token=idle["token"]) == {"stop": True}
-    shown = get(api, "compute/jobs/" + job["id"])
-    assert (shown["state"], shown["exit_code"], shown["log"], shown["starts"]) == ("done", 0, "42", 1)
+    result = get(api, "compute/jobs/" + job["id"])
+    assert (result["state"], result["exit_code"], result["log"], result["starts"]) == ("done", 0, "42", 1)
     assert get(api, f"compute/jobs/{job['id']}/output")["output_base64"] == out
     assert beat(api, idle)["compute_jobs"] == []
 
@@ -114,13 +139,14 @@ def test_a_job_that_needs_docker_goes_only_where_docker_works(api):
     assert (waiting["docker"], waiting["state"], waiting["reason"]) == (
         True,
         "queued",
-        "Waiting for Docker on a computer",
+        CJ.NO_DOCKER,
     )
-    for r, ok in ((plain, False), (docker, True)):
-        exec_ = {"ok": ok, "seconds": 0.1, "error": "", "checked_at": H.now()}
-        beat(api, r, readiness={"schema_version": 1, "container_exec": exec_})
+    # Docker answers on both, and only one keeps it under a memory limit.
+    proved(api, plain, plain=False, docker=False)
+    proved(api, docker, plain=False)
     look(api)
     assert get(api, "compute/jobs/" + waiting["id"])["computer"] == "docker"
+    assert ended(api, ask(api, docker=True, token="ben-test")) == ("queued", "Waiting for Docker on a computer")
     assert ask(api)["computer"] == "plain"
 
 
@@ -134,7 +160,7 @@ def test_a_low_or_old_computer_gets_none(api):
 def test_a_lost_computer_gives_its_job_back_and_repeated_restarts_end_it(api):
     lost, other = pool(api, "lost", "other")
     sample(api, other, turns=9)
-    job = ask(api)
+    job = ask(api, restartable=True)
     assert job["computer"] == "lost"
     unheard(api, lost)
     look(api, up=False)
@@ -155,7 +181,7 @@ def test_stop_reaches_the_computer_and_a_waiting_job_stops_at_once(api):
     path = "runners/compute/" + job["id"]
     post(api, path, {"state": "running", "starting": True}, token=only["token"])
     assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "running"
-    assert beat(api, only)["compute_jobs"] == [{"id": job["id"], "stop": True}]
+    assert [(j["id"], j["stop"]) for j in beat(api, only)["compute_jobs"]] == [(job["id"], True)]
     post(api, path, {"state": "stopped"}, token=only["token"])
     assert post(api, f"compute/jobs/{job['id']}/stop", {})["state"] == "stopped", "a second stop changes nothing"
     assert get(api, "compute/jobs/" + job["id"])["state"] == "stopped"
@@ -268,38 +294,285 @@ def said(api, job, words):
         ]
 
 
-def test_a_job_whose_computer_fills_up_starts_again_where_there_is_room(api):
+def test_disk_overrun_stops_only_offender_without_inflating_bystanders(api):
     full, other = pool(api, "full", "other")
-    sample(api, other, turns=9)
-    job = ask(api, disk_gb=30)
-    assert job["computer"] == "full"
-    path = "runners/compute/" + job["id"]
-    filled = {"state": "failed", "reason": "Its computer ran short of disk space"}
-    post(api, path, {"state": "running", "starting": True}, token=full["token"])
-    change(api, job, stuck_at=H.now())
-    # Its newest reading is still from before the job filled it.
-    assert post(api, path, filled, token=full["token"]) == {"stop": True}
-    moved = get(api, "compute/jobs/" + job["id"])
-    assert (moved["state"], moved["computer"], moved["disk_gb"], moved["ended_at"]) == ("running", "other", 60.0, None)
-    post(api, f"runners/compute/{job['id']}", filled, token=other["token"])
-    # The first computer may have room by now. Only the one it just left is passed over, and only for a while.
-    change(api, job, disk_gb=5)
-    look(api)
-    assert get(api, "compute/jobs/" + job["id"])["computer"] == "full"
-    change(api, job, starts=CJ.MAX_STARTS)
-    post(api, path, filled, token=full["token"])
-    ended = get(api, "compute/jobs/" + job["id"])
-    assert (ended["state"], ended["reason"]) == ("failed", "Its computer ran short of disk space")
+    for r in (full, other):
+        proved(api, r)
+    sample(api, other, cpu=99)
+    offender = ask(api, disk_gb=30, restartable=True)
+    bystander = ask(api, disk_gb=30, restartable=True, token="ben-test")
+    # A Docker job's own folder is small: what fills the disk is its images, which nothing measures as its own.
+    docker = ask(api, disk_gb=30, docker=True, restartable=True)
+    assert {j["computer"] for j in (offender, bystander, docker)} == {"full"}
+    sample(api, other)
+    for job in (offender, bystander, docker):
+        report(api, full, job, starting=True, assigned_at=shown(api, job)["assigned_at"])
+    change(api, offender, stuck_at=H.now())
+    over = {"state": "failed", "reason": "It used 41 GB of disk", "failure_kind": "disk_quota"}
+    assert report(api, full, offender, **over) == {"stop": True}
+    row = shown(api, offender)
+    # Its newest reading is still from before the job filled it, so the job goes elsewhere all the same.
+    assert (row["state"], row["runner_id"], row["disk_gb"], row["ended_at"]) == (
+        "running",
+        other["runner_id"],
+        60.0,
+        None,
+    )
+    pressed = {
+        "state": "failed",
+        "reason": "Its computer ran short of disk space",
+        "failure_kind": "host_disk_pressure",
+    }
+    report(api, full, docker, **pressed)
+    row = shown(api, docker)
+    assert (row["state"], row["disk_gb"], row["added"]) == ("running", 30.0, 1)
+    change(api, docker, state="queued", short_at=H.shift(H.now(), seconds=-CJ.STUCK_SECONDS - 60))
+    with api.app.state.store.transaction() as c:
+        assert CJ.wants_machine(c, CJ.pools.find(c, "default")) is None, "pressure on a computer buys no other one"
+    change(api, docker, state="stopped", ended_at=H.now())
+    row = shown(api, bystander)
+    assert (row["state"], row["runner_id"], row["disk_gb"], row["starts"]) == ("running", full["runner_id"], 30.0, 1)
+    # The computer it left may have room by now: only the one it just left is passed over, and only for a while.
+    report(api, other, offender, starting=True, assigned_at=shown(api, offender)["assigned_at"])
+    change(api, offender, disk_gb=5)
+    assert report(api, other, offender, **over) == {"stop": True}
+    assert shown(api, offender)["runner_id"] == full["runner_id"]
+    # Its owner's stop comes first: the same report then ends it.
+    report(api, full, offender, starting=True, assigned_at=shown(api, offender)["assigned_at"])
+    post(api, f"compute/jobs/{offender['id']}/stop", {})
+    report(api, full, offender, **over)
+    assert (shown(api, offender)["state"], shown(api, offender)["disk_gb"]) == ("stopped", 10.0)
+    change(api, offender, state="running", stopped_by=None, ended_at=None)
+    # A runner of before the typed reasons says so in words alone, which prove nothing about whose disk it was.
+    words = ask(api, restartable=True)
+    holder = {full["runner_id"]: full, other["runner_id"]: other}[shown(api, words)["runner_id"]]
+    report(api, holder, words, state="failed", reason="Its computer ran short of disk space")
+    assert (ended(api, words)[0], shown(api, words)["disk_gb"]) == ("failed", 5.0)
+    change(api, offender, starts=CJ.MAX_STARTS)
+    report(api, full, offender, **over)
+    assert ended(api, offender) == ("failed", CJ.OVER_DISK)
 
 
-def test_a_job_stopped_as_its_computer_fills_up_does_not_start_again(api):
+def test_a_job_that_cannot_run_again_ends_with_what_is_known_of_it(api):
     (only,) = pool(api, "only")
-    job = ask(api)
-    path = "runners/compute/" + job["id"]
-    post(api, path, {"state": "running", "starting": True}, token=only["token"])
-    post(api, f"compute/jobs/{job['id']}/stop", {})
-    post(api, path, {"state": "failed", "reason": "Its computer ran short of disk space"}, token=only["token"])
-    assert get(api, "compute/jobs/" + job["id"])["state"] == "failed"
+    for kind, reason in (("disk_quota", CJ.OVER_DISK), ("host_disk_pressure", CJ.UNKNOWN)):
+        job = ask(api)
+        report(api, only, job, starting=True)
+        report(api, only, job, state="failed", reason="Its computer ran short of disk space", failure_kind=kind)
+        assert ended(api, job) == ("failed", reason)
+    late = ask(api)
+    report(api, only, late, starting=True)
+    post(api, f"compute/jobs/{late['id']}/stop", {})
+    report(api, only, late, state="done", exit_code=0)
+    assert ended(api, late) == ("stopped", "Stopped"), "it was called off before it said it was done"
+
+
+def test_only_a_machine_known_to_be_gone_lets_a_begun_job_run_again(api):
+    from backend import cloud_machines as CM
+
+    gone, silent, home = pool(api, "gone", "silent", "home")
+    sample(api, home, turns=9)
+    begun = [ask(api, restartable=again, token=who) for again, who in ((True, "ana-test"), (False, "ben-test"))]
+    for job in begun:
+        change(api, job, runner_id=gone["runner_id"])
+        report(api, gone, job, starting=True)
+    quiet = ask(api, restartable=True)
+    change(api, quiet, runner_id=silent["runner_id"])
+    report(api, silent, quiet, starting=True)
+    manager = CM.Manager(api.app.state.store, api.app.state.store.settings, api.app.state.execution)
+    intent = {"reason": "", "runner_id": gone["runner_id"], "bot": "none", "machine_id": "m-1"}
+    with api.app.state.store.transaction() as c:
+        manager.deletion_done(c, intent)
+    assert (shown(api, begun[0])["state"], shown(api, begun[0])["started_at"]) == ("queued", None)
+    assert ended(api, begun[1]) == ("failed", CJ.UNKNOWN)
+    unheard(api, silent)
+    look(api)
+    assert ended(api, quiet) == ("failed", CJ.UNKNOWN), "a silent computer may still be running it"
+    assert get(api, "compute/jobs/" + begun[0]["id"])["computer"] == "home"
+
+
+def test_runner_job_payload_receipt_replay_and_fencing(api, monkeypatch):
+    first, second = pool(api, "first", "second")
+    for r in (first, second):
+        proved(api, r)
+    sample(api, second, cpu=99)
+    once, twice = ask(api), ask(api, restartable=True)
+    held = {j["id"]: j for j in proved(api, first)}
+    assert [held[j["id"]]["restartable"] for j in (once, twice)] == [False, True]
+    assert (
+        get(api, "runners/compute/" + once["id"], token=first["token"])["assigned_at"]
+        == held[once["id"]]["assigned_at"]
+    )
+    begin = lambda job: {"starting": True, "assigned_at": job["assigned_at"]}
+    for job in held.values():
+        assert report(api, first, job, **begin(job)) == {"stop": False}
+
+    # The answer to an end was lost: the same receipt is taken again, and nothing runs or is told twice.
+    end = {"state": "done", "exit_code": 0, "assigned_at": held[once["id"]]["assigned_at"]}
+    for _ in range(2):
+        r = api.post(
+            "/api/v2/runners/compute/" + once["id"],
+            json=end,
+            headers={**headers(first["token"]), "Idempotency-Key": "receipt-" + once["id"]},
+        )
+        assert (r.status_code, r.json()) == (200, {"stop": True})
+    report(api, first, once, expected=404, **end)
+    assert (shown(api, once)["state"], shown(api, once)["starts"]) == ("done", 1)
+
+    # The runner restarted in the middle, and ended what was left of both kinds of job.
+    crashed = ask(api)
+    (job,) = [j for j in proved(api, first) if j["id"] == crashed["id"]]
+    report(api, first, job, **begin(job))
+    restarted = {"state": "failed", "reason": "Its computer restarted", "failure_kind": "runner_restart"}
+    report(api, first, job, assigned_at=job["assigned_at"], **restarted)
+    assert ended(api, crashed) == ("failed", CJ.UNKNOWN) and shown(api, crashed)["starts"] == 1
+    old = held[twice["id"]]
+    report(api, first, old, assigned_at=old["assigned_at"], **restarted)
+    fresh = shown(api, twice)
+    assert fresh["state"] == "running" and fresh["assigned_at"] > old["assigned_at"] and fresh["started_at"] is None
+    holder = {r["runner_id"]: r for r in (first, second)}[fresh["runner_id"]]
+    # What the assignment before still says changes nothing about this one.
+    report(api, holder, twice, expected=404, state="failed", exit_code=1, assigned_at=old["assigned_at"])
+    report(api, holder, twice, expected=404, **begin(old))
+    assert (shown(api, twice)["state"], shown(api, twice)["starts"]) == ("running", 1)
+
+    # A runner that restarts by itself starts a job again only when it may run again.
+    v1 = ask(api)
+    report(api, first, v1, starting=True)
+    assert report(api, first, v1, starting=True) == {"stop": True}
+    assert ended(api, v1) == ("failed", CJ.UNKNOWN)
+
+    # It is about to restart: it keeps the jobs it runs, and one that has not begun goes to another computer.
+    sample(api, first, turns=9)
+    sample(api, second)
+    moving = ask(api, token="ben-test")
+    change(api, moving, runner_id=first["runner_id"], assigned_at=H.now())
+    assert moving["id"] not in [j["id"] for j in proved(api, first, closing=True)]
+    look(api)
+    assert shown(api, moving)["runner_id"] == second["runner_id"]
+
+    # A live runner stops listing a job it holds: heard from every pass, and the job settles all the same.
+    keeper = CJ.Upkeep(api.app.state.store)
+    listed = [shown(api, moving), shown(api, twice)]
+    report(api, second, moving, starting=True)
+    at = time.time()
+    keeper.one_pass(at)
+    monkeypatch.setattr(CJ, "_now", lambda: at + CJ.GONE_SECONDS - 5)
+    proved(api, holder, running=[listed[1]])
+    monkeypatch.undo()
+    keeper.one_pass(at + CJ.GONE_SECONDS + 5)
+    assert ended(api, moving) == ("failed", CJ.UNKNOWN)
+    assert shown(api, twice)["state"] == "running"
+
+
+def test_a_plain_job_goes_only_where_it_is_kept_apart_once_one_computer_does(api):
+    old, apart = pool(api, "old", "apart")
+    sample(api, apart, turns=9)
+    assert ask(api)["computer"] == "old", "with no such computer it runs as before"
+    proved(api, old, plain=False, why="Jobs can reach Docker with sudo", docker=False)
+    proved(api, apart, docker=False)
+    assert ask(api)["computer"] == "apart"
+    sample(api, apart, cpu=99)
+    assert ended(api, ask(api)) == ("queued", "Waiting for CPU on a computer")
+    proved(api, apart, residue=2, docker=False)
+    checks = get(api, "health")["checks"]
+    assert any(x["id"] == "compute_residue:" + apart["runner_id"] for x in checks), [x["id"] for x in checks]
+
+
+def test_fourteen_simultaneous_jobs_respect_slot_cpu_and_actor_caps(api):
+    from concurrent.futures import ThreadPoolExecutor
+
+    computers = pool(api, "one", "two", "three")
+    for r in computers:
+        proved(api, r)
+    with ThreadPoolExecutor(max_workers=4) as many:
+        jobs = list(many.map(lambda i: ask(api, memory_gb=0.25, disk_gb=1, docker=i < 2), range(14)))
+        list(many.map(lambda _: look(api), range(4)))
+    rows = [shown(api, j) for j in jobs]
+    mine = [r for r in rows if r["state"] == "running"]
+    assert len(mine) == CJ.RUNNING_PER_ACTOR and sum(r["docker"] for r in mine) <= CJ.DOCKER_PER_ACTOR
+    assert {r["reason"] for r in rows if r["state"] == "queued"} == {CJ.OWN_TURN}
+    assert all(r["short_at"] is None for r in rows), "its own limit is no reason to add a machine"
+
+    # A hundred and more jobs wait ahead of an actor's first one, which still is next.
+    with api.app.state.store.transaction() as c:
+        row = dict(c.execute("SELECT * FROM compute_jobs WHERE id=?", (jobs[-1]["id"],)).fetchone())
+        for n in range(120):
+            more = {**row, "id": f"job-{n}", "actor": f"human:{n // CJ.OPEN_PER_ACTOR}", "state": "queued"}
+            more |= {"created_at": H.shift(row["created_at"], seconds=-n - 1), "docker": 0, "memory_gb": 512}
+            c.execute(
+                f"INSERT INTO compute_jobs({','.join(more)}) VALUES({','.join('?' * len(more))})", (*more.values(),)
+            )
+    assert ask(api, token="ben-test", memory_gb=0.25, disk_gb=1)["state"] == "running"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE compute_jobs SET memory_gb=0.25,disk_gb=1 WHERE id LIKE 'job-%'")
+    look(api)
+    with api.app.state.store.read() as c:
+        per_computer = c.execute(
+            "SELECT count(*),sum(docker) FROM compute_jobs WHERE state='running' GROUP BY runner_id"
+        ).fetchall()
+        per_actor = c.execute("SELECT count(*) FROM compute_jobs WHERE state='running' GROUP BY actor").fetchall()
+    # Each reading still says 5% of the CPU is busy; the jobs just given take the rest of what a computer may.
+    assert [n for n, _ in per_computer] == [CJ.JOBS_PER_COMPUTER] * 3
+    assert all(docker <= 1 for _, docker in per_computer)
+    assert max(n for (n,) in per_actor) <= CJ.RUNNING_PER_ACTOR and len(per_actor) == 8
+    for r in computers:
+        sample(api, r, cpu=70)
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM compute_jobs WHERE state='running' AND runner_id=?", (computers[0]["runner_id"],))
+    look(api)
+    with api.app.state.store.read() as c:
+        (n,) = c.execute(
+            "SELECT count(*) FROM compute_jobs WHERE state='running' AND runner_id=?", (computers[0]["runner_id"],)
+        ).fetchone()
+    assert n == 1, "one more job would take the CPU past what a computer may have busy"
+
+
+def test_private_repo_ref_job_fetches_authorized_sha_without_credentials(api, monkeypatch):
+    (only,) = pool(api, "only")
+    service, sha, minted = api.app.state.github_app, "a" * 40, []
+
+    def mint(names, permissions, **more):
+        minted.append((names, permissions))
+        return "ghs_synthetic", H.shift(H.now(), seconds=3600), names, False, False
+
+    monkeypatch.setattr(service, "row", lambda c=None: {"slug": "test-app", "org": "Acme"})
+    monkeypatch.setattr(service, "mint_reachable", mint)
+    _, _, attempt = setup_attempt(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT OR REPLACE INTO bot_pools(bot,pool_id,updated_at) VALUES('ops','default',?)", (H.now(),))
+        for name in ("Acme/product", "Acme/docs"):
+            c.execute(
+                "INSERT INTO repositories(id,full_name,enabled,updated_at) VALUES(?,?,1,?)", (H.new_id(), name, H.now())
+            )
+        bot_settings.update(c, "ops", {"repo_access_mode": "chosen"})
+        c.execute("UPDATE bot_config SET repo='Acme/bot-ops' WHERE bot='ops'")
+        c.execute("INSERT INTO bot_repo_access VALUES('ops','Acme/product','write'),('finance','Acme/docs','read')")
+    bot = attempt["token"]
+    private = {"repo": "acme/product", "ref": sha}
+    ask(api, expected=422, repo="Acme/product")
+    ask(api, expected=422, repo="Acme/product", ref="main")
+    # Another bot of the same Pool reads docs: neither the Pool nor who asked lends this one that.
+    refused = ask(api, token=bot, expected=403, repo="Acme/docs", ref=sha)
+    assert "no access to Acme/docs" in str(refused)
+    assert ask(api, expected=403, repo="Acme/unticked", ref=sha)
+    waiting = ask(api, token=bot, **private)
+    assert ended(api, waiting) == ("queued", "Waiting for a newer Tico version on a computer")
+    proved(api, only)
+    look(api)
+    (listed,) = proved(api, only)
+    assert (listed["repo"], listed["ref"]) == ("Acme/product", sha)
+    assert "ghs_" not in str(get(api, "runners/compute/" + waiting["id"], token=only["token"]))
+    path, held = f"runners/compute/{waiting['id']}/repo-token", {"assigned_at": listed["assigned_at"]}
+    granted = post(api, path, held, token=only["token"])
+    assert (granted["token"], granted["repository"], granted["ref"]) == ("ghs_synthetic", "Acme/product", sha)
+    assert minted == [(["Acme/product"], {"contents": "read", "metadata": "read"})]
+    post(api, path, {"assigned_at": H.now()}, token=only["token"], expected=404)
+    post(api, path, held, token=bot, expected=403)
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM bot_repo_access WHERE bot='ops'")
+    post(api, path, held, token=only["token"], expected=403)
+    assert len(minted) == 1, "an access taken away since stops the fetch"
 
 
 def test_an_agent_hears_in_its_chat_once_that_its_job_is_stuck_and_again_when_it_ends(api):

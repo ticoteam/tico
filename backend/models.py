@@ -701,6 +701,20 @@ class ContainerExecReadiness(Contract):
     checked_at: str = Field(max_length=50)
 
 
+class ComputeReadiness(Contract):
+    """What the computer proved about the Pool jobs it runs (runner-rs/src/job_probes.rs)."""
+
+    # A job without Docker is kept in the memory slice and cannot reach Docker, `sudo` included; `why` it is not.
+    plain: StrictBool
+    why: Annotated[str, BeforeValidator(lambda v: v[:200] if isinstance(v, str) else v), Field(max_length=200)] = ""
+    # Docker works under a memory limit of its own, and no earlier job left anything in it.
+    docker: StrictBool = False
+    residue: int = Field(default=0, ge=0, le=100_000)
+    closing: StrictBool = False  # it restarts once its running jobs end, and starts none that cannot run again
+    work_bytes: int | None = Field(default=None, ge=0)  # the limit turns and jobs share
+    docker_bytes: int | None = Field(default=None, ge=0)
+
+
 class EngineReadiness(Contract):
     """Which runner engine the computer runs (runner_support/engine.py): the Rust runner and its build, or the Python one and why."""
 
@@ -768,6 +782,7 @@ class StructuredReadiness(Contract):
     engine: EngineReadiness | None = None
     screen: ScreenReadiness | None = None
     browser: BrowserReadiness | None = None
+    compute: ComputeReadiness | None = None
     # The runner's last WARN/ERROR-like log lines, for a support bundle a person chooses to send (backend/diagnostics.py).
     # Long lines are cut, never refused: a refused report would hide the computer (0.3.2 runners sent 301 characters).
     recent_errors: list[
@@ -788,6 +803,7 @@ class StructuredReadiness(Contract):
             "engine",
             "screen",
             "browser",
+            "compute",
         ):
             if data.get(field) is None:
                 data.pop(field, None)
@@ -880,6 +896,11 @@ class RunnerErrors(Contract):
     panics: list[RunnerPanic] = Field(default_factory=list, max_length=20)
 
 
+class ComputeRunning(Contract):
+    id: ID
+    assigned_at: str = Field(max_length=40)
+
+
 class Heartbeat(Contract):
     worktrees: list[WorktreeStatus] | None = Field(default=None, max_length=1000)
     profiles: (
@@ -914,6 +935,7 @@ class Heartbeat(Contract):
             "burst_preparation_v1",
             "burst_lease_v1",
             "compute_jobs_v1",  # runs commands agents send to their Pool (backend/compute_jobs.py)
+            "compute_jobs_v2",  # and proved a job without Docker stays in its memory slice and out of Docker
             "plan_usage_v1",
             "browser_exit_v1",
             "model_exit_v1",
@@ -937,7 +959,7 @@ class Heartbeat(Contract):
             "inbox_rewrites_v1",  # inbox ask rewrites on a person's Claude plan (backend/inbox_plans.py)
             "inbox_rewrites_v2",  # inbox ask rewrites on a person's Codex or Antigravity plan (backend/inbox_plans.py)
         ]
-    ] = Field(default_factory=list, max_length=40)
+    ] = Field(default_factory=list, max_length=48)
     # The bool map remains accepted during runner rollout. The server normalizes both
     # shapes before storing them, so every read path sees one structured document.
     readiness: StructuredReadiness | dict[str, bool] = Field(default_factory=dict)
@@ -963,6 +985,8 @@ class Heartbeat(Contract):
     # The finished turns whose kept harness process still runs a command, schedule or child agent they left
     # (backend/kept_sessions.py); None from an older runner.
     kept_sessions: list[ID] | None = Field(default=None, max_length=256)
+    # The Pool jobs it holds, each with the assignment it runs under (backend/compute_jobs.py); None from an older runner.
+    compute_running: list[ComputeRunning] | None = Field(default=None, max_length=64)
 
 
 class RunnerRestart(Contract):
