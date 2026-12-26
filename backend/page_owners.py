@@ -1,10 +1,9 @@
 # pyright: strict
-"""Who owns a page: the one bot you chat with from it, in the shell's Agent bar (web/src/features/threads/OwnerBar.tsx).
+"""Who owns a page: the one bot that answers for it, shown in Settings and on the bot's own page.
 
-A page names only its owner. The bar is the viewer's own private direct chat with that bot, the same one as on the bot's
-page, never a shared thread; a message sent from any page carries `from_page` (`check_from`: `refs.from_page` on a
-thread post, `from_page` on a post to the Assistant), which a page owner's turn reads and the Assistant's does not
-(runner-rs prompt.rs `from_page`).
+A page names only its owner; it does not show that bot's chat. A message sent from any page carries `from_page`
+(`check_from`: `refs.from_page` on a thread post, `from_page` on a post to the Assistant), which a page owner's turn
+reads and the Assistant's does not (runner-rs prompt.rs `from_page`).
 
 One owner per page, changeable on the agent's page, in Settings > General > Page owners or with
 `tico settings set pages.<page>.owner` by the owner or an admin. A page follows its owner at the next load, with no release. The choices are kept in

@@ -51,8 +51,6 @@ export interface PhoneCardsProps {
   chat?: ReactNode;
   /** The Inbox count, the current chat, a full-page thread and the open Tico conversation. */
   faces?: { count?: ReactNode; chat?: ReactNode; thread?: ReactNode; tico?: ReactNode };
-  /** The chat's name, read by screen readers ("Finance Owner"). */
-  labels?: { chat?: string };
   /** The chat belongs to the page (an agent's own): it waits behind its icon unless the address names
       a chat (`chat=`) or the person raises it. */
   tucked?: boolean;
@@ -128,7 +126,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, front, split }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, tucked = false, chatKey, onSearch, inbox = false, onCloseChat, front, split }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -450,7 +448,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const onChat = card === 'chat' || under === 'chat';
   const onTico = card === 'tico' || under === 'tico';
   const mark = onChat ? faces.chat : onTico ? faces.tico : faces.thread;
-  const chatName = onChat && !!mark && (split?.name ?? labels.chat);
+  const chatName = onChat && !!mark && split?.name;
   const markLabel = chatName ? `Conversations with ${chatName}` : mark && !onTico ? 'Conversations' : 'Tico';
   const onSettings = !onChat && !!split?.settings;
   const onDetails = !onChat && !split?.settings;
@@ -530,7 +528,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
                     </button>
                   )}
                 </>,
-                labels.chat ?? 'Agent',
+                'Agent',
               )
             : null}
           {cardOf('tico', tico, 'Tico')}

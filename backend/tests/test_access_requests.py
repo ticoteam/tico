@@ -167,7 +167,7 @@ def test_a_card_is_read_by_its_recipient_alone_in_their_agent_bar_chat_even_when
         # Cara, in the Tools Owner's shared room with Ben, reads neither the card's chat nor the card.
         assert not threads.readable(c, cara, where) and not threads.readable(c, cara, card)
     get(api, f"threads/{where}", "cara-test", expected=404)
-    # Ben finds it in the chat his Agent bar opens with the Tools Owner, and in his Needs you.
+    # Ben finds it in his private chat with the Tools Owner, and in his Needs you.
     assert get(api, "threads/dm?with=bot:support&private=true&create=false", "ben-test")["id"] == where
     needs = [i["id"] for i in get(api, "needs-you", "ben-test")["items"] if i["kind"] == "access"]
     assert needs == ["access:" + asked["id"]]

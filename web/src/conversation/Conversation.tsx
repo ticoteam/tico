@@ -1,6 +1,5 @@
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { refusalFor } from '@/actions';
 import { haptic } from '@/desktop';
 import { toast } from '@/kit/Toast';
 import { meQuery, queryClient, useActorIdentity, useNaming, type ActorIdentity } from '@/data';
@@ -21,7 +20,6 @@ import { MessageBones } from './Bones';
 import { useLanded } from './useLanded';
 import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer } from './Composer';
-import { readDraft, writeDraft } from './drafts';
 import { clock, dayKey, dayLabel } from './dates';
 import { useToday } from './useToday';
 import { foldDoneRuns, type DoneRun } from './doneRuns';
@@ -34,7 +32,7 @@ import { ChatPlace } from './Rich';
 import { unnamedWords } from '@/lib/actors';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, placeOf, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
+import { installConversationLive, markRead, placeOf, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
 import { useLeftRunning, useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
@@ -84,10 +82,6 @@ export interface ConversationProps {
   starters?: readonly string[];
   /** Optional introduction once the whole timeline has loaded with nothing to show. */
   welcome?: ReactNode;
-  /** The Agent bar's: each message goes to the sender's DM with exactly this agent, found by the server as it writes;
-      `onMoved` when that is another thread than this one (the chat then shows that one). */
-  toDm?: string;
-  onMoved?: (thread: string) => void;
   /** Above the composer, in the chat's foot: a card the chat is waiting on (a task's answer card). */
   foot?: ReactNode;
   /** What a message draws in place of its text, when it is more than words (a thread's call card). */
@@ -121,7 +115,7 @@ export interface ConversationProps {
   /** The only actor ids the box's @ list may name (a direct chat's members). */
   mentionOnly?: readonly string[];
   /** false: the box offers no @ list. A 1:1 chat with an agent needs none: every message reaches it (paradigms P8).
-      Tico's own chat never has one, and nor does the Agent bar's (`toDm`). */
+      Tico's own chat never has one. */
   mentions?: boolean;
   /** A task's chat: each message is a task comment, to `to`'s session when one is named (queries.ts Send.task). */
   task?: TaskSend;
@@ -427,7 +421,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, toDm, onMoved, foot, card, below, canPost: mayPost = true, boxPending = false, readOnly, compose, extra, extraPending = false, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, foot, card, below, canPost: mayPost = true, boxPending = false, readOnly, compose, extra, extraPending = false, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -440,7 +434,6 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // nobody writes in a chat that is gone
   const canPost = mayPost && !(hide && chatGone(timeline.error));
   const comments = !!view && 'comments' in view;
-  // the Agent bar's rows that failed when its DM changed under them, kept by its agent, for Retry here
   // a send that failed stays, with its words, files and Retry, even where a read of the timeline again no longer holds it
   const own = withUnsent(rowsOf(data), useUnsent(id, view));
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
@@ -568,10 +561,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor && naming ? '' : actor?.startsWith('bot:') ? 'Agent' : 'Person'));
   const here = useHerePage();
   const at = from === undefined ? here : from;
-  // the Agent bar's box keeps its draft by its agent, not by the thread it shows (which may change under it)
-  const draftId = toDm ? `dm:${toDm}` : undefined;
   // each view of a task's thread keeps its own draft: words for one agent never wait in another's box, or the comments'
-  const boxId = draftId ?? (!view ? id : 'session' in view ? `${id}:session:${view.session}` : `${id}:comments`);
+  const boxId = !view ? id : 'session' in view ? `${id}:session:${view.session}` : `${id}:comments`;
 
   /* ---- whom a task's Comments box writes to (`aim`): one the person picked (↩), else the default as it stood when
      they began typing, else the default now; × leaves the draft a plain comment until it is sent. Request changes opens a box
@@ -867,26 +858,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     const answers = retry ? retry.in_reply_to : to?.id;
     const quote = retry ? retry.reply_to : to && quoteFrom(to);
     const under = (retry ? subOf(retry) : to && subOf(to)) ?? undefined;
-    const replied = replyTo;
     if (!retry) setReplying(null);
-    // The Agent bar's send that fails (any refusal or fault) keeps no row: its words go back into the box, its draft
-    // kept by the agent (`draftId`), so they stay through the bar reading its DM again; the reason shows; and the
-    // quote stays unless the DM changed under it (what it answered is in the other one). Send again sends it.
-    // Newer words are never written over: with something typed since, the box keeps it and the toast holds the unsent
-    // words until it is closed, so nothing is lost.
-    let failed = false;
-    const onFailed = (e: unknown) => {
-      failed = true;
-      const why = refusalFor(e, 'Not sent').name;
-      const empty = !myId || !draftId || !readDraft(myId, draftId).trim();
-      if (empty) {
-        if (myId && draftId) writeDraft(myId, draftId, text);
-        setFill({ text, box: boxId }); // the box it was sent from, which holds its draft
-        toast({ text: 'Not sent', ...(why && { name: why }), kind: 'failed' });
-      } else toast({ text: why ? `Not sent (${why})` : 'Not sent', name: text, kind: 'failed', timeout: 0 });
-      if (replied && !isDmChanged(e)) setReplying({ id, m: replied, inline: false });
-      onMoved?.('');
-    };
     if (directBot) setSendingBot({ id, bot: directBot });
     void sendMessage({
       id,
@@ -897,15 +869,12 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       from: retry ? (retry.refs?.from_page ?? null) : at,
       me: myId,
       box: boxId,
-      ...(toDm && { toDm, onMoved, onFailed }),
       ...(task && { task }),
       ...(under && { under }),
       ...(view && { view }),
       ...(retry && { retry: retry.id }),
       ...(answers && { replyTo: answers, quote }),
     }).then((sent) => {
-      // the org rules held it: said, as everywhere a message is held
-      if (toDm && !sent && !failed) toast({ text: 'Held for a check' });
       if (!directBot) return;
       if (!sent) {
         setSendingBot((cur) => (cur?.id === id ? null : cur));
@@ -1089,7 +1058,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           {readOnly}
         </p>
       )}
-      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide || !laid ? undefined : commentChip} waits={aiming && !laid && !hide} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
+      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide || !laid ? undefined : commentChip} waits={aiming && !laid && !hide} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
       {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
           files, for after); words only */}
       {!hide && myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}

@@ -20,7 +20,7 @@ export const threadKeys = {
   list: keys.threads.list(),
   view: keys.threads.view,
   catchUp: keys.threads.catchUp(),
-  chat: (chat: string, only?: 'private') => (only ? ([...keys.threads.chat(chat), only] as const) : keys.threads.chat(chat)),
+  chat: keys.threads.chat,
   team: (group: string) => ['threads', 'team', group] as const,
 };
 /** Gmail's inbox label: the mail list and the menu read it, so archived mail stays out of both. */
@@ -94,16 +94,15 @@ export const catchUpQuery = queryOptions({
  * The second chat's thread. `thread:<id>` is the thread itself; `agent:<slug>` and `person:<id>` are the viewer's DM
  * with them, which the server opens when there is none yet (as the old app's "Message" does).
  */
-export const chatQuery = (chat: string, only?: 'private') => {
+export const chatQuery = (chat: string) => {
   const thread = chat.startsWith('thread:') ? chat.slice('thread:'.length) : undefined;
   return queryOptions({
-    queryKey: thread === undefined ? threadKeys.chat(chat, only) : threadKeys.view(thread),
+    queryKey: thread === undefined ? threadKeys.chat(chat) : threadKeys.view(thread),
     queryFn: async ({ signal }): Promise<Thread> => {
       if (thread !== undefined) return readThread(thread, signal);
       const actor = chatActor(chat);
       if (!actor) throw new Error('not a chat address');
-      // `private`: the Agent bar's, the member-private DM `/threads/dm/messages` writes to (never an older pair chat)
-      return operation('GET /api/v2/threads/dm', { query: { with: actor, ...(only && { private: true }) } }, { signal });
+      return operation('GET /api/v2/threads/dm', { query: { with: actor } }, { signal });
     },
   });
 };

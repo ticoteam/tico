@@ -17,7 +17,7 @@ export interface AgentBoxProps {
 /**
  * The box in a conversation from outside (mail, a text, Slack from outside): it talks only to the agent that handles
  * it, never to the outside party (plan/threads-team.html "From outside"). What is typed goes to your DM with exactly
- * the agent, which the server finds (or makes) as it writes (`sendToDm`, the Agent bar's path), with this
+ * the agent, which the server finds (or makes) as it writes (`sendToDm`), with this
  * conversation as its page; that thread, where it went, opens beside, where the agent answers and drafts any reply.
  * Refused, the words stay in the box; held by the org rules, they are in the hold and nothing opens.
  */
