@@ -258,6 +258,22 @@ await search.fill('restore');
 await searched;
 ```
 
+Bad: press Enter as soon as the box has text (L46). The composer keeps the draft while its conversation loads, but
+Enter sends nothing until the timeline is ready, so on a slow runner the message never appears (#6589).
+
+```ts
+await box.fill('@engineering-manager can you check the launch note reads well?');
+await box.press('Enter');
+```
+
+Good: wait for the same composer's Send button to be enabled, then press Enter. `web/e2e/journeys.ts` (L46)
+
+```ts
+await box.fill('@engineering-manager can you check the launch note reads well?');
+await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+await box.press('Enter');
+```
+
 `isVisible()`, `isHidden()`, `isEnabled()` and `isDisabled()` return at once and do not wait. Inside an `if` they make
 the assertion conditional. Use `locator.waitFor()` or `page.waitForFunction`.
 
