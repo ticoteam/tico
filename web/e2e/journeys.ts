@@ -660,13 +660,16 @@ test("the desk counts the Inbox without reading its cards, at most once a second
 });
 
 test('phone settings: Add keeps its place while loading and opens the person, agent and computer forms', async ({ browser, hub }) => {
-  const access = Promise.withResolvers<void>();
+  let releaseAccess!: () => void;
+  const access = new Promise<void>((resolve) => (releaseAccess = resolve));
   const page = await open(browser, hub, '/settings/people', {
     ...PHONE,
-    prep: (context) => context.route('**/api/v2/access', async (route) => {
-      await access.promise;
-      await route.continue();
-    }),
+    prep: async (context) => {
+      await context.route('**/api/v2/access', async (route) => {
+        await access;
+        await route.continue();
+      });
+    },
   });
   const head = page.locator('.set-page .pk-head');
   const person = head.getByText('Add person', { exact: true });
@@ -680,7 +683,7 @@ test('phone settings: Add keeps its place while loading and opens the person, ag
     waitingBox = await person.evaluate((button) => button.getBoundingClientRect().toJSON());
     waitingTitle = await title.boundingBox();
   } finally {
-    access.resolve();
+    releaseAccess();
   }
   const addPerson = head.getByRole('button', { name: 'Add person', exact: true });
   await expect(addPerson).toBeVisible();
