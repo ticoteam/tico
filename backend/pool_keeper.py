@@ -63,7 +63,8 @@ def look(c, pool, at):
     found = {
         r["bot"]: key
         for key in (members if guidance else full)
-        if room - {key}
+        if not start_places.paused(members[key])
+        and room - {key}
         and (key not in full or scheduler.elapsed(c, scheduler.GUIDED_KEY + key, at, bases.BASE_MOVE_GAP))
         for r in scheduler.movable(c, members[key], "guided", at)
     }

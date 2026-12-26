@@ -278,13 +278,10 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
             else:
                 bases.settle(c, bot, at)
-            H.event(
-                c,
-                H.TICO_ACTOR,
-                "cloud_machine.base_moved",
-                bot,
-                {"from": source["key"], "to": target["key"], "reason": reason, "jobs": waiting},
-            )
+            detail = {"from": source["key"], "to": target["key"], "reason": reason}
+            if target["id"]:
+                detail["jobs"] = waiting
+            H.event(c, H.TICO_ACTOR, "cloud_machine.base_moved", bot, detail)
             if reason == "reclaim":
                 CM.put_meta(c, RECLAIM_KEY + target["id"], str(at))
             return True

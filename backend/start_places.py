@@ -577,12 +577,16 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     place = c.execute("SELECT * FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone()
     person = from_person(c, attempt['job_id'])
+    from . import org_turns
+
     if paused(runner) and not (harness_allocated and place and (place['start_until'] or '') > H.now()):
         # Before an earlier grant is honored: one given just before the pause must not start a turn after it.
+        if stopped(c, aid, settings):
+            waiting(c, aid, org_turns.REASON, place=place)
+            return {'reserved': False, 'waiting': org_turns.REASON}
         waiting(c, aid, PAUSED, place=place)
         return {"reserved": False, "waiting": PAUSED}
     hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
-    from . import org_turns
 
     if hold:
         if stopped(c, aid, settings):
