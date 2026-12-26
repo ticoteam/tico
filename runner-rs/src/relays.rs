@@ -17,6 +17,12 @@ use crate::util::{log, text_of};
 
 type Slot<T> = Arc<tokio::sync::Mutex<T>>;
 
+#[cfg(test)]
+thread_local! {
+    /// One test's run loop starts no relay: they are the process's, shared by every test, and install real harnesses.
+    pub static PAUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Default)]
 struct HarnessRelay {
     relay: Option<crate::harness_tools::Relay>,
@@ -131,6 +137,10 @@ pub fn activity() -> Activity {
 
 /// One tick's relays. Called from `Runner::tick` after the heartbeat; returns at once.
 pub fn poll(runner: &Arc<Runner>) {
+    #[cfg(test)]
+    if PAUSED.with(|paused| paused.get()) {
+        return;
+    }
     if runner.stopping() {
         if let Ok(l) = relays().logins.try_lock() {
             l.stop();

@@ -78,6 +78,13 @@ impl Drain {
         self.inner.lock().unwrap().since.get_or_insert(now);
     }
 
+    /// Moves the update's start back, so a test reaches its limits without waiting for them.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: Duration) {
+        let mut s = self.inner.lock().unwrap();
+        s.since = Some(s.since.expect("no update is waiting") - by);
+    }
+
     /// The turn moved to a fallback or a side session: stopped now, it could not continue where it was.
     pub fn cannot_resume(&self, aid: &str) {
         self.inner.lock().unwrap().unresumable.insert(aid.into());

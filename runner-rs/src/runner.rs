@@ -1991,8 +1991,57 @@ impl Runner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The run loop one tick at a time, with what it keeps between ticks. No heartbeat pass runs beside it.
+    pub(crate) struct Ticks {
+        clock: Clock,
+        workers: HashMap<String, JoinHandle<Result<(), String>>>,
+        maintenance: Option<JoinHandle<Result<(), ApiError>>>,
+    }
+
+    impl Ticks {
+        pub(crate) fn new() -> Self {
+            Ticks {
+                clock: Clock {
+                    polled: [None; crate::events::CHANNELS.len()],
+                    next_claim: None,
+                    idle_claims: 0,
+                    claim_hint: (None, CLAIM_IDLE_MAX),
+                    claim_live_at: None,
+                    last_heartbeat: None,
+                },
+                workers: HashMap::new(),
+                maintenance: Some(tokio::spawn(std::future::pending())),
+            }
+        }
+
+        pub(crate) async fn tick(&mut self, runner: &Arc<Runner>) {
+            // Boxed: too big a future for a test thread's stack.
+            Box::pin(runner.tick(
+                &mut self.clock,
+                &mut self.workers,
+                &mut self.maintenance,
+                &mut String::new(),
+            ))
+            .await
+            .unwrap();
+        }
+
+        /// The turns the loop has not reaped yet.
+        pub(crate) fn turns(&self) -> usize {
+            self.workers.len()
+        }
+    }
+
+    impl Drop for Ticks {
+        fn drop(&mut self) {
+            if let Some(m) = &self.maintenance {
+                m.abort();
+            }
+        }
+    }
 
     // What a server from before `isolated` (main 95cbeb29) answers a check-in that carries it, word for word.
     const BEFORE_ISOLATED: &str = r#"{"error": {"code": "validation", "retryable": false, "detail": "body.readiness.StructuredReadiness.isolated: Extra inputs are not permitted; body.readiness.dict[constrained-str,bool].runtimes: Input should be a valid boolean; body.readiness.dict[constrained-str,bool].bots: Input should be a valid boolean"}}"#;
@@ -2339,28 +2388,10 @@ mod tests {
         *runner.shutdown.lock().unwrap() = Some(now);
         runner.drain.stop(now);
         runner.stop.store(true, Ordering::SeqCst); // keep background relays out of this tick
-        let mut clock = Clock {
-            polled: [None; crate::events::CHANNELS.len()],
-            next_claim: None,
-            idle_claims: 0,
-            claim_hint: (None, CLAIM_IDLE_MAX),
-            claim_live_at: None,
-            last_heartbeat: None,
-        };
-        let mut workers = HashMap::new();
-        let mut maintenance = Some(tokio::spawn(std::future::pending()));
-        runner
-            .tick(
-                &mut clock,
-                &mut workers,
-                &mut maintenance,
-                &mut String::new(),
-            )
-            .await
-            .unwrap();
-        workers.remove("a1").unwrap().await.unwrap().unwrap();
+        let mut ticks = Ticks::new();
+        ticks.tick(&runner).await;
+        ticks.workers.remove("a1").unwrap().await.unwrap().unwrap();
         assert!(!runner.has_unanswered_claim());
-        maintenance.unwrap().abort();
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 5);
         assert_eq!(seen[0], seen[1], "replay the original body and key");

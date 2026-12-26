@@ -1111,7 +1111,8 @@ pub(crate) mod tests {
         )
     }
 
-    /// A hub that keeps each request as "<path> <JSON body>" and answers it with `answer(path, body)`.
+    /// A hub that keeps each request as "<path> <JSON body>" and answers it with `answer(path, body)`; an empty status
+    /// loses the answer: the hub took the request and the connection closes without a reply.
     pub(crate) async fn hub_answering(
         answer: impl Fn(&str, &Value) -> (&'static str, Value) + Send + Sync + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -1173,6 +1174,9 @@ pub(crate) mod tests {
                     kept.lock().unwrap().push(format!("{path} {body}"));
                     let (status, answer) = answer(&path, &body);
                     tokio::time::sleep(delay(&path)).await;
+                    if status.is_empty() {
+                        return;
+                    }
                     let answer = answer.to_string();
                     let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
                     let _ = socket.write_all(response.as_bytes()).await;
