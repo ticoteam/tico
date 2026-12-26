@@ -409,6 +409,17 @@ def test_stale_version_and_rate_limit_discard_or_bound_rewrites(api, env, monkey
     started = threading.Event()
     release = threading.Event()
     calls: list[str] = []
+    answered: list[str] = []
+    allowed: list[bool] = []
+    reserve_call = judge.reserve_call
+
+    def recording_reserve(store, scope, action):
+        taken = reserve_call(store, scope, action)
+        if action == RW.REWRITE_LIMIT_ACTION:
+            allowed.append(not isinstance(taken, limits.Limited))
+        return taken
+
+    monkeypatch.setattr(judge, "reserve_call", recording_reserve)
 
     def fake_writer(store, c, auth, who, pool, model, **kw):
         def write(system, user):
@@ -420,6 +431,7 @@ def test_stale_version_and_rate_limit_discard_or_bound_rewrites(api, env, monkey
                 started.set()
                 assert release.wait(5), "the thread update never released the original rewrite"
                 ask = "Cut the beta branch after QA smoke pass?"
+            answered.append(ask)
             return J.Written({"ask": ask}, {"input_tokens": 90, "output_tokens": 12})
 
         setattr(write, "model", model)
@@ -434,6 +446,7 @@ def test_stale_version_and_rate_limit_discard_or_bound_rewrites(api, env, monkey
     finally:
         release.set()
     assert C.idle(10) and RW.idle(10)
+    assert answered == ["Cut the beta branch after QA smoke pass?"], "the original rewrite never returned its answer"
 
     # Check what the original worker kept before another Inbox read can produce a fresh result.
     with api.app.state.store.read() as c:
@@ -450,12 +463,14 @@ def test_stale_version_and_rate_limit_discard_or_bound_rewrites(api, env, monkey
     card = next(it for it in after["items"] if it["item_ref"] == f"thread:{tid}")
     assert card["rewrite"] == {"ask": "Hold the beta cut until Monday?"}
 
-    # The original and fresh provider calls spent the viewer's quota.
+    # The original and fresh provider calls spent the viewer's quota, so the next item is refused before the provider.
+    assert allowed == [True, True]
     tid2 = members_thread(api, members=(ANA, BEN), title="Budget signoff")
     say(api, tid2, "@ben please review the revised marketing numbers and confirm Q1 cap", actor=ANA)
     env.clarity_map["Budget signoff"] = ("buried", 0.9)
     get(api, "inbox", token="ben-test")
     assert C.idle(10) and RW.idle(10)
+    assert allowed == [True, True, False], "Budget signoff never reached the quota check"
     assert calls == ["Launch checklist", "Launch checklist"]
 
 
