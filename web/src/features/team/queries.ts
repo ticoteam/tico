@@ -905,12 +905,17 @@ export interface ModelPick {
 }
 
 /** A new model: a transition, applied at once, against the agent's computer generation and revision. */
-export function setAgentModel(slug: string, pick: ModelPick) {
+export async function setAgentModel(slug: string, pick: ModelPick) {
   const row = queryClient.getQueryData(agentsQuery.queryKey)?.find((r) => r.slug === slug);
   const effort = pick.effort ?? '';
-  return write({
-    key: agentsQuery.queryKey,
-    optimistic: patchRows(slug, { model: pick.model, resolved_model: pick.model, reasoning_effort: effort, model_source: 'bot', ...(pick.harness ? { harness: pick.harness } : {}) }),
+  const patch: Partial<AgentRow> = {
+    model: pick.model, resolved_model: pick.model, reasoning_effort: effort, model_source: 'bot',
+    ...(pick.harness ? { harness: pick.harness } : {}),
+  };
+  const detail = agentQuery(slug).queryKey;
+  const result = await write({
+    key: [agentsQuery.queryKey, detail],
+    optimistic: (cur: AgentRow[] | AgentDetail | undefined) => Array.isArray(cur) ? patchRows(slug, patch)(cur) : cur,
     send: (idempotencyKey) =>
       api.post<{ id: string }>(
         `/api/v2/bots/${at(slug)}/transitions`,
@@ -925,6 +930,9 @@ export function setAgentModel(slug: string, pick: ModelPick) {
         { idempotencyKey },
       ),
   });
+  // The next setting can use the revision from this read as soon as the model picker closes.
+  await queryClient.refetchQueries({ queryKey: detail, exact: true, type: 'active' }, { cancelRefetch: false });
+  return result;
 }
 
 type FallbackSaved = { fallback: BotFallbackSetting | null; revision: number };

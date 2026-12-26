@@ -365,7 +365,7 @@ export const ROWS: readonly Row[] = [
   { page: 'Settings › storage', path: /^#\/settings\/storage$/, to: () => '/settings/general' },
   { page: 'Settings › System (Rules, Routines)', path: /^#\/settings\/(?:rules|routines)$/, to: () => SYSTEM_JOBS },
   { page: 'Settings › People', path: /^#\/settings\/people$/, to: () => '/settings/people' },
-  { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: () => '/settings/computers' },
+  { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: (_, q) => at('/settings/computers', { open: q.get('open') }) },
   { page: 'Subscriptions', path: /^#\/(?:settings\/)?subscriptions$/, to: (_, q) => at('/settings/providers', { open: q.get('open') }) },
   { page: "Strategy Owner's settings", path: /^#\/settings\/ceo$/, to: () => '/alignment' },
   // Every other Settings tab, and a card in it (backend/settings_entries.py writes these).

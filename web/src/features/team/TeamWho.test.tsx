@@ -1350,6 +1350,43 @@ describe('Fallback model', () => {
     await waitFor(() => expect(line.textContent).toContain('Low'));
   });
 
+  it('changes the primary model and then clears the fallback using the new revision', async () => {
+    const next = { id: 'm-two', label: 'Model Two', harnesses: ['h1'], efforts: ['low'], default_effort: 'low' };
+    let current = { ...bot, fallback: saved as typeof saved | null };
+    let model = 'm-one';
+    const row = () => ({ ...anaRow, revision: current.revision, can_manage: true, model, harness: 'h1' });
+    seed({ roster: [row()], models: { ...choices, models: [...choices.models, next] } });
+    serve((url, method, body) => {
+      if (url === '/api/employees') return ok([row()]);
+      if (url === '/api/v2/bots/ana') return ok(current);
+      if (method === 'POST' && url.endsWith('/transitions')) {
+        model = 'm-two';
+        current = { ...current, revision: 4 };
+        return ok({ id: 'tr1', state: 'applied', expected_revision: 3 });
+      }
+      if (method === 'POST' && url.endsWith('/fallback')) {
+        const input = body as { expected_revision: number; fallback: null };
+        if (input.expected_revision !== current.revision) {
+          return { status: 409, body: { error: { code: 'version_conflict', detail: 'Agent configuration changed' } } };
+        }
+        current = { ...current, revision: 5, fallback: input.fallback };
+        return ok({ fallback: current.fallback, revision: current.revision });
+      }
+      return undefined;
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    const line = await screen.findByRole('combobox', { name: 'Fallback model' });
+    fireEvent.click(await screen.findByRole('button', { name: /^Model/ }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Model' }));
+    fireEvent.click(dialog.getByRole('radio', { name: 'Model Two' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull());
+    await pick(line, 'Automatic');
+    await waitFor(() => expect(line.textContent).toBe('Automatic'));
+    expect(posted('/bots/ana/fallback')?.body).toEqual({ expected_revision: 4, fallback: null });
+    expect(screen.getByText('Tico picks another provider that is signed in.')).toBeTruthy();
+  });
+
   it('shows the inherited choice with a link to the original and no editor', async () => {
     serve((url) => url === '/api/v2/bots/ana' ? ok({ ...bot, shared_from: '0191-bo' }) : undefined);
     seed({ actors: [ana, bo], roster: [{ ...anaRow, can_manage: true }], models: choices });

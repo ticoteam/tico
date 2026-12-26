@@ -49,6 +49,7 @@ export function ModelPicker({
   const [model, setModel] = useState(fallback ? fallback.saved?.model ?? '' : agent.model || agent.resolved_model || '');
   const [effort, setEffort] = useState(fallback ? fallback.saved?.reasoning_effort ?? '' : agent.reasoning_effort ?? '');
   const [more, setMore] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [compact, setCompact] = useState<string | null>(null);
   const savedCompact = detail?.compact_at ? String(detail.compact_at) : '';
   const compactNow = compact ?? savedCompact;
@@ -99,10 +100,10 @@ export function ModelPicker({
   const compactChanged = compactNow !== savedCompact;
   const fallbackHarness = selectedHarness || (chosen && harnesses.find((h) => !chosen.harnesses || chosen.harnesses.includes(h.id))?.id);
   const sameFallbackModel = fallback?.saved?.model === model && fallback?.saved?.harness === fallbackHarness;
-  const canSaveFallback = !!chosen && !!fallbackHarness && (!sameFallbackModel || effort !== fallback?.saved?.reasoning_effort);
+  const canSaveFallback = !!chosen && !!fallbackHarness && (!sameFallbackModel || (effort || chosen.default_effort || '') !== fallback?.saved?.reasoning_effort);
   const save = async () => {
-    onOpenChange(false);
     if (fallback) {
+      onOpenChange(false);
       if (fallbackHarness) fallback.onSave({
         harness: fallbackHarness,
         model,
@@ -111,30 +112,40 @@ export function ModelPicker({
       });
       return;
     }
-    // Both edits advance the same configuration revision. The model change must use the revision from compact-at.
-    if (compactChanged) {
-      const result = await compactAt.run({ slug: agent.slug, at: compactNow ? Number(compactNow) : null });
-      if (!result.ok) return;
-    }
-    for (const a of moving) {
-      // No harness chosen: each stays on its own where the model runs there, else moves to the model's first offered one.
-      const to = harness || routeTo(chosen?.harnesses, own(a), data?.harnesses);
-      void apply.run({ slug: a.slug, model, ...(effort ? { effort } : {}), ...(to ? { harness: to } : {}) });
+    const batch = also.length > 0;
+    if (batch) onOpenChange(false);
+    else setSaving(true);
+    try {
+      // Both edits advance the same configuration revision. The model change must use the revision from compact-at.
+      if (compactChanged) {
+        const result = await compactAt.run({ slug: agent.slug, at: compactNow ? Number(compactNow) : null });
+        if (!result.ok) return;
+      }
+      await Promise.all(moving.map((a) => {
+        // No harness chosen: each stays on its own where the model runs there, else moves to the model's first offered one.
+        const to = harness || routeTo(chosen?.harnesses, own(a), data?.harnesses);
+        return apply.run({ slug: a.slug, model, ...(effort ? { effort } : {}), ...(to ? { harness: to } : {}) });
+      }));
+    } finally {
+      if (!batch) {
+        setSaving(false);
+        onOpenChange(false);
+      }
     }
   };
 
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => !saving && onOpenChange(next)}
       title={fallback ? "Fallback model" : "Model"}
       className={fallback ? "mp-fallback" : undefined}
       actions={
         <>
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={fallback ? !canSaveFallback : !model || (modelChanged ? !chosen : !compactChanged)}
+            disabled={saving || (fallback ? !canSaveFallback : !model || (modelChanged ? !chosen : !compactChanged))}
             onClick={() => save()}
           >
             Apply

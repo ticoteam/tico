@@ -2,7 +2,6 @@
 export { ConnectPlan } from './ConnectPlan';
 export { ContactFields } from './Catalog';
 export { SettingsPage } from './SettingsPage';
-export { SwitchLine } from './parts';
 // A page for owners and admins (and dev builds): the Style guide.
 export { AdminOnly } from './AdminOnly';
 export { UsagePage, type UsageSearch } from './Usage';

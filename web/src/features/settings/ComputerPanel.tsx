@@ -27,8 +27,8 @@ const SCREEN: { value: Mode; label: string }[] = [
 ];
 
 export function computerState(c: Pick<Computer, 'online' | 'restarting' | 'turns_at_once'>): string {
-  if (c.turns_at_once === 0) return 'Paused';
-  return c.restarting ? 'Restarting' : c.online ? 'Online' : 'Offline';
+  const state = c.restarting ? 'Restarting' : c.online ? 'Online' : 'Offline';
+  return c.turns_at_once === 0 ? (state === 'Online' ? 'Paused' : `Paused · ${state}`) : state;
 }
 
 export function computerKind(c: Computer): string {

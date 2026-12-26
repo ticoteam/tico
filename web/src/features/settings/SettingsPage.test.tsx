@@ -1260,7 +1260,7 @@ describe('Settings › Contacts @s1078', () => {
 
 describe('Search settings @s1130', () => {
   it('arrow keys move through what the words find, sections and settings', async () => {
-    serve();
+    serve((url) => url === '/api/employees' ? ok([]) : undefined);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<SettingsPage section="general" />, '/settings/general');
     const box = await screen.findByRole('textbox', { name: 'Search settings' });
@@ -1278,6 +1278,45 @@ describe('Search settings @s1130', () => {
     fireEvent.keyDown(box, { key: 'ArrowUp' });
     fireEvent.keyDown(box, { key: 'ArrowUp' });
     expect(links.at(-1)!.getAttribute('aria-current')).toBe('true');
+  });
+
+  const records = [
+    { query: 'add people', name: 'Can add people', kind: 'people', url: '/api/v2/access', empty: { ...FULL, people: [FULL.people[0]] }, data: FULL, target: '/team/p2?tab=settings' },
+    { query: 'fallback model', name: 'Fallback model', kind: 'agents', url: '/api/employees', empty: [], data: [{ id: 'a1', slug: 'builder', display_name: 'Builder' }], target: '/team/builder?tab=settings' },
+    { query: 'turns at once', name: 'Turns at once', kind: 'computers', url: '/api/v2/operations', empty: { computers: [] }, data: { computers: [{ id: 'r1', label: 'Studio' }] }, target: '/settings/computers?open=computer:r1' },
+  ];
+
+  it.each(records)('waits for $kind before offering a link to the setting', async ({ query, name, url, data, target }) => {
+    let answer: (r: Reply) => void = () => {};
+    serve((path) => path === url ? new Promise<Reply>((done) => (answer = done)) : path === '/api/v2/access' ? ok(FULL) : undefined);
+    show(<SettingsPage section="general" />, '/settings/general');
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Search settings' }), { target: { value: query } });
+    expect(await screen.findByText('Finding matching settings…')).toBeTruthy();
+    await waitFor(() => expect(read).toContain(url));
+    expect(screen.queryByRole('link', { name: new RegExp(name) })).toBeNull();
+    answer(ok(data));
+    const result = await screen.findByRole('link', { name: new RegExp(name) });
+    expect(result.getAttribute('href')).toBe(target);
+  });
+
+  it.each(records)('shows no generic setting when $kind is empty', async ({ query, name, url, empty }) => {
+    let answer: (r: Reply) => void = () => {};
+    serve((path) => path === url ? new Promise<Reply>((done) => (answer = done)) : path === '/api/v2/access' ? ok(FULL) : undefined);
+    show(<SettingsPage section="general" />, '/settings/general');
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Search settings' }), { target: { value: query } });
+    expect(await screen.findByText('Finding matching settings…')).toBeTruthy();
+    await waitFor(() => expect(read).toContain(url));
+    answer(ok(empty));
+    await waitFor(() => expect(screen.queryByText('Finding matching settings…')).toBeNull());
+    expect(screen.queryByRole('link', { name: new RegExp(name) })).toBeNull();
+  });
+
+  it.each(records)('reports a failed read of $kind without offering a generic setting', async ({ query, name, kind, url }) => {
+    serve((path) => path === url ? { status: 500, body: { error: { code: 'internal_error', detail: 'The list is unavailable' } } } : path === '/api/v2/access' ? ok(FULL) : undefined);
+    show(<SettingsPage section="general" />, '/settings/general');
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Search settings' }), { target: { value: query } });
+    expect(await screen.findByText(`Couldn’t load ${kind} for Settings search.`)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: new RegExp(name) })).toBeNull();
   });
 
   it('an address that names a setting lands on it: lit, its control focused, and the address lets go of it', async () => {

@@ -184,10 +184,9 @@ def _bot_view(
                     "runtime": declared.get("runtime") or "",
                     "effort": declared.get("reasoning_effort") or "",
                     "session": declared.get("session"),
+                    "fallback": declared.get("fallback"),
                 }
             )
-        if level["read"] and needs("fallback"):
-            row["fallback"] = declared.get("fallback")
         row.update(
             {
                 "description": config["description"] or "",
@@ -489,7 +488,8 @@ def bot_detail(request: Request, deps: Injected, bot: str):
         )
         if config and level["read"]:
             value["goals"] = config["goals"] or ""
-            value["fallback"] = normalize_fallback(value.get("fallback"))
+            fallback = value.get("fallback") if value["shared_from"] else rows.declared(bot).get("fallback")
+            value["fallback"] = normalize_fallback(fallback)
         if level["read"]:
             value["cant_run"] = _cant_run(c, bot, who)
             # What stops its queued work, in the chat's words with the claim's code and fix (#3967 AC-9).

@@ -148,7 +148,7 @@ const CASES: [old: string, now: string | null][] = [
   ['#/settings/strategy-bot', '/alignment'],
   ['#/settings/bots', '/settings/agents'],
   ['#/settings/devices', '/settings/computers'],
-  ['#/settings/computers?open=computer:test-runner', '/settings/computers?open=computer%3Atest-runner'],
+  ['#/settings/computers?open=computer:test-runner', '/settings/computers?open=computer:test-runner'],
   ['#/settings/devices/settings-tokens', '/settings/account'],
   ['#/settings/devices/set-gateway', '/settings/providers'],
   ['#/settings/general/set-repos', '/settings/general'],
