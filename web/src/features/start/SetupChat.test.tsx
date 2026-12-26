@@ -446,6 +446,30 @@ describe('What tools do you use?', () => {
     expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
   });
 
+  it('the whole of a very long entry and of a long list reaches the server, which alone knows a key', async () => {
+    serve(FRESH);
+    const key = 'sk-made-up-' + '0'.repeat(50);
+    // Answers as the server does: a key in any name first, then the limits.
+    answers['PUT /api/v2/setup/tools'] = (body) =>
+      (body as { named: { name: string }[] }).named.some((n) => n.name.includes(key))
+        ? refusal(422, 'looks_like_key', 'Names only, no keys')
+        : refusal(422, 'validation', 'At most 12 tools');
+    const card = await atTools();
+    const done = (value: string) => {
+      fireEvent.change(within(card).getByLabelText('Other'), { target: { value } });
+      fireEvent.click(within(card).getByRole('button', { name: 'Done' }));
+    };
+    const many = Array.from({ length: 60 }, (_, n) => `Tool ${n}`).join(',');
+    done('our tool '.repeat(1000) + key);
+    expect((await within(card).findByRole('alert')).textContent).toBe('Names only, no keys');
+    done(many);
+    await waitFor(() => expect(within(card).getByRole('alert').textContent).toBe('At most 12 tools'));
+    done(`${many},${key}`);
+    await waitFor(() => expect(within(card).getByRole('alert').textContent).toBe('Names only, no keys'));
+    expect(sent('PUT', '/api/v2/setup/tools')).toHaveLength(3);
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
+  });
+
   it('Skip sends nothing named, shows the step skipped and goes on', async () => {
     serve(FRESH);
     const card = await atTools();

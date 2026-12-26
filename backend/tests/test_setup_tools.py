@@ -94,7 +94,12 @@ def test_a_key_longer_than_a_name_or_among_too_many_names_is_still_refused_as_a_
     api = environment()
     long_key = "sk-ant-api03-" + "Zx9Qw7Er5T" * 9  # made up
     typed = lambda text: {"id": "", "name": text, "row": "other"}  # noqa: E731
-    for named in ([typed(long_key)], [typed(f"Tool {n}") for n in range(12)] + [typed(long_key)]):
+    for named in (
+        [typed(long_key)],
+        [typed(f"Tool {n}") for n in range(12)] + [typed(long_key)],
+        [typed("our tool " * 1000 + long_key)],
+        [typed(f"Tool {n}") for n in range(60)] + [typed(long_key)],
+    ):
         done = api.put("/api/v2/setup/tools", json={"named": named, "skip": False}, headers=signed_in())
         assert done.status_code == 422, done.text
         assert done.json()["error"]["code"] == "looks_like_key"
