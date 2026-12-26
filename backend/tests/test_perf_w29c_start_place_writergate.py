@@ -13,7 +13,8 @@ BUSY = {"reserved": False, "waiting": "computer busy"}
 
 
 def fleet(api, turns, capacity, people=()):
-    """A computer with one running turn and `turns` leased ones that wait; only the turns in `people` answer a person."""
+    """A computer with one running turn and `turns` leased ones that wait; only the turns in `people` answer a person.
+    With a `capacity` of 2 or more the others may use one place fewer (start_places.routine_limit)."""
     computer = waiters(api, n=turns, running=1)
     limit(api, computer, capacity)
     with api.app.state.store.transaction() as c:
@@ -58,7 +59,7 @@ def test_a_refused_ask_keeps_no_receipt_and_its_key_can_still_win_the_place(api)
     assert ask(api, computer, 0, key="ask") == BUSY
     assert ask(api, computer, 0, {"waiting": "shared login"}, key="report") == {"reserved": False}
     assert receipts(api, "ask") == receipts(api, "report") == 0
-    limit(api, computer, 2)
+    limit(api, computer, 3)
     assert ask(api, computer, 0, key="ask")["reserved"] is True
     assert receipts(api, "ask") == 1
 
@@ -72,7 +73,7 @@ def test_a_stopped_turns_ask_keeps_no_receipt(api):
 
 
 def test_a_grant_keeps_its_receipt_and_replays_after_the_turn_started(api):
-    computer = fleet(api, turns=1, capacity=2)
+    computer = fleet(api, turns=1, capacity=3)
     grant = ask(api, computer, 0, key="grant")
     assert grant["reserved"] is True and grant["start_until"]
     assert receipts(api, "grant") == 1
@@ -138,7 +139,7 @@ def test_the_waiters_order_is_read_only_when_it_can_decide(api):
         assert ask(api, computer, 0) == BUSY  # a full computer refuses whoever is ahead
     assert any("start_places" in s for s in seen) and order_reads(seen) == []
 
-    limit(api, computer, 3)
+    limit(api, computer, 4)
     with traced(api) as seen:
         assert ask(api, computer, 1) == BUSY  # attempt-0 waits ahead of it
     assert len(order_reads(seen)) == 1
@@ -147,4 +148,4 @@ def test_the_waiters_order_is_read_only_when_it_can_decide(api):
         assert ask(api, computer, 2)["reserved"] is True  # a person's turn passes both waiters
     assert order_reads(seen) == []
 
-    assert ask(api, computer, 0)["reserved"] is True  # the first waiter takes the place left
+    assert ask(api, computer, 0)["reserved"] is True  # the first waiter takes the routine place left
