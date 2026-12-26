@@ -105,25 +105,7 @@ def test_turn_on_from_off_at_control_is_the_operators_or_an_admins_and_they_driv
 def test_screen_session_carries_optional_turn_display_and_lists_active_displays(api):
     r = runner(api)
     rid = r["runner_id"]
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": ["screen_v1"],
-            "readiness": {
-                "schema_version": 1,
-                "screen": {
-                    "available": True,
-                    "width": 1440,
-                    "height": 900,
-                    "displays": [{"display": ":121", "bot": "ops"}],
-                },
-            },
-        },
-        token=r["token"],
-    )
+    offer(api, r, width=1440, height=900, displays=[{"display": ":121", "bot": "ops"}])
     row = next(m for m in get(api, "operations")["computers"] if m["id"] == rid)
     assert row["screen_displays"] == [{"display": ":121", "bot": "ops"}]
 
