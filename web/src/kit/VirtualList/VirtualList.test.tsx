@@ -193,7 +193,7 @@ describe('a timeline', () => {
 
   describe('a row opened in place (unpin, then reveal)', () => {
     // a timeline 340px tall at its end; its last row, a folded run, sits 40px above the bottom with a 24px line
-    const setup = () => {
+    const setup = (onResize?: () => void) => {
       const watching: { cb: ResizeObserverCallback; els: Element[] }[] = [];
       vi.stubGlobal(
         'ResizeObserver',
@@ -212,7 +212,7 @@ describe('a timeline', () => {
         },
       );
       const ref = createRef<VirtualListHandle>();
-      render(<VirtualList ref={ref} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
+      render(<VirtualList ref={ref} items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" onResize={onResize} renderItem={(t) => <span>{t.title}</span>} />);
       const log = screen.getByRole('log', { name: 'Chat' });
       const space = log.firstElementChild!;
       const s = { end: 1700, top: 1700 - 340, rowH: 24 };
@@ -309,6 +309,32 @@ describe('a timeline', () => {
       expect(s.top).toBe(s.end - 340);
       grow(120, false);
       expect(s.top).toBe(s.end - 340);
+    });
+
+    it('reveals an inner element inside a row and notifies onResize when height changes', () => {
+      const resized = vi.fn();
+      const { ref, row, s, grow } = setup(resized);
+      const inner = row.querySelector<HTMLElement>('span')!;
+      let innerTop = 360;
+      inner.getBoundingClientRect = () => ({ top: innerTop, bottom: innerTop + 60, height: 60 }) as DOMRect;
+      act(() => ref.current!.unpin());
+      grow(120);
+      expect(resized).toHaveBeenCalled();
+      act(() => ref.current!.reveal(inner));
+      expect(s.top).toBe(1440);
+      innerTop = -40;
+      act(() => ref.current!.reveal(inner));
+      expect(s.top).toBe(1400);
+    });
+
+    it('restores pinning when content shrinks back to the end without a scroll event', () => {
+      const { ref, s, grow } = setup();
+      act(() => ref.current!.unpin());
+      grow(120);
+      expect(s.top).toBe(1360);
+      grow(-120);
+      grow(100, false);
+      expect(s.top).toBe(1460);
     });
   });
 });

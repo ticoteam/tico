@@ -44,8 +44,9 @@ export type VirtualListHandle = {
   /** A timeline stops following its end until the person is back at it (their scroll, or `scrollToEnd`): a row they
       open in place grows under its own line instead of carrying it up out of view. */
   unpin: () => void;
-  /** Bring a drawn row into the window: all of it when it fits (the nearest edge), else its top at the top. */
-  reveal: (key: string) => void;
+  /** Bring a drawn row (by key) or element inside the list into the window: all of it when it fits (the nearest edge),
+      else its top at the top. */
+  reveal: (target: string | HTMLElement) => void;
 };
 
 export type VirtualListProps<T> = {
@@ -69,6 +70,8 @@ export type VirtualListProps<T> = {
   onReachEnd?: () => void;
   /** The scroll position changed, even if the same rows are still drawn. */
   onScroll?: () => void;
+  /** The scroller or measured content height changed (a row expanded or collapsed). */
+  onResize?: () => void;
   /** The scroll container's class from the page (`tl-list`, `tasks-body`); it owns overflow and padding. */
   className?: string;
   /** Use a containing scroller, keeping section heads and neighboring lists in the same scrolling area. */
@@ -90,6 +93,7 @@ export function VirtualList<T>({
   onReachStart,
   onReachEnd,
   onScroll,
+  onResize,
   className,
   scrollParent,
   label,
@@ -99,6 +103,10 @@ export function VirtualList<T>({
   // The virtualizer mutates itself between renders; the React Compiler must not memoize what it returns.
   'use no memo';
   const scrollRef = useRef<HTMLDivElement>(null);
+  const onResizeRef = useRef(onResize);
+  useLayoutEffect(() => {
+    onResizeRef.current = onResize;
+  });
   // A timeline follows its end while the person is at it: the scroller's own check (atEnd) and, for the virtualizer's
   // follow on append and on a row's growth, `pinned` (its end threshold). `unpin` clears both; being at the end again
   // sets both.
@@ -186,9 +194,14 @@ export function VirtualList<T>({
       return i >= 0 && !!range && i >= range.startIndex && i <= range.endIndex;
     },
     unpin: () => pin(false),
-    reveal: (key) => {
+    reveal: (target) => {
       const el = scroller();
-      const row = el && [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === key);
+      const row =
+        typeof target === 'string'
+          ? el && [...el.querySelectorAll<HTMLElement>('.vl-item')].find((r) => r.dataset['key'] === target)
+          : el && el.contains(target)
+            ? target
+            : null;
       if (!el || !row) return;
       const box = el.getBoundingClientRect();
       const r = row.getBoundingClientRect();
@@ -260,9 +273,13 @@ export function VirtualList<T>({
         const now = near(el.scrollHeight, was) || near(el.scrollHeight, h) || (atEnd.current && near(tall, was));
         if (now !== atEnd.current) pin(now);
         was = h;
+      } else if (!atEnd.current && el.scrollHeight < tall && el.scrollHeight - el.scrollTop - h <= END_PX) {
+        // Content shrank back to the end (such as collapsing an expanded row) without firing a scroll event.
+        pin(true);
       }
       if (atEnd.current && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
       tall = el.scrollHeight;
+      onResizeRef.current?.();
     });
     // in capture: heard before the owner's `onScroll`, which asks how far from the end the list is
     el.addEventListener('scroll', onScroll, { passive: true, capture: true });

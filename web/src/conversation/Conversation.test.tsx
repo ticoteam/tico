@@ -1008,6 +1008,45 @@ describe('scrolled up', () => {
     await settle();
     expect(screen.getByRole('button', { name: 'Jump to latest' })).toBeTruthy();
   });
+
+  it('shows Jump to latest once a focused thread sits below the fold, even within one viewport', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed(Array.from({ length: 20 }, (_, i) => msg(i + 1, 'bot:qa', `Line ${i + 1}`)));
+    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} focus="m10" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const log = await screen.findByRole('log', { name: 'Chat with Ana' });
+    await waitFor(() => expect(jump().classList.contains('is-on')).toBe(true));
+    // Still shows at 100px from the end (well under one 300px viewport)
+    log.scrollTo({ top: log.scrollHeight - VIEW - 100 });
+    await settle();
+    expect(jump().classList.contains('is-on')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }));
+    await waitFor(() => expect(log.scrollTop).toBe(log.scrollHeight - VIEW));
+    await settle();
+    expect(jump().classList.contains('is-on')).toBe(false);
+  });
+
+  it('breaks same-sender message grouping at 15 minutes and on missing or reversed timestamps', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seed([
+      { ...msg(1, 'bot:qa', 'First'), created_at: '2026-10-12T10:00:00Z' },
+      { ...msg(2, 'bot:qa', 'Within burst'), created_at: '2026-10-12T10:14:59Z' },
+      { ...msg(3, 'bot:qa', 'Exact cutoff'), created_at: '2026-10-12T10:29:59Z' },
+      { ...msg(4, 'bot:qa', 'Hours later'), created_at: '2026-10-12T14:43:00Z' },
+      { ...msg(5, 'bot:qa', 'Reversed time'), created_at: '2026-10-12T14:40:00Z' },
+      { ...msg(6, 'bot:qa', 'Missing time'), created_at: undefined },
+    ]);
+    show();
+    await settle();
+    const row = (id: string) => document.querySelector(`[data-target="message:${id}"]`)!;
+    expect(row('m1').classList.contains('is-cont')).toBe(false);
+    expect(row('m2').classList.contains('is-cont')).toBe(true);
+    expect(row('m3').classList.contains('is-cont')).toBe(false);
+    expect(row('m4').classList.contains('is-cont')).toBe(false);
+    expect(row('m5').classList.contains('is-cont')).toBe(false);
+    expect(row('m6').classList.contains('is-cont')).toBe(false);
+  });
 });
 
 describe('an agent answering', () => {

@@ -6,6 +6,7 @@ import { bind } from '@/actions/bind';
 import { keys, queryClient } from '@/data';
 import type * as Live from '@/live';
 import { Conversation } from './Conversation';
+import { CompactRuleBreaks } from './RuleBreaks';
 import { timelineKey, timelineQuery } from './queries';
 import type { ChatMessage, RuleBreak } from './types';
 
@@ -81,11 +82,17 @@ function serve(reply: (url: string, method: string, body: unknown) => Reply | Pr
 /** The server's answer to an answer or an undo: the break as it is now. */
 const answered = (b: RuleBreak): Reply => ({ status: 200, body: { break: b } });
 
-function show(messages: ChatMessage[]) {
+function show(messages: ChatMessage[], compact = false) {
   queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
   queryClient.setQueryData(keys.directory(), { actors: [], byId: {} });
   queryClient.setQueryData(timelineKey(T), { pages: [{ messages, next_cursor: null, read_marks: {} }], pageParams: [null] });
-  const root = createRootRoute({ component: () => <Conversation id={T} variant="page" /> });
+  const root = createRootRoute({
+    component: () => (
+      <CompactRuleBreaks.Provider value={compact}>
+        <Conversation id={T} variant="page" />
+      </CompactRuleBreaks.Provider>
+    ),
+  });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/threads/t1'] }) });
   bind({ router });
   render(
@@ -290,5 +297,60 @@ describe('Review fixes, round 2', () => {
     fireEvent.click(screen.getByRole('button', { name: "Don't block" }));
     await screen.findByText(`You said this doesn't break \u201c${RULE}\u201d`, { exact: false });
     expect(queryClient.getQueryState(timelineKey('t2'))?.fetchStatus).toBe('fetching');
+  });
+});
+
+describe('Compact rule checks in Inbox', () => {
+  it('folds an unanswered actionable check behind Review, keeps typed note across Hide/Review, and leaves read-only and answered checks alone', async () => {
+    serve((url) =>
+      url.endsWith('/answer')
+        ? answered(brk({ answer: 'block', answered_by: ME, answered_by_name: 'Ana Lima', answered_at: '2026-11-25T11:00:00Z', may_answer: false, may_undo: true }))
+        : undefined,
+    );
+    show(
+      [
+        msg([
+          brk(),
+          brk({ id: 'b-ro', rule_id: 'r2', rule_text: RULE2, may_answer: false }),
+          brk({ id: 'b-done', rule_id: 'r3', rule_text: 'Keep it brief', answer: 'pass', answered_by: ME, answered_by_name: 'Ana Lima', answered_at: '2026-11-25T11:00:00Z', may_answer: false, may_undo: true }),
+        ]),
+      ],
+      true,
+    );
+    const groups = await screen.findAllByRole('group', { name: 'Rule check' });
+    expect(groups).toHaveLength(3);
+    // Unanswered actionable check starts folded behind Review
+    expect(within(groups[0]!).getByRole('button', { name: 'Review' }).getAttribute('aria-expanded')).toBe('false');
+    expect(within(groups[0]!).queryByRole('button', { name: 'Yes, block' })).toBeNull();
+    // Read-only and answered checks render unchanged
+    expect(groups[1]!.textContent).toContain(`Your rule \u201c${RULE2}\u201d would block this`);
+    expect(groups[2]!.textContent).toContain('You said this doesn\'t break \u201cKeep it brief\u201d');
+
+    fireEvent.click(within(groups[0]!).getByRole('button', { name: 'Review' }));
+    const note = within(groups[0]!).getByPlaceholderText('Note (optional)') as HTMLInputElement;
+    fireEvent.change(note, { target: { value: 'Too verbose' } });
+    fireEvent.click(within(groups[0]!).getByRole('button', { name: 'Hide' }));
+    expect(within(groups[0]!).queryByRole('button', { name: 'Yes, block' })).toBeNull();
+    fireEvent.click(within(groups[0]!).getByRole('button', { name: 'Review' }));
+    expect((within(groups[0]!).getByPlaceholderText('Note (optional)') as HTMLInputElement).value).toBe('Too verbose');
+
+    fireEvent.click(within(groups[0]!).getByRole('button', { name: 'Yes, block' }));
+    await screen.findByText(`Blocked by your rule \u201c${RULE}\u201d`, { exact: false });
+    expect(screen.queryByText('Should QA retest the fix on staging before Friday?')).toBeNull();
+  });
+
+  it('keeps an undone compact rule check expanded so it can be re-answered immediately', async () => {
+    serve((url) => (url.endsWith('/undo') ? answered(brk()) : undefined));
+    show(
+      [
+        msg([
+          brk({ answer: 'pass', answered_by: ME, answered_by_name: 'Ana Lima', answered_at: '2026-11-25T11:00:00Z', may_answer: false, may_undo: true }),
+        ]),
+      ],
+      true,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await screen.findByRole('button', { name: 'Yes, block' });
+    expect(screen.getByRole('button', { name: 'Hide' })).toBeTruthy();
   });
 });
