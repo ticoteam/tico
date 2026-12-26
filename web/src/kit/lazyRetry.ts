@@ -6,20 +6,24 @@ import { createElement, lazy, useEffect, useState, type ComponentProps, type Com
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches React.lazy's own ComponentType<any> signature
 export function lazyRetry<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): ComponentType<ComponentProps<T>> {
   let inner: LazyExoticComponent<T> | null = null;
-  /** Stands in for what did not load: mounts, throws to the boundary, and discards the import as it is taken down. */
-  const failing = (error: unknown) =>
+  /** Stands in for what did not load: mounts, throws to the boundary, and discards the import as it is taken down,
+      unless a newer one has already replaced it. */
+  const failing = (error: unknown, created: LazyExoticComponent<T>) =>
     function Failing() {
       const [mounted, setMounted] = useState(false);
       useEffect(() => {
         setMounted(true);
         return () => {
-          inner = null;
+          if (inner === created) inner = null;
         };
       }, []);
       if (mounted) throw error;
       return null;
     };
-  const make = () => lazy(() => load().catch((e: unknown) => ({ default: failing(e) as unknown as T })));
+  const make = () => {
+    const created: LazyExoticComponent<T> = lazy(() => load().catch((e: unknown) => ({ default: failing(e, created) as unknown as T })));
+    return created;
+  };
   function LazyRetry(props: ComponentProps<T>) {
     inner ??= make();
     return createElement(inner, props);
