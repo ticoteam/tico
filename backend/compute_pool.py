@@ -934,7 +934,7 @@ def held_there(c: Connection, runner_id: str | None) -> bool:
 def pushed(c: Connection, worker: Row) -> bool:
     """Whether everything turns changed on stopped overflow computer `worker` is on GitHub. A borrowed turn publishes
     its checkout before it reports complete. Any other turn is pushed after, so it counts only when the computer then
-    stayed up for the whole cooldown."""
+    stayed up for the whole cooldown, without a stop between."""
     from . import cloud_machines
 
     machines: Any = cloud_machines
@@ -948,7 +948,10 @@ def pushed(c: Connection, worker: Row) -> bool:
     if last is None:
         return True
     ended, stopped = machines.epoch(last), machines.epoch(worker["stopped_at"])
-    return ended is not None and stopped is not None and stopped - ended >= machines.BURST_COOLDOWN_S
+    if ended is None or stopped is None:
+        return False
+    up_since = max(ended, worker["woke_at"] or 0, machines.epoch(worker["started_at"]) or 0)
+    return stopped - up_since >= machines.BURST_COOLDOWN_S
 
 
 def removable(c: Connection, worker: Row, listed: Row | None) -> bool:

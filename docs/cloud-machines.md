@@ -629,7 +629,7 @@ Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`
 - **Deleting a stopped one.** With overflow off, for the company or for the Pool that borrowed it, a stopped computer is
   deleted once all of these hold: no bot is out on it, no run on it waits for recovery, no launch is under way, HQ lists
   it stopped with nothing pending, and its work is on GitHub. That last one is certain when every turn there was a bot's
-  first (it publishes before it ends), or when the computer stayed up an hour after its last turn. Otherwise its disk is
+  first (it publishes before it ends), or when the computer then stayed up an hour without a stop. Otherwise its disk is
   kept.
 
 `tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped, then

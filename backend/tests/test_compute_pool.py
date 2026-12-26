@@ -1473,7 +1473,9 @@ def test_a_guest_of_a_pool_already_off_goes_home_on_the_next_look(api, fleet, sc
     assert placement(store)[0] == base["runner_id"]
 
 
-@pytest.mark.parametrize("left", ["nothing", "guest", "recovery", "launch", "provider", "unpushed"])
+@pytest.mark.parametrize(
+    "left", ["nothing", "up an hour since", "guest", "recovery", "launch", "provider", "unpushed", "resumed"]
+)
 def test_a_stopped_worker_is_deleted_only_once_nothing_is_left_on_it(api, fleet, scaler, left):
     store, base, burst = fleet
     manager, hq, clock = scaler
@@ -1499,6 +1501,12 @@ def test_a_stopped_worker_is_deleted_only_once_nothing_is_left_on_it(api, fleet,
             cloud_machines.save(c, "_burst:1", burst_launch_at=clock[0])
         elif left == "unpushed":  # an ordinary turn there: its runner pushes only after reporting it complete
             c.execute("UPDATE attempts SET wake='{}' WHERE id=?", (aid,))
+        elif left in ("up an hour since", "resumed"):
+            ended = H.shift(H.now(), seconds=-2 * cloud_machines.BURST_COOLDOWN_S)
+            c.execute("UPDATE attempts SET wake='{}',finished_at=? WHERE id=?", (ended, aid))
+            hq._machine(worker, started_at=H.shift(ended, seconds=-3600))
+            if left == "resumed":  # stopped right after that turn and started again just now
+                cloud_machines.save(c, "_burst:1", woke_at=clock[0] - 60)
     if left == "provider":
         hq._machine(worker, pending="start")
     clock[0] += cloud_machines.SYNC
@@ -1507,7 +1515,7 @@ def test_a_stopped_worker_is_deleted_only_once_nothing_is_left_on_it(api, fleet,
         with store.transaction() as c:
             cloud_machines.save(c, "_burst:1", burst_launch_at=clock[0])
     hq.calls.clear()
-    if left != "nothing":
+    if left not in ("nothing", "up an hour since"):
         assert manager.step(hq, "_burst:1", clock[0]) is None and hq.calls == []
         return
     assert manager.step(hq, "_burst:1", clock[0]) == "delete"

@@ -620,8 +620,9 @@ class Manager:
 
     def burst_guests(self, at: Any):
         """Each look: sticky guests idle long enough go back to Base (`compute_pool.return_idle`), so do those of a Pool
-        with overflow off (`compute_pool.recall_off_pools`), every guest on a pool computer that is draining, offline, short of a confirmed lease or out of credit is recalled
-        (`compute_pool.recall`), and returns waiting on a turn that has since ended complete."""
+        with overflow off (`compute_pool.recall_off_pools`), every guest on a pool computer that is draining, offline,
+        short of a confirmed lease or out of credit is recalled (`compute_pool.recall`), and returns waiting on a turn
+        that has since ended complete."""
         CM = _CM()
         with self.store.read() as c:
             if not c.execute("SELECT 1 FROM burst_guests LIMIT 1").fetchone():
