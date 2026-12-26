@@ -80,9 +80,19 @@ def sync_default(c, mode=None):
 
 
 def members(c, pid):
+    """The Pool's computers. One being emptied (`draining`: removed, or rented by a Pool that rents nothing any more)
+    says what still keeps it (`blocked`)."""
+    from . import cloud_machines as CM, pool_scheduler
+
     online = {r["id"] for r in runner_online.online_rows(c)}
+    leaving = {m["id"]: m for m in pool_scheduler.fleet(c, pid, CM.now()).values() if m["id"] and m["draining"]}
     return [
-        {**dict(r), "draining": bool(r["draining"]), "online": r["runner_id"] in online}
+        {
+            **dict(r),
+            "draining": bool(r["draining"]) or r["runner_id"] in leaving,
+            "blocked": pool_scheduler.blocked(c, leaving[r["runner_id"]]) if r["runner_id"] in leaving else "",
+            "online": r["runner_id"] in online,
+        }
         for r in c.execute(
             """SELECT m.runner_id,r.label,r.platform,m.draining,m.tier FROM compute_pool_members m
            JOIN runners r ON r.id=m.runner_id WHERE m.pool_id=? ORDER BY m.tier,m.added_at,m.runner_id""",

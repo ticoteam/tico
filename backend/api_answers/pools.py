@@ -40,6 +40,7 @@ class PoolComputer(TypedDict):
     label: str
     platform: str | None
     draining: bool
+    blocked: str
     online: bool
 
 

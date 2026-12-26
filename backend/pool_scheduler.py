@@ -463,7 +463,10 @@ def drain(c, execution, m, targets, at, cloud, release=False):
                 return True
             c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (m["key"],))
             c.execute("DELETE FROM registry_metadata WHERE key=?", (scale.SLOT_JOB_KEY + m["key"],))
-            if m["key"] != CM.SHARED:
+            if m["key"] == CM.SHARED:
+                # Its row stays for the settings it holds, but not for the refusal of a slot nobody wants any more.
+                CM.save(c, CM.SHARED, problem="", problem_at=None, next_try_at=None, failures=0)
+            else:
                 c.execute("DELETE FROM cloud_machines WHERE bot=?", (m["key"],))
     if execution:
         c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND pool_id=?", (rid, m["pool_id"]))

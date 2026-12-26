@@ -59,7 +59,7 @@ function isSelected(open: string | undefined, runnerId: string | null | undefine
   return !!runnerId && (open === runnerId || open === `computer:${runnerId}`);
 }
 
-function MachineRow({ b, selected, draining }: { b: CloudPoolBase; selected: boolean; draining?: boolean }) {
+function MachineRow({ b, selected, draining, blocked }: { b: CloudPoolBase; selected: boolean; draining?: boolean; blocked?: string }) {
   const stateLabel = STATES[b.state] ?? b.state;
   const quiet = b.state !== 'running' && b.state !== 'Online';
   const hasDisk = b.disk_free_pct !== null;
@@ -77,6 +77,7 @@ function MachineRow({ b, selected, draining }: { b: CloudPoolBase; selected: boo
       <span className={quiet ? 'row-cell' : 'row-cell cpool-live'}>
         {stateLabel}
         {draining && <Pill flag>Draining</Pill>}
+        {blocked && <span className="row-sub">{blocked}</span>}
       </span>
       <span className={warn ? 'cpool-disk is-warn' : 'cpool-disk'}>
         {hasDisk && !b.problem && (
@@ -371,7 +372,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
         const healthy = pool.members.some((m) => m.online && !m.draining) || cloud?.health === 'healthy';
         const row = (m: PoolComputer) => (
           <MachineRow key={m.runner_id} b={bases.get(m.runner_id) ?? reading(m, byId.get(m.runner_id))}
-            draining={m.draining} selected={isSelected(open, m.runner_id)} />
+            draining={m.draining} blocked={m.blocked} selected={isSelected(open, m.runner_id)} />
         );
         return (
           <section key={pool.id} className="cpool-card" aria-label={pool.name} data-target={pool.is_default ? 'setting:cloud-pool' : `pool:${pool.id}`}>

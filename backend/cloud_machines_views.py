@@ -429,7 +429,9 @@ def change(
     after = _got(CM.row(c, bot))
     if after["mode"] == "cloud" and after["placement"] == "shared":
         if made or "mode" in fields or "placement" in fields:
-            CM.to_base(c, bot)
+            if CM.slot_mode(c, CM.to_base(c, bot)) == "off":
+                # Its next look would empty that Base and send the bot away again.
+                raise CM.Problem("conflict", "This Base's Pool rents no Tico machines. Turn them on for it first", 409)
         else:
             CM.ensure_shared(c, after["base"] or CM.SHARED)
     if after["mode"] == "cloud":
@@ -517,15 +519,17 @@ def shared_view(c: Any):
 POOL_REASONS = {
     "disk": "every Base was nearly full",
     "disk_critical": "a Base stayed critically low on disk",
-    "load": "overflow busy every day",
+    "load": "turns kept waiting for a free place",
     "job": "a job had no room",
+    "work": "no computer could take waiting work",
+    "off": "its Pool rents no machines",
     "quiet": f"{QUIET_DAYS} quiet days",
     "create_failed": "it couldn't be made",
 }
 
 
 def change_summary(change: Any) -> str:
-    """The count's last change (`bases_change`) in words: "Added a Base: overflow busy every day", "Removed a Base: 3
+    """The count's last change (`bases_change`) in words: "Added a Base: turns kept waiting for a free place", "Removed a Base: 3
     quiet days", "Set to 2 Bases by a person"; '' for none."""
     if not change:
         return ""

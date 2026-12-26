@@ -894,7 +894,7 @@ def to_base(c, bot):
         key = roomiest_base(c)
     if (current.get("base") or SHARED) != key:
         save(c, bot, base=None if key == SHARED else key)
-    ensure_shared(c, key)
+    ensure_shared(c, key, chosen=True)
     return key
 
 
@@ -1244,21 +1244,27 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
             (bot, placement, None if base == SHARED else base, actor, H.now()),
         )
         if placement == "shared":
-            ensure_shared(c, base)
+            ensure_shared(c, base, chosen=True)
         current = row(c, bot)
     return current["mode"] == "cloud"
 
 
-def ensure_shared(c, key=SHARED):
+def ensure_shared(c, key=SHARED, chosen=False):
     """Shared Base `key`'s row, made once: Large with Always on off, so a Base pauses after PAUSE_MINUTES idle instead
-    of spending credit while idle. A person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`."""
+    of spending credit while idle. A person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`.
+    `chosen`: for a bot placed there. The company's first Base then starts the default Pool off renting what the
+    company runs, since a Pool made before any Base rents nothing and would empty it at once."""
     if not shared_key(key):
         raise ValueError(f"not a shared Base key: {key!r}")
-    c.execute(
+    made = c.execute(
         "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,size,always_on,changed_by,updated_at) "
         "VALUES(?,?,?,?,0,?,?)",
         (key, "cloud", "shared", BURST_SIZE, H.TICO_ACTOR, H.now()),
     )
+    if chosen and made.rowcount and key == SHARED:
+        from . import hubdb_pools
+
+        hubdb_pools.sync_default(c)
 
 
 def members(c, key=None):

@@ -137,10 +137,10 @@ def _closed(c: Any):
 
 
 def _slots(c: Any, runner_id: Any):
-    from .start_places import routine_limit
+    from .start_places import turn_limit
 
     runner = c.execute("SELECT capacity,turns_at_once FROM runners_with_state WHERE id=?", (runner_id,)).fetchone()
-    return routine_limit(runner) if runner else 0
+    return turn_limit(runner) if runner else 0
 
 
 def up_reason(c: Any, at: Any, since: Any = None, critical_since: Any = None):

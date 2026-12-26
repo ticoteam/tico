@@ -224,7 +224,7 @@ def test_critical_disk_respects_cooldown_max_bases_and_fixed_mode(cloud):
     assert count(cloud) == 3 and last_change(cloud)["reason"] == "disk_critical"
 
 
-def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(cloud):
+def test_a_base_is_added_for_load_only_when_turns_wait_for_hours(cloud):
     # The cooldown expires just after the pressure ledger rolls into a new hour.
     cloud.at[0] += 5 - cloud.at[0] % HOUR
     capped(cloud, 32)  # room for 3 Bases
@@ -235,11 +235,11 @@ def test_a_base_is_added_for_load_only_when_turns_wait_and_overflow_runs_daily(c
     turns(cloud, "finance", 10)
     hot = [(0, {"sat": 36}), (1, {"sat": 36}), (2, {"sat": 36})]
     ovf = [(5, {"ovf": 200}), (20, {"ovf": 160})]
-    for buckets in (hot, ovf, [(0, {"sat": 60}), *ovf]):  # waits alone, overflow alone, one hot hour
+    for buckets in (ovf, [(0, {"sat": 60}), *ovf]):  # overflow alone, one hot hour
         ledger(cloud, *buckets)
         balance(cloud)
         assert count(cloud) == 1
-    ledger(cloud, *hot, *ovf)
+    ledger(cloud, *hot)  # with overflow off, nothing else runs the turns that wait
     balance(cloud)
     assert count(cloud) == 2 and last_change(cloud)["reason"] == "load"
     assert bases_of(cloud, "finance", "ops") == {"finance": CM.SHARED, "ops": "_shared:2"}  # the busiest bot
@@ -370,11 +370,14 @@ def test_a_base_is_removed_after_three_quiet_days_when_the_rest_hold_the_work(cl
     "case", ["recent_add", "recent_change", "full_disk", "floor", "fresh_ledger", "waited", "overflow", "peak"]
 )
 def test_no_base_is_removed_unless_every_condition_holds(cloud, case):
-    quiet_pair(cloud, free_gb=60 if case == "full_disk" else 80)  # 80 GB used would leave Base 1 20% free
+    one, two = quiet_pair(cloud, free_gb=60 if case == "full_disk" else 80)
+    if case == "full_disk":  # 40 GB of sessions brought to Base 1 would leave it 20% free
+        on_base(cloud, two, "ops")
+        disk(cloud, two, 60, ("ops",))
     if case == "recent_add":
-        changed(cloud, 6 * DAY, 1, 2)
+        changed(cloud, DAY - 60, 1, 2)
     if case == "recent_change":
-        changed(cloud, 2 * DAY, 3, 2)
+        changed(cloud, DAY - 60, 3, 2)
     if case == "floor":
         post(cloud.api, "cloud-machines/shared", {"bases_mode": "auto", "bases_min": 2})
         changed(cloud, 8 * DAY, 1, 2)
@@ -550,7 +553,7 @@ def test_the_pool_view_sums_up_bases_overflow_working_bots_and_the_last_change(c
     # the online overflow machine counts; the silent one with no guest is not running anything
     assert pool["overflow_running"] == 1 and [o["key"] for o in pool["overflow"]] == ["_burst:1"]
     assert pool["health"] == "attention" and "nearly out of disk" in pool["problem"]
-    assert pool["last_change"]["summary"] == "Added a Base: overflow busy every day"
+    assert pool["last_change"]["summary"] == "Added a Base: turns kept waiting for a free place"
     # a guest keeps a silent overflow machine counted
     with cloud.store.transaction() as c:
         c.execute(
