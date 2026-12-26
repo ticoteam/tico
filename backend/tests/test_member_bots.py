@@ -7,6 +7,7 @@ add teammates through Agent Ops, which acts as her, checked with her full rights
 from backend.store import H, encode
 from backend.tests.helpers.agent_ops_confirm_cards import confirm
 from backend.tests.helpers.api import claim, get, headers, post, put, runner
+from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.member_bots import agent_ops, call, close_computer, finish, register, turn
 
 
@@ -292,6 +293,18 @@ def test_a_members_bot_goes_only_on_a_computer_that_accepts_members_bots(api, ag
     assert placed() != other["runner_id"]
     post(api, f"assistant/actions/{proposed.json()['action']['id']}/confirm", {}, token="ben-test")
     assert placed() == other["runner_id"]
+    # Opening and closing it forgets that choice. Naming the computer again renews it, on their own tap here too.
+    post(api, f"computers/{other['runner_id']}/member-bots", {"accepts": True}, token="ben-test")
+    close_computer(api, other)
+    asked = act(api, ben_turn, "POST", "bots/jira-manager/place", {"computer": "Closed Mac"}).json()
+
+    def chosen():
+        with api.app.state.store.read() as c:
+            return [r[0] for r in c.execute("SELECT value FROM registry_metadata WHERE key GLOB 'closed-computer*'")]
+
+    assert asked["needs_confirm"] and chosen() == []
+    post(api, f"assistant/actions/{asked['action']['id']}/confirm", {}, token="ben-test")
+    assert chosen() == [other["runner_id"]]
 
 
 def test_a_member_has_at_most_the_companys_limit_of_active_bots(api, agent_ops):

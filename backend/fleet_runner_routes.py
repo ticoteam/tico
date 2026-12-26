@@ -166,6 +166,20 @@ def placement(
             and not pool_id
             and (not wanted or wanted["id"] == current["runner_id"])
         ):
+            if wanted and closed_computer(c, who, bot, wanted["id"]):
+                # An admin who names the closed computer a member's bot is already on means it to run there.
+                runner = c.execute("SELECT * FROM runners WHERE id=?", (wanted["id"],)).fetchone()
+                if risky(who) and not execution_machines.can_run(c, bot, runner, placed=True):
+                    return propose_card(
+                        c,
+                        who,
+                        "POST",
+                        "/api/v2/bots/" + bot + "/place",
+                        {"computer": wanted["id"]},
+                        placement_summary(c, bot, wanted["id"]),
+                    )
+                if execution_machines.keep_closed(c, bot, runner):
+                    H.event(c, who.actor, "bot.placement_changed", bot, {"runner": wanted["id"], "sessions_reset": 0})
             return {"bot": bot, "computer": current["label"], "placed": False, "already": True}
         from .agents import external_harness
 

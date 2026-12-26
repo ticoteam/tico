@@ -1003,8 +1003,9 @@ def test_closing_the_owners_mac_stops_a_members_bot_until_an_admin_places_it_the
     close(True)
     close()
     assert (delivered(cloud, mac), chosen()) == ([], []), "opening it forgets who was let in while it was closed"
-    confirm()
-    assert chosen() == [mac["runner_id"]]
+    for asked, kept in (({}, []), ({"computer": "Owner Mac"}, [mac["runner_id"]])):
+        assert post(api, "bots/cpo/place", asked, token="ben-test")["already"]
+        assert chosen() == kept, "only naming the computer lets the bot stay"
     with cloud.store.transaction() as c:
         computers.revoke(c, "human:ana", mac["runner_id"])
     assert chosen() == []
@@ -1013,16 +1014,21 @@ def test_closing_the_owners_mac_stops_a_members_bot_until_an_admin_places_it_the
 def test_the_upgrade_keeps_members_bots_already_on_the_owners_closed_computer(cloud):
     api = cloud.api
     mac = runner(api, label="Owner computer")
-    member_made(cloud, "cpo")
-    assign(api, mac, "cpo")
+    overflow = runner(api, label="Overflow")
+    for bot in ("cpo", "finance"):
+        member_made(cloud, bot)
+        assign(api, mac, bot)
     assign(api, mac, "ops")
     with cloud.store.transaction() as c:
         c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (mac["runner_id"],))
     assert delivered(cloud, mac) == ["ops"]
     [path] = migrations.DIRECTORY.glob("*_closed_computer_placements.sql")
+    lent = {"bot": "finance", "runner_id": overflow["runner_id"], "base_runner": mac["runner_id"]}
     with cloud.store.transaction() as c:
+        assert compute_pool.move(c, lent, 2)
         c.execute(path.read_text())
-    assert delivered(cloud, mac) == ["cpo", "ops"]
+        compute_pool.recall(c, overflow["runner_id"])
+    assert delivered(cloud, mac) == ["cpo", "finance", "ops"]
 
 
 def test_a_bots_own_cloud_machine_and_an_overflow_computer_take_a_members_bot(cloud):
