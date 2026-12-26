@@ -23,8 +23,14 @@ RUN = {
     "hours": {"type": "number", "description": "Hours it may run (1, at most 24)"},
     "docker": {
         "type": "boolean",
-        "description": "It needs Docker: only a computer where Docker works takes it. Run containers as your own user (--user) so the files they leave can be deleted",
+        "description": "It needs Docker: only a Tico machine, or a computer that keeps Docker under a memory limit, takes it. Run containers as your own user (--user) so the files they leave can be deleted",
     },
+    "restartable": {
+        "type": "boolean",
+        "description": "It is safe to run again from the start or from its own files after a restart or a lost computer. Without it, a job cut off once it may have begun ends failed, and you look at what it did before you retry",
+    },
+    "repo": _s("A private repository to fetch, as owner/name, that you can read yourself. Needs ref"),
+    "ref": _s("The full 40-character commit of repo to start in. The job gets its files, never a credential"),
     "pool": _s("For an owner or admin: the Pool. An agent uses its own"),
 }
 
@@ -36,8 +42,8 @@ def path(args, more=""):
 @tool(
     "tico_compute_run",
     "Run a command on the Pool's least busy computer with room; it waits when none has any. Use it for long or heavy "
-    "work instead of your own turn. It has no Tico token or saved credentials. A computer that restarts runs it again "
-    "in the same folder, so make it pick up where it stopped.",
+    "work instead of your own turn. It has no Tico token or saved credentials. Cut off by a restart it ends failed, unless "
+    "you say it is restartable: then it runs again, so make it pick up where it stopped.",
     RUN,
     required=("command",),
     writes=True,

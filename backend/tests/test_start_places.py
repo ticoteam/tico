@@ -835,3 +835,48 @@ def test_the_fourth_build_waits_on_a_three_build_computer_while_a_repo_free_turn
     post(api, f'attempts/{fourth}/started', {'thread_id': 'build-4'}, computer['token'])
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM attempts WHERE id=?', (fourth,)).fetchone()[0] == 'running'
+
+
+def test_turn_and_compute_jobs_share_host_ceiling(api):
+    """Turns and Pool jobs share one memory limit: what the jobs were promised is not given to one more turn, nor the
+    turns' share to one more job, however idle the computer looks."""
+    from backend import compute_jobs as CJ
+    from backend import start_places
+    from backend.tests.helpers.pools import sample
+
+    gb = 1024**3
+    computer = waiters(api, n=3, running=0)
+    rid, token = computer['runner_id'], computer['token']
+    post(api, 'pools', {'name': 'Default'})
+    post(api, 'pools/default/members', {'runner_id': rid})
+
+    def beat(limit):
+        says = {'plain': True, 'docker': False, 'work_bytes': limit}
+        body = {'version': '2', 'platform': 'linux', 'capabilities': [CJ.CAPABILITY, CJ.PLAIN], 'capacity': 8}
+        post(api, 'runners/heartbeat', {**body, 'readiness': {'schema_version': 1, 'compute': says}}, token=token)
+
+    def reserve(i, **more):
+        return post(api, f'attempts/attempt-{i}/start-place', more, token)
+
+    beat(8 * gb)
+    sample(api, computer, used=1)
+    job = post(api, 'compute/jobs', {'command': 'true', 'memory_gb': 4, 'disk_gb': 1}, 'ana-test')
+    assert job['state'] == 'running'
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE compute_jobs SET memory_gb=6 WHERE id=?', (job['id'],))
+    assert [reserve(i)['reserved'] for i in (0, 1)] == [True, True]
+    held = reserve(2)
+    assert held == {'reserved': False, 'waiting': start_places.MEMORY_HOLD}
+    assert reserve(2, harness_allocated=True)['reserved'], 'a process that already runs keeps its place'
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE compute_jobs SET memory_gb=1 WHERE id=?', (job['id'],))
+    more = post(api, 'compute/jobs', {'command': 'true', 'memory_gb': 3, 'disk_gb': 1}, 'ana-test')
+    assert more['state'] == 'running', 'three turns and four gigabytes of jobs fit in eight'
+    last = post(api, 'compute/jobs', {'command': 'true', 'memory_gb': 2, 'disk_gb': 1}, 'ana-test')
+    assert (last['state'], last['reason']) == ('queued', 'Waiting for memory on a computer')
+    # A computer without the shared limit is held by its measured memory alone, as before.
+    beat(None)
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE compute_jobs SET memory_gb=100 WHERE id=?', (job['id'],))
+        runner = c.execute('SELECT * FROM runners_with_state WHERE id=?', (rid,)).fetchone()
+        assert not start_places.crowded(c, runner)

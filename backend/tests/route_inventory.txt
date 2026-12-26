@@ -561,6 +561,7 @@ POST /api/v2/runner-model-subscription-refresh
 POST /api/v2/runner-subscription-refreshes/{rid}/report
 POST /api/v2/runners/adopt
 POST /api/v2/runners/compute/{job}
+POST /api/v2/runners/compute/{job}/repo-token
 POST /api/v2/runners/enroll
 POST /api/v2/runners/errors
 POST /api/v2/runners/heartbeat

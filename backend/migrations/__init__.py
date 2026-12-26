@@ -49,7 +49,8 @@ DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
     # `compute_jobs.docker` goes on the table the compute jobs migration makes, and `stuck_at` and `filled` come after it,
-    # then `moves` and `leaving`, then `short_at`, `woke` and `added`, whichever runs first.
+    # then `moves` and `leaving`, then `short_at`, `woke` and `added`, then `restartable`, `repo` and `ref`, whichever
+    # runs first.
     "20261223201500_compute_jobs_docker": ("20261223132338_compute_jobs.sql",),
     "20261224010500_compute_jobs_stuck": (
         "20261223132338_compute_jobs.sql",
@@ -57,6 +58,7 @@ CUTOVER_PREREQUISITES = {
     ),
     "20261224013000_compute_jobs_moves": ("20261224010500_compute_jobs_stuck.sql",),
     "20261224080000_compute_jobs_room": ("20261224013000_compute_jobs_moves.sql",),
+    "20261226184145_compute_jobs_v2": ("20261224080000_compute_jobs_room.sql",),
     # `compute_pools.guidance` goes on the table the Pools migration makes, whichever runs first.
     "20261223150000_pool_guidance": ("20261217071708_compute_pools.py",),
     # An endpoint's `booking_url` goes on the table the availability migration makes, whichever runs first.
