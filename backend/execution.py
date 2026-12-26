@@ -3264,15 +3264,8 @@ class Execution:
                 cause="burst_fresh_session",
                 fresh_session=True,
             )
-            # Retire the old continuation requirements while keeping the saved threads as evidence.
-            c.execute(
-                "UPDATE attempts SET result=json_remove(result,'$.source_continue','$.capacity_continue',"
-                "'$.lease_continue','$.quota_continue') WHERE job_id=?",
-                (job_id,),
-            )
-            release = H._json(row["release"], {})
-            release = {**(release if isinstance(release, dict) else {}), "burst_fresh_session": True}
-            c.execute("UPDATE jobs SET release=? WHERE id=?", (encode(release), job_id))
+            compute_pool.retire_session(c, job_id)
+            compute_pool.ask_fresh(c, row)
             return decision
         compute_pool.check_recovery(c, row["attempt_id"])
         c.execute("UPDATE jobs SET state='queued' WHERE id=?", (job_id,))

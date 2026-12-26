@@ -643,6 +643,54 @@ def assigned(self: Any, c: Any, who: Any):
     return result
 
 
+def keep_sessions(c: Any, bot: Any, runner: Any):
+    """Refuse a move to computer `runner` away from a session one of the bot's queued turns must go on in: it could
+    never start there. Asked where the move is written, so a turn that saved its session while the move was being
+    prepared still stops it. A session on a computer that was removed is gone. Its turn starts fresh, or waits for a
+    person when the run that saved it had done anything: a fresh start could do that again."""
+    E = _E()
+    for job in c.execute(
+        "SELECT * FROM jobs WHERE bot_id=? AND state='queued' AND attempt_id IS NOT NULL ORDER BY created_at,id", (bot,)
+    ).fetchall():
+        saved = E.continuation_run(c, job["id"])
+        if not saved or saved["runner_id"] == runner["id"]:
+            continue
+        if not saved["retired"]:
+            home = c.execute("SELECT label FROM runners WHERE id=?", (saved["runner_id"],)).fetchone()
+            raise E.Problem(
+                "continuation_home",
+                f"A queued turn can only go on in the session saved on {home['label'] if home else 'its computer'}. "
+                "Let it run there, cancel it, or remove that computer before moving this bot",
+                409,
+            )
+        done = c.execute(
+            "SELECT a.id,a.job_id FROM attempts a WHERE a.job_id=? AND (a.writes>0 OR EXISTS "
+            "(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind='tool')) "
+            "ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1",
+            (job["id"],),
+        ).fetchone()
+        if done:
+            E.compute_pool.hold_for_recovery(
+                c,
+                {"id": job["attempt_id"], "job_id": job["id"]},
+                session=True,
+                reason="The computer that saved this run's session was removed, and the run had already done some work. "
+                "Check what it did, then retry it in a fresh session.",
+            )
+            c.execute("UPDATE jobs SET state='uncertain' WHERE id=?", (job["id"],))
+            continue
+        E.compute_pool.retire_session(c, job["id"])
+        if E.runner_starts_fresh(runner):
+            E.compute_pool.ask_fresh(c, job)
+        E.H.event(
+            c,
+            E.H.TICO_ACTOR,
+            "job.fresh_session",
+            job["id"],
+            {"reason": "The computer that saved its session was removed.", "runner": runner["id"]},
+        )
+
+
 def assign(
     self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_repository: Any = None, automatic: Any = False
 ):
@@ -720,6 +768,7 @@ def assign(
             blocked := E.stranded(c, self.store.settings, bot, old["runner_id"], body.runner_id, verified_repository)
         ):
             raise E.Problem("repository_unpublished", blocked, 409)
+        keep_sessions(c, bot, runner)
     self.expire(c)
     assigned = c.execute(
         "INSERT INTO assignments VALUES(?,?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
