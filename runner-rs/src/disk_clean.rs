@@ -4,49 +4,58 @@
 //!
 //! 1. finished tasks' worktrees, through the ordinary cleanup the server asked for (worktrees.rs `act`, which saves
 //!    unpushed or uncommitted work first and keeps a tree it cannot save), without the computer's own retry wait;
-//! 2. rebuildable folders (worktrees.rs `rebuildable`: Cargo `target`, `node_modules`, pytest caches, virtual
+//! 2. what bots no longer assigned here left: their idle session worktrees (sessions.rs `evict_moved_sessions`, the
+//!    work kept in the bot's repository), the Git checkouts in their `.data` folders that hold nothing origin lacks
+//!    (`orphan_checkouts`), and old generated folders in the checkouts that stay (`clear_migrated`);
+//! 3. rebuildable folders (worktrees.rs `rebuildable`: Cargo `target`, `node_modules`, pytest caches, virtual
 //!    environments) in task folders whose every worktree is a finished task's, owned by a bot, not kept for a
 //!    person and not in use, and never one Git tracks or a checkout holding anything unsaved;
-//! 3. on Linux, top-level entries of the temp folder untouched for 4 hours under the low mark (24 hours in the daily
+//! 4. on Linux, top-level entries of the temp folder untouched for 4 hours under the low mark (24 hours in the daily
 //!    sweep) that no process holds open, a bot's scratch clone included, unless another worktree outside the entry
 //!    still hangs off a clone in it;
-//! 4. on Linux, package caches in the home folder named in HOME_CACHES (pip, uv, npm, Cargo's registry, Go, Gradle,
+//! 5. on Linux, package caches in the home folder named in HOME_CACHES (pip, uv, npm, Cargo's registry, Go, Gradle,
 //!    Maven and the like) that no process holds anything under: the next build downloads what it needs again;
-//! 5. `git worktree prune` in Tico's base clones, one at a time under the lock fetches take. Never `git gc`: a
+//! 6. `git worktree prune` in Tico's base clones, one at a time under the lock fetches take. Never `git gc`: a
 //!    repack of a large clone outlives the runner's Git time limit, leaves partial packs when stopped, and holds
 //!    the clone's lock while other bots' worktree steps wait;
-//! 6. stale Docker build cache older than 24 hours (`docker builder prune -af --filter until=24h`, 60 s timeout,
-//!    best-effort when `docker` is available): never touches containers, volumes or images;
-//! 7. session worktrees (`sessions/bot-<slug>/<task>`) of finished tasks, then open tasks idle a day,
+//! 7. on a cloud machine Tico manages, Docker build cache unused for an hour (DOCKER_PRUNE, 60 s timeout,
+//!    best-effort): never containers, volumes or images, and never a daemon other projects share;
+//! 8. session worktrees (`sessions/bot-<slug>/<task>`) of finished tasks, then open tasks idle a day,
 //!    only when they hold nothing unsaved (sessions.rs `evict_idle_sessions`): the next turn on the
 //!    task checks one out again.
 //!
-//! Between the low mark and 35% free, steps 3 (with the 24-hour temp cutoff) and 4 alone run at most once a day
-//! (`sweep_mark`), so the temp folder and the caches do not grow until the volume is low.
+//! Between the low mark and 35% free, steps 4 (with the 24-hour temp cutoff) and 5 and departed bots' `.data` folders
+//! alone run at most once a day (`sweep_mark`), so they do not grow until the volume is low.
 //!
-//! Independently of disk pressure, an assignment loss and the daily retry check old generated caches
-//! inside unassigned scratch checkouts. A checkout always prevents removing its whole bot data folder.
+//! Independently of disk pressure, an assignment loss, a start, a wake from sleep and the daily retry check old
+//! generated caches inside unassigned scratch checkouts, a bounded number at each heartbeat until none is left.
+//! Nothing here asks the server to start a computer: a stopped one is cleaned once something else has started it.
 //!
 //! Never touched: an open task's folder under `tasks/`, a folder the server lists nothing for, a home-folder cache
-//! outside HOME_CACHES, a git checkout outside the temp folder, bot repositories, Docker containers/volumes/images,
-//! and anything on another
+//! outside HOME_CACHES, a git checkout outside the temp folder that holds anything origin lacks, bot repositories,
+//! Docker containers/volumes/images, and anything on another
 //! volume or under a mount point. Before any removal, a path that is, holds or sits inside the runner's state,
 //! configuration or subscription profiles, or a sign-in, credential or browser profile in the home folder
 //! (HOME_DENY) is refused. Credential-like names in the tree are checked in the same walk that sizes it.
+//! In a cache, a package's own file by such a name is let go only when the package's checksum list matches its
+//! contents (`checksum_verified`).
 //! Temp entries allow source files named `credentials*` inside scratch checkouts and files inside installed
 //! packages. Symlinks into protected locations still keep the tree. Nothing is followed through a symlink,
 //! and every path is checked again just before it goes. Each removal is logged with its class and size,
-//! and the last run rides on the readiness report (`disk_cleanup`). What is left is for the machine's disk to grow (cloud machines do it on their
-//! own) or for a person.
+//! and the last run rides on the readiness report (`disk_cleanup`), with the largest leftovers and why each stays.
+//! What is left is for the machine's disk to grow (cloud machines do it on their own) or for a person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::client::Client;
 use crate::env::Env;
@@ -69,14 +78,23 @@ const PASS_WAIT: Duration = Duration::from_secs(10 * 60);
 /// The only Git maintenance the clean-up runs: dropping registrations of worktrees whose folders are gone is quick
 /// and writes nothing large.
 pub const MAINTENANCE: &[&str] = &["worktree", "prune"];
-/// The only Docker clean-up the low-disk pass runs: stale build cache older than 24 hours. Never touches containers,
-/// named volumes or images.
-pub const DOCKER_PRUNE: &[&str] = &["builder", "prune", "-af", "--filter", "until=24h"];
+/// The only Docker clean-up the low-disk pass runs: build cache unused for an hour, on a builder that is Tico's alone
+/// (`Builder`). Never touches containers, named volumes or images.
+pub const DOCKER_PRUNE: &[&str] = &["builder", "prune", "-af", "--filter", "until=1h"];
+/// The computer's own Docker daemon, the only one the prune talks to.
+const DOCKER_SOCKET: &str = "/var/run/docker.sock";
 /// Maximum time to wait for `docker builder prune`.
 const DOCKER_PRUNE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// At most one preventive sweep of old temp entries and the home folder's package caches this often.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// Departed bots' generated folders removed in one pass; the next heartbeat goes on with the rest.
+const MIGRATED_AT_ONCE: usize = 10;
+/// What is left and why, as the report lists it: the largest first, at most this many (backend/models.py
+/// DiskCleanupReadiness).
+const MOST_BLOCKED: usize = 5;
+/// Entries of one `site-packages` read for its packages' file lists.
+const SITE_ENTRIES: usize = 4096;
 /// More entries than this in one tree and a walk cannot vouch for it: it is kept, and the walk stops there.
 const WALK_MAX_ENTRIES: u64 = 2_000_000;
 
@@ -163,6 +181,7 @@ pub enum Class {
     Git,
     DockerBuildCache,
     IdleSession,
+    MovedSession,
 }
 
 impl Class {
@@ -176,6 +195,7 @@ impl Class {
             Class::Git => "git",
             Class::DockerBuildCache => "docker_build_cache",
             Class::IdleSession => "idle_session_worktree",
+            Class::MovedSession => "moved_session_worktree",
         }
     }
 }
@@ -261,8 +281,24 @@ pub fn folder_states(rows: &[Value], busy: impl Fn(&str, &str) -> bool) -> HashM
     out
 }
 
-/// The runner's session worktrees, as the clean-up's last step may take them away (sessions.rs).
+/// What one pass over departed bots' session worktrees did.
+#[derive(Debug, Default)]
+pub struct Moved {
+    /// Each one removed, with the bytes it freed on the workspace volume.
+    pub gone: Vec<(PathBuf, u64)>,
+    /// Why each one left behind stayed, and its size.
+    pub kept: Vec<(&'static str, u64)>,
+}
+
+/// The runner's session worktrees, as the clean-up may take them away (sessions.rs).
 pub trait Sessions: Send + Sync + 'static {
+    /// Remove the idle session worktrees of bots no longer assigned here, oldest first in bounded batches, until
+    /// `enough`; the work in each stays in its bot's repository.
+    fn evict_departed<'a>(
+        &'a self,
+        enough: &'a (dyn Fn() -> bool + Send + Sync),
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Moved> + Send + 'a>>;
+
     /// Remove clean session worktrees of finished tasks, then open tasks idle a day, until
     /// `enough`; each one removed, with the bytes it freed on the workspace volume.
     fn evict_idle<'a>(
@@ -388,6 +424,8 @@ struct Tree {
     /// A clone in it that a worktree outside it still uses (`.git/worktrees/<name>/gitdir` naming a `.git` that is
     /// there): removing it would break that worktree.
     linked: bool,
+    /// A repository without a checkout is in it: it may be the only copy of its commits.
+    bare: bool,
     /// A folder or entry in it could not be read: what it holds is unknown.
     unread: bool,
     /// It has more than WALK_MAX_ENTRIES entries: the walk stopped, and what it holds is unknown.
@@ -398,14 +436,29 @@ struct Tree {
 }
 
 impl Tree {
-    /// Nothing in it rules the removal out (`foreign` only matters for the temp folder and home caches).
-    fn plain(&self) -> bool {
-        self.plain_tmp() && !self.git
+    fn repository(&self) -> bool {
+        self.git || self.bare
     }
 
-    /// Nothing in it rules out a temp entry's removal: a stale scratch clone may go, one another worktree uses may not.
-    fn plain_tmp(&self) -> bool {
-        !self.special && !self.mount && !self.linked && !self.unread && !self.capped && !self.secret
+    /// What rules the removal out, a `.git` aside, as the report names it.
+    fn blocker(&self) -> Option<&'static str> {
+        [
+            (self.secret, "credential_name"),
+            (self.mount, "mounted"),
+            (self.special, "live_file"),
+            (self.linked, "linked_worktree"),
+            (self.unread, "unreadable"),
+            (self.capped, "too_many_entries"),
+        ]
+        .into_iter()
+        .find_map(|(found, cause)| found.then_some(cause))
+    }
+
+    /// Why a leftover last changed after `cutoff`, another user's, or ruled out by what it holds stays.
+    fn kept_for(&self, cutoff: f64) -> Option<&'static str> {
+        self.blocker()
+            .or(self.foreign.then_some("foreign_owner"))
+            .or((self.newest >= cutoff).then_some("recent"))
     }
 }
 
@@ -414,11 +467,74 @@ impl Tree {
 struct Guard<'a> {
     deny: &'a Deny,
     context: SecretContext,
+    /// Checkouts in the tree that Git shows hold nothing origin lacks: they do not keep it, and what they track is
+    /// no secret.
+    published: &'a [Published],
+}
+
+/// A checkout inside a departed bot's data folder that Git shows holds nothing origin lacks (`published`).
+#[derive(Debug, Clone)]
+struct Published {
+    root: PathBuf,
+    /// Its own Git folder and the one it shares with its clone's other worktrees.
+    git_dirs: Vec<PathBuf>,
+    /// Every path Git tracks in it, unchanged, and the folders those are in.
+    tracked: HashSet<PathBuf>,
+}
+
+/// What every repository's own folder holds.
+const BARE_PARTS: &[&str] = &["HEAD", "objects", "refs"];
+
+/// Files Git leaves in a Git folder while something is still going on in it.
+const GIT_UNFINISHED: &[&str] = &[
+    "index.lock",
+    "HEAD.lock",
+    "config.lock",
+    "packed-refs.lock",
+    "shallow.lock",
+    "locked",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "BISECT_START",
+];
+
+fn git_unfinished(git_dirs: &[PathBuf]) -> bool {
+    git_dirs.iter().any(|dir| {
+        GIT_UNFINISHED
+            .iter()
+            .any(|name| dir.join(name).symlink_metadata().is_ok())
+    })
+}
+
+impl Published {
+    /// Whether the name of `path` says nothing about a secret: origin has the file, or Git named it after a branch.
+    fn vouches(&self, path: &Path) -> bool {
+        self.tracked.contains(path)
+            || path.strip_prefix(self.root.join(".git")).is_ok_and(|rest| {
+                rest.iter()
+                    .any(|part| ["refs", "logs", "objects"].iter().any(|own| part == *own))
+            })
+    }
+
+    /// Whether the runner's own Git gate (gitlocks.rs `recovery_lock`) may have set the time of `path`. Any change
+    /// to what the checkout holds also dates a file inside the Git folder.
+    fn dated_by_runner(&self, path: &Path) -> bool {
+        self.git_dirs.iter().any(|dir| {
+            path == dir
+                || (path.parent() == Some(dir.as_path())
+                    && path.file_name().is_some_and(|n| n == "tico-lock-recovery"))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SecretContext {
-    /// Rebuildable folders and home caches keep sign-in names even inside packages.
+    /// Rebuildable folders and home caches keep sign-in names even inside packages, except a file its package's own
+    /// checksum list accounts for (`checksum_verified`).
     Cache,
     /// An orphaned bot data folder can still hold personal files.
     Orphan,
@@ -457,11 +573,19 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
             break;
         }
         let kind = meta.file_type();
-        tree.newest = tree.newest.max(mtime(&meta));
+        let published = guard.map_or(&[][..], |g| g.published);
+        if !published.iter().any(|p| p.dated_by_runner(&path)) {
+            tree.newest = tree.newest.max(mtime(&meta));
+        }
         tree.foreign |= meta.uid() != uid;
-        tree.git |= path != root && path.file_name().is_some_and(|n| n == ".git");
+        tree.git |= path != root
+            && path.file_name().is_some_and(|n| n == ".git")
+            && !published
+                .iter()
+                .any(|p| path.parent() == Some(p.root.as_path()));
         tree.linked |= linked_elsewhere(root, &path, &kind);
-        if let Some(g) = guard {
+        // One secret keeps the tree; the rest of it is still sized, for the report.
+        if let Some(g) = guard.filter(|_| !tree.secret) {
             credential_source_tree |= g.context == SecretContext::Temp
                 && kind.is_dir()
                 && path
@@ -469,11 +593,7 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
                     .is_some_and(|n| n.eq_ignore_ascii_case("credentials"))
                 && in_checkout(root, &path)
                 && !in_temp_package(root, &path, &kind);
-            if secret_in(root, &path, &kind, g, credential_source_tree) {
-                // Kept whatever else is in it: the rest of the walk would not change that.
-                tree.secret = true;
-                break;
-            }
+            tree.secret = secret_in(root, &path, &kind, g, credential_source_tree);
         }
         if meta.dev() != dev {
             tree.mount = true;
@@ -492,12 +612,24 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
                 tree.unread = true;
                 continue;
             };
+            let mut parts = 0;
             for entry in entries {
                 match entry.and_then(|e| e.path().symlink_metadata().map(|m| (e.path(), m))) {
-                    Ok((path, meta)) => stack.push((path, meta, credential_source_tree)),
+                    Ok((path, meta)) => {
+                        parts += usize::from(
+                            path.file_name()
+                                .is_some_and(|n| BARE_PARTS.iter().any(|part| n == *part)),
+                        );
+                        stack.push((path, meta, credential_source_tree));
+                    }
                     Err(_) => tree.unread = true,
                 }
             }
+            // A checkout's own Git folder, and those of its submodules and worktrees in it, are no bare repository.
+            tree.bare |= parts == BARE_PARTS.len()
+                && !path
+                    .strip_prefix(root)
+                    .is_ok_and(|rest| rest.iter().any(|part| part == ".git"));
         }
     }
     tree
@@ -799,6 +931,59 @@ fn in_temp_package(root: &Path, path: &Path, kind: &std::fs::FileType) -> bool {
         .unwrap_or(false)
 }
 
+/// The sign-in names packages also use for their own source and data (`credentials.py`, a sample `auth.json`).
+fn package_sign_in_name(n: &str) -> bool {
+    n.starts_with("credentials") || n == "auth.json" || n == "hosts.yml"
+}
+
+/// Whether an installed package's own checksum list (a wheel's RECORD, a crate's `.cargo-checksum.json`) names this
+/// file with the SHA-256 its contents have now. An unlisted or changed file, one listed without a checksum, or a
+/// package without such a list is not accounted for.
+fn checksum_verified(root: &Path, path: &Path) -> bool {
+    let Ok(contents) = crate::regular_file::read(path, crate::regular_file::CONTENT) else {
+        return false;
+    };
+    let digest = Sha256::digest(&contents);
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .any(|dir| {
+            path.strip_prefix(dir)
+                .ok()
+                .and_then(Path::to_str)
+                .is_some_and(|name| {
+                    crate_lists(dir, name, &hex::encode(digest))
+                        || wheel_lists(dir, name, &URL_SAFE_NO_PAD.encode(digest))
+                })
+        })
+}
+
+fn crate_lists(package: &Path, name: &str, sha256: &str) -> bool {
+    crate::regular_file::read(
+        package.join(".cargo-checksum.json"),
+        crate::regular_file::CONTENT,
+    )
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    .is_some_and(|list| list["files"][name].as_str() == Some(sha256))
+}
+
+fn wheel_lists(site: &Path, name: &str, sha256: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(site) else {
+        return false;
+    };
+    let line = format!("{name},sha256={sha256},");
+    entries.take(SITE_ENTRIES).flatten().any(|entry| {
+        entry
+            .file_name()
+            .as_encoded_bytes()
+            .ends_with(b".dist-info")
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && crate::regular_file::text(entry.path().join("RECORD"), crate::regular_file::CONTENT)
+                .is_ok_and(|record| record.lines().any(|l| l.starts_with(&line)))
+    })
+}
+
 fn credential_source_name(name: &str) -> bool {
     [".py", ".pyc", ".ts", ".rs", ".md", ".py.json"]
         .iter()
@@ -838,15 +1023,25 @@ fn secret_in(
     {
         return true;
     }
+    let published = g
+        .published
+        .iter()
+        .filter(|p| path.starts_with(&p.root))
+        .max_by_key(|p| p.root.components().count());
+    // What a published checkout does not track is its build folders.
+    let cache = g.context == SecretContext::Cache || published.is_some();
     let packages = || match g.context {
-        SecretContext::Cache => in_cache_package(root, path),
+        _ if cache => in_cache_package(root, path),
         SecretContext::Temp => {
             !credential_source_tree && !kind.is_symlink() && in_temp_package(root, path, kind)
         }
-        SecretContext::Orphan => false,
+        SecretContext::Cache | SecretContext::Orphan => false,
     };
     let temp = g.context == SecretContext::Temp;
-    if secret_name(&n) {
+    let suspect = secret_name(&n) || (!kind.is_dir() && loose_secret_name(&n));
+    if !suspect || published.is_some_and(|p| p.vouches(path)) {
+        // The name says nothing; where a symlink leads still might.
+    } else if secret_name(&n) {
         // A package manifest does not explain browser databases copied into a dependency.
         if matches!(n.as_str(), "login data" | "local state") || (n == "cookies" && !kind.is_dir())
         {
@@ -857,14 +1052,12 @@ fn secret_in(
                 && n.starts_with("credentials")
                 && credential_source_name(&n)
                 && in_checkout(root, path));
-        if !(temp && (packages() || credential_source)) {
+        let verified =
+            cache && kind.is_file() && package_sign_in_name(&n) && checksum_verified(root, path);
+        if !verified && !(temp && (packages() || credential_source)) {
             return true;
         }
-    } else if !kind.is_dir()
-        && loose_secret_name(&n)
-        && !packages()
-        && !(temp && in_checkout(root, path))
-    {
+    } else if !packages() && !(temp && in_checkout(root, path)) {
         return true;
     }
     if kind.is_symlink() {
@@ -922,13 +1115,34 @@ fn checkout_of(dir: &Path, folder: &Path) -> Option<PathBuf> {
     }
 }
 
-/// What the clean-up would remove, in the order it goes. Read-only.
+/// What stays, by class and cause: how many and their bytes.
+type Blocked = BTreeMap<(Class, &'static str), (u64, u64)>;
+
+fn block(blocked: &mut Blocked, class: Class, cause: &'static str, bytes: u64) {
+    let e = blocked.entry((class, cause)).or_default();
+    e.0 += 1;
+    e.1 += bytes;
+}
+
+#[cfg(test)]
 pub fn plan(scope: &Scope) -> Vec<Candidate> {
-    let mut out = vec![];
+    survey(scope).0
+}
+
+/// What the clean-up would remove, in the order it goes, and what it leaves and why. Read-only.
+fn survey(scope: &Scope) -> (Vec<Candidate>, Blocked) {
+    let (mut out, mut blocked) = (vec![], Blocked::new());
     let Some((ws, dev)) = workspace_device(scope) else {
-        return out;
+        return (out, blocked);
     };
     let deny = Deny::of(scope);
+    let guard = |context| {
+        Some(Guard {
+            deny: &deny,
+            context,
+            published: &[],
+        })
+    };
     if let (Some(folders), Some(tasks)) = (&scope.folders, under(&ws, "tasks")) {
         let mut finished = vec![];
         if let Ok(entries) = std::fs::read_dir(&tasks) {
@@ -950,20 +1164,17 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 let (mut caches, mut checkouts) = (vec![], vec![]);
                 worktrees::scratch(&folder, 1, &mut caches, &mut checkouts);
                 for dir in caches {
-                    if scope.held.as_ref().is_some_and(|h| held_under(&dir, h))
-                        || deny.refuses(&dir)
-                    {
+                    if deny.refuses(&dir) {
                         continue;
                     }
-                    let tree = walk(
-                        &dir,
-                        dev,
-                        Some(Guard {
-                            deny: &deny,
-                            context: SecretContext::Cache,
-                        }),
-                    );
-                    if !tree.plain() {
+                    let tree = walk(&dir, dev, guard(SecretContext::Cache));
+                    let cause = if scope.held.as_ref().is_some_and(|h| held_under(&dir, h)) {
+                        Some("in_use")
+                    } else {
+                        tree.blocker().or(tree.git.then_some("git_checkout"))
+                    };
+                    if let Some(cause) = cause {
+                        block(&mut blocked, Class::FinishedTaskCache, cause, tree.bytes);
                         continue;
                     }
                     let checkout = checkout_of(&dir, &folder);
@@ -996,22 +1207,17 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let path = entry.path();
-                if protected_temp_name(&name)
-                    || is_symlink(&path)
-                    || deny.refuses(&path)
-                    || held_under(&path, held)
-                {
+                if protected_temp_name(&name) || is_symlink(&path) || deny.refuses(&path) {
                     continue;
                 }
-                let tree = walk(
-                    &path,
-                    dev,
-                    Some(Guard {
-                        deny: &deny,
-                        context: SecretContext::Temp,
-                    }),
-                );
-                if !tree.plain_tmp() || tree.foreign || tree.newest >= cutoff {
+                let tree = walk(&path, dev, guard(SecretContext::Temp));
+                let cause = if held_under(&path, held) {
+                    Some("in_use")
+                } else {
+                    tree.kept_for(cutoff)
+                };
+                if let Some(cause) = cause {
+                    block(&mut blocked, Class::Tmp, cause, tree.bytes);
                     continue;
                 }
                 found.push(Candidate {
@@ -1037,22 +1243,20 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 let Some(stem) = orphan_data_stem(&path) else {
                     continue;
                 };
-                if assigned.contains(stem)
-                    || is_symlink(&path)
-                    || deny.refuses(&path)
-                    || held_under(&path, held)
-                {
+                if assigned.contains(stem) || is_symlink(&path) || deny.refuses(&path) {
                     continue;
                 }
-                let tree = walk(
-                    &path,
-                    dev,
-                    Some(Guard {
-                        deny: &deny,
-                        context: SecretContext::Orphan,
-                    }),
-                );
-                if !tree.plain() || tree.foreign || tree.newest >= cutoff {
+                let tree = walk(&path, dev, guard(SecretContext::Orphan));
+                let cause = if held_under(&path, held) {
+                    Some("in_use")
+                } else if tree.repository() {
+                    // `orphan_checkouts` asks Git about it, and says why what it leaves stays.
+                    continue;
+                } else {
+                    tree.kept_for(cutoff)
+                };
+                if let Some(cause) = cause {
+                    block(&mut blocked, Class::OrphanedBotData, cause, tree.bytes);
                     continue;
                 }
                 found.push(Candidate {
@@ -1072,18 +1276,22 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
     if let (Some(held), Some(home)) = (&scope.held, scope.home.as_deref().and_then(real_root)) {
         let mut found = vec![];
         for dir in home_caches(&home, dev) {
-            if held_under(&dir, held) || deny.refuses(&dir) {
+            if deny.refuses(&dir) {
                 continue;
             }
-            let tree = walk(
-                &dir,
-                dev,
-                Some(Guard {
-                    deny: &deny,
-                    context: SecretContext::Cache,
-                }),
-            );
-            if !tree.plain() || tree.foreign || tree.bytes == 0 {
+            let tree = walk(&dir, dev, guard(SecretContext::Cache));
+            let cause = if held_under(&dir, held) {
+                Some("in_use")
+            } else if tree.git {
+                Some("git_checkout")
+            } else {
+                tree.kept_for(f64::INFINITY)
+            };
+            if let Some(cause) = cause {
+                block(&mut blocked, Class::HomeCache, cause, tree.bytes);
+                continue;
+            }
+            if tree.bytes == 0 {
                 continue;
             }
             found.push(Candidate {
@@ -1098,7 +1306,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
         found.sort_by_key(|a| std::cmp::Reverse(a.bytes));
         out.extend(found);
     }
-    out
+    (out, blocked)
 }
 
 /// Whether Git shows a planned candidate as safe to go: nothing under it tracked or shown as changed, and its
@@ -1182,14 +1390,32 @@ fn roots(scope: &Scope, dev: u64) -> Vec<PathBuf> {
     roots
 }
 
-/// Remove one planned candidate after checking it again; the bytes freed on the workspace volume.
+#[cfg(test)]
 pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     remove_if(c, scope, || true)
 }
 
+#[cfg(test)]
 fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) -> u64 {
+    try_remove(c, scope, &[], still_idle).unwrap_or(0)
+}
+
+/// Remove one planned candidate after checking it again, `still_idle` last: the bytes freed on the workspace volume,
+/// or why it stays. `published`: the checkouts in it that Git showed hold nothing origin lacks.
+fn try_remove(
+    c: &Candidate,
+    scope: &Scope,
+    published: &[Published],
+    still_idle: impl FnOnce() -> bool,
+) -> Result<u64, &'static str> {
     let Some((ws, dev)) = workspace_device(scope) else {
-        return 0;
+        return Err("changed");
+    };
+    let departed = |path: &Path| {
+        path.strip_prefix(&ws)
+            .ok()
+            .and_then(|r| r.iter().next())
+            .is_some_and(|dir| unassigned(&ws.join(dir), scope))
     };
     // Still where it was planned: not a symlink, nothing on the way resolved elsewhere, inside a root (a home cache:
     // one of HOME_CACHES itself, and only while what processes hold is known).
@@ -1216,18 +1442,13 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
         Class::MigratedCache => c.checkout.as_ref().is_some_and(|project| {
             c.path.parent() == Some(project.as_path())
                 && generated_project(project, &c.path)
-                && project
-                    .strip_prefix(&ws)
-                    .ok()
-                    .and_then(|r| r.iter().next())
-                    .is_some_and(|dir| unassigned(&ws.join(dir), scope))
+                && departed(project)
         }),
+        // The whole data folder, or one published checkout in it.
         Class::OrphanedBotData => {
-            scope.held.is_some()
-                && scope.assigned_dirs.as_ref().is_some_and(|assigned| {
-                    c.path.parent() == Some(ws.as_path())
-                        && orphan_data_stem(&c.path).is_some_and(|stem| !assigned.contains(stem))
-                })
+            departed(&c.path)
+                && (c.path.parent() == Some(ws.as_path())
+                    || published.iter().any(|p| p.root == c.path))
         }
         _ => roots(scope, dev)
             .iter()
@@ -1237,11 +1458,14 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
         || c.path.canonicalize().ok().as_deref() != Some(c.path.as_path())
         || !inside
     {
-        return 0;
+        return Err("changed");
     }
     let deny = Deny::of(scope);
-    if deny.refuses(&c.path) || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
-        return 0;
+    if deny.refuses(&c.path) {
+        return Err("protected");
+    }
+    if scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
+        return Err("in_use");
     }
     // Nothing in it became a checkout (in a temp entry, one another worktree uses), a live file, a mount
     // point or a credential since it was planned.
@@ -1253,31 +1477,34 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
             Class::OrphanedBotData => SecretContext::Orphan,
             _ => SecretContext::Cache,
         },
+        published,
     };
     let tree = walk(&c.path, dev, Some(guard));
-    let plain = if checkout_ok {
-        tree.plain_tmp()
-    } else {
-        tree.plain()
+    if let Some(cause) = tree.blocker() {
+        return Err(cause);
+    }
+    if (tree.git && !checkout_ok) || (tree.bare && c.class == Class::OrphanedBotData) {
+        return Err("git_checkout");
+    }
+    if tree.foreign && c.class != Class::FinishedTaskCache {
+        return Err("foreign_owner");
+    }
+    if tree.hardlinked && c.class == Class::MigratedCache {
+        return Err("hard_linked");
+    }
+    let cutoff = match c.class {
+        Class::Tmp => scope.now - scope.sweep.tmp_age(),
+        Class::OrphanedBotData | Class::MigratedCache => scope.now - ORPHAN_DATA_AGE,
+        _ => f64::INFINITY,
     };
-    if !plain
-        || (checkout_ok && tree.newest >= scope.now - scope.sweep.tmp_age())
-        || (matches!(
-            c.class,
-            Class::Tmp | Class::HomeCache | Class::OrphanedBotData
-        ) && tree.foreign)
-        || (c.class == Class::MigratedCache && (tree.hardlinked || tree.foreign))
-        || (matches!(c.class, Class::OrphanedBotData | Class::MigratedCache)
-            && tree.newest >= scope.now - ORPHAN_DATA_AGE)
-    {
-        return 0;
+    if tree.newest >= cutoff {
+        return Err("recent");
     }
     if !still_idle() {
-        return 0;
+        return Err("in_use");
     }
-    let meta = match c.path.symlink_metadata() {
-        Ok(m) => m,
-        Err(_) => return 0,
+    let Ok(meta) = c.path.symlink_metadata() else {
+        return Err("changed");
     };
     // remove_dir_all never follows a symlink, even one swapped in meanwhile.
     let gone = if meta.is_dir() {
@@ -1285,11 +1512,11 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
     } else {
         std::fs::remove_file(&c.path)
     };
-    match gone {
+    Ok(match gone {
         Ok(()) => tree.bytes,
         // Partly removed: what is left is measured.
         Err(_) => tree.bytes.saturating_sub(walk(&c.path, dev, None).bytes),
-    }
+    })
 }
 
 /// Every path a process this user can see holds: open files, working folders, programs and mapped files (Linux
@@ -1338,10 +1565,47 @@ pub fn held_paths() -> Option<HashSet<PathBuf>> {
     Some(held)
 }
 
-/// Bytes, per class, that one clean-up freed.
+/// Asks for every path a process holds (`held_paths`; a test's own answer).
+pub type Held = Arc<dyn Fn() -> Option<HashSet<PathBuf>> + Send + Sync>;
+
+/// What the clean-up asks again just before each removal: the paths processes hold, and the workspace folders of bots
+/// assigned here (`Scope::assigned_dirs`). Neither known: nothing goes.
+#[derive(Clone)]
+struct Live {
+    held: Held,
+    assigned: Arc<dyn Fn() -> Option<HashSet<String>> + Send + Sync>,
+}
+
+impl Live {
+    /// This computer's, as the last assignment answer has it; no bot counts as departed when the workspace is not
+    /// one to clean.
+    fn here(assigned: Arc<Mutex<Option<HashSet<String>>>>, workspace: &Path) -> Live {
+        let workspace_ok = crate::repo_safety::outside_installation(workspace).is_ok();
+        Live {
+            held: Arc::new(held_paths),
+            assigned: Arc::new(move || assigned.lock().unwrap().clone().filter(|_| workspace_ok)),
+        }
+    }
+
+    fn scope(&self, scope: &Scope) -> Option<Scope> {
+        Some(Scope {
+            held: Some((self.held)()?),
+            assigned_dirs: Some((self.assigned)()?),
+            ..scope.clone()
+        })
+    }
+}
+
+/// Bytes, per class, that one clean-up freed, and what it left.
 #[derive(Debug, Default, Clone)]
 pub struct Tally {
     pub classes: BTreeMap<Class, (u64, u64)>,
+    /// How much the workspace volume's free space grew over each class's removals. Other writers on the volume and
+    /// files another link keeps make it differ from the sizes in `classes`.
+    reclaimed: BTreeMap<Class, u64>,
+    blocked: Blocked,
+    /// Each volume the clean-up looks at: its name, and its free bytes before and after.
+    volumes: Vec<(&'static str, u64, u64)>,
 }
 
 impl Tally {
@@ -1350,6 +1614,110 @@ impl Tally {
         e.0 += 1;
         e.1 += bytes;
     }
+
+    fn block(&mut self, class: Class, cause: &'static str, bytes: u64) {
+        block(&mut self.blocked, class, cause, bytes);
+    }
+
+    fn left(&mut self, blocked: Blocked) {
+        for (key, (count, bytes)) in blocked {
+            let e = self.blocked.entry(key).or_default();
+            e.0 += count;
+            e.1 += bytes;
+        }
+    }
+
+    fn merge(&mut self, other: Tally) {
+        for (class, (count, bytes)) in other.classes {
+            let e = self.classes.entry(class).or_default();
+            e.0 += count;
+            e.1 += bytes;
+        }
+        for (class, bytes) in other.reclaimed {
+            *self.reclaimed.entry(class).or_default() += bytes;
+        }
+        self.left(other.blocked);
+    }
+
+    /// One removal's outcome, counted and logged; `before`: the volume's free bytes ahead of it.
+    fn settle(
+        &mut self,
+        c: &Candidate,
+        scope: &Scope,
+        before: u64,
+        done: Result<u64, &'static str>,
+    ) {
+        match done {
+            Ok(freed) if freed > 0 => {
+                log(&format!(
+                    "Tico runner: disk clean-up removed {} {} ({:.1} MB)",
+                    c.class.name(),
+                    label(&c.path, scope),
+                    freed as f64 / 1e6
+                ));
+                self.add(c.class, freed);
+                self.gained(c.class, &scope.workspace, before);
+            }
+            Ok(_) => {}
+            Err(cause) => self.block(c.class, cause, c.bytes),
+        }
+    }
+
+    fn gained(&mut self, class: Class, workspace: &Path, before: u64) {
+        if let Some((_, after)) = crate::readiness::disk_usage(workspace) {
+            *self.reclaimed.entry(class).or_default() += after.saturating_sub(before);
+        }
+    }
+
+    /// The largest kinds of leftovers and why each stays.
+    fn top_blocked(&self) -> Vec<(Class, &'static str, u64, u64)> {
+        let mut rows: Vec<_> = self
+            .blocked
+            .iter()
+            .map(|((class, cause), (count, bytes))| (*class, *cause, *count, *bytes))
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse((row.3, row.2)));
+        rows.truncate(MOST_BLOCKED);
+        rows
+    }
+}
+
+/// Free bytes of each volume the clean-up looks at, under the first name it goes by here.
+fn volumes(scope: &Scope) -> Vec<(&'static str, PathBuf, u64)> {
+    let found = std::iter::once(("workspace", scope.workspace.clone()))
+        .chain(scope.home.iter().map(|h| ("home", h.clone())))
+        .chain(scope.temps.iter().map(|t| ("tmp", t.clone())))
+        .chain(std::iter::once((
+            "docker",
+            PathBuf::from("/var/lib/docker"),
+        )))
+        .filter_map(|(name, path)| {
+            let dev = path.metadata().ok()?.dev();
+            let free = crate::readiness::disk_usage(&path)?.1;
+            Some((name, path, dev, free))
+        });
+    distinct_volumes(found)
+}
+
+/// The first of each name and of each device: the server takes four volumes at most, and two temp folders can each be
+/// on a volume of their own.
+fn distinct_volumes(
+    found: impl Iterator<Item = (&'static str, PathBuf, u64, u64)>,
+) -> Vec<(&'static str, PathBuf, u64)> {
+    let (mut names, mut devices) = (HashSet::new(), HashSet::new());
+    found
+        .filter(|(name, _, dev, _)| {
+            !names.contains(name) && devices.insert(*dev) && names.insert(*name)
+        })
+        .map(|(name, path, _, free)| (name, path, free))
+        .collect()
+}
+
+fn volumes_after(before: Vec<(&'static str, PathBuf, u64)>) -> Vec<(&'static str, u64, u64)> {
+    before
+        .into_iter()
+        .filter_map(|(name, path, free)| Some((name, free, crate::readiness::disk_usage(&path)?.1)))
+        .collect()
 }
 
 fn label(path: &Path, scope: &Scope) -> String {
@@ -1426,6 +1794,12 @@ impl DiskClean {
         *assigned = dirs;
     }
 
+    /// The computer slept: look over departed bots' folders again at the next full heartbeat, which reads the
+    /// assignments first.
+    pub fn woke(&self) {
+        *self.last_generated.lock().unwrap() = None;
+    }
+
     /// The last clean-up, for readiness `disk_cleanup`.
     pub fn report(&self) -> Option<Value> {
         self.report.lock().unwrap().clone()
@@ -1482,36 +1856,28 @@ impl DiskClean {
         }
         let low = low_mark(total);
         let (me, workspace, client) = (self.clone(), workspace.to_path_buf(), client.clone());
-        let live_assigned = self.assigned_dirs.clone();
+        let live = Live::here(self.assigned_dirs.clone(), &workspace);
         *task = Some(tokio::spawn(async move {
-            let report = match sweep {
-                None => migrated(&workspace, keep, live_assigned, low, free_now).await,
-                Some(Sweep::Low) => Some(
-                    run(
-                        &workspace,
-                        keep,
-                        live_assigned,
-                        &client,
-                        host,
-                        trees,
-                        sessions,
-                        low,
-                        free_now,
+            let (report, more) = match sweep {
+                None => migrated(&workspace, keep, live, low, free_now).await,
+                Some(Sweep::Low) => {
+                    let (report, more) = run(
+                        &workspace, keep, live, &client, host, trees, sessions, low, free_now,
                     )
-                    .await,
-                ),
+                    .await;
+                    (Some(report), more)
+                }
                 Some(Sweep::Daily) => {
-                    daily_sweep(
-                        &workspace,
-                        keep,
-                        live_assigned,
-                        low,
-                        sweep_mark(total),
-                        free_now,
-                    )
-                    .await
+                    let mark = sweep_mark(total);
+                    let quiet = Quiet { host, trees };
+                    let report =
+                        daily_sweep(&workspace, keep, live, quiet, low, mark, free_now).await;
+                    (report, false)
                 }
             };
+            if more {
+                me.woke();
+            }
             if let Some(report) = report {
                 *me.report.lock().unwrap() = Some(report);
             }
@@ -1580,16 +1946,15 @@ pub fn sweep_scope(
 }
 
 /// Remove the temp entries (oldest first), orphaned bot `.data` folders and home caches (largest first) `scope`
-/// plans, until `enough`; each logged and counted. What processes hold is read again (`held`) just before each one
+/// plans, until `enough`; each logged and counted. What processes hold is read again (`live`) just before each one
 /// goes, and none goes when it cannot be.
-fn clean_sweep(
-    scope: &Scope,
-    enough: &dyn Fn() -> bool,
-    held: &dyn Fn() -> Option<HashSet<PathBuf>>,
-    assigned: &dyn Fn() -> Option<HashSet<String>>,
-) -> Tally {
-    let mut tally = Tally::default();
-    for c in plan(scope) {
+fn clean_sweep(scope: &Scope, enough: &dyn Fn() -> bool, live: &Live) -> Tally {
+    let (planned, blocked) = survey(scope);
+    let mut tally = Tally {
+        blocked,
+        ..Default::default()
+    };
+    for c in planned {
         if enough() {
             break;
         }
@@ -1599,11 +1964,11 @@ fn clean_sweep(
         ) {
             continue;
         }
-        let Some(now_held) = held() else {
+        let Some(held) = (live.held)() else {
             continue;
         };
-        let now_assigned = if c.class == Class::OrphanedBotData {
-            let Some(a) = assigned() else {
+        let assigned = if c.class == Class::OrphanedBotData {
+            let Some(a) = (live.assigned)() else {
                 continue;
             };
             Some(a)
@@ -1611,20 +1976,12 @@ fn clean_sweep(
             scope.assigned_dirs.clone()
         };
         let fresh = Scope {
-            held: Some(now_held),
-            assigned_dirs: now_assigned,
+            held: Some(held),
+            assigned_dirs: assigned,
             ..scope.clone()
         };
-        let freed = remove(&c, &fresh);
-        if freed > 0 {
-            log(&format!(
-                "Tico runner: disk clean-up removed {} {} ({:.1} MB)",
-                c.class.name(),
-                label(&c.path, scope),
-                freed as f64 / 1e6
-            ));
-            tally.add(c.class, freed);
-        }
+        let before = free(&scope.workspace);
+        tally.settle(&c, scope, before, try_remove(&c, &fresh, &[], || true));
     }
     tally
 }
@@ -1703,7 +2060,7 @@ fn migrated_candidates(scope: &Scope) -> Vec<Candidate> {
                                 checkout: Some(project.clone()),
                                 folder: None,
                                 bytes: 0,
-                                newest: 0.0,
+                                newest: e.metadata().map_or(0.0, |m| mtime(&m)),
                             });
                         }
                     } else if depth < 2
@@ -1721,66 +2078,488 @@ fn migrated_candidates(scope: &Scope) -> Vec<Candidate> {
             .iter()
             .any(|link| link.starts_with(&c.path) || c.path.starts_with(link))
     });
+    out.sort_by(|a, b| a.newest.total_cmp(&b.newest));
     out
 }
 
+/// Old generated folders in departed bots' scratch checkouts, whatever the disk has free; its report when it freed
+/// anything, and whether there may be more than one pass takes.
 async fn migrated(
     workspace: &Path,
     keep: Vec<PathBuf>,
-    assigned: Arc<Mutex<Option<HashSet<String>>>>,
+    live: Live,
     low: u64,
     before: u64,
-) -> Option<Value> {
-    if !cfg!(target_os = "linux") || crate::repo_safety::outside_installation(workspace).is_err() {
-        return None;
+) -> (Option<Value>, bool) {
+    if !cfg!(target_os = "linux") {
+        return (None, false);
     }
-    let names = assigned.lock().unwrap().clone()?;
-    let workspace = workspace.to_path_buf();
-    let (scope, candidates) = tokio::task::spawn_blocking(move || {
-        let mut scope = sweep_scope(&workspace, resolved(keep), vec![], home_dir(), held_paths());
-        scope.assigned_dirs = Some(names);
-        let candidates = migrated_candidates(&scope);
-        (scope, candidates)
-    })
-    .await
-    .ok()?;
-    let env = crate::env::process_environment();
+    let scope = sweep_scope(workspace, resolved(keep), vec![], home_dir(), None);
+    let was = volumes(&scope);
     let mut tally = Tally::default();
+    let more = clear_migrated(&scope, &live, &|| false, &mut tally).await;
+    if tally.classes.is_empty() {
+        return (None, more);
+    }
+    tally.volumes = volumes_after(was);
+    let after = free(workspace);
+    let report = report(&tally, before, after, low, crate::util::epoch_s());
+    (Some(report), more)
+}
+
+/// Remove departed bots' generated folders, oldest first, until `enough` or MIGRATED_AT_ONCE have gone; whether that
+/// limit stopped it.
+async fn clear_migrated(
+    scope: &Scope,
+    live: &Live,
+    enough: &(dyn Fn() -> bool + Send + Sync),
+    tally: &mut Tally,
+) -> bool {
+    let (fresh, asked) = (scope.clone(), live.clone());
+    let found = crate::util::off_worker(move || {
+        let scope = asked.scope(&fresh)?;
+        let candidates = migrated_candidates(&scope);
+        Some((scope, candidates))
+    })
+    .await;
+    let Some((scope, candidates)) = found else {
+        return false;
+    };
+    let env = crate::env::process_environment();
+    let mut gone = 0;
     for candidate in candidates {
-        if !git_clear(&candidate, &env).await {
+        if enough() {
+            return false;
+        }
+        if gone == MIGRATED_AT_ONCE {
+            return true;
+        }
+        let before = free(&scope.workspace);
+        let done = if git_clear(&candidate, &env).await {
+            let (c, original, live) = (candidate.clone(), scope.clone(), live.clone());
+            crate::util::off_worker(move || {
+                // Scanning a dependency install can take minutes. Recheck the live assignment,
+                // open files and shared links after the walk, immediately before removal.
+                try_remove(&c, &original, &[], || {
+                    live.scope(&original).is_some_and(|fresh| {
+                        migrated_candidates(&fresh)
+                            .iter()
+                            .any(|now| now.path == c.path)
+                    })
+                })
+            })
+            .await
+        } else {
+            Err("unsaved_work")
+        };
+        gone += usize::from(done.is_ok_and(|freed| freed > 0));
+        tally.settle(&candidate, &scope, before, done);
+    }
+    false
+}
+
+/// What keeps a turn out of a departed bot's folder while something in it goes, should the bot come back meanwhile.
+#[derive(Clone)]
+struct Quiet {
+    host: Arc<dyn Host>,
+    trees: Arc<Worktrees>,
+}
+
+/// A departed bot's checkout and main-lane locks, and its mark that keeps claims from naming it (`Quiet::hold`).
+struct Hold<'a> {
+    _locks: Box<dyn Send>,
+    trees: &'a Worktrees,
+    marked: Option<String>,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        if let Some(bot) = &self.marked {
+            self.trees.maintaining.lock().unwrap().remove(bot);
+        }
+    }
+}
+
+impl Quiet {
+    /// None when a turn or worktree step of the bot has any of it, or a turn runs.
+    fn hold(&self, bot: &str) -> Option<Hold<'_>> {
+        let locks = self.host.try_locks(bot, "main")?;
+        let marked = self
+            .trees
+            .maintaining
+            .lock()
+            .unwrap()
+            .insert(bot.to_string())
+            .then(|| bot.to_string());
+        let hold = Hold {
+            _locks: locks,
+            trees: &self.trees,
+            marked,
+        };
+        self.host.idle(bot, "").then_some(hold)
+    }
+}
+
+/// A departed bot's data folder with Git checkouts in it.
+struct Departed {
+    data: Candidate,
+    /// Every checkout and bare repository in it, outer ones first.
+    repos: Vec<PathBuf>,
+}
+
+/// Every folder under `data` with a `.git`, and every bare repository; None when the folder could not be read whole.
+fn checkouts_under(data: &Path, dev: u64) -> Option<Vec<PathBuf>> {
+    let (mut found, mut stack, mut seen) = (vec![], vec![data.to_path_buf()], 0u64);
+    while let Some(dir) = stack.pop() {
+        let mut names = HashSet::new();
+        for entry in std::fs::read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            seen += 1;
+            if seen > WALK_MAX_ENTRIES {
+                return None;
+            }
+            let name = entry.file_name();
+            if name == ".git" || BARE_PARTS.iter().any(|part| name == *part) {
+                names.insert(name.clone());
+            }
+            if name != ".git"
+                && entry.file_type().ok()?.is_dir()
+                && device(&entry.path()) == Some(dev)
+            {
+                stack.push(entry.path());
+            }
+        }
+        let has = |name: &str| names.contains(std::ffi::OsStr::new(name));
+        if has(".git") || BARE_PARTS.iter().all(|part| has(part)) {
+            found.push(dir);
+        }
+    }
+    found.sort();
+    Some(found)
+}
+
+/// Departed bots' data folders holding checkouts, the longest untouched first.
+fn departed_with_checkouts(scope: &Scope, tally: &mut Tally) -> Vec<Departed> {
+    let Some((ws, dev)) = workspace_device(scope) else {
+        return vec![];
+    };
+    let deny = Deny::of(scope);
+    let mut out = vec![];
+    for entry in std::fs::read_dir(&ws).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir())
+            || !unassigned(&path, scope)
+            || deny.refuses(&path)
+        {
             continue;
         }
-        let original = scope.clone();
-        let live = assigned.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
-            // Scanning a dependency install can take minutes. Recheck the live assignment,
-            // open files and shared links after the walk, immediately before removal.
-            remove_if(&candidate, &original, || {
-                let fresh = Scope {
-                    held: held_paths(),
-                    assigned_dirs: live.lock().unwrap().clone(),
-                    ..original.clone()
-                };
-                migrated_candidates(&fresh)
-                    .iter()
-                    .any(|now| now.path == candidate.path)
-            })
-        })
-        .await
-        .ok()?;
-        if bytes > 0 {
-            tally.add(Class::MigratedCache, bytes);
+        let tree = walk(&path, dev, None);
+        if !tree.repository() {
+            continue;
+        }
+        let Some(repos) = checkouts_under(&path, dev) else {
+            tally.block(Class::OrphanedBotData, "unreadable", tree.bytes);
+            continue;
+        };
+        out.push(Departed {
+            data: Candidate {
+                class: Class::OrphanedBotData,
+                path,
+                bytes: tree.bytes,
+                newest: tree.newest,
+                folder: None,
+                checkout: None,
+            },
+            repos,
+        });
+    }
+    out.sort_by(|a, b| a.data.newest.total_cmp(&b.data.newest));
+    out
+}
+
+/// Whether a checkout's origin outlives the clean-up: a remote one, or a local repository that is there and not itself
+/// in a data folder this clean-up may remove.
+fn origin_survives(repo: &Path, url: &str, workspace: &Path) -> bool {
+    let local = match url.strip_prefix("file://") {
+        Some(path) => path,
+        None if url.contains("://") => return true,
+        // `host:path`, as SSH takes it.
+        None if url.split('/').next().is_some_and(|h| h.contains(':')) => return true,
+        None => url,
+    };
+    let Ok(real) = repo.join(local).canonicalize() else {
+        return false;
+    };
+    real.strip_prefix(workspace)
+        .ok()
+        .and_then(|rest| rest.iter().next())
+        .is_none_or(|top| orphan_data_stem(Path::new(top)).is_none())
+}
+
+/// A checkout Git shows holds nothing but what origin has, or why it stays: a Git step unfinished in it, a change,
+/// an ignored file that is no build output, a stash, or a commit on any local ref that origin lacks. Any Git failure
+/// keeps it.
+async fn published(repo: &Path, workspace: &Path, env: &Env) -> Result<Published, &'static str> {
+    async fn ask(
+        repo: &Path,
+        env: &Env,
+        args: &[&str],
+    ) -> Result<crate::gitrun::Out, &'static str> {
+        worktrees::git(repo, env, args, true)
+            .await
+            .map_err(|_| "git_unreadable")
+    }
+    if repo.join(".git").symlink_metadata().is_err() {
+        return Err("bare_repository");
+    }
+    let named = ask(
+        repo,
+        env,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    )
+    .await?;
+    let named: Vec<&str> = named.stdout.lines().collect();
+    let [top, own, common] = named[..] else {
+        return Err("git_unreadable");
+    };
+    // A folder with a broken `.git` reads as part of the checkout around it.
+    if Path::new(top).canonicalize().ok().as_deref() != Some(repo) {
+        return Err("git_unreadable");
+    }
+    let git_dirs: Vec<PathBuf> = [repo.join(own), repo.join(common)]
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    if git_dirs.len() != 2 {
+        return Err("git_unreadable");
+    }
+    if git_unfinished(&git_dirs) {
+        return Err("locked");
+    }
+    // `H` alone: a file marked assume-unchanged or skip-worktree hides its changes from `git status`.
+    let index = ask(repo, env, &["ls-files", "-v", "-z"]).await?;
+    let mut tracked = HashSet::new();
+    for entry in index.raw.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let Some(name) = entry.strip_prefix(b"H ") else {
+            return Err("unsaved_work");
+        };
+        let path = repo.join(std::ffi::OsStr::from_bytes(name));
+        for dir in path.ancestors().skip(1).take_while(|dir| *dir != repo) {
+            if !tracked.insert(dir.to_path_buf()) {
+                break;
+            }
+        }
+        tracked.insert(path);
+    }
+    let changed = ask(
+        repo,
+        env,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    if !changed.raw.is_empty() {
+        return Err("unsaved_work");
+    }
+    let ignored = ask(
+        repo,
+        env,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ],
+    )
+    .await?;
+    if !ignored
+        .stdout
+        .split('\0')
+        .all(|n| n.is_empty() || worktrees::build_file(n))
+    {
+        return Err("ignored_files");
+    }
+    let stash = ask(repo, env, &["for-each-ref", "refs/stash"]).await?;
+    if !stash.raw.is_empty() {
+        return Err("stash");
+    }
+    let origin = worktrees::git(repo, env, &["remote", "get-url", "origin"], true).await;
+    if !origin.is_ok_and(|o| origin_survives(repo, o.stdout.trim(), workspace)) {
+        return Err("unpushed");
+    }
+    let ahead = ask(
+        repo,
+        env,
+        &[
+            "rev-list",
+            "--count",
+            "--exclude=refs/remotes/origin/*",
+            "--all",
+            "--not",
+            crate::worktrees::NOT_A_BACKUP,
+            "--remotes=origin",
+        ],
+    )
+    .await?;
+    if ahead.stdout.trim() != "0" {
+        return Err("unpushed");
+    }
+    Ok(Published {
+        root: repo.to_path_buf(),
+        git_dirs,
+        tracked,
+    })
+}
+
+/// Departed bots' data folders with checkouts in them, until `enough`. Each checkout is asked about on its own: when
+/// origin has everything in all of them the whole folder goes, otherwise those that are published go and the rest
+/// stays. A checkout that stays keeps every one inside it, and one that borrows objects from another
+/// (`git clone --reference`) keeps them all. Goes before `survey`, which judges a folder with no repository left.
+async fn orphan_checkouts(
+    scope: &Scope,
+    live: &Live,
+    env: &Env,
+    quiet: Option<&Quiet>,
+    enough: &(dyn Fn() -> bool + Send + Sync),
+    tally: &mut Tally,
+) {
+    let (fresh, asked) = (scope.clone(), live.clone());
+    let found = crate::util::off_worker(move || {
+        let scope = asked.scope(&fresh)?;
+        let mut tally = Tally::default();
+        let found = departed_with_checkouts(&scope, &mut tally);
+        Some((scope, found, tally.blocked))
+    })
+    .await;
+    let Some((scope, found, blocked)) = found else {
+        return;
+    };
+    tally.left(blocked);
+    let Some((ws, dev)) = workspace_device(&scope) else {
+        return;
+    };
+    for Departed { data, repos } in found {
+        if enough() {
+            break;
+        }
+        let bot = orphan_data_stem(&data.path)
+            .and_then(|stem| stem.split_once('-'))
+            .map_or("", |(_, bot)| bot);
+        let _hold = match quiet {
+            Some(q) => {
+                let hold = q.hold(bot);
+                if hold.is_none() {
+                    tally.block(data.class, "in_use", data.bytes);
+                    continue;
+                }
+                hold
+            }
+            None => None,
+        };
+        let (mut clear, mut borrows) = (vec![], false);
+        let mut kept = vec![];
+        for repo in &repos {
+            match published(repo, &ws, env).await {
+                Ok(p) => clear.push(p),
+                Err(cause) => {
+                    borrows |= repo
+                        .join(".git/objects/info/alternates")
+                        .symlink_metadata()
+                        .is_ok()
+                        || repo
+                            .join("objects/info/alternates")
+                            .symlink_metadata()
+                            .is_ok();
+                    kept.push((repo.clone(), cause));
+                }
+            }
+        }
+        let clear = Arc::new(clear);
+        let mut whole = None;
+        if kept.is_empty() {
+            let before = free(&scope.workspace);
+            let done = remove_published(&data, &data.path, &clear, &scope, live).await;
+            let Err(cause) = done else {
+                tally.settle(&data, &scope, before, done);
+                continue;
+            };
+            whole = Some(cause);
+        }
+        // What sits in a checkout that stays is part of its work, and of its size.
+        let in_kept = |root: &Path| kept.iter().any(|(k, _)| k != root && root.starts_with(k));
+        for (repo, cause) in &kept {
+            if in_kept(repo) {
+                continue;
+            }
+            let root = repo.clone();
+            let bytes = crate::util::off_worker(move || walk(&root, dev, None).bytes).await;
+            tally.block(data.class, cause, bytes);
+        }
+        if borrows {
+            continue;
+        }
+        for repo in clear.iter() {
+            // Or an outer checkout took it along.
+            if in_kept(&repo.root) || repo.root.symlink_metadata().is_err() {
+                continue;
+            }
+            let root = repo.root.clone();
+            let bytes = crate::util::off_worker(move || walk(&root, dev, None).bytes).await;
+            let c = Candidate {
+                path: repo.root.clone(),
+                bytes,
+                ..data.clone()
+            };
+            let before = free(&scope.workspace);
+            let done = remove_published(&c, &data.path, &clear, &scope, live).await;
+            if done.is_ok() || whole.is_none() {
+                tally.settle(&c, &scope, before, done);
+            }
+        }
+        if let Some(cause) = whole {
+            let path = data.path.clone();
+            let left = crate::util::off_worker(move || walk(&path, dev, None)).await;
+            // A folder with no repository left in it is `survey`'s to judge and count.
+            if left.repository() {
+                tally.block(data.class, cause, left.bytes);
+            }
         }
     }
-    (!tally.classes.is_empty()).then(|| {
-        report(
-            &tally,
-            before,
-            free(&scope.workspace),
-            low,
-            crate::util::epoch_s(),
-        )
+}
+
+/// Remove a departed bot's folder, or one checkout in it, unless the bot is back, a process has something in its data
+/// open, or a Git step began in one of its checkouts since they were asked about.
+async fn remove_published(
+    c: &Candidate,
+    data: &Path,
+    clear: &Arc<Vec<Published>>,
+    scope: &Scope,
+    live: &Live,
+) -> Result<u64, &'static str> {
+    let (c, data, clear) = (c.clone(), data.to_path_buf(), clear.clone());
+    let (scope, live) = (scope.clone(), live.clone());
+    crate::util::off_worker(move || {
+        try_remove(&c, &scope, &clear, || {
+            live.scope(&scope)
+                .is_some_and(|now| unassigned(&data, &now))
+                && !clear
+                    .iter()
+                    .filter(|p| p.root.starts_with(&c.path))
+                    .any(|p| git_unfinished(&p.git_dirs))
+        })
     })
+    .await
 }
 
 /// The daily sweep of old temp entries, orphaned bot `.data` folders and home package caches while the volume is
@@ -1788,34 +2567,32 @@ async fn migrated(
 async fn daily_sweep(
     workspace: &Path,
     keep: Vec<PathBuf>,
-    live_assigned: Arc<Mutex<Option<HashSet<String>>>>,
+    live: Live,
+    quiet: Quiet,
     low: u64,
     mark: u64,
     before: u64,
 ) -> Option<Value> {
     let held = tokio::task::spawn_blocking(held_paths).await.ok().flatten();
-    let workspace_ok = crate::repo_safety::outside_installation(workspace).is_ok();
     let mut scope = sweep_scope(workspace, resolved(keep), temp_roots(), home_dir(), held);
-    scope.assigned_dirs = live_assigned
-        .lock()
-        .unwrap()
-        .clone()
-        .filter(|_| workspace_ok);
+    scope.assigned_dirs = (live.assigned)();
+    let was = volumes(&scope);
     let ws = workspace.to_path_buf();
-    let tally = tokio::task::spawn_blocking(move || {
-        clean_sweep(&scope, &|| free(&ws) >= mark, &held_paths, &|| {
-            live_assigned
-                .lock()
-                .unwrap()
-                .clone()
-                .filter(|_| workspace_ok)
-        })
-    })
-    .await
-    .unwrap_or_default();
+    let enough = move || free(&ws) >= mark;
+    let env = crate::env::process_environment();
+    let mut tally = Tally::default();
+    orphan_checkouts(&scope, &live, &env, Some(&quiet), &enough, &mut tally).await;
+    let swept = {
+        let (scope, live) = (scope.clone(), live.clone());
+        tokio::task::spawn_blocking(move || clean_sweep(&scope, &enough, &live))
+            .await
+            .unwrap_or_default()
+    };
+    tally.merge(swept);
     if tally.classes.is_empty() {
         return None;
     }
+    tally.volumes = volumes_after(was);
     let after = free(workspace);
     crate::util::diagnostic(&format!(
         "Tico runner: disk below 35% free; clearing old temp entries, orphaned bot data and home package caches freed {:.1} GB ({:.1} GB free now)",
@@ -1873,25 +2650,26 @@ pub fn owners_free(owners: &[(String, String)], host: &dyn Host) -> bool {
         .all(|(bot, task)| host.idle(bot, task) && !host.task_busy(task))
 }
 
-/// One clean-up; its report.
-#[allow(clippy::too_many_arguments)]
+/// One clean-up; its report, and whether departed bots' generated folders are left for the next heartbeat.
+#[allow(clippy::too_many_arguments)] // Each comes from a different owner in `check`, its only caller.
 async fn run(
     workspace: &Path,
     keep: Vec<PathBuf>,
-    live_assigned: Arc<Mutex<Option<HashSet<String>>>>,
+    live: Live,
     client: &Client,
     host: Arc<dyn Host>,
     trees: Arc<Worktrees>,
     sessions: Option<Arc<dyn Sessions>>,
     low: u64,
     before: u64,
-) -> Value {
+) -> (Value, bool) {
     log(&format!(
         "Tico runner: disk low ({:.1} GB free, mark {:.1} GB); cleaning up what is safe to remove",
         before as f64 / GB,
         low as f64 / GB
     ));
     let target = low.saturating_add(HEADROOM);
+    let enough = || free(workspace) >= target;
     // Finished tasks' worktrees first, through their usual cleanup (it saves unpushed work or keeps the tree).
     trees.expedite(host.clone(), PASS_WAIT).await;
     let rows = client
@@ -1905,34 +2683,40 @@ async fn run(
             !busy_host.idle(bot, task) || busy_host.task_busy(task)
         })
     });
-    let temps = temp_roots();
     let workspace_ok = crate::repo_safety::outside_installation(workspace).is_ok();
-    let keep = resolved(keep);
     let scope = Scope {
         workspace: workspace.to_path_buf(),
         folders: folders.filter(|_| workspace_ok),
-        temps,
+        temps: temp_roots(),
         held: tokio::task::spawn_blocking(held_paths).await.ok().flatten(),
-        keep,
+        keep: resolved(keep),
         home: home_dir(),
         now: crate::util::epoch_s(),
         sweep: Sweep::Low,
-        assigned_dirs: live_assigned
-            .lock()
-            .unwrap()
-            .clone()
-            .filter(|_| workspace_ok),
+        assigned_dirs: (live.assigned)(),
     };
-    let planned = {
+    let was = volumes(&scope);
+    let env = crate::env::process_environment();
+    let mut tally = Tally::default();
+    // What departed bots left goes before the caches the bots still here build from.
+    if let Some(sessions) = &sessions {
+        moved_sessions(sessions.as_ref(), &enough, &scope, &mut tally).await;
+    }
+    let quiet = Quiet {
+        host: host.clone(),
+        trees: trees.clone(),
+    };
+    orphan_checkouts(&scope, &live, &env, Some(&quiet), &enough, &mut tally).await;
+    let more = clear_migrated(&scope, &live, &enough, &mut tally).await;
+    let (planned, blocked) = {
         let s = scope.clone();
-        tokio::task::spawn_blocking(move || plan(&s))
+        tokio::task::spawn_blocking(move || survey(&s))
             .await
             .unwrap_or_default()
     };
-    let env = crate::env::process_environment();
-    let mut tally = Tally::default();
+    tally.left(blocked);
     for c in planned {
-        if free(workspace) >= target {
+        if enough() {
             break;
         }
         let folder = c
@@ -1942,23 +2726,22 @@ async fn run(
         let held = match folder {
             Some(f) => match hold_folder(f, workspace, &host, &trees) {
                 Some(h) => Some(h),
-                None => continue,
+                None => {
+                    tally.block(c.class, "in_use", c.bytes);
+                    continue;
+                }
             },
             None if c.folder.is_some() => continue,
             None => None,
         };
-        let freed = if git_clear(&c, &env).await {
-            let (mut s, cand, h, live_a) = (
-                scope.clone(),
-                c.clone(),
-                host.clone(),
-                live_assigned.clone(),
-            );
+        let ahead = free(workspace);
+        let done = if git_clear(&c, &env).await {
+            let (mut s, cand, h, live) = (scope.clone(), c.clone(), host.clone(), live.clone());
             let owners = folder.map(|f| f.owners.clone()).unwrap_or_default();
             // Git took a while: a turn that started meanwhile (a claim already on its way) keeps the folder.
             tokio::task::spawn_blocking(move || {
                 if !owners_free(&owners, h.as_ref()) {
-                    return 0;
+                    return Err("in_use");
                 }
                 // A temp entry, home cache or orphaned bot `.data` goes only if no process holds anything under it
                 // now, not only at planning: a build or reassigned bot may have opened it since.
@@ -1966,23 +2749,17 @@ async fn run(
                     cand.class,
                     Class::Tmp | Class::HomeCache | Class::OrphanedBotData
                 ) {
-                    match held_paths() {
-                        Some(now) => s.held = Some(now),
-                        None => return 0,
-                    }
+                    s.held = Some((live.held)().ok_or("in_use")?);
                 }
                 if cand.class == Class::OrphanedBotData {
-                    match live_a.lock().unwrap().clone().filter(|_| workspace_ok) {
-                        Some(now) => s.assigned_dirs = Some(now),
-                        None => return 0,
-                    }
+                    s.assigned_dirs = Some((live.assigned)().ok_or("in_use")?);
                 }
-                remove(&cand, &s)
+                try_remove(&cand, &s, &[], || true)
             })
             .await
-            .unwrap_or(0)
+            .unwrap_or(Err("changed"))
         } else {
-            0
+            Err("unsaved_work")
         };
         if let Some((guards, task_locks, marked)) = held {
             for b in &marked {
@@ -1991,45 +2768,74 @@ async fn run(
             drop(task_locks);
             drop(guards);
         }
-        if freed > 0 {
-            log(&format!(
-                "Tico runner: disk clean-up removed {} {} ({:.1} MB)",
-                c.class.name(),
-                label(&c.path, &scope),
-                freed as f64 / 1e6
-            ));
-            tally.add(c.class, freed);
-        }
+        tally.settle(&c, &scope, ahead, done);
     }
-    if free(workspace) < target {
+    if !enough() {
         git_maintenance(workspace, host.repositories(), &env, &mut tally).await;
     }
-    if free(workspace) < target {
-        docker_build_cache_prune(workspace, &env, &mut tally).await;
+    if !enough() {
+        docker_build_cache_prune(&Builder::here(), workspace, &env, &mut tally).await;
     }
     if let Some(sessions) = sessions {
-        idle_sessions(
-            sessions.as_ref(),
-            &|| free(workspace) >= target,
-            &scope,
-            &mut tally,
-        )
-        .await;
+        idle_sessions(sessions.as_ref(), &enough, &scope, &mut tally).await;
     }
+    tally.volumes = volumes_after(was);
     let after = free(workspace);
     let freed: u64 = tally.classes.values().map(|v| v.1).sum();
     let still_low = after < low;
+    let left: Vec<String> = tally
+        .top_blocked()
+        .iter()
+        .map(|(class, cause, count, bytes)| {
+            format!(
+                "{count} {} ({cause}, {:.1} GB)",
+                class.name(),
+                *bytes as f64 / GB
+            )
+        })
+        .collect();
     crate::util::diagnostic(&format!(
-        "Tico runner: disk clean-up freed {:.1} GB ({:.1} GB free now){}",
+        "Tico runner: disk clean-up freed {:.1} GB ({:.1} GB free now){}{}",
         freed as f64 / GB,
         after as f64 / GB,
         if still_low {
             "; still low: what is left is not safe for the computer to remove (docs/worktrees.md#low-disk)"
         } else {
             ""
+        },
+        if still_low && !left.is_empty() {
+            format!("; kept {}", left.join(", "))
+        } else {
+            String::new()
         }
     ));
-    report(&tally, before, after, low, crate::util::epoch_s())
+    (
+        report(&tally, before, after, low, crate::util::epoch_s()),
+        more,
+    )
+}
+
+/// Session worktrees bots no longer assigned here left (`Sessions::evict_departed`), each counted in the report.
+async fn moved_sessions(
+    sessions: &dyn Sessions,
+    enough: &(dyn Fn() -> bool + Send + Sync),
+    scope: &Scope,
+    tally: &mut Tally,
+) {
+    if enough() {
+        return;
+    }
+    let before = free(&scope.workspace);
+    let moved = sessions.evict_departed(enough).await;
+    for (_, bytes) in &moved.gone {
+        tally.add(Class::MovedSession, *bytes);
+    }
+    if !moved.gone.is_empty() {
+        tally.gained(Class::MovedSession, &scope.workspace, before);
+    }
+    for (cause, bytes) in moved.kept {
+        tally.block(Class::MovedSession, cause, bytes);
+    }
 }
 
 /// The last step, while the volume is still short of `target` (`enough` false): finished and idle session worktrees
@@ -2043,14 +2849,19 @@ async fn idle_sessions(
     if enough() {
         return;
     }
-    for (path, bytes) in sessions.evict_idle(enough).await {
+    let before = free(&scope.workspace);
+    let gone = sessions.evict_idle(enough).await;
+    for (path, bytes) in &gone {
         log(&format!(
             "Tico runner: disk clean-up removed {} {} ({:.1} MB)",
             Class::IdleSession.name(),
-            label(&path, scope),
-            bytes as f64 / 1e6
+            label(path, scope),
+            *bytes as f64 / 1e6
         ));
-        tally.add(Class::IdleSession, bytes);
+        tally.add(Class::IdleSession, *bytes);
+    }
+    if !gone.is_empty() {
+        tally.gained(Class::IdleSession, &scope.workspace, before);
     }
 }
 
@@ -2102,6 +2913,7 @@ async fn git_maintenance(
         let gained = free(workspace).saturating_sub(before);
         if gained > 0 {
             tally.add(Class::Git, gained);
+            *tally.reclaimed.entry(Class::Git).or_default() += gained;
             log(&format!("Tico runner: disk clean-up ran git maintenance in workspace/repos/{folder} ({:.1} MB)", gained as f64 / 1e6));
         }
     }
@@ -2123,11 +2935,31 @@ fn docker_reclaimed_line(stdout: &str) -> Option<&str> {
     })
 }
 
+/// The Docker builder a prune would empty.
+struct Builder {
+    program: String,
+    socket: PathBuf,
+    /// Its cache is Tico's alone: the computer is a cloud machine Tico manages (cloud_machine.rs). On anyone's own
+    /// computer the daemon also holds the cache of their other projects, which a prune cannot tell apart.
+    dedicated: bool,
+}
+
+impl Builder {
+    fn here() -> Builder {
+        Builder {
+            program: "docker".into(),
+            socket: DOCKER_SOCKET.into(),
+            dedicated: crate::cloud_machine::detected(),
+        }
+    }
+}
+
 /// Run a bounded, best-effort prune command; returns stdout on success, None if missing, failed or timed out.
 async fn run_docker_prune(
     program: &str,
     args: &[&str],
     env: &Env,
+    socket: &Path,
     timeout: Duration,
 ) -> Option<String> {
     let mut cmd = tokio::process::Command::new(program);
@@ -2137,16 +2969,13 @@ async fn run_docker_prune(
         .stderr(std::process::Stdio::piped())
         .env_clear()
         .envs(env)
+        // This computer's own daemon and its default builder, whatever Docker context or remote builder is selected.
+        .env("DOCKER_HOST", format!("unix://{}", socket.display()))
+        .env("BUILDX_BUILDER", "default")
+        .env_remove("DOCKER_CONTEXT")
         .kill_on_drop(true);
-    for key in [
-        "DOCKER_HOST",
-        "DOCKER_CONTEXT",
-        "DOCKER_CONFIG",
-        "XDG_RUNTIME_DIR",
-    ] {
-        if let Ok(val) = std::env::var(key) {
-            cmd.env(key, val);
-        }
+    if let Ok(val) = std::env::var("DOCKER_CONFIG") {
+        cmd.env("DOCKER_CONFIG", val);
     }
     let child = cmd.spawn().ok()?;
     let output = tokio::time::timeout(timeout, child.wait_with_output())
@@ -2159,11 +2988,30 @@ async fn run_docker_prune(
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Best-effort prune of stale (`>24h`) Docker build cache under the low mark. Never touches containers, volumes or
-/// images, and never fails the clean-up if `docker` is missing, permission-denied, unavailable or times out.
-async fn docker_build_cache_prune(workspace: &Path, env: &Env, tally: &mut Tally) {
+/// Best-effort prune of build cache unused for an hour under the low mark, on a builder that is Tico's alone. Never
+/// touches containers, volumes or images, and never fails the clean-up if `docker` is missing, permission-denied,
+/// unavailable or times out.
+async fn docker_build_cache_prune(
+    builder: &Builder,
+    workspace: &Path,
+    env: &Env,
+    tally: &mut Tally,
+) {
+    if !builder.dedicated {
+        if builder.socket.symlink_metadata().is_ok() {
+            tally.block(Class::DockerBuildCache, "shared_builder", 0);
+        }
+        return;
+    }
     let before = free(workspace);
-    let Some(stdout) = run_docker_prune("docker", DOCKER_PRUNE, env, DOCKER_PRUNE_TIMEOUT).await
+    let Some(stdout) = run_docker_prune(
+        &builder.program,
+        DOCKER_PRUNE,
+        env,
+        &builder.socket,
+        DOCKER_PRUNE_TIMEOUT,
+    )
+    .await
     else {
         return;
     };
@@ -2171,6 +3019,7 @@ async fn docker_build_cache_prune(workspace: &Path, env: &Env, tally: &mut Tally
     let reported = docker_reclaimed_line(&stdout);
     if gained > 0 {
         tally.add(Class::DockerBuildCache, gained);
+        *tally.reclaimed.entry(Class::DockerBuildCache).or_default() += gained;
         log(&format!(
             "Tico runner: disk clean-up pruned stale docker build cache ({:.1} MB)",
             gained as f64 / 1e6
@@ -2187,9 +3036,15 @@ pub fn report(tally: &Tally, before: u64, after: u64, low: u64, at: f64) -> Valu
     let classes: Vec<Value> = tally
         .classes
         .iter()
-        .map(|(c, (n, b))| json!({"kind": c.name(), "count": n, "bytes": b}))
+        .map(|(c, (n, b))| {
+            let mut row = json!({"kind": c.name(), "count": n, "bytes": b});
+            if let Some(reclaimed) = tally.reclaimed.get(c) {
+                row["reclaimed_bytes"] = json!(reclaimed);
+            }
+            row
+        })
         .collect();
-    json!({
+    let mut report = json!({
         "at": crate::util::iso(&json!(at.floor())),
         "free_before_bytes": before,
         "free_after_bytes": after,
@@ -2197,7 +3052,41 @@ pub fn report(tally: &Tally, before: u64, after: u64, low: u64, at: f64) -> Valu
         "freed_bytes": tally.classes.values().map(|v| v.1).sum::<u64>(),
         "classes": classes,
         "still_low": after < low,
-    })
+    });
+    if !tally.volumes.is_empty() {
+        report["volumes"] = tally
+            .volumes
+            .iter()
+            .map(|(name, before, after)| {
+                json!({"name": name, "free_before_bytes": before, "free_after_bytes": after})
+            })
+            .collect();
+    }
+    if !tally.blocked.is_empty() {
+        report["blocked"] = tally
+            .top_blocked()
+            .iter()
+            .map(|(class, cause, count, bytes)| {
+                json!({"kind": class.name(), "cause": cause, "count": count, "bytes": bytes})
+            })
+            .collect();
+    }
+    report
+}
+
+/// The report as a server from before `readiness_disk_cleanup_details` takes it: an unknown field would have it
+/// refuse the whole clean-up.
+pub fn without_details(mut report: Value) -> Value {
+    if let Some(fields) = report.as_object_mut() {
+        fields.remove("volumes");
+        fields.remove("blocked");
+    }
+    for class in report["classes"].as_array_mut().into_iter().flatten() {
+        if let Some(fields) = class.as_object_mut() {
+            fields.remove("reclaimed_bytes");
+        }
+    }
+    report
 }
 
 #[cfg(test)]
@@ -2833,6 +3722,13 @@ mod tests {
 
     struct Evicts(Vec<(PathBuf, u64)>, std::sync::atomic::AtomicUsize);
     impl Sessions for Evicts {
+        fn evict_departed<'a>(
+            &'a self,
+            _enough: &'a (dyn Fn() -> bool + Send + Sync),
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Moved> + Send + 'a>> {
+            Box::pin(async { Moved::default() })
+        }
+
         fn evict_idle<'a>(
             &'a self,
             enough: &'a (dyn Fn() -> bool + Send + Sync),
@@ -2868,7 +3764,8 @@ mod tests {
         let taken = std::sync::atomic::AtomicUsize::new(0);
         let enough = || taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
         idle_sessions(&sessions, &enough, &scope, &mut tally).await;
-        let r = report(&tally, 1, 2, 30, 0.0);
+        // The measured gain is this computer's own volume's, which the made-up sizes say nothing about.
+        let r = without_details(report(&tally, 1, 2, 30, 0.0));
         assert_eq!(
             r["classes"],
             json!([{"kind": "idle_session_worktree", "count": 1, "bytes": 1_750_000_000u64}])
@@ -3075,30 +3972,26 @@ mod tests {
         assert!(plan(&sweep)
             .iter()
             .all(|c| matches!(c.class, Class::Tmp | Class::HomeCache)));
-        let unheld = || Some(HashSet::new());
+        let unknown = Live {
+            held: Arc::new(|| None),
+            ..live(&[], &[])
+        };
         // Enough free already: nothing goes.
-        assert!(clean_sweep(&sweep, &|| true, &unheld, &|| None)
+        assert!(clean_sweep(&sweep, &|| true, &live(&[], &[]))
             .classes
             .is_empty());
         assert!(caches.iter().all(|c| c.exists()) && old.exists());
         // What processes hold is read again before each removal: unreadable then, nothing goes; a cache a build
         // opened after planning stays while the others go.
-        assert!(clean_sweep(&sweep, &|| false, &|| None, &|| None)
-            .classes
-            .is_empty());
+        assert!(clean_sweep(&sweep, &|| false, &unknown).classes.is_empty());
         assert!(caches.iter().all(|c| c.exists()) && old.exists());
         let opened = caches[2].join("index.crates.io-1/serde-1.0.crate");
-        let late = clean_sweep(
-            &sweep,
-            &|| false,
-            &|| Some(HashSet::from([opened.clone()])),
-            &|| None,
-        );
+        let late = clean_sweep(&sweep, &|| false, &live(&[&opened], &[]));
         assert_eq!(late.classes[&Class::HomeCache].0, 2);
         assert_eq!(late.classes[&Class::Tmp].0, 1);
         assert!(opened.exists() && !caches[0].exists() && !caches[1].exists() && !old.exists());
         home_caches_filled(&home);
-        let tally = clean_sweep(&sweep, &|| false, &unheld, &|| None);
+        let tally = clean_sweep(&sweep, &|| false, &live(&[], &[]));
         assert_eq!(
             tally.classes.keys().collect::<Vec<_>>(),
             vec![&Class::HomeCache]
@@ -3140,7 +4033,7 @@ mod tests {
             s.home.clone(),
             Some(HashSet::new()),
         );
-        let tally = clean_sweep(&sweep, &|| false, &|| Some(HashSet::new()), &|| None);
+        let tally = clean_sweep(&sweep, &|| false, &live(&[], &[]));
         assert_eq!(tally.classes[&Class::Tmp].0, 1);
         assert!(!clone.exists());
     }
@@ -3172,7 +4065,7 @@ mod tests {
         for clone in &clones {
             tico_scratch_clone(clone);
         }
-        let tally = clean_sweep(&s, &|| false, &|| Some(HashSet::new()), &|| None);
+        let tally = clean_sweep(&s, &|| false, &live(&[], &[]));
         assert_eq!(tally.classes[&Class::Tmp].0, 2);
         assert!(clones.iter().all(|p| !p.exists()));
     }
@@ -3326,7 +4219,7 @@ mod tests {
         for path in [&entry, &venv] {
             age_tree(path, 5.0 * 3600.0);
         }
-        let tally = clean_sweep(&s, &|| false, &|| Some(HashSet::new()), &|| None);
+        let tally = clean_sweep(&s, &|| false, &live(&[], &[]));
         assert_eq!(tally.classes[&Class::Tmp].0, 2);
         assert!(!entry.exists() && !venv.exists());
     }
@@ -3383,12 +4276,15 @@ mod tests {
         assert!(plan(&s).iter().any(|c| c.path == entry));
         let source = entry.join("repo/backend/credentials.py");
         let _open_file = std::fs::File::open(&source).unwrap();
-        let held = || {
-            let paths = held_paths().expect("process paths are available on Linux");
-            assert!(paths.contains(&source));
-            Some(paths)
+        let now = Live {
+            held: Arc::new(move || {
+                let paths = held_paths().expect("process paths are available on Linux");
+                assert!(paths.contains(&source));
+                Some(paths)
+            }),
+            ..live(&[], &[])
         };
-        let tally = clean_sweep(&s, &|| false, &held, &|| None);
+        let tally = clean_sweep(&s, &|| false, &now);
         assert!(!tally.classes.contains_key(&Class::Tmp));
         assert!(entry.exists());
     }
@@ -3755,14 +4651,14 @@ mod tests {
         }
         let dev = device(&root).unwrap();
         let full = walk_capped(&tree, dev, None, 100);
-        assert!(full.plain() && !full.capped);
+        assert!(full.blocker().is_none() && !full.git);
         let capped = walk_capped(&tree, dev, None, 5);
-        assert!(capped.capped && !capped.plain());
+        assert_eq!(capped.blocker(), Some("too_many_entries"));
         let unread = Tree {
             unread: true,
             ..Default::default()
         };
-        assert!(!unread.plain());
+        assert_eq!(unread.blocker(), Some("unreadable"));
     }
 
     #[test]
@@ -3886,7 +4782,7 @@ mod tests {
     async fn docker_build_cache_prune_command_is_bounded_and_only_prunes_stale_build_cache() {
         assert_eq!(
             DOCKER_PRUNE,
-            &["builder", "prune", "-af", "--filter", "until=24h"]
+            &["builder", "prune", "-af", "--filter", "until=1h"]
         );
         assert_eq!(DOCKER_PRUNE_TIMEOUT, Duration::from_secs(60));
         for forbidden in ["system", "container", "volume", "image"] {
@@ -3902,12 +4798,14 @@ mod tests {
             Some("Total reclaimed space: 10.9GB")
         );
         let env = env();
+        let socket = Path::new("/nonexistent/docker.sock");
         // Missing binary never fails or panics.
         assert_eq!(
             run_docker_prune(
                 "tico-no-such-docker-binary-xyz",
                 DOCKER_PRUNE,
                 &env,
+                socket,
                 Duration::from_secs(5),
             )
             .await,
@@ -3915,7 +4813,14 @@ mod tests {
         );
         // Non-zero exit (e.g. daemon not running or permission denied) returns None.
         assert_eq!(
-            run_docker_prune("/bin/sh", &["-c", "exit 1"], &env, Duration::from_secs(5)).await,
+            run_docker_prune(
+                "/bin/sh",
+                &["-c", "exit 1"],
+                &env,
+                socket,
+                Duration::from_secs(5),
+            )
+            .await,
             None
         );
         // Hanging process is killed when the timeout expires.
@@ -3925,6 +4830,7 @@ mod tests {
                 "/bin/sh",
                 &["-c", "sleep 10"],
                 &env,
+                socket,
                 Duration::from_millis(100),
             )
             .await,
@@ -3945,11 +4851,12 @@ mod tests {
             script.to_str().unwrap(),
             DOCKER_PRUNE,
             &env,
+            socket,
             Duration::from_secs(5),
         )
         .await
         .unwrap();
-        assert!(out.contains("args:builder prune -af --filter until=24h"));
+        assert!(out.contains("args:builder prune -af --filter until=1h"));
         assert_eq!(docker_reclaimed_line(&out), Some("Total: 3.6GB"));
     }
 
@@ -4111,5 +5018,441 @@ mod tests {
         assert!(secret.exists());
         assert!(held_dir.exists());
         assert!(other.exists());
+    }
+
+    fn wheel_line(name: &str, contents: &[u8]) -> String {
+        format!(
+            "{name},sha256={},{}\n",
+            URL_SAFE_NO_PAD.encode(Sha256::digest(contents)),
+            contents.len()
+        )
+    }
+
+    fn write(path: &Path, contents: &str) {
+        file(path, 0);
+        std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn cache_reclaims_checksum_verified_package_files_and_protects_signins() {
+        let (_g, root) = temp("checksums");
+        let s = deny_scope(&root);
+        let home = root.join("home");
+        let uv = home.join(".cache/uv");
+        let wheel = uv.join("archive-v0/abc123");
+        let src = home.join(".cargo/registry/src");
+        let krate = src.join("index.crates.io-1/acme-auth-1.0.0");
+        let (python, sample, rust) = ("class Credentials: ...\n", "{}\n", "pub struct C;\n");
+        let fill = || {
+            write(&wheel.join("acme/credentials.py"), python);
+            write(&wheel.join("acme/data/auth.json"), sample);
+            write(
+                &wheel.join("acme-1.0.dist-info/RECORD"),
+                &(wheel_line("acme/credentials.py", python.as_bytes())
+                    + &wheel_line("acme/data/auth.json", sample.as_bytes())
+                    + "acme/hosts.yml,,\n"),
+            );
+            write(&krate.join("src/credentials.rs"), rust);
+            write(
+                &krate.join(".cargo-checksum.json"),
+                &json!({"files": {"src/credentials.rs": hex::encode(Sha256::digest(rust))}})
+                    .to_string(),
+            );
+        };
+        fill();
+        let got = plan(&s);
+        for want in [&uv, &src] {
+            let c = got.iter().find(|c| c.path == *want);
+            assert!(c.is_some(), "{} not planned", want.display());
+            assert!(remove(c.unwrap(), &s) > 0 && !want.exists());
+        }
+        // Everything the checksums do not account for keeps the whole cache: a changed file, one listed without a
+        // checksum, one not listed, one beside a package without a list, and a browser profile or key however listed.
+        for (cache, rel, contents) in [
+            (&uv, "archive-v0/abc123/acme/data/auth.json", "{\"key\": 1}"),
+            (&uv, "archive-v0/abc123/acme/hosts.yml", "acme.example"),
+            (&uv, "archive-v0/abc123/acme/credentials.json", "{}"),
+            (&uv, "archive-v0/def456/plain/credentials.py", python),
+            (&uv, "archive-v0/abc123/profile/Login Data", "x"),
+            (&uv, "archive-v0/abc123/id_ed25519", "x"),
+            (&uv, "archive-v0/abc123/.credentials.json", "x"),
+            (
+                &src,
+                "index.crates.io-1/acme-auth-1.0.0/src/credentials.rs",
+                "changed",
+            ),
+            (
+                &src,
+                "index.crates.io-1/other-1.0.0/src/credentials.rs",
+                rust,
+            ),
+        ] {
+            fill();
+            let path = cache.join(rel);
+            let listed = std::fs::read_to_string(wheel.join("acme-1.0.dist-info/RECORD")).unwrap();
+            write(&path, contents);
+            if ["Login Data", "id_ed25519", ".credentials.json"]
+                .iter()
+                .any(|n| rel.ends_with(n))
+            {
+                let name = path.strip_prefix(&wheel).unwrap().to_str().unwrap();
+                let listed = listed + &wheel_line(name, contents.as_bytes());
+                write(&wheel.join("acme-1.0.dist-info/RECORD"), &listed);
+            }
+            let (planned, blocked) = survey(&s);
+            assert!(planned.iter().all(|c| c.path != *cache), "{rel}");
+            let left = blocked[&(Class::HomeCache, "credential_name")];
+            assert!(left.0 >= 1 && left.1 > 0, "{rel}: {left:?}");
+            assert_eq!(remove(&forged(Class::HomeCache, cache), &s), 0, "{rel}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+            std::fs::remove_file(&path).unwrap();
+        }
+        // A link listed as a package's file is still a link into a denied folder.
+        fill();
+        write(&home.join(".codex/auth.json"), sample);
+        std::fs::remove_file(wheel.join("acme/data/auth.json")).unwrap();
+        std::os::unix::fs::symlink(
+            home.join(".codex/auth.json"),
+            wheel.join("acme/data/auth.json"),
+        )
+        .unwrap();
+        assert_eq!(remove(&forged(Class::HomeCache, &uv), &s), 0);
+        assert!(home.join(".codex/auth.json").exists());
+    }
+
+    /// A clone of `origin.git` (`pushed_checkout`) at `tree` with everything pushed.
+    fn clone_of_origin(root: &Path, tree: &Path) {
+        std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let (origin, to) = (root.join("origin.git"), tree.display().to_string());
+        git(root, &["clone", "-q", origin.to_str().unwrap(), &to]);
+    }
+
+    fn live(held: &[&Path], assigned: &[&str]) -> Live {
+        let held: HashSet<PathBuf> = held.iter().map(|p| p.to_path_buf()).collect();
+        let assigned: HashSet<String> = assigned.iter().map(|b| b.to_string()).collect();
+        Live {
+            held: Arc::new(move || Some(held.clone())),
+            assigned: Arc::new(move || Some(assigned.clone())),
+        }
+    }
+
+    #[tokio::test]
+    async fn orphan_data_reclaims_clean_nested_git_and_keeps_dirty_stashed_or_ignored() {
+        let (_g, root) = temp("nested-git");
+        let s = scope(&root);
+        let ws = s.workspace.clone();
+        pushed_checkout(&root, &root.join("seed"));
+        // Source by a credential's name that origin has, and a build folder.
+        write(&root.join("seed/src/credentials.py"), "class C: ...\n");
+        write(&root.join("seed/src/token.ts"), "export {}\n");
+        git(&root.join("seed"), &["add", "-A"]);
+        git(&root.join("seed"), &["commit", "-qm", "source"]);
+        git(&root.join("seed"), &["push", "-q", "origin", "main"]);
+        let at = |bot: &str| ws.join(format!("bot-{bot}.data/q1/repo"));
+        let bots = [
+            "clean", "dirty", "stashed", "unpushed", "branch", "ignored", "hidden", "locked",
+            "gone", "held", "back", "recent", "secret",
+        ];
+        for bot in bots {
+            clone_of_origin(&root, &at(bot));
+            write(&at(bot).join("node_modules/x/index.js"), "1\n");
+        }
+        write(&at("dirty").join("draft.md"), "unsaved");
+        write(&at("stashed").join(".gitignore"), "changed\n");
+        git(&at("stashed"), &["stash", "-q"]);
+        git(
+            &at("unpushed"),
+            &["commit", "-q", "--allow-empty", "-m", "w"],
+        );
+        // The work is on a branch that is not checked out.
+        git(&at("branch"), &["checkout", "-q", "-b", "side"]);
+        git(&at("branch"), &["commit", "-q", "--allow-empty", "-m", "w"]);
+        git(&at("branch"), &["checkout", "-q", "main"]);
+        write(&at("ignored").join(".git/info/exclude"), "notes/\n");
+        write(&at("ignored").join("notes/plan.md"), "kept out of Git");
+        git(
+            &at("hidden"),
+            &["update-index", "--assume-unchanged", ".gitignore"],
+        );
+        write(&at("hidden").join(".gitignore"), "node_modules/\nmine\n");
+        write(&at("locked").join(".git/index.lock"), "");
+        // Its only origin is a repository in the folder that would go with it.
+        let inner = ws.join("bot-gone.data/origin.git");
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                "origin.git",
+                inner.to_str().unwrap(),
+            ],
+        );
+        git(
+            &at("gone"),
+            &["remote", "set-url", "origin", inner.to_str().unwrap()],
+        );
+        write(&ws.join("bot-secret.data/auth.json"), "{}");
+        // One folder with a published checkout beside an unsaved one: only the first goes.
+        let mixed = ws.join("bot-mixed.data");
+        clone_of_origin(&root, &mixed.join("done"));
+        clone_of_origin(&root, &mixed.join("busy"));
+        write(&mixed.join("busy/draft.md"), "unsaved");
+        for entry in std::fs::read_dir(&ws).unwrap().flatten() {
+            age_tree(&entry.path(), ORPHAN_DATA_AGE + 600.0);
+        }
+        age(&at("recent").join("src/token.ts"), 60.0);
+
+        let open = at("held").join("server.log");
+        let live = live(&[&open], &["bot-back"]);
+        let mut tally = Tally::default();
+        orphan_checkouts(&s, &live, &env(), None, &|| false, &mut tally).await;
+        // The plain folders are judged next, as in a clean-up: each one that stays is counted once.
+        tally.left(survey(&live.scope(&s).unwrap()).1);
+        assert!(!ws.join("bot-clean.data").exists());
+        assert!(!mixed.join("done").exists() && mixed.join("busy/draft.md").exists());
+        // A secret beside the checkout keeps the folder, not the checkout origin has.
+        assert!(!at("secret").exists() && ws.join("bot-secret.data/auth.json").exists());
+        for bot in bots {
+            if !["clean", "secret"].contains(&bot) {
+                assert!(at(bot).join("src/token.ts").exists(), "{bot}");
+            }
+        }
+        assert!(at("dirty").join("draft.md").exists() && at("ignored").join("notes").exists());
+        assert_eq!(tally.classes[&Class::OrphanedBotData].0, 3);
+        let causes: BTreeMap<&str, u64> = tally
+            .blocked
+            .iter()
+            .map(|((_, cause), (count, _))| (*cause, *count))
+            .collect();
+        assert_eq!(causes["unsaved_work"], 3); // dirty, hidden and mixed/busy
+        assert_eq!(causes["unpushed"], 3); // unpushed, branch and gone
+        assert_eq!(causes["stash"], 1);
+        assert_eq!(causes["ignored_files"], 1);
+        assert_eq!(causes["locked"], 1);
+        assert!(causes["recent"] == 1 && causes["credential_name"] == 1);
+        assert_eq!(causes["bare_repository"], 1); // gone's own origin
+        let r = report(&tally, 1, 2, 30, 0.0);
+        assert_eq!(r["blocked"].as_array().unwrap().len(), MOST_BLOCKED);
+        assert!(r["blocked"][0]["bytes"].as_u64().unwrap() > 0);
+        assert!(r["classes"][0]["reclaimed_bytes"].is_u64());
+        let old = without_details(r);
+        assert!(old.get("blocked").is_none() && old["classes"][0].get("reclaimed_bytes").is_none());
+        // Nothing goes while the process list or the assignments are unknown.
+        clone_of_origin(&root, &at("clean"));
+        age_tree(&ws.join("bot-clean.data"), ORPHAN_DATA_AGE + 600.0);
+        for blind in [
+            Live {
+                held: Arc::new(|| None),
+                ..live.clone()
+            },
+            Live {
+                assigned: Arc::new(|| None),
+                ..live.clone()
+            },
+        ] {
+            let mut t = Tally::default();
+            orphan_checkouts(&s, &blind, &env(), None, &|| false, &mut t).await;
+            assert!(t.classes.is_empty() && at("clean").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checkout_that_stays_keeps_the_published_one_inside_it() {
+        let (_g, root) = temp("nested-in-kept");
+        let s = scope(&root);
+        pushed_checkout(&root, &root.join("seed"));
+        let app = s.workspace.join("bot-qa.data/app");
+        let sub = app.join("libs/sub");
+        let beside = s.workspace.join("bot-qa.data/done");
+        for tree in [&app, &sub, &beside] {
+            clone_of_origin(&root, tree);
+        }
+        write(&app.join("draft.md"), "unsaved");
+        age_tree(&s.workspace.join("bot-qa.data"), ORPHAN_DATA_AGE + 600.0);
+        assert!(published(&sub, &s.workspace, &env()).await.is_ok());
+        let mut tally = Tally::default();
+        orphan_checkouts(&s, &live(&[], &[]), &env(), None, &|| false, &mut tally).await;
+        assert!(sub.join(".gitignore").exists() && sub.join(".git/HEAD").exists());
+        assert!(app.join("draft.md").exists() && !beside.exists());
+        let kept: Vec<_> = tally.blocked.iter().map(|(k, v)| (*k, v.0)).collect();
+        assert_eq!(kept, [((Class::OrphanedBotData, "unsaved_work"), 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_bare_repository_in_a_departed_bots_folder_outlives_the_checkouts_beside_it() {
+        let (_g, root) = temp("bare");
+        let s = scope(&root);
+        pushed_checkout(&root, &root.join("seed"));
+        let data = s.workspace.join("bot-qa.data");
+        clone_of_origin(&root, &data.join("done"));
+        let bare = data.join("only-copy.git");
+        git(&root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        // The second pass meets a folder with no checkout left in it.
+        for _ in 0..2 {
+            age_tree(&data, ORPHAN_DATA_AGE + 600.0);
+            let mut tally = Tally::default();
+            let live = live(&[], &[]);
+            orphan_checkouts(&s, &live, &env(), None, &|| false, &mut tally).await;
+            let now = live.scope(&s).unwrap();
+            assert!(plan(&now).iter().all(|c| c.path != data));
+            assert_eq!(remove(&forged(Class::OrphanedBotData, &data), &now), 0);
+            assert!(bare.join("HEAD").exists() && !data.join("done").exists());
+            assert_eq!(
+                tally.blocked[&(Class::OrphanedBotData, "bare_repository")].0,
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn the_report_names_each_volume_once_and_never_more_than_the_server_takes() {
+        let at = |name: &'static str, dev: u64| (name, PathBuf::from(format!("/{dev}")), dev, dev);
+        let names = |found: Vec<(&'static str, PathBuf, u64, u64)>| -> Vec<(&'static str, u64)> {
+            let kept = distinct_volumes(found.into_iter());
+            kept.into_iter()
+                .map(|(name, _, free)| (name, free))
+                .collect()
+        };
+        // Five volumes, two of them temp folders.
+        assert_eq!(
+            names(vec![
+                at("workspace", 1),
+                at("home", 2),
+                at("tmp", 3),
+                at("tmp", 4),
+                at("docker", 5)
+            ]),
+            [("workspace", 1), ("home", 2), ("tmp", 3), ("docker", 5)]
+        );
+        // The first temp folder is on the workspace's volume: the second is the one named.
+        assert_eq!(
+            names(vec![
+                at("workspace", 1),
+                at("home", 1),
+                at("tmp", 1),
+                at("tmp", 4),
+                at("docker", 4)
+            ]),
+            [("workspace", 1), ("tmp", 4)]
+        );
+        let (_g, root) = temp("volumes");
+        let s = Scope {
+            temps: vec![root.join("tmp"), PathBuf::from("/tmp"), "/dev".into()],
+            ..scope(&root)
+        };
+        let named: Vec<_> = volumes(&s).into_iter().map(|v| v.0).collect();
+        assert!(named.len() <= 4 && named.iter().collect::<HashSet<_>>().len() == named.len());
+    }
+
+    #[tokio::test]
+    async fn a_departed_bot_that_returns_or_starts_a_git_step_during_the_check_keeps_its_checkout()
+    {
+        let (_g, root) = temp("nested-race");
+        let s = Scope {
+            assigned_dirs: Some(HashSet::new()),
+            ..scope(&root)
+        };
+        let s = Arc::new(s);
+        let data = s.workspace.join("bot-qa.data");
+        let repo = data.join("repo");
+        pushed_checkout(&root, &repo);
+        age_tree(&data, ORPHAN_DATA_AGE + 600.0);
+        let clear = Arc::new(vec![published(&repo, &s.workspace, &env()).await.unwrap()]);
+        let c = forged(Class::OrphanedBotData, &data);
+        let go = |live: Live| {
+            let (c, data, clear, s) = (c.clone(), data.clone(), clear.clone(), s.clone());
+            async move { remove_published(&c, &data, &clear, &s, &live).await }
+        };
+        assert_eq!(go(live(&[], &["bot-qa"])).await, Err("in_use"));
+        let open = repo.join("app.log");
+        assert_eq!(go(live(&[&open], &[])).await, Err("in_use"));
+        let lock = repo.join(".git/index.lock");
+        write(&lock, "");
+        age_tree(&data, ORPHAN_DATA_AGE + 600.0);
+        assert_eq!(go(live(&[], &[])).await, Err("in_use"));
+        assert!(repo.join(".gitignore").exists());
+        std::fs::remove_file(lock).unwrap();
+        age_tree(&data, ORPHAN_DATA_AGE + 600.0);
+        assert!(go(live(&[], &[])).await.is_ok_and(|freed| freed > 0));
+        assert!(!data.exists());
+    }
+
+    #[tokio::test]
+    async fn departed_generated_folders_go_oldest_first_in_bounded_passes() {
+        let (_g, root) = temp("migrated-batch");
+        let s = scope(&root);
+        let old = |i: usize| ORPHAN_DATA_AGE + 600.0 + i as f64 * 60.0;
+        let project = |i: usize| s.workspace.join(format!("bot-qa{i}.data/app"));
+        let most = MIGRATED_AT_ONCE + 2;
+        pushed_checkout(&root, &root.join("seed"));
+        write(&root.join("seed/package.json"), "{}");
+        write(&root.join("seed/package-lock.json"), "{}");
+        git(&root.join("seed"), &["add", "-A"]);
+        git(&root.join("seed"), &["commit", "-qm", "app"]);
+        git(&root.join("seed"), &["push", "-q", "origin", "main"]);
+        for i in 0..most {
+            clone_of_origin(&root, &project(i));
+            file(&project(i).join("node_modules/.package-lock.json"), 4096);
+            age_tree(&project(i).join("node_modules"), old(i));
+        }
+        let live = live(&[], &[]);
+        let mut tally = Tally::default();
+        assert!(clear_migrated(&s, &live, &|| false, &mut tally).await);
+        assert_eq!(
+            tally.classes[&Class::MigratedCache].0,
+            MIGRATED_AT_ONCE as u64
+        );
+        for i in 0..most {
+            assert_eq!(project(i).join("node_modules").exists(), i < 2, "{i}");
+        }
+        assert!(!clear_migrated(&s, &live, &|| true, &mut tally).await);
+        assert!(project(0).join("node_modules").exists());
+        assert!(!clear_migrated(&s, &live, &|| false, &mut tally).await);
+        assert!(!project(0).join("node_modules").exists() && project(0).join(".git").exists());
+    }
+
+    #[tokio::test]
+    async fn low_disk_docker_prunes_1h_only_on_dedicated_builder() {
+        let (_g, root) = temp("builder");
+        // A daemon with one old and one fresh cache record per owner, whose prune obeys the filter alone.
+        let script = root.join("docker");
+        crate::util::write_script(
+            &script,
+            &format!(
+                "#!/bin/sh\necho \"$DOCKER_HOST $BUILDX_BUILDER ${{DOCKER_CONTEXT-none}} $*\" >> {0}/calls\n\
+                 case \"$*\" in *until=1h*) rm -f {0}/cache/*-2h ;; esac\necho 'Total: 1GB'\n",
+                root.display()
+            ),
+        );
+        file(&root.join("cache/foreign-2h"), 4096);
+        file(&root.join("cache/tico-10m"), 4096);
+        file(&root.join("docker.sock"), 0);
+        let mut builder = Builder {
+            program: script.display().to_string(),
+            socket: root.join("docker.sock"),
+            dedicated: false,
+        };
+        // A shared or person's own daemon is never asked, with a shorter or a longer age.
+        let mut shared = Tally::default();
+        docker_build_cache_prune(&builder, &root, &env(), &mut shared).await;
+        assert!(!root.join("calls").exists() && root.join("cache/foreign-2h").exists());
+        assert_eq!(
+            shared.blocked[&(Class::DockerBuildCache, "shared_builder")],
+            (1, 0)
+        );
+        // Tico's own machine: the hour-old cache goes and what a build used since stays.
+        builder.dedicated = true;
+        let mut own = Tally::default();
+        docker_build_cache_prune(&builder, &root, &env(), &mut own).await;
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            format!(
+                "unix://{} default none builder prune -af --filter until=1h\n",
+                builder.socket.display()
+            )
+        );
+        assert!(!root.join("cache/foreign-2h").exists() && root.join("cache/tico-10m").exists());
+        assert!(own.blocked.is_empty());
     }
 }

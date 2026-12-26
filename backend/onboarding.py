@@ -565,6 +565,8 @@ def config_view(c, settings, who=None):
         value["readiness_trust"] = True
         # And Chrome for website tools (`browser`, runner-rs/src/fallback.rs server_takes_browser).
         value["readiness_browser"] = True
+        # And a clean-up's volumes, blockers and measured gains (runner-rs/src/fallback.rs server_takes_cleanup_details).
+        value["readiness_disk_cleanup_details"] = True
         value["readiness_relationship_lanes"] = True
         # And the models a CLI lists itself (`listed_models`, runner-rs/src/fallback.rs server_takes_listed_models).
         value["readiness_listed_models"] = True

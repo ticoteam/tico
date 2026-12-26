@@ -301,6 +301,16 @@ def test_a_low_disk_check_names_the_computers_own_clean_up(environment):
     body, checks = health_of(api)
     assert "freed 2.0 GB" in checks["disk:" + runner]["summary"]
     assert body["computers"][0]["disk"]["cleanup"]["freed_bytes"] == 2 * gb
+    assert "The most it kept" not in checks["disk:" + runner]["summary"]
+    # A runner that reports what it kept: the largest group and its cause are named while the disk is still low.
+    report["disk_cleanup"]["blocked"] = [
+        {"kind": "home_cache", "cause": "credential_name", "count": 1, "bytes": 3 * gb},
+        {"kind": "tmp", "cause": "in_use", "count": 2, "bytes": gb},
+    ]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runner_states SET readiness=? WHERE runner_id=?", (json.dumps(report), runner))
+    _, checks = health_of(api)
+    assert "The most it kept: 1 home cache (credential name, 3.0 GB)." in checks["disk:" + runner]["summary"]
 
 
 def test_health_counts_each_bots_session_worktrees_and_their_size_per_computer(environment):

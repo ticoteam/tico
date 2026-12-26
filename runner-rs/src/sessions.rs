@@ -12,12 +12,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use crate::disk_clean::{Held, Moved};
 use crate::env::Env;
 use crate::gitrun::{self, Fault, Out};
 use crate::prompt::Part;
@@ -29,9 +30,11 @@ pub const BRANCH: &str = "tico-session/";
 pub const CLOSED: &[&str] = &["done", "closed", "declined"];
 const SESSION_SWEEP_S: u64 = 60;
 /// How often the worktrees of agents that moved away are looked at, and how many go in one look: removing many at once
-/// slows the disk every agent here shares.
+/// slows the disk every agent here shares. A look that took that many is followed by the next one at the next sweep.
 const MOVED_SWEEP_S: u64 = 3600;
 const MOVED_AT_ONCE: usize = 10;
+/// The wall clock running this far ahead of the runner's own shows the computer slept.
+const SLEPT: Duration = Duration::from_secs(5 * 60);
 const RULES_CAP: usize = 16 * 1024;
 const MEMORY_FOLDERS: &[&str] = &["memory", "knowledge"];
 /// Problems no wait clears: the bot has no checkout, or one Git confirms has no upstream for a worktree to share. A
@@ -1678,6 +1681,38 @@ pub(crate) struct Left {
     task: String,
     main: PathBuf,
     path: PathBuf,
+    /// When it last changed (epoch seconds).
+    changed: f64,
+}
+
+/// When departed agents' session worktrees are looked at next: at the first assignment answer after a start or a
+/// wake, then every MOVED_SWEEP_S.
+#[derive(Default)]
+struct MovedSweep {
+    last: Option<Instant>,
+    /// The assignment answers from before the computer last woke, too old to say who is still here.
+    stale: u64,
+}
+
+impl MovedSweep {
+    fn due(&self, answers: u64) -> bool {
+        answers > self.stale
+            && self
+                .last
+                .is_none_or(|at| at.elapsed().as_secs() >= MOVED_SWEEP_S)
+    }
+
+    fn woke(&mut self, answers: u64) {
+        *self = MovedSweep {
+            last: None,
+            stale: answers,
+        };
+    }
+
+    /// `gone` went in this look: a full batch leaves the next one due.
+    fn looked(&mut self, gone: usize) {
+        self.last = (gone < MOVED_AT_ONCE).then(Instant::now);
+    }
 }
 
 /// The task worktrees in one bot's `sessions/` folder, sorted by task.
@@ -3572,21 +3607,26 @@ impl Runner {
     pub async fn session_sweep_loop(self: Arc<Self>) {
         let interval = Duration::from_secs(SESSION_SWEEP_S);
         let mut wait = interval;
-        let mut moved: Option<Instant> = None;
+        let mut moved = MovedSweep::default();
+        let held: Held = Arc::new(crate::disk_clean::held_paths);
+        let (mut began, mut clock) = (Instant::now(), SystemTime::now());
         while !self.stopping() {
             tokio::time::sleep(wait).await;
-            wait = self.sweep_sessions(&self.assignments_seen()).await;
-            if self.assignments_read()
-                && moved.is_none_or(|at| at.elapsed().as_secs() >= MOVED_SWEEP_S)
+            // `Instant` does not count a sleep. Told before the sweep, which can take minutes: an answer that comes
+            // meanwhile is a fresh one.
+            if clock
+                .elapsed()
+                .is_ok_and(|passed| passed.saturating_sub(began.elapsed()) >= SLEPT)
             {
-                moved = Some(Instant::now());
+                moved.woke(self.assignments_answers());
+                self.disk_clean.woke();
+            }
+            (began, clock) = (Instant::now(), SystemTime::now());
+            wait = self.sweep_sessions(&self.assignments_seen()).await;
+            if moved.due(self.assignments_answers()) {
                 let left = self.moved_worktrees();
-                if !left.is_empty() {
-                    let held = tokio::task::spawn_blocking(crate::disk_clean::held_paths).await;
-                    if let Some(held) = held.ok().flatten() {
-                        self.evict_moved(left, &held).await;
-                    }
-                }
+                let gone = self.evict_moved(left, &held, &|| false).await.gone;
+                moved.looked(gone.len());
             }
         }
     }
@@ -3597,9 +3637,9 @@ impl Runner {
             .any(|e| text_of(&e["bot"]) == bot)
     }
 
-    /// The session worktrees of agents no longer assigned to this computer that last changed over a day ago. Not one in
-    /// a repository an agent still here works in, as branches of one agent do: its turn on the same task would take the
-    /// work kept there for its own.
+    /// The session worktrees of agents no longer assigned to this computer that last changed over a day ago, oldest
+    /// first. Not one in a repository an agent still here works in, as branches of one agent do: its turn on the same
+    /// task would take the work kept there for its own.
     pub(crate) fn moved_worktrees(&self) -> Vec<Left> {
         let projects = self.config.projects_dir();
         let used: HashSet<PathBuf> = self
@@ -3628,58 +3668,112 @@ impl Runner {
                             task,
                             main,
                             path,
+                            changed,
                         });
                     }
                 }
             }
         }
+        left.sort_by(|a, b| a.changed.total_cmp(&b.changed));
         left
     }
 
-    /// Take these away as an idle one at the cap goes (`remove_at_cap`): the agent's repository here keeps its commits
-    /// and unsaved work, and a turn back on this computer restores both. `held` is every path a process has open.
-    pub(crate) async fn evict_moved(&self, left: Vec<Left>, held: &HashSet<PathBuf>) {
+    /// Take these away as an idle one at the cap goes (`remove_at_cap`), at most MOVED_AT_ONCE and until `enough`: the
+    /// agent's repository here keeps its commits and unsaved work, and a turn back on this computer restores both.
+    /// Whether the agent is back and what processes hold are asked again just before each one goes.
+    pub(crate) async fn evict_moved(
+        &self,
+        left: Vec<Left>,
+        held: &Held,
+        enough: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Moved {
         let env = crate::safegit::environment(&crate::env::process_environment());
-        let mut gone = 0;
+        let workspace = self.config.projects_dir();
+        let mut moved = Moved::default();
+        let asked = held.clone();
+        if crate::util::off_worker(move || asked()).await.is_none() {
+            return moved;
+        }
         for Left {
             bot,
             task,
             main,
             path,
+            ..
         } in left
         {
-            if gone == MOVED_AT_ONCE || self.stopping() {
-                return;
+            if moved.gone.len() == MOVED_AT_ONCE || self.stopping() || enough() {
+                break;
+            }
+            let (tree, volume) = (path.clone(), workspace.clone());
+            let bytes =
+                crate::util::off_worker(move || crate::disk_clean::size_on(&tree, &volume)).await;
+            // It is no plain folder of the workspace volume: something is mounted or live in it.
+            if bytes == 0 {
+                moved.kept.push(("unreadable", 0));
+                continue;
             }
             let Ok(_lane) = self
                 .lanes
                 .lane(&bot, &lane_of_folder(&task))
                 .try_lock_owned()
             else {
+                moved.kept.push(("in_use", bytes));
                 continue;
             };
             let Ok(_git) = self.lanes.git_lock(&main).try_lock_owned() else {
+                moved.kept.push(("in_use", bytes));
                 continue;
             };
-            if self.assigned_here(&bot)
-                || session_in_use(&self.lanes, &bot, &task)
-                || crate::files_publish::pending_under(&self.state, &path)
-                || crate::disk_clean::held_under(&path, held)
-                || crate::repo_safety::outside_installation(&main).is_err()
-            {
+            let asked = held.clone();
+            let open = crate::util::off_worker(move || asked()).await;
+            if self.assigned_here(&bot) {
                 continue;
             }
-            if remove_at_cap(&main, &path, &task, &env)
+            if open.is_none_or(|open| crate::disk_clean::held_under(&path, &open))
+                || session_in_use(&self.lanes, &bot, &task)
+                || crate::files_publish::pending_under(&self.state, &path)
+                || crate::repo_safety::outside_installation(&main).is_err()
+            {
+                moved.kept.push(("in_use", bytes));
+                continue;
+            }
+            if !remove_at_cap(&main, &path, &task, &env)
                 .await
                 .unwrap_or(false)
             {
-                gone += 1;
-                log(&format!(
-                    "Tico runner: {bot}: moved to another computer; removed its idle session worktree of task {task}, keeping its work in {}",
-                    main.display()
-                ));
+                moved.kept.push(("unsaved_work", bytes));
+                continue;
+            }
+            log(&format!(
+                "Tico runner: {bot}: moved to another computer; removed its idle session worktree of task {task} ({:.1} MB), keeping its work in {}",
+                bytes as f64 / 1e6,
+                main.display()
+            ));
+            moved.gone.push((path, bytes));
+        }
+        moved
+    }
+
+    /// On a low disk, batch after batch of departed agents' session worktrees, oldest first, until `enough` or a
+    /// batch is not full. It asks the server nothing: without an assignment answer no agent counts as departed.
+    pub(crate) async fn evict_moved_sessions(
+        &self,
+        held: &Held,
+        enough: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Moved {
+        let mut all = Moved::default();
+        while self.assignments_read() && !self.stopping() && !enough() {
+            let batch = self.evict_moved(self.moved_worktrees(), held, enough).await;
+            let full = batch.gone.len() == MOVED_AT_ONCE;
+            all.gone.extend(batch.gone);
+            // The next batch meets the ones that stayed again.
+            all.kept = batch.kept;
+            if !full {
+                break;
             }
         }
+        all
     }
 
     /// Take away the session checkouts of finished tasks that no turn's end will. A backlog can be
@@ -3742,6 +3836,16 @@ impl Runner {
 }
 
 impl crate::disk_clean::Sessions for Runner {
+    fn evict_departed<'a>(
+        &'a self,
+        enough: &'a (dyn Fn() -> bool + Send + Sync),
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Moved> + Send + 'a>> {
+        Box::pin(async move {
+            let held: Held = Arc::new(crate::disk_clean::held_paths);
+            self.evict_moved_sessions(&held, enough).await
+        })
+    }
+
     fn evict_idle<'a>(
         &'a self,
         enough: &'a (dyn Fn() -> bool + Send + Sync),
@@ -3753,6 +3857,124 @@ impl crate::disk_clean::Sessions for Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gittests::{bot_checkout, sh, Tmp};
+
+    #[tokio::test]
+    async fn low_disk_and_wake_evict_departed_bot_worktrees_in_batches() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        let bare = tmp.0.join("bot-ops.git").display().to_string();
+        for bot in ["qa", "back", "here"] {
+            let to = projects.join(format!("bot-{bot}")).display().to_string();
+            sh(&projects, &["clone", "-q", &bare, &to]);
+        }
+        let path = |bot: &str, task: &str| path_for(&projects, bot, task);
+        let add = |bot: &str, task: &str| {
+            let (at, branch) = (path(bot, task), format!("{BRANCH}{task}"));
+            let main = projects.join(format!("bot-{bot}"));
+            let at = at.to_str().unwrap();
+            sh(&main, &["worktree", "add", "-q", "-b", &branch, at, "main"]);
+        };
+        let age = |bot: &str, task: &str, at: u64| {
+            let admin = projects.join(format!("bot-{bot}/.git/worktrees/{task}"));
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(at);
+            for p in [
+                path(bot, task),
+                admin.join("index"),
+                admin.join("logs/HEAD"),
+            ] {
+                let file = std::fs::File::open(p).unwrap();
+                file.set_modified(at).unwrap();
+            }
+        };
+        for (bot, count, at) in [("ops", 32, 1000), ("qa", 31, 2000)] {
+            for n in 0..count {
+                add(bot, &format!("t{n:02}"));
+                if (bot, n) == ("ops", 0) {
+                    let tree = path(bot, "t00");
+                    sh(&tree, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+                    std::fs::write(tree.join("draft.md"), "unsaved").unwrap();
+                    sh(&tree, &["add", "draft.md"]);
+                }
+                age(bot, &format!("t{n:02}"), at + n);
+            }
+        }
+        let unpushed = sh(&path("ops", "t00"), &["rev-parse", "HEAD"]);
+        // A bot still here keeps its trees, on an open or a paused task alike; a tree used today stays too.
+        for (bot, task) in [("here", "open"), ("here", "paused"), ("back", "t00")] {
+            add(bot, task);
+            age(bot, task, 500);
+        }
+        add("qa", "today");
+
+        // The server is a socket nothing answers on: the clean-up never asks it for anything, so none can wake a
+        // stopped computer.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let config = tmp.0.join("runner.json");
+        std::fs::write(&config, json!({"projects_dir": projects}).to_string()).unwrap();
+        let runner = Runner::new(
+            crate::config::Config::load(&config).unwrap(),
+            crate::client::Client::new(&url, "t", 1, 0).unwrap(),
+            crate::state::State::open(&tmp.0.join("state")).unwrap(),
+        );
+        let answer = |bots: &[&str]| {
+            let rows = bots.iter().map(|bot| json!({"bot": bot})).collect();
+            *runner.assignments.lock().unwrap() = Arc::new(rows);
+            runner.assignments_answers.fetch_add(1, Ordering::SeqCst);
+        };
+        let left = |bot: &str| {
+            let folder = projects.join(format!("sessions/bot-{bot}"));
+            task_checkouts(&folder).len()
+        };
+        let held: Held = Arc::new(|| Some(HashSet::new()));
+
+        // Before the first answer nobody counts as gone.
+        let mut moved = MovedSweep::default();
+        assert!(!moved.due(runner.assignments_answers()));
+        let none = runner.evict_moved_sessions(&held, &|| false).await;
+        assert!(none.gone.is_empty() && left("ops") == 32);
+
+        // A low disk takes the oldest, batch after batch, until enough is free.
+        answer(&["here", "back"]);
+        let blind: Held = Arc::new(|| None);
+        let none = runner.evict_moved_sessions(&blind, &|| false).await;
+        assert!(none.gone.is_empty(), "what processes hold is unknown");
+        let low = runner
+            .evict_moved_sessions(&held, &|| left("ops") == 0)
+            .await;
+        assert_eq!(low.gone.len(), 32);
+        assert!(low.gone.iter().all(|(_, bytes)| *bytes > 0));
+        assert_eq!((left("ops"), left("qa")), (0, 32));
+        // What was unsaved or unpushed is in the bot's repository, for its next turn here.
+        assert_eq!(sh(&ops, &["rev-parse", "tico-session/t00"]), unpushed);
+        let draft = format!("{}:draft.md", eviction_ref("t00"));
+        assert_eq!(sh(&ops, &["show", &draft]), "unsaved");
+
+        // After a wake the answers from before it do not count; the first fresh one starts the batches, and each
+        // full one leaves the next due.
+        moved.looked(0);
+        moved.woke(runner.assignments_answers());
+        assert!(!moved.due(runner.assignments_answers()));
+        answer(&["here"]);
+        let mut batches = vec![];
+        while moved.due(runner.assignments_answers()) {
+            let found = runner.moved_worktrees();
+            if batches.is_empty() {
+                assert_eq!(found[0].bot, "back");
+                // It is assigned here again between the look and the removal.
+                answer(&["here", "back"]);
+            }
+            let gone = runner.evict_moved(found, &held, &|| false).await.gone;
+            moved.looked(gone.len());
+            batches.push(gone.len());
+        }
+        assert_eq!(batches, [10, 10, 10, 1]);
+        assert_eq!((left("qa"), left("here"), left("back")), (1, 2, 1));
+        assert!(path("qa", "today").exists());
+        assert!(server.accept().is_err(), "the clean-up asked the server");
+    }
 
     #[tokio::test]
     async fn a_failed_copy_from_the_source_never_empties_what_a_link_in_the_copys_place_leads_to() {

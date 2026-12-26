@@ -1890,6 +1890,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     if cleanup.get("still_low")
                     else ""
                 )
+                if done and cleanup.get("blocked"):
+                    kept = cleanup["blocked"][0]
+                    done += (
+                        f" The most it kept: {kept['count']} {kept['kind'].replace('_', ' ')} "
+                        f"({kept['cause'].replace('_', ' ')}, {kept['bytes'] / 1024**3:.1f} GB)."
+                    )
                 if sessions:
                     top = sessions[0]
                     done += (

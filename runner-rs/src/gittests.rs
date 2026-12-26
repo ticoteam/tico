@@ -9,10 +9,10 @@ use crate::env::Env;
 use crate::util::text_of;
 use crate::{execute, fetchrepo, sessions, worktrees};
 
-struct Tmp(PathBuf);
+pub(crate) struct Tmp(pub(crate) PathBuf);
 
 impl Tmp {
-    fn new() -> Tmp {
+    pub(crate) fn new() -> Tmp {
         let dir = std::env::temp_dir().join(format!("tico-git-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         Tmp(dir.canonicalize().unwrap())
@@ -26,7 +26,7 @@ impl Drop for Tmp {
 }
 
 /// Git for setting fixtures up, with no user or system config.
-fn sh(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args([
             "-c",
@@ -901,7 +901,7 @@ async fn a_task_lane_commits_its_memory_stamps_its_run_and_lands_beside_the_othe
     assert_eq!(sh(&main, &["branch", "--list", "tico-session/t1"]), "");
 }
 
-fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn bot_checkout(tmp: &Path) -> (PathBuf, PathBuf) {
     let (bare, _) = remote(tmp, "bot-ops");
     let projects = tmp.join("projects");
     std::fs::create_dir_all(&projects).unwrap();
@@ -1112,8 +1112,13 @@ async fn a_moved_agents_idle_worktrees_go_and_come_back_with_their_work() {
     assert!(shared, "an agent here still works in its repository");
 
     assign(vec![]);
-    let held = std::collections::HashSet::from([path("open").join("server.log")]);
-    runner.evict_moved(runner.moved_worktrees(), &held).await;
+    let log = path("open").join("server.log");
+    let held: crate::disk_clean::Held =
+        std::sync::Arc::new(move || Some(std::collections::HashSet::from([log.clone()])));
+    let gone = runner
+        .evict_moved(runner.moved_worktrees(), &held, &|| false)
+        .await;
+    assert_eq!(gone.gone.len(), 1);
     assert!(!path("idle").exists());
     assert!(
         path("open").exists(),

@@ -167,8 +167,8 @@ copy or one whose files were still uploading. A finished task's worktree with un
 remote, stays until someone saves or discards them. On a low disk, the computer's own clean-up also takes away an open
 task's worktree that its bot has had no turn in for 24 hours and that holds nothing unsaved, other bots' tasks first;
 the next turn on the task checks it out again ([Low disk](worktrees.md#low-disk)). When a bot moves away from a Linux
-computer, the worktrees it leaves go a day after they last changed, up to ten an hour, kept and put back as at the
-limit.
+computer, the worktrees it leaves go a day after they last changed, oldest first and ten at a time, at the first look
+after a start or a wake, hourly, and on a low disk. Their work is kept and put back as at the limit.
 Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
 warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
 bot whose worktrees take the most. A worktree whose checkout was stopped before it finished (Git's "initializing" lock) is removed at once, with the

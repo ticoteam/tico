@@ -622,9 +622,30 @@ class DiskReadiness(Contract):
 
 
 class DiskCleanupClass(Contract):
-    # tmp, finished_task_cache, orphaned_bot_data, home_cache, git, docker_build_cache or idle_session_worktree
-    # (runner-rs/src/disk_clean.rs Class)
+    # tmp, finished_task_cache, orphaned_bot_data, migrated_cache, home_cache, git, docker_build_cache,
+    # idle_session_worktree or moved_session_worktree (runner-rs/src/disk_clean.rs Class)
     kind: str = Field(max_length=40)
+    count: int = Field(ge=0)
+    bytes: int = Field(ge=0)
+    # How much the workspace volume's free space grew over these removals; `bytes` is what the files measured.
+    reclaimed_bytes: int | None = Field(default=None, ge=0)
+
+    @model_serializer(mode="wrap")
+    def _as_sent(self, handler):
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class DiskCleanupVolume(Contract):
+    name: str = Field(max_length=20)  # workspace, home, tmp or docker; volumes under two names go by the first
+    free_before_bytes: int = Field(ge=0)
+    free_after_bytes: int = Field(ge=0)
+
+
+class DiskCleanupBlocker(Contract):
+    """What the clean-up left of one kind for one cause, never a path (runner-rs/src/disk_clean.rs `block`)."""
+
+    kind: str = Field(max_length=40)
+    cause: str = Field(max_length=40)
     count: int = Field(ge=0)
     bytes: int = Field(ge=0)
 
@@ -639,6 +660,9 @@ class DiskCleanupReadiness(Contract):
     freed_bytes: int = Field(ge=0)
     classes: list[DiskCleanupClass] = Field(default_factory=list, max_length=10)
     still_low: StrictBool = False
+    # Sent once the config answer says `readiness_disk_cleanup_details`.
+    volumes: list[DiskCleanupVolume] = Field(default_factory=list, max_length=4)
+    blocked: list[DiskCleanupBlocker] = Field(default_factory=list, max_length=10)  # the largest first
 
 
 # Bounds that keep Health's arithmetic finite: a count and a size no real computer reaches (8 EiB).

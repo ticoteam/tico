@@ -3,7 +3,7 @@
 //! task per turn (runner-rs/src/execute.rs).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,7 @@ pub struct Runner {
     pub lanes: Arc<crate::sessions::Lanes>,
     pub worktrees: Arc<crate::worktrees::Worktrees>,
     /// The clean-up this computer runs by itself when its workspace volume runs low (crate::disk_clean).
-    disk_clean: Arc<crate::disk_clean::DiskClean>,
+    pub(crate) disk_clean: Arc<crate::disk_clean::DiskClean>,
     /// Each bot's session worktrees here and their size, measured now and then (crate::session_sizes).
     session_sizes: Arc<crate::session_sizes::SessionSizes>,
     /// The server takes `record_updated` on worktree reports (its heartbeat reply said so).
@@ -112,8 +112,8 @@ pub struct Runner {
     /// The last `runners/assignments` answer. A writer replaces the Arc; a reader takes a clone of it, not the list.
     pub(crate) assignments: Mutex<Arc<Vec<Value>>>,
     burst: Mutex<Vec<Value>>,
-    /// Whether `assignments` holds an answer from the server yet, not the empty list it starts with.
-    assignments_loaded: AtomicBool,
+    /// How many answers from the server `assignments` has held: none yet while it is the empty list it starts with.
+    pub(crate) assignments_answers: AtomicU64,
     published: Mutex<HashMap<String, Option<(i128, u64)>>>,
     beat: Mutex<Option<(String, Instant)>>,
     /// When a person asked for a restart (the Restart button): the runner exits once no turn runs, and claims
@@ -283,7 +283,7 @@ impl Runner {
             upload_bounds: crate::upload_pace::ADAPTIVE,
             assignments: Mutex::new(Arc::new(vec![])),
             burst: Mutex::new(vec![]),
-            assignments_loaded: AtomicBool::new(false),
+            assignments_answers: AtomicU64::new(0),
             published: Mutex::new(HashMap::new()),
             beat: Mutex::new(None),
             restart: Mutex::new(None),
@@ -356,7 +356,12 @@ impl Runner {
 
     /// Whether `assignments_seen` is an answer the server gave, not the empty list before the first full pass.
     pub fn assignments_read(&self) -> bool {
-        self.assignments_loaded.load(Ordering::SeqCst)
+        self.assignments_answers() > 0
+    }
+
+    /// How many times the server has answered with the assignments: a larger number later is a newer answer.
+    pub(crate) fn assignments_answers(&self) -> u64 {
+        self.assignments_answers.load(Ordering::SeqCst)
     }
 
     /// Stderr has its own capped row, never repeated in the event outbox or ordinary event stream.
@@ -770,7 +775,7 @@ impl Runner {
             let assignments = self.client.get("runners/assignments").await?;
             *self.assignments.lock().unwrap() =
                 Arc::new(assignments.as_array().cloned().unwrap_or_default());
-            self.assignments_loaded.store(true, Ordering::SeqCst);
+            self.assignments_answers.fetch_add(1, Ordering::SeqCst);
             // The scaler wakes idle Burst workers when eligible work queues.
             // The offer stands while its repository is still being fetched: another would leave it when it is ready.
             let burst = if self.is_fetching() {
@@ -943,7 +948,11 @@ impl Runner {
             );
         }
         if let Some(cleanup) = self.disk_clean.report() {
-            readiness_doc["disk_cleanup"] = cleanup;
+            readiness_doc["disk_cleanup"] = if crate::fallback::server_takes_cleanup_details() {
+                cleanup
+            } else {
+                crate::disk_clean::without_details(cleanup)
+            };
         }
         if full {
             self.session_sizes.check(&self.config.projects_dir());
