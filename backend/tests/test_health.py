@@ -1476,6 +1476,13 @@ def test_an_interrupted_run_fence_explains_a_busy_bot_queue(environment, monkeyp
         c.execute("UPDATE runner_states SET capacity=1 WHERE runner_id=?", (runner,))
         [full] = health._waiting(c, online)[1]
         assert (full["reason"], full["wait_reason"]) == ("busy", "no_slot") and full["dead"] >= 1
+        # One turn of two leaves only the place kept for a person's message: routine work has no slot, a person's has.
+        c.execute("UPDATE runner_states SET capacity=2 WHERE runner_id=?", (runner,))
+        [routine] = health._waiting(c, online)[1]
+        assert routine["wait_reason"] == "no_slot"
+        monkeypatch.setattr(execution, "bot_claimable", lambda *args, **kwargs: ("lane_held", None, True))
+        monkeypatch.setattr(health, "_fenced_queue_reason", lambda row, refused, first, person: (refused, first, True))
+        assert not [w for w in health._waiting(c, online)[1] if w["wait_reason"] == "no_slot"]
 
 
 def fenced_task_jobs(c, bot, created):

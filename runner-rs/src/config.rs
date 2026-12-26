@@ -171,6 +171,16 @@ pub fn turn_limit(server: Option<usize>, machine: usize) -> usize {
     server.unwrap_or(machine.max(1)).min(MAX_TURNS)
 }
 
+/// The most of those places work no person asked for may hold: one fewer when there are two or more, kept for a
+/// person's message (backend/start_places.py routine_limit).
+pub fn routine_limit(turn_limit: usize) -> usize {
+    if turn_limit >= 2 {
+        turn_limit - 1
+    } else {
+        turn_limit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +278,7 @@ mod tests {
         assert_eq!(turn_limit(Some(300), 5), 256);
         assert_eq!(turn_limit(None, 300), 256);
         assert_eq!(turn_limit(None, 0), 1);
+        assert_eq!([0, 1, 2, 40].map(routine_limit), [0, 1, 1, 39]);
     }
 
     #[test]

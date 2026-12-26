@@ -1201,6 +1201,7 @@ class Execution:
     held_answer = staticmethod(_picking.held_answer)
     claim_runner_status = staticmethod(_picking.claim_runner_status)
     held_starts = _picking.held_starts
+    plan_claim = _picking.plan_claim
     company_waiter = _picking.company_waiter
     empty_claim = _picking.empty_claim
     idle_claim = _picking.idle_claim
@@ -1255,6 +1256,7 @@ class Execution:
         failed=None,
         finance_for=None,
         prompt_ctx=None,
+        replan=None,
     ):
         """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.
@@ -1262,7 +1264,10 @@ class Execution:
         first; the claim then chooses under the lock as usual.
         `finance_for`: a list that gets the reader of the handed-out turn's Finance brief. The brief reads the ledger
         and bank feeds, seconds to minutes on a big company, so the claim route works it out after this write commits
-        (brief.turn_start) and the attempt's `finance` is None here."""
+        (brief.turn_start) and the attempt's `finance` is None here.
+        `replan`: a list the claim route passes while it may still plan again. A `selected` job this write finds no
+        longer eligible is added to it and the claim answers none at once, so the route scans the queue in a fresh read
+        snapshot instead of here, under the write lock, and calls again with the same list."""
         failed = ClaimFaults() if failed is None else failed
         self.hold_failed(c, failed)
         runner = self.runner(c, who)
@@ -1289,12 +1294,17 @@ class Execution:
         # wakes of every kind, while preserving people's messages and explicitly resumed jobs.
         # A Tico notice of a person's own act still owes that person its answer (H._write_message).
         # A self-filed task left parked when its filing turn ended waits for its actual trigger instead.
-        obsolete = c.execute(
-            "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
-            + obsolete_notices_sql(c)
-            + " ORDER BY j.created_at,j.id LIMIT ?",
-            (who.runner_id, H.TICO_ACTOR, now, CLAIM_MAINTENANCE),
-        ).fetchall()
+        # One page a claim, however often it plans again.
+        obsolete = (
+            []
+            if replan
+            else c.execute(
+                "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
+                + obsolete_notices_sql(c)
+                + " ORDER BY j.created_at,j.id LIMIT ?",
+                (who.runner_id, H.TICO_ACTOR, now, CLAIM_MAINTENANCE),
+            ).fetchall()
+        )
         for old in obsolete:
             if not prepared:
                 selected = None
@@ -1312,8 +1322,8 @@ class Execution:
         people_only, held = self.held_starts(c, who.runner_id)
         if held:
             return held
-        if people_only:
-            selected, prepared = None, False  # chosen before the hold, perhaps not a person's
+        if people_only and not prepared:
+            selected = None  # chosen before the hold, perhaps not a person's; a prepared pick is rechecked as one below
         count = sum(start_places.live(c, who.runner_id).values())
         if count >= start_places.claim_limit(runner, body):
             return {"attempt": None}
@@ -1338,7 +1348,16 @@ class Execution:
                 # A pool computer's guests are rechecked like any computer's bots (`machine` leaves out those sent
                 # home); a bot it takes off Base is chosen and checked under this lock (compute_pool.offer).
                 row = (
-                    self.candidate(c, who, body, runner, job_id=selected["id"], failed=failed, machine=machine)
+                    self.candidate(
+                        c,
+                        who,
+                        body,
+                        runner,
+                        job_id=selected["id"],
+                        people_only=people_only,
+                        failed=failed,
+                        machine=machine,
+                    )
                     if selected is not None
                     else None
                 )
@@ -1352,18 +1371,28 @@ class Execution:
                 )
             raised = bool(failed)
             self.hold_failed(c, failed)
+            if row is not None and self.obsolete_notice(c, who, row, now):
+                # The obsolete-notice page above cancels CLAIM_MAINTENANCE at a time, and an obsolete notice is never
+                # handed out: the claim passes over this one and takes the next.
+                passed.append(row["id"])
+                if replan is not None and prepared:
+                    replan.append(row["id"])
+                    return {"attempt": None}
+                row, selected, prepared = None, None, False
+                continue
+            if replan is not None and prepared and selected is not None and row is None:
+                replan.append(selected["id"])
+                return {"attempt": None}
             if row is None and raised:
                 # The job checked here was held just now: the next candidate is taken in this same claim.
                 row = self.candidate(
                     c, who, body, runner, people_only=people_only, failed=failed, skip=passed, machine=machine
                 )
                 self.hold_failed(c, failed)
-            if row is not None and self.obsolete_notice(c, who, row, now):
-                # The obsolete-notice page above cancels CLAIM_MAINTENANCE at a time, and an obsolete notice is never
-                # handed out: the claim passes over this one and takes the next.
-                passed.append(row["id"])
-                row, selected, prepared = None, None, False
-                continue
+                if row is not None and self.obsolete_notice(c, who, row, now):
+                    passed.append(row["id"])
+                    row, selected, prepared = None, None, False
+                    continue
             if row is not None or selected is None:
                 break
             passed.append(selected["id"])

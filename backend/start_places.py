@@ -274,6 +274,14 @@ def paused(runner):
     return turn_limit(runner) < 1
 
 
+def routine_limit(runner):
+    """The most places work no person asked for may hold here: one under `turn_limit`, kept free for a person's own
+    message (`from_person`), when the computer runs two or more turns at once. A computer of one keeps its one place
+    for either, and a paused one has none. `turn_limit` stays the hard limit for both."""
+    limit = turn_limit(runner)
+    return limit - 1 if limit >= 2 else max(limit, 0)
+
+
 # One build at once per this many bytes of a computer's reported disk. A turn on a task with a worktree on the computer
 # adds its own checkout and the setup's node_modules or Cargo target, so a small disk fills after a few of them.
 BUILD_DISK_BYTES = 15 * 10**9
@@ -331,6 +339,20 @@ LIVE_CAP_FACTOR = 2
 def live_limit(runner):
     """The most claimed turns (running, starting and parked) this computer may hold: LIVE_CAP_FACTOR x turn_limit."""
     return LIVE_CAP_FACTOR * turn_limit(runner)
+
+
+def routine_live_limit(runner):
+    """The most claimed turns here that may be work no person asked for: one under `live_limit`, so parked routine
+    turns never use up the leases a person's message needs to be claimed at all."""
+    return max(live_limit(runner) - 1, 0)
+
+
+def routine_full(c, runner):
+    """Whether this computer has no room for work no person asked for, though a person's message may still fit."""
+    rid = runner["id"]
+    return sum(held(c, rid).values()) >= routine_limit(runner) or sum(live(c, rid).values()) >= routine_live_limit(
+        runner
+    )
 
 
 def claim_limit(runner, body=None):
@@ -468,12 +490,13 @@ def claim(c, aid):
 def admit(c, aid, runner, settings=None):
     """A claimed turn's start place, decided when its lease is written under the claim's write lock. The row is managed
     from the start, with no start yet, so the new lease does not count as held while it is decided. While the computer
-    holds fewer places than its turn limit, `reserve` grants this turn one. A turn claimed past that limit holds no place
-    and is not yet waiting: it is leased (it counts toward `live_limit`), and its start is refused "computer busy" until a
-    place frees, when the runner asks for it (`reserve`, from start-place or started)."""
+    holds fewer places than this turn's limit (`routine_limit`, or `turn_limit` for a person's message), `reserve` grants
+    it one. A routine turn claimed past that limit holds no place and is not yet waiting: it is leased (it counts toward
+    `live_limit`), and its start is refused "computer busy" until a place frees, when the runner asks for it (`reserve`,
+    from start-place or started). A person's turn past it waits from now, so the first place to free is theirs."""
     c.execute("INSERT INTO start_places(attempt_id,managed) VALUES(?,1)", (aid,))
     attempt = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
-    if sum(held(c, attempt['runner_id']).values()) >= turn_limit(runner):
+    if sum(held(c, attempt['runner_id']).values()) >= routine_limit(runner) and not from_person(c, attempt['job_id']):
         return {"reserved": False}
     return reserve(c, attempt, settings)
 
@@ -620,15 +643,18 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
         waiting(c, aid, PLAN_WAIT, place=place)
         return {'reserved': False, 'waiting': PLAN_WAIT}
-    capacity = turn_limit(runner)
-    # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet. The order
-    # decides nothing on a full computer or for a person's turn, so it is read only when it can.
+    capacity = turn_limit(runner) if person else routine_limit(runner)
+    # Waiters ready to run take their turns by original claim order, a person's before any routine one. Login/lane
+    # waiters are not ready yet. The order decides nothing on a full computer or for a person's turn, so it is read
+    # only when it can.
     if sum(held(c, rid).values()) >= capacity or (
         not person
         and c.execute(
             "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
             "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
-            "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND (a.created_at,a.id)<(?,?) LIMIT 1",
+            "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND ((a.created_at,a.id)<(?,?) OR EXISTS("
+            f"SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=a.job_id AND {H.in_person_name_sql()}"
+            ")) LIMIT 1",
             (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
         ).fetchone()
     ):

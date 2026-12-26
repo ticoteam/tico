@@ -777,7 +777,7 @@ The commands (with MCP tools of the same names):
 | `tico automation update <id> --enable\|--disable` | an automation (a routine) on or off |
 | `tico computer list [--computer C [--section S --offset N]]`, `tico health check` | the computers a bot may go on, one short row each (one computer in full with `--computer`, large sections paged); what is wrong with the bots, most urgent first, each with its fix |
 | `tico computer performance <computer> [--hours 24]` | the computer's CPU and memory over the window, its overloads and what ran in them, and its busiest processes |
-| `tico computer turns-at-once <computer> <N\|automatic>` | turns at once, 0 to 256 or `automatic`; 0 pauses the computer: turns already running finish and nothing new starts; owners and admins |
+| `tico computer turns-at-once <computer> <N\|automatic>` | turns at once, 0 to 256 or `automatic`; 2 or more keeps 1 for people's messages; 0 pauses the computer: turns already running finish and nothing new starts; owners and admins |
 | `tico credential request\|set\|list` | a card for a credential in the chat, storing one a human pasted, the credentials with their bots (never a value); see [credential-vault.md](credential-vault.md) |
 | `tico credential grant <name> --to <bot>`, `tico credential revoke <name> --from <bot>` | give a bot a stored credential, or take it away; at once for a credential administrator, the person who stored it (for a bot they own or manage), or a holder delegating to a bot they own or run; revoke the delegation to take it away |
 | `tico credential import <VAR> --from-bot <bot>` | move one variable from that bot's own secrets file into Credentials, granted to that bot; the computer sends the value itself and nobody sees it |

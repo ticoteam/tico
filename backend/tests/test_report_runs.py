@@ -91,7 +91,7 @@ def test_a_manager_reads_its_reports_runs_and_peers_and_reports_do_not(api):
     machine = runner(api, "ana")
     for slug in ("boss", "pm", "peer", "mon"):
         assign(api, machine, slug)
-    ready(api, machine, ["boss", "pm", "peer", "mon"])
+    ready(api, machine, ["boss", "pm", "peer", "mon"], capacity=8)
     sweep = routine_run(api, machine, "mon")
     post(api, "chat/mon", {"text": "Between us: anything new?"})
     chat = finish(api, machine, claim(api, machine, "mon"))

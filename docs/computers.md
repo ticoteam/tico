@@ -108,8 +108,8 @@ bots, tasks, people or accounts. The bot list still follows each viewer's access
 
 On an upgraded runner, a turn holds its place from its claim until it ends. A computer runs up to its turn limit, and
 holds at most twice that in claimed work, waiting turns included; the rest stays queued on the server, unleased, until
-a claim ends. A turn claimed past the limit holds no place: its start is refused as "computer busy" until one frees. A
-login, quota or other pre-start wait is parked: the turn keeps its claim but takes no start place, so
+a claim ends. A turn claimed past the limit holds no place: its start is refused as "computer busy" until one frees. One place (at
+a limit of 2 or more) and one claim are [kept for people's messages](#pause-a-computer-or-keep-room-for-people). A login, quota or other pre-start wait is parked: the turn keeps its claim but takes no start place, so
 other work can start beside it. Waiting for
 a lane or login releases only the start reservation; continuing requires a fresh atomic reservation. Two turns cannot
 take the last start reservation together. Codex's shared ChatGPT login does not queue turns
@@ -381,9 +381,6 @@ Removing a computer from the company also takes it out of its Pool. Tico moves i
 computers, those with work waiting first, and the Pool forgets the computer when the last one has moved. An agent you pinned
 there, or one whose work was never saved to GitHub, stays listed until you place it.
 
-To pause a computer without moving anything, set its turns at once to 0 with
-`tico computer turns-at-once studio 0`; `automatic` resumes it.
-
 The CLI accepts a Pool slug and a computer label or ID. For example, to create Dev and allow its
 [Tico machines](cloud-machines.md) to scale down to zero, run
 
@@ -398,6 +395,16 @@ Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain
 `tico pool show` also sums up the last seven days under `week`: minutes in which a turn waited because the Pool's
 computers were full, machine-minutes overflow machines ran and were in use, and the most turns at once on the Pool's
 computers, overflow included. A turn waiting for an offline computer is not counted.
+
+### Pause a computer or keep room for people
+
+To pause a computer without moving anything, set its turns at once to 0 with
+`tico computer turns-at-once studio 0`; `automatic` resumes it.
+
+With turns at once at 2 or more, one of those places is kept for people's own messages, so routines, sweeps and
+agents' messages to each other run in one place fewer: 39 of 40. The limit itself never grows. At 1, the place takes
+either, and a person's waiting message gets it first when it frees. A Pool counts a computer as full once its routine
+places are taken.
 
 ### Say how a Pool should be used
 

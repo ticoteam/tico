@@ -123,9 +123,10 @@ def queued_at_capacity(c, at, execution):
         rid = row["id"]
         if rid not in busy:
             # A paused computer is not a full one: its work waits for a person, and more computers would not help it.
+            # The place kept for a person's message is not room for the rest of the queue.
             busy[rid] = not start_places.paused(row) and sum(
                 start_places.held(c, rid).values()
-            ) >= start_places.turn_limit(row)
+            ) >= start_places.routine_limit(row)
         if busy[rid]:
             full.setdefault((row["pool_id"], rid), set()).add(row["bot_id"])
     if not full or org_turns.admission(c)["at_stop"]:
@@ -135,6 +136,7 @@ def queued_at_capacity(c, at, execution):
         if pid in saturated or execution.claim_runner_status(c, rid)[0]:
             continue
         runner = c.execute("SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone()
+        people_wait = runner and sum(start_places.held(c, rid).values()) >= start_places.turn_limit(runner)
         job = runner and execution._candidate(
             c,
             Claim(),
@@ -145,7 +147,12 @@ def queued_at_capacity(c, at, execution):
             (),
             rid,
             eligible=bots,
-            accept=lambda job: job if job["created_at"] <= cutoff else None,
+            # A person's message can still take the place kept for one: only a computer with none left holds it.
+            accept=lambda job, people_wait=people_wait: (
+                job
+                if job["created_at"] <= cutoff and (people_wait or not start_places.from_person(c, job["id"]))
+                else None
+            ),
         )
         if job:
             saturated.add(pid)

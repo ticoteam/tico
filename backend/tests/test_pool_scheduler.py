@@ -686,7 +686,8 @@ def test_hybrid_placement_prefers_capacity_then_byo(cloud):
     assert post(api, "bots/ops/place", {"pool": pid})["computer"] == "BYO"
     assert where(api) == spare["runner_id"]
     with cloud.store.transaction() as c:
-        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
+        # One of three places is taken and one is kept for people: room for one more routine turn.
+        c.execute("UPDATE runners SET turns_at_once=3 WHERE id=?", (local["runner_id"],))
         assert scheduler.options(c, pid, "cpo")[0]["id"] == local["runner_id"]
 
 
@@ -880,6 +881,40 @@ def test_a_full_owned_machine_counts_only_ready_jobs_in_pool_pressure(cloud):
         c.execute("UPDATE runners SET turns_at_once=1 WHERE id=?", (local["runner_id"],))
         c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
         assert pressure.queued_at_capacity(c, at, cloud.execution) == set()
+
+
+def test_a_base_full_of_routine_work_asks_for_another_and_takes_no_more_of_it(cloud):
+    """39 of 40 places: the last is a person's, so queued routine work is Pool pressure, and a person's message, which
+    can still start there, is not."""
+    api, pid = cloud.api, pool(cloud.api)
+    base = add(api, pid)
+    host(api, pid, base, "ops")
+    saturate_base(api, cloud.store, base)
+    message = post(api, "chat/ops", {"text": "Waiting to review"})["id"]
+    at = cloud.at[0] + CM.BURST_WAIT + 1
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=40 WHERE id=?", (base["runner_id"],))
+        c.executemany(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,lane) VALUES(?,'finance',?,'running',?,?)",
+            [(f"full-{n}", base["runner_id"], H.now(), f"task:{n}") for n in range(38)],
+        )
+
+        def row():
+            return dict(c.execute("SELECT * FROM runners_with_state WHERE id=?", (base["runner_id"],)).fetchone())
+
+        def waiting():
+            return pressure.queued_at_capacity(c, at, cloud.execution)
+
+        assert waiting() == set(), "a person's message still has its place"
+        assert not scheduler.has_capacity(c, {**row(), "disk": None}, slow_disk=True)
+        c.execute("UPDATE messages SET sender_id='bot:finance' WHERE id=?", (message,))
+        assert waiting() == {pid}
+        c.execute("UPDATE attempts SET state='completed' WHERE id='full-0'")
+        assert waiting() == set() and scheduler.has_capacity(c, {**row(), "disk": None}, slow_disk=True)
+        c.execute("UPDATE messages SET sender_id='human:ana' WHERE id=?", (message,))
+        c.execute("UPDATE attempts SET state='running' WHERE id='full-0'")
+        c.execute("UPDATE runners SET turns_at_once=39 WHERE id=?", (base["runner_id"],))
+        assert waiting() == {pid}, "none of the hard limit is left for the person either"
 
 
 def test_disk_floor_rescues_queued_work_on_a_warm_peer_only(cloud):

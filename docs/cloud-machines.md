@@ -136,8 +136,8 @@ this.
     from the fullest or busiest Base moves to a new Base at once, so its machine is made now.
   - **Auto removes a Base** above the floor 7 days after an add and 72 hours after any change, when each of the last 3
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk, and
-    their turn places would have held those days' busiest hour at 60%. The highest Base is emptied as below. A Base
-    still being emptied when an add is due is kept, with its remaining bots.
+    their turn places, without the one each keeps for people, would have held those days' busiest hour at 60%. The
+    highest Base is emptied as below. A Base still being emptied when an add is due is kept, with its remaining bots.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
     row is deleted (`create_failed`). No bot is placed on such a Base meanwhile.

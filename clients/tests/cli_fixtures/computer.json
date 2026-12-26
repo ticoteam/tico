@@ -175,7 +175,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "Example: tico computer turns-at-once <computer> <limit>\ncomputer: Computer id\nlimit: 0-256 turns at once (0 pauses the computer), or null (`automatic` on a command line) for its own capacity\ntico computer turns-at-once: error: the following arguments are required: computer, limit",
+  "stderr": "Example: tico computer turns-at-once <computer> <limit>\ncomputer: Computer id\nlimit: 0-256 turns at once (0 pauses the computer; 2 or more keeps 1 for people's messages, so routine work gets 1 fewer), or null (`automatic` on a command line) for its own capacity\ntico computer turns-at-once: error: the following arguments are required: computer, limit",
   "exit": 64
  },
  {
