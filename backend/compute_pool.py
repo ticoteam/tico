@@ -907,26 +907,28 @@ def recall_off_pools(c: Connection) -> None:
 
 
 def worker_off(c: Connection, key: str) -> bool:
-    """Whether overflow computer `key` has nobody left to lend it to: overflow is off for the company, or for the Pool
-    that borrowed it."""
+    """Whether overflow computer `key` has nobody left to lend it to: overflow is off for the company, for the Pool that
+    borrowed it, or for every Pool (the one that borrowed it may be deleted)."""
     return not autoscale(c) or bool(
         c.execute(
             "SELECT 1 FROM cloud_machine_pools b JOIN compute_pools p ON p.id=b.pool_id "
-            "WHERE b.bot=? AND p.burst_enabled=0",
+            "WHERE b.bot=? AND p.burst_enabled=0 "
+            "UNION ALL SELECT 1 WHERE EXISTS (SELECT 1 FROM compute_pools) "
+            "AND NOT EXISTS (SELECT 1 FROM compute_pools WHERE burst_enabled=1) LIMIT 1",
             (key,),
         ).fetchone()
     )
 
 
 def held_there(c: Connection, runner_id: str | None) -> bool:
-    """Whether a turn that ran on overflow computer `runner_id` still waits for a person to recover it: that disk may
-    hold the only copy of its changes."""
+    """Whether overflow computer `runner_id` still has a bot placed on it, or a turn, borrowed or not, whose end is still
+    uncertain: that disk may hold the only copy of its changes."""
     return bool(
         c.execute(
+            "SELECT 1 FROM assignments WHERE runner_id=? UNION ALL "
             "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id AND j.state='uncertain' "
-            "JOIN events e ON e.actor=? AND e.action='job.held' AND e.target=a.id "
-            "WHERE a.runner_id=? AND json_extract(e.detail,'$.burst') IS NOT NULL LIMIT 1",
-            (H.TICO_ACTOR, runner_id),
+            "WHERE a.runner_id=? LIMIT 1",
+            (runner_id, runner_id),
         ).fetchone()
     )
 
@@ -955,9 +957,9 @@ def pushed(c: Connection, worker: Row) -> bool:
 
 
 def removable(c: Connection, worker: Row, listed: Row | None) -> bool:
-    """Whether stopped overflow computer `worker` can be deleted for good: nobody left to lend it to, no guest or turn,
-    nothing waiting for recovery or not yet on GitHub, no launch under way, and HQ lists this same machine stopped with
-    nothing pending."""
+    """Whether stopped overflow computer `worker` can be deleted for good: nobody left to lend it to, no guest, placed
+    bot or turn, nothing waiting for recovery or not yet on GitHub, no launch under way, and HQ lists this same machine
+    stopped with nothing pending."""
     from . import cloud_machines, cloud_machines_bases
 
     machines: Any = cloud_machines

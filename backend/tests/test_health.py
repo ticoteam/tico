@@ -353,6 +353,10 @@ def test_a_disk_on_its_way_to_its_low_mark_is_named_hours_ahead(environment):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE perf_points SET disk_total=? WHERE disk_free>?", (100 * GB, 30 * GB))
     assert key not in health_of(api)[1]
+    disk_points(api, runner, *steady)
+    with api.app.state.store.transaction() as c:  # the middle readings are of another volume
+        c.execute("UPDATE perf_points SET disk_total=? WHERE disk_free BETWEEN ? AND ?", (100 * GB, 25 * GB, 30 * GB))
+    assert key not in health_of(api)[1]
     # Offline, its last trend says nothing about now.
     disk_points(api, runner, *steady)
     heartbeat(api, runner, seconds_ago=3600, runtimes=SIGNED_IN)
@@ -401,7 +405,7 @@ def test_pool_rows_that_match_no_working_computer_are_named_with_their_bots(envi
     api = environment()
     ids = {
         label: machine(api, label)["runner_id"]
-        for label in ("Healthy", "Twin", "Removed", "Stayed", "Old base", "Overflow")
+        for label in ("Healthy", "Twin", "Removed", "Stayed", "Old base", "Overflow", "Elsewhere")
     }
     add_bot(api, "acme-qa")
     add_bot(api, "acme-docs")
@@ -409,6 +413,7 @@ def test_pool_rows_that_match_no_working_computer_are_named_with_their_bots(envi
         pid = pools.create(c, "Production", None)["id"]
         for label in ("Healthy", "Twin", "Removed", "Stayed", "Overflow"):
             pools.add(c, pid, ids[label], "human:morgan")
+        pools.add(c, pools.create(c, "Staging", None)["id"], ids["Elsewhere"], "human:morgan")
         c.execute(
             "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,1,'now')",
             (ids["Old base"], pid),
@@ -424,7 +429,10 @@ def test_pool_rows_that_match_no_working_computer_are_named_with_their_bots(envi
             (ids["Old base"], pid),
         )
         c.execute("INSERT INTO cloud_machines(bot,runner_id) VALUES('_burst:1',?)", (ids["Overflow"],))
-        c.execute("UPDATE runners SET device_id=? WHERE id IN (?,?)", ("a" * 64, ids["Healthy"], ids["Twin"]))
+        c.execute(
+            "UPDATE runners SET device_id=? WHERE id IN (?,?,?)",
+            ("a" * 64, ids["Healthy"], ids["Twin"], ids["Elsewhere"]),
+        )
         c.execute("UPDATE runners SET revoked_at='now' WHERE id IN (?,?)", (ids["Removed"], ids["Stayed"]))
         c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (ids["Stayed"],))
         slugs = {r["slug"]: r["id"] for r in c.execute("SELECT id,slug FROM bots")}
@@ -436,16 +444,17 @@ def test_pool_rows_that_match_no_working_computer_are_named_with_their_bots(envi
         c.execute("INSERT INTO assignment_pins(bot) VALUES(?)", (slugs["acme-qa"],))
     found = health_of(api)[1]["pool_membership_integrity"]
     texts = [item["text"] for item in found["items"]]
-    assert found["status"] == "warn" and found["summary"].startswith("5 Pool entries need a look.")
+    assert found["status"] == "warn" and found["summary"].startswith("6 Pool entries need a look.")
     # The computer whose bots are stuck comes first, each bot with why it cannot leave by itself.
     assert texts[0].startswith("Stayed in Production was removed but still has ")
     assert "acme-qa (pinned there)" in texts[0]
     assert "acme-docs (its work there was never saved to GitHub)" in texts[0]
     assert sorted(texts[1:]) == [
+        "Elsewhere in Staging is the same computer as Healthy in Production",
         "Old base in Production is not linked to a computer the Pool can use",
         "Overflow in Production is not linked to a computer the Pool can use",
         "Removed in Production was removed from the company but is not leaving its Pool",
-        "Twin in Production is the same computer as Healthy",
+        "Twin in Production is the same computer as Healthy in Production",
     ]
     with api.app.state.store.transaction() as c:  # both bots moved: that row is only waiting to be deleted
         c.execute("DELETE FROM assignments WHERE runner_id=?", (ids["Stayed"],))

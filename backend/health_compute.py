@@ -120,7 +120,9 @@ def disk_falls(c: Connection, runner_ids: Iterable[str], now: float | None = Non
         span = last["created_at"] - first["created_at"]
         if len(read) < 3 or at - last["created_at"] > DISK_FRESH_S or span < TREND_LEAST_S:
             continue
-        if last["created_at"] <= middle["created_at"] or first["disk_total"] != last["disk_total"]:
+        if last["created_at"] <= middle["created_at"] or not (
+            first["disk_total"] == middle["disk_total"] == last["disk_total"]
+        ):
             continue
         rate = min(
             (row["disk_free"] - last["disk_free"]) / (last["created_at"] - row["created_at"]) for row in (first, middle)
@@ -197,14 +199,14 @@ def pool_membership(c: Connection) -> Row | None:
     pools: Any = hubdb_pools
     HE = _HE()
     rows = c.execute(
-        f"""SELECT x.runner_id,x.tier,x.draining,p.name AS pool,p.id AS pool_id,r.label,r.revoked_at,r.device_id,
+        f"""SELECT x.runner_id,x.tier,x.draining,p.name AS pool,r.label,r.revoked_at,r.device_id,
             m.bot AS machine,{machines.BASE_ROW} AS base FROM compute_pool_members x
             JOIN compute_pools p ON p.id=x.pool_id JOIN runners r ON r.id=x.runner_id
             LEFT JOIN cloud_machines m ON m.runner_id=x.runner_id ORDER BY p.name,r.label,x.added_at,x.runner_id"""
     ).fetchall()
     problems: list[str] = []
     held: list[tuple[str, list[tuple[str, str]]]] = []
-    devices: dict[tuple[str, str], str] = {}
+    devices: dict[str, str] = {}  # one physical computer belongs to one Pool, once
     for row in rows:
         name = f"{row['label']} in {row['pool']}"
         if row["draining"] and pools.gone(c, row["runner_id"]):
@@ -218,9 +220,9 @@ def pool_membership(c: Connection) -> Row | None:
         elif row["revoked_at"] and not row["draining"]:
             problems.append(f"{name} was removed from the company but is not leaving its Pool")
         elif not row["revoked_at"] and row["device_id"]:
-            if (row["pool_id"], row["device_id"]) in devices:
-                problems.append(f"{name} is the same computer as {devices[row['pool_id'], row['device_id']]}")
-            devices.setdefault((row["pool_id"], row["device_id"]), row["label"])
+            if row["device_id"] in devices:
+                problems.append(f"{name} is the same computer as {devices[row['device_id']]}")
+            devices.setdefault(row["device_id"], name)
     names = HE._bot_names(c, [bot for _, bots in held for bot, _ in bots])
     for name, bots in held:
         told = ", ".join(f"{names[bot]} ({why})" for bot, why in bots[:5])

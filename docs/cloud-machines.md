@@ -626,9 +626,9 @@ Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`
   stopped disk waits to expire or resume on an old release. One drained sooner (overflow turned off, out of credit,
   unhealthy, its lease running low) is stopped instead: its runner pushes a finished turn's checkout after reporting
   the turn, so its disk is kept and it is started again for the next bot that needs room.
-- **Deleting a stopped one.** With overflow off, for the company or for the Pool that borrowed it, a stopped computer is
-  deleted once all of these hold: no bot is out on it, no run on it waits for recovery, no launch is under way, HQ lists
-  it stopped with nothing pending, and its work is on GitHub. That last one is certain when every turn there was a bot's
+- **Deleting a stopped one.** With overflow off, for the company, for the Pool that borrowed it or for every Pool, a
+  stopped computer is deleted once all of these hold: no bot is out on it or placed on it, no run on it waits for
+  recovery, no launch is under way, HQ's latest list has it stopped with nothing pending, and its work is on GitHub. That last one is certain when every turn there was a bot's
   first (it publishes before it ends), or when the computer then stayed up an hour without a stop. Otherwise its disk is
   kept.
 

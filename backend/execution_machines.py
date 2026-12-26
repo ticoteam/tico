@@ -399,9 +399,6 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
         save_metadata(c, key, report)
     # The platform named at enrollment stands: backend/sql.py decides on it (a heartbeat
     # from a stolen credential must not turn a shared server into a personal Mac).
-    from . import health_compute
-
-    health_compute.note_sweep(c, who.runner_id, readiness.get("disk_cleanup"))
     # Most beats repeat the last report: then only the contact times move (readiness_at too: the page tells a
     # report from one before a change by it).
     reported = (
@@ -433,6 +430,10 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
         # A runner that reports its release and no checkout follows the server's release now, not main: an old
         # "behind main" note is stale (backend/runner_versions.py).
         state["checkout"] = None
+    if reported[3] != stored[3]:
+        from . import health_compute
+
+        health_compute.note_sweep(c, who.runner_id, readiness.get("disk_cleanup"))
     if reported != stored:
         state.update(version=body.version, capacity=body.capacity, readiness=reported[3], capabilities=reported[4])
     E.runner_states.save(c, who.runner_id, **state)

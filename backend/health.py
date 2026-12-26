@@ -1858,7 +1858,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         from .cloud_machines import disk_words
 
         cloud_disks = disk_words(c)  # a cloud machine grows to a bigger size instead
-        awake = [x["id"] for x in computers if x["online"] and x["id"] not in resting_ids]
+        awake = {x["id"] for x in computers if x["online"] and x["id"] not in resting_ids}
         falls, sweeps = health_compute.disk_falls(c, awake), health_compute.empty_sweeps(c, awake)
         if row := health_compute.pool_membership(c):
             checks.append(row)
