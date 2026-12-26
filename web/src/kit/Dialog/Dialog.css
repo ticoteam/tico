@@ -2,11 +2,13 @@
    Motion G9: the scrim fades in 200ms; the dialog comes from --pop and --move in 240ms (opacity --ease, transform
    --spring) and leaves in 200ms --ease-in to opacity 0 at .98. With Motion off the tokens leave only the fades. */
 .kit-scrim{transition:opacity var(--dur) var(--ease)}
-.kit-scrim[data-ending-style]{opacity:0}
+.kit-scrim[data-starting-style],.kit-scrim[data-ending-style]{opacity:0}
 .kit-viewport,.scrim.kit-viewport{z-index:var(--z-dialog);background:none}
 .kit-modal{transition:opacity var(--dur-enter) var(--ease),transform var(--dur-enter) var(--ease-arrive)}
-/* From when it is drawn, not from Base UI's data-starting-style, which a dialog drawn already open never gets. Only while
-   open: the picture a dialog leaves behind (Dialog.tsx) is drawn too, and starts from full. */
+.kit-modal[data-starting-style]{opacity:0;transform:translateY(var(--move)) scale(var(--pop))}
+/* A dialog drawn already open never gets Base UI's data-starting-style: it starts from here, from when it is drawn. The
+   other stays for a browser without this rule (iOS 17.4). Only while open: the picture a dialog leaves behind
+   (Dialog.tsx) is drawn too, and starts from what the dialog looked like. */
 @starting-style{
   .kit-scrim[data-open]{opacity:0}
   .kit-modal[data-open]{opacity:0;transform:translateY(var(--move)) scale(var(--pop))}

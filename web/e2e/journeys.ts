@@ -11,6 +11,7 @@
 // subject, a count's accessible name, an empty state. A role is fine; a name in it is fine when that name is what is
 // checked.
 /// <reference lib="dom" />
+import { PDFDocument } from 'pdf-lib';
 import { type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
@@ -1562,41 +1563,120 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   clean(page);
 });
 
-for (const [size, options] of [['a computer', DESKTOP], ['a phone', PHONE]] as const) {
-  test(`${size}: a dialog fades in and out, kept on its page or drawn only while open`, async ({ browser, hub }) => {
-    const page = await open(browser, hub, '/tags', options);
-    // each fade of a dialog's window or its dim as the browser starts it: what fades, from and to which opacity
-    await page.evaluate(() => {
-      const fades: string[] = [];
-      Object.assign(window, { fades });
-      // slowed to a second, so that a busy machine still reads each one before it ends
-      for (const time of ['--dur', '--dur-enter', '--dur-leave']) document.documentElement.style.setProperty(time, '1s');
-      document.addEventListener('transitionrun', (e) => {
-        const el = e.target as HTMLElement;
-        if (e.propertyName !== 'opacity' || !el.matches('.kit-modal, .kit-scrim')) return;
-        const fade = el.getAnimations().find((a) => (a as CSSTransition).transitionProperty === 'opacity');
-        const steps = (fade?.effect as KeyframeEffect | undefined)?.getKeyframes().map((k) => k.opacity);
-        fades.push(`${el.matches('.kit-modal') ? 'window' : 'dim'} ${steps?.join(' to ')}`);
-      });
+/** Each fade of a layer's window or its dim, as the browser starts it: what fades, from and to which opacity. Slowed to
+    `time`, so that a busy machine still reads each one before it ends. */
+const watchFades = (page: Page, time = '1s') =>
+  page.evaluate((slow) => {
+    const fades: string[] = [];
+    Object.assign(window, { fades });
+    for (const dur of ['--dur', '--dur-enter', '--dur-leave']) document.documentElement.style.setProperty(dur, slow);
+    document.addEventListener('transitionrun', (e) => {
+      const el = e.target as HTMLElement;
+      if (e.propertyName !== 'opacity' || !el.matches('.kit-modal, .vw, .fv-pdf-full, .kit-scrim')) return;
+      const fade = el.getAnimations().find((a) => (a as CSSTransition).transitionProperty === 'opacity');
+      const steps = (fade?.effect as KeyframeEffect | undefined)?.getKeyframes().map((k) => Number(Number(k.opacity).toFixed(2)));
+      fades.push(`${el.matches('.kit-scrim') ? 'dim' : 'window'} ${steps?.join(' to ')}`);
     });
-    const fades = () => page.evaluate(() => (window as unknown as { fades: string[] }).fades.splice(0).sort());
-    const fadesBothWays = async (name: string) => {
+  }, time);
+/** The fades since the last look. */
+const fades = (page: Page) => page.evaluate(() => (window as unknown as { fades: string[] }).fades.splice(0).sort());
+
+for (const [size, options] of [['a computer', DESKTOP], ['a phone', PHONE]] as const) {
+  test(`${size}: a dialog fades in, kept on its page or drawn only while open, and out from where it is`, async ({ browser, hub }) => {
+    const page = await open(browser, hub, '/tags', options);
+    const fadesIn = async (name: string) => {
       const dialog = page.getByRole('dialog', { name });
       await expect(dialog).toBeVisible();
       await expect(dialog).toHaveCSS('opacity', '1');
-      expect(await fades(), `${name} fades in`).toEqual(['dim 0 to 1', 'window 0 to 1']);
+      expect(await fades(page), `${name} fades in`).toEqual(['dim 0 to 1', 'window 0 to 1']);
+    };
+    const fadesOut = async (name: string, from: string[]) => {
       await page.keyboard.press('Escape');
       await expect(page.locator('.kit-modal')).toHaveCount(0);
-      expect(await fades(), `${name} fades out`).toEqual(['dim 1 to 0', 'window 1 to 0']);
+      expect(await fades(page), `${name} fades out`).toEqual(from);
     };
+    await watchFades(page);
+    // drawn only while open
     await target(page, 'tags:new').click();
-    await fadesBothWays('New tag'); // drawn only while open
+    await fadesIn('New tag');
+    await fadesOut('New tag', ['dim 1 to 0', 'window 1 to 0']);
+    // closed while it is still coming in: held part of the way, it leaves from there
+    await target(page, 'tags:new').click();
+    await expect(page.locator('.kit-modal')).toBeVisible();
+    const held = await page.evaluate(() =>
+      ['.kit-scrim', '.kit-modal'].map((what) => {
+        const el = document.querySelector(what)!;
+        for (const a of el.getAnimations()) {
+          a.pause();
+          a.currentTime = 200;
+        }
+        return Number(Number(getComputedStyle(el).opacity).toFixed(2));
+      }),
+    );
+    for (const at of held) {
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(1);
+    }
+    await fades(page);
+    await fadesOut('New tag, half in', [`dim ${held[0]} to 0`, `window ${held[1]} to 0`]);
+    // always on its page
     await page.evaluate(() => {
       history.pushState(null, '', '/settings/computers');
       dispatchEvent(new PopStateEvent('popstate'));
     });
     await page.getByRole('button', { name: 'New pool' }).click();
-    await fadesBothWays('New pool'); // always on its page
+    await fadesIn('New pool');
+    await fadesOut('New pool', ['dim 1 to 0', 'window 1 to 0']);
+    // and in a browser without @starting-style (iOS 17.4)
+    const dropped = await page.evaluate(() => {
+      let n = 0;
+      const drop = (rules: CSSRuleList, remove: (i: number) => void) => {
+        for (let i = rules.length - 1; i >= 0; i--) {
+          const rule = rules[i]!;
+          if (rule.constructor.name === 'CSSStartingStyleRule') {
+            remove(i);
+            n++;
+          } else if (rule instanceof CSSGroupingRule) drop(rule.cssRules, (j) => rule.deleteRule(j));
+        }
+      };
+      for (const sheet of document.styleSheets) drop(sheet.cssRules, (i) => sheet.deleteRule(i));
+      return n;
+    });
+    expect(dropped).toBeGreaterThan(0);
+    await page.getByRole('button', { name: 'New pool' }).click();
+    await fadesIn('New pool');
+    await fadesOut('New pool', ['dim 1 to 0', 'window 1 to 0']);
+    clean(page);
+  });
+
+  test(`${size}: a task's file and the PDF being signed over it, both drawn already open, fade in`, async ({ browser, hub }) => {
+    const [draft] = hub.facts.board.tasks;
+    const pdf = await PDFDocument.create();
+    pdf.addPage([612, 792]);
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.from(await pdf.save())], { type: 'application/pdf' }), 'lease.pdf');
+    const added = await post<{ file_id: string }>(hub, `tasks/${draft!.id}/files`, form);
+    const page = await open(browser, hub, `/tasks/launch/${draft!.number}/details`, options);
+    await expect(layers(page)).toHaveCount(1);
+    await expect(layers(page)).toHaveCSS('opacity', '1');
+    await watchFades(page, '4s'); // reading the PDF holds the page up
+    await page.evaluate((file) => {
+      const to = new URL(location.href);
+      to.searchParams.set('task.file', file);
+      history.pushState(null, '', to);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, added.file_id);
+    await expect(layers(page)).toHaveCount(2);
+    const sign = page.getByRole('button', { name: 'Sign', exact: true });
+    await expect(sign).toBeVisible();
+    await expect(layers(page).last()).toHaveCSS('opacity', '1');
+    // the dim of the layer under gives way meanwhile (parts.css)
+    expect(await fades(page)).toEqual(['dim 0 to 1', 'dim 1 to 0', 'window 0 to 1']);
+    await sign.click();
+    const signing = page.getByRole('dialog', { name: /^Sign / });
+    await expect(signing).toBeVisible();
+    await expect(signing).toHaveCSS('opacity', '1');
+    expect(await fades(page)).toEqual(['dim 0 to 1', 'dim 1 to 0', 'window 0 to 1']);
     clean(page);
   });
 }
