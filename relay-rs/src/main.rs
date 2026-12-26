@@ -1150,12 +1150,12 @@ mod tests {
         let good = Bytes::from_static(
             br#"{"lease":"lease-1","sequence":1,"op":"grant","id":"s1","runner_id":"r1","actor":"human:ana","control":false,"display":":121","generation":0,"mode":"control"}"#,
         );
-        command(State(app.clone()), headers.clone(), good)
+        let _ = command(State(app.clone()), headers.clone(), good)
             .await
             .unwrap();
         let activate =
             Bytes::from_static(br#"{"lease":"lease-1","sequence":2,"op":"activate","id":"s1"}"#);
-        command(State(app.clone()), headers.clone(), activate)
+        let _ = command(State(app.clone()), headers.clone(), activate)
             .await
             .unwrap();
         let pending = Bytes::from_static(

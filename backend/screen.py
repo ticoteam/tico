@@ -64,11 +64,11 @@ def displays(row):
 
 def listing(row):
     """The fields a computer's row carries in the Operations and Computers listings."""
-    return {
-        "screen": row["screen"] if row["screen"] in MODES else "off",
-        "screen_available": available(row),
-        "screen_displays": displays(row),
-    }
+    out = {"screen": row["screen"] if row["screen"] in MODES else "off", "screen_available": available(row)}
+    active = displays(row)
+    if active:
+        out["screen_displays"] = active
+    return out
 
 
 def may_change(auth, who, runner):
@@ -212,7 +212,8 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
         if body.control and mode != "control":
             raise Problem("screen_view_only", "This computer's screen is view only", 403)
         width, height = size(runner)
-        session, ticket = sessions.admit(rid, who.actor, body.control, width, height, mode, display=body.display)
+        extra = {"display": body.display} if body.display is not None else {}
+        session, ticket = sessions.admit(rid, who.actor, body.control, width, height, mode, **extra)
         admitted.append(session)
         detail = {"session_id": session.id, "control": body.control, "relay_lease": session.relay_lease}
         if body.display is not None:

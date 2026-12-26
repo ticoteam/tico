@@ -749,14 +749,14 @@ const session = (computer: string, control: boolean, display?: string) =>
     throw e instanceof ApiError && e.status === 403 ? Object.assign(new Error(e.message), { code: e.code }) : e;
   });
 
-const screenDisplay = z.string().regex(/^:[0-9]{1,5}$/);
+const screenDisplay = z.string().check(z.regex(/^:[0-9]{1,5}$/));
 
 export const watchScreen = defineAction({
   id: 'computers.watchScreen',
   title: "Watch a computer's screen",
   kind: 'view',
   tico: false,
-  input: z.strictObject({ computer, display: screenDisplay.optional() }),
+  input: z.strictObject({ computer, display: z.optional(screenDisplay) }),
   run: (_ctx, { computer, display }) => session(computer, false, display),
   did: () => 'Watching the screen',
   target: ({ computer }) => ({ kind: 'screen', id: computer }),
@@ -767,7 +767,7 @@ export const controlScreen = defineAction({
   title: "Take control of a computer's screen",
   kind: 'change',
   tico: false,
-  input: z.strictObject({ computer, display: screenDisplay.optional() }),
+  input: z.strictObject({ computer, display: z.optional(screenDisplay) }),
   run: (_ctx, { computer, display }) => session(computer, true, display),
   did: () => 'You have control',
   target: ({ computer }) => ({ kind: 'screen', id: computer }),
