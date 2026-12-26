@@ -147,6 +147,8 @@ def opened(store, manager, execution, monkeypatch, api=None):
     fake = manager.client
     at = [CM.epoch(H.now())]
     monkeypatch.setattr(CM, "now", lambda: at[0])
+    # The fake HQ answers at once: a look waits for each call, so calls are made in one order.
+    monkeypatch.setattr(CM, "HQ_PATIENCE", 60)
     # These tests time a pause in seconds: 5 minutes (the least a person can set) keeps them at 300 s. The 30-minute
     # default is tested on its own, in test_the_default_pause_is_30_minutes_of_idle_and_not_before.
     monkeypatch.setattr(CM, "PAUSE_MINUTES", 5)

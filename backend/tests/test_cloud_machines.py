@@ -9,6 +9,7 @@ what runs on it in test_cloud_machines_shared.py. HQ is a fake client and the cl
 
 import json
 import re
+import threading
 import time
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ import pytest
 
 from backend import cloud_access, cloud_machines as CM, placement
 from backend.cloud_machine_health import file_card as file_health_card
+from backend.cloud_machines_manager import HqCalls
 from backend.store import H, Problem
 from backend.tests.app_snapshots import restore_new
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
@@ -30,6 +32,7 @@ from backend.tests.helpers.cloud_machines import (
     cloud,
     cloud_store,
     employee,
+    enroll_made,
     enrolled,
     events,
     facts,
@@ -88,11 +91,11 @@ def test_an_offline_own_machine_restarts_only_after_fifteen_minutes_of_runnable_
         )[0]
         != "stop"
     )
-    assert not CM.offline_restart_ready({**current, "state": "stopping"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "state": "stopped"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "placement": "shared"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "size": "large", "machine_size": "small"}, waiting, 1900)
-    assert not CM.offline_restart_ready({**current, "stop_until": 1901}, waiting, 1900)
+    assert not CM.restart_ready({**current, "state": "stopping"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "state": "stopped"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "placement": "shared"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "size": "large", "machine_size": "small"}, waiting, 1900)
+    assert not CM.restart_ready({**current, "stop_until": 1901}, waiting, 1900)
 
 
 def test_an_offline_restart_never_loops():
@@ -100,11 +103,19 @@ def test_an_offline_restart_never_loops():
     gap = CM.OFFLINE_RESTART_GAP
     # Restarted at 1000 and never heard from since: no second restart, however long the work waits.
     never_back = facts(want="job:a", want_at=0, last_seen=900, restarted_at=1000)
-    assert not CM.offline_restart_ready(current, never_back, 1000 + 10 * gap)
-    # Back at 1100, silent again: not again within the gap, once after it.
-    flapping = facts(want="job:a", want_at=0, last_seen=1100, restarted_at=1000)
-    assert not CM.offline_restart_ready(current, flapping, 1000 + gap - 1)
-    assert CM.offline_restart_ready(current, flapping, 1000 + gap)
+    assert not CM.restart_ready(current, never_back, 1000 + 10 * gap)
+    # Back at 1100, silent again without a turn started there: another restart would bring back no more.
+    never_ran = facts(want="job:a", want_at=0, last_seen=1100, restarted_at=1000)
+    assert not CM.restart_ready(current, never_ran, 1000 + 10 * gap)
+    assert CM.decide(current, never_ran, 1000 + 10 * gap, 20 * gap) == ("heartbeat", None)
+    assert CM.decide({**current, "heartbeat_at": 1000 + 10 * gap}, never_ran, 1000 + 10 * gap, 20 * gap) == (
+        None,
+        CM.WEDGED,
+    )
+    # A turn started there since: not again within the gap, once after it.
+    flapping = facts(want="job:a", want_at=0, last_seen=1100, restarted_at=1000, ran_since=True)
+    assert not CM.restart_ready(current, flapping, 1000 + gap - 1)
+    assert CM.restart_ready(current, flapping, 1000 + gap)
     assert CM.decide(machine_row(), facts(active=False, want="job:a"), 1000, 300) == (None, None)
     # A drain lets the turn out finish on it first.
     assert CM.decide(machine_row(state="running"), facts(active=False, turns=True), 1000, 300) == ("heartbeat", None)
@@ -315,6 +326,126 @@ def test_heartbeat_then_idle_stop_at_break_even_then_wake_with_a_resize(cloud):
     cloud.hq.calls.clear()
     cloud.tick(10)
     assert cloud.hq.actions() == []  # running now: no second start
+
+
+class SlowHQ:
+    """Holds HQ's answer to each call named in `held` (("list",), ("heartbeat", "m1")), once, until `release`."""
+
+    def __init__(self, cloud, monkeypatch, *held):
+        self.held, self.asked, self.open = set(held), [], threading.Event()
+        self.cloud = cloud
+        for action in ("list", "heartbeat", "stop"):
+            monkeypatch.setattr(cloud.hq, action, self.slow(action, getattr(cloud.hq, action)))
+        # A look goes on without an answer this late: a real HQ_PATIENCE, only shorter.
+        monkeypatch.setattr(CM, "HQ_PATIENCE", 0.2)
+
+    def slow(self, action, answer):
+        def ask(*args):
+            found = answer(*args)
+            if (action, *args) in self.held:
+                self.held.remove((action, *args))
+                self.asked.append((action, *args))
+                assert self.open.wait(30)
+            return found
+
+        return ask
+
+    def release(self):
+        self.open.set()
+        assert self.cloud.manager.calls.settle(30)
+
+
+def two_machines(cloud):
+    """ops and finance each on an own machine that runs, with nothing to wait for but its next renewal."""
+    for bot in ("ops", "finance"):
+        enrolled(cloud, bot)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE cloud_machines SET state='running',pause_minutes=1440 WHERE bot IN ('ops','finance')")
+    for machine in cloud.hq.machines.values():
+        machine["state"] = "running"
+    cloud.tick(CM.SYNC)
+    cloud.hq.calls.clear()
+    return cloud.row("ops")["machine_id"], cloud.row("finance")["machine_id"]
+
+
+def test_slow_hq_sync_or_step_does_not_block_sibling_heartbeat(cloud, monkeypatch):
+    slow, sibling = two_machines(cloud)
+    hq = SlowHQ(cloud, monkeypatch, ("list",), ("heartbeat", slow))
+    renewed = []
+    for _ in range(3):  # HQ holds its list and one machine's renewal across three renewals of the other
+        cloud.tick(CM.HEARTBEAT)
+        out = cloud.manager.calls
+        assert out.busy({"list"}) and out.busy({slow})  # HQ has answered neither, and the look is over
+        cloud.at[0] += 15  # an HQ call's whole WAIT goes by
+        with cloud.store.transaction():
+            pass  # both calls are still out, and neither holds the write lock
+        renewed.append(cloud.row("finance")["heartbeat_at"])
+        assert renewed[-1] == cloud.at[0] - 15  # on the clock as HQ was asked, whatever the list took
+    assert len(set(renewed)) == 3
+    assert sorted(hq.asked) == [("heartbeat", slow), ("list",)]
+    calls = [call for call in cloud.hq.calls if call[0] in ("list", "heartbeat")]
+    assert calls.count(("list",)) == calls.count(("heartbeat", slow)) == 1  # never a second call for either
+    assert calls.count(("heartbeat", sibling)) == 3
+    hq.release()
+    cloud.tick(CM.HEARTBEAT)
+    assert cloud.row("ops")["heartbeat_at"] == cloud.at[0] and cloud.manager.synced == cloud.at[0]
+
+
+def test_a_list_hq_read_before_a_stop_does_not_undo_it(cloud, monkeypatch):
+    """The list says the machine runs; it was stopped while the list was on its way."""
+    stopped, _ = two_machines(cloud)
+    hq = SlowHQ(cloud, monkeypatch, ("list",))
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE jobs SET state='canceled'")
+        CM.save(c, "ops", pause_minutes=5)
+    cloud.tick(CM.SYNC + 600)
+    assert hq.asked == [("list",)] and ("stop", stopped) in cloud.hq.calls
+    assert cloud.row("ops")["state"] == "stopped"
+    hq.release()
+    assert cloud.row("ops")["state"] == "stopped"
+    cloud.tick(CM.SYNC)  # the next list is newer than the stop, and is taken
+    assert cloud.row("ops")["state"] == "stopped" and cloud.row("finance")["state"] == "running"
+
+
+def test_slow_calls_leave_places_for_renewals_and_stops_and_no_machine_has_two():
+    calls, go = HqCalls(), threading.Event()
+    for n in range(CM.HQ_SLOW_CALLS):
+        assert calls.start({f"made{n}"}, lambda: go.wait(30))
+    assert calls.start({"one more"}, go.wait) is None  # creates, starts, deletions and the list wait here
+    for n in range(CM.HQ_CALLS - CM.HQ_SLOW_CALLS):
+        assert calls.start({f"on{n}", f"m{n}"}, lambda: go.wait(30), keeps=True)
+    assert calls.start({"on"}, go.wait, keeps=True) is None and calls.busy({"m0"}) and not calls.busy({"on"})
+    go.set()
+    assert calls.settle(30) and calls.start({"on0"}, lambda: go.wait(30), keeps=True)
+    assert calls.settle(30)
+
+
+def test_a_call_whose_thread_cannot_start_keeps_no_place(monkeypatch):
+    calls = HqCalls()
+
+    def refuse(thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            calls.start({"list"}, lambda: None)
+    assert not calls.busy({"list"}) and calls.start({"list"}, lambda: None)
+    assert calls.settle(30)
+
+
+def test_an_hq_answer_after_the_store_closed_writes_nothing_and_ends_quietly(cloud, monkeypatch, caplog):
+    slow, _ = two_machines(cloud)
+    cloud.hq.machines[slow]["cost_month_usd"] = 41.0
+    hq = SlowHQ(cloud, monkeypatch, ("list",), ("heartbeat", slow))
+    cloud.tick(CM.SYNC)
+    assert sorted(hq.asked) == [("heartbeat", slow), ("list",)]
+    before = cloud.row("ops")
+    cloud.store.close()
+    caplog.clear()
+    hq.release()
+    assert cloud.row("ops") == before and before["cost_month_usd"] != 41.0  # read by a later run of the store
+    assert [r.getMessage() for r in caplog.records if r.name == CM.log.name] == []
 
 
 def test_a_custom_pause_is_the_idle_time_the_machine_stops_after(cloud):
@@ -908,6 +1039,34 @@ def machine_cards(cloud):
         ]
 
 
+def test_a_replacement_machine_has_a_restart_of_its_own(cloud, monkeypatch):
+    with_agent_ops(cloud)
+    monkeypatch.setattr(H, "now", lambda: CM.stamp(cloud.at[0]))
+    computer = silent_with_waiting_work(cloud)
+    with cloud.store.transaction() as c:
+        CM.save(c, "ops", pause_minutes=1440)  # neither machine pauses for being idle
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    cloud.tick(1)
+    cloud.at[0] += 1
+    reported(cloud, computer)
+    cloud.hq.machines["m1"]["state"] = "running"
+    for _ in range(3):  # silent again with no turn started: m1's one restart is spent
+        cloud.tick(CM.OFFLINE_RESTART_DELAY)
+        cloud.tick()  # the look before renewed it, and this one has nothing to send
+    assert cloud.row()["problem"] == CM.WEDGED and cloud.hq.actions().count("stop") == 1
+    (card,) = machine_cards(cloud)
+    assert "stopped checking in again" in card["body"] and "memory or load" not in card["body"]
+
+    replaced = cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers())
+    assert replaced.status_code == 200, replaced.text
+    reported(cloud, enroll_made(cloud, "ops"))
+    cloud.hq.machines["m2"]["state"] = "running"
+    cloud.hq.calls.clear()
+    for _ in range(3):  # m2 goes silent too, with the work still waiting
+        cloud.tick(CM.OFFLINE_RESTART_DELAY)
+    assert cloud.row()["machine_id"] == "m2" and ("stop", "m2") in cloud.hq.calls
+
+
 @pytest.mark.parametrize(("code", "status"), [("starts_full", 429), ("cpu_cap", 409)])
 def test_a_refused_offline_restart_files_one_agent_ops_task_and_keeps_the_existing_retry(cloud, code, status):
     with_agent_ops(cloud)
@@ -956,6 +1115,23 @@ def restarted(cloud):
     assert cloud.tick(1) == ["stop", "start"]
     assert cloud.row()["problem"] == CM.OFFLINE_RESTARTING
     return computer
+
+
+@pytest.mark.parametrize(("code", "status"), [("unreachable", 0), ("busy", 409)])
+def test_a_restart_whose_stop_did_not_happen_is_not_one(cloud, code, status):
+    """HQ refuses the stop, or never answers and still runs the machine: it stops saying Restarting and is tried again,
+    with none of its once-until-a-turn-starts spent."""
+    silent_with_waiting_work(cloud)
+    cloud.hq.fail["stop"] = [CM.Refused(code, status)]
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    unanswered = code == "unreachable"
+    assert cloud.row()["problem"] == (CM.OFFLINE_RESTARTING if unanswered else "")
+    with cloud.store.read() as c:
+        assert bool(CM.held(c, cloud.row()["runner_id"])) == unanswered  # it may be stopping: no claim meanwhile
+    cloud.hq.calls.clear()
+    assert cloud.tick(CM.STOP_HOLD + CM.BACKOFF) == ["stop"]
+    assert cloud.row()["problem"] == CM.OFFLINE_RESTARTING and cloud.row()["state"] == "stopped"
+    assert cloud.tick(1) == ["stop", "start"]
 
 
 def person_reach(cloud):
@@ -1008,7 +1184,12 @@ def test_a_failed_restart_that_checks_in_later_can_be_restarted_again_after_the_
     assert len(machine_cards(cloud)) == 1
     reported(cloud, computer)  # back after all: the next silence is a fresh one
     assert cloud.row()["problem"] == ""
-    with cloud.store.transaction() as c:
+    with cloud.store.transaction() as c:  # and a turn has started there since the restart
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('ran','ops',?,'completed',?,?,?)",
+            (computer["runner_id"], *[stamp(cloud)] * 3),
+        )
         c.execute(
             "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
             (H.shift(H.now(), minutes=5), computer["runner_id"]),

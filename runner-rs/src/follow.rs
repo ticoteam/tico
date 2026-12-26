@@ -1004,6 +1004,10 @@ pub fn init(config: &Map<String, Value>, directory: &Path) {
 }
 
 pub fn shared() -> Option<&'static Follower> {
+    #[cfg(test)]
+    if let Some(own) = OWN.with(|own| own.get()) {
+        return Some(own);
+    }
     SHARED.get()
 }
 
@@ -1011,6 +1015,8 @@ pub fn shared() -> Option<&'static Follower> {
 thread_local! {
     /// A feature one test's server takes. The shared follower is every test's, and any of them may poll it.
     pub static FEATURE_ON: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The follower one test's loops ask in place of the shared one, for an update only that test sees.
+    pub static OWN: std::cell::Cell<Option<&'static Follower>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the server said it takes `name` (`runners/desired` features); false before it answered.
@@ -1937,7 +1943,7 @@ impl Follower {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     thread_local! {
@@ -3165,6 +3171,16 @@ scope['main'](sys.argv[1:])
             }
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    /// The loops on this thread follow a Docker runner at `release`, whose updater is at `url` and whose computer sets
+    /// no `drain_timeout_seconds` (OWN; the test clears it).
+    pub(crate) fn follow_here(dir: &Path, url: &str, release: &str) -> &'static Follower {
+        let mut follower = docker_follower(dir, url, release);
+        follower.drain_timeout = None;
+        let follower: &'static Follower = Box::leak(Box::new(follower));
+        OWN.with(|own| own.set(Some(follower)));
+        follower
     }
 
     fn docker_follower(dir: &Path, url: &str, release: &str) -> Follower {

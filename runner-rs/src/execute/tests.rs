@@ -64,6 +64,8 @@ impl Drop for RunControls {
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
         hosts::TEST_STARTS.with(|starts| starts.set(0));
+        crate::follow::OWN.with(|own| own.set(None));
+        crate::relays::PAUSED.with(|paused| paused.set(false));
     }
 }
 
@@ -7428,6 +7430,234 @@ else:
     server.abort();
     std::fs::remove_dir_all(dir).ok();
     events
+}
+
+/// Ticks the run loop until `done`, which `what` names if it never comes.
+async fn tick_until(
+    ticks: &mut crate::runner::tests::Ticks,
+    runner: &Arc<Runner>,
+    what: &str,
+    done: impl Fn() -> bool,
+) {
+    let begun = Instant::now();
+    while !done() {
+        assert!(begun.elapsed() < Duration::from_secs(90), "never: {what}");
+        ticks.tick(runner).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// #7384 through every loop an update crosses, on a computer with 50 bots: the follower sees the release, the run loop
+/// closes claims and starts the drain, the silent turn's own drive stops it at the drain's limit, the hub takes that
+/// result but its answer is lost, and once the update has ended the other 49 bots' turns are claimed. Nobody cancels
+/// anything. A turn that can resume waits five minutes and the update then replaces the runner; one that cannot waits
+/// twenty and the update then fails, so the same runner goes on.
+#[tokio::test]
+async fn update_with_silent_qa_reopens_claims_for_other_bots() {
+    for (resumes, limit) in [
+        (true, crate::drain::UPDATE_LIMIT_S),
+        (false, crate::drain::UNRESUMABLE_LIMIT_S),
+    ] {
+        update_past_a_silent_turn(resumes, Duration::from_secs(limit)).await;
+    }
+}
+
+async fn update_past_a_silent_turn(resumes: bool, limit: Duration) {
+    const OTHERS: usize = 49;
+    const SLACK: Duration = Duration::from_secs(30);
+    let _controls = RunControls;
+    let _home = PrivateHome::claude(true);
+    RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+    crate::relays::PAUSED.with(|paused| paused.set(true));
+    let turn = |id: &str, bot: &str, stateless: bool| {
+        room_attempt(
+            id,
+            json!({"bot": bot, "token": format!("synthetic-{id}"), "conversation": {"id": format!("c-{bot}")},
+                   "config": {"runtime": "claude", "harness": "claude", "model": "synthetic", "session": "bot",
+                              "stateless": stateless}}),
+        )
+    };
+    let queue = Arc::new(Mutex::new(VecDeque::from([turn("a-qa", "qa", !resumes)])));
+    let released = Arc::new(AtomicBool::new(false));
+    let continuation = turn("a-qa-next", "qa", false);
+    let (url, seen) =
+        {
+            let (queue, released) = (queue.clone(), released.clone());
+            let (answer_lost, update_failed) = (AtomicBool::new(false), AtomicBool::new(false));
+            crate::drive::tests::hub_answering(move |path, body| {
+            if path.ends_with("/jobs/claim") {
+                let next = queue.lock().unwrap().pop_front();
+                ("200 OK", json!({"attempt": next}))
+            } else if path.contains("/runners/desired") {
+                let version = if released.load(Ordering::SeqCst) { "0.3.47" } else { "0.3.46" };
+                ("200 OK", json!({"version": version, "features": {"runner_drain": true}}))
+            } else if path == "/updater/update" {
+                update_failed.store(!resumes, Ordering::SeqCst);
+                (if resumes { "200 OK" } else { "500 Internal Server Error" }, json!({}))
+            } else if path == "/updater/status" {
+                let failed = update_failed.load(Ordering::SeqCst);
+                ("200 OK", if failed {
+                    json!({"state": "failed", "to": "v0.3.47", "message": "Synthetic failure"})
+                } else {
+                    json!({"state": "idle"})
+                })
+            } else if path.ends_with("/attempts/a-qa/complete")
+                && !answer_lost.swap(true, Ordering::SeqCst)
+            {
+                if body["yielded"] == true {
+                    queue.lock().unwrap().push_back(continuation.clone());
+                }
+                ("", Value::Null)
+            } else if path.ends_with("/start-place") {
+                ("200 OK", json!({"reserved": true}))
+            } else {
+                crate::drive::tests::events_taken(body)
+            }
+        })
+        .await
+        };
+    let asked = |end: &str| {
+        let end = format!("{end} ");
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.contains(&end))
+            .count()
+    };
+    let completions = |attempt: &str| -> Vec<Value> {
+        let start = format!("/api/v2/attempts/{attempt}/complete ");
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .filter_map(|r| r.strip_prefix(&start))
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect()
+    };
+    let (mut runner, dir) = runner_at(&url, "update-wait");
+    // More places than turns running: only the update can keep the others waiting.
+    runner.turn_limit.store(8, Ordering::SeqCst);
+    let others: Vec<String> = (0..OTHERS).map(|n| format!("acme-{n}")).collect();
+    for bot in others.iter().map(String::as_str).chain(["qa"]) {
+        std::fs::create_dir_all(dir.join(format!("projects/bot-{bot}"))).unwrap();
+    }
+    let script = dir.join("synthetic_claude.py");
+    std::fs::write(&script, r#"import json, os, signal, sys
+if '--version' in sys.argv:
+    print('2.1.999 (Claude Code)'); sys.exit(0)
+if '--help' in sys.argv:
+    sys.exit(0)
+signal.alarm(120)  # A failed drain cannot leave this synthetic process behind.
+sys.stdin.readline()
+print(json.dumps({'type':'system','subtype':'init','session_id':'session-' + os.path.basename(os.getcwd())}), flush=True)
+if os.path.basename(os.getcwd()) == 'bot-qa' and '--resume' not in sys.argv:
+    print(json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Checking the Acme release'}]}}), flush=True)
+    for line in sys.stdin:  # silent from here on
+        pass
+else:
+    said = 'Resumed.' if '--resume' in sys.argv else 'Done.'
+    print(json.dumps({'type':'result','subtype':'success','result':said}), flush=True)
+"#).unwrap();
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(vec![
+            crate::env::python().display().to_string(),
+            script.display().to_string(),
+        ])
+    });
+    HOST_CLAUDE.with(|on| on.set(true));
+    let updater = format!("{url}/updater");
+    let mut follower = crate::follow::tests::follow_here(&dir, &updater, "0.3.46");
+    follower.poll(&runner.client, None).await;
+    let mut ticks = crate::runner::tests::Ticks::new();
+    tick_until(&mut ticks, &runner, "the QA turn went silent", || {
+        asked("/attempts/a-qa/inputs") >= 2
+    })
+    .await;
+
+    // The server moves to the next release as 49 other bots get work.
+    queue.lock().unwrap().extend(
+        others
+            .iter()
+            .map(|bot| turn(&format!("a-{bot}"), bot, false)),
+    );
+    released.store(true, Ordering::SeqCst);
+    follower.poll(&runner.client, None).await;
+    let claims = asked("/jobs/claim");
+    ticks.tick(&runner).await;
+    assert!(runner.drain.claims_closed(), "the loop began no drain");
+    runner.drain.age(limit - SLACK);
+    for _ in 0..20 {
+        ticks.tick(&runner).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ticks.turns(), 1, "the turn was stopped before its limit");
+    assert!(completions("a-qa").is_empty() && asked("/updater/update") == 0);
+    assert_eq!(asked("/jobs/claim"), claims, "claimed during the drain");
+
+    runner.drain.age(SLACK);
+    tick_until(&mut ticks, &runner, "the update started", || {
+        asked("/updater/update") == 1
+    })
+    .await;
+    assert_eq!(
+        completions("a-qa").len(),
+        1,
+        "the update waited for its turn's result"
+    );
+    if resumes {
+        assert_eq!(asked("/jobs/claim"), claims, "claimed during the update");
+        // The updater replaces the runner, which starts from what this one saved.
+        runner = runner_from(&dir);
+        runner.turn_limit.store(8, Ordering::SeqCst);
+        ticks = crate::runner::tests::Ticks::new();
+        follower = crate::follow::tests::follow_here(&dir, &updater, "0.3.47");
+    }
+    follower.poll(&runner.client, None).await;
+    assert!(!follower.draining(), "the ended update still holds claims");
+    // What a start and every heartbeat pass do with a result the hub has not confirmed.
+    runner.recover_output().await;
+    tick_until(&mut ticks, &runner, "every other bot's turn ran", || {
+        others
+            .iter()
+            .all(|bot| !completions(&format!("a-{bot}")).is_empty())
+            && completions("a-qa-next").len() == usize::from(resumes)
+    })
+    .await;
+    tick_until(&mut ticks, &runner, "every result was confirmed", || {
+        runner.state.unfinished().unwrap().is_empty()
+    })
+    .await;
+
+    let handback = completions("a-qa");
+    assert_eq!(handback.len(), 2, "sent again once: {handback:?}");
+    assert_eq!(
+        handback[0], handback[1],
+        "the lost answer changed the result"
+    );
+    assert_eq!(handback[0]["outcome"], "interrupted");
+    // Queued to continue where it was, or held for a person.
+    assert_eq!(handback[0]["yielded"] == true, resumes, "{handback:?}");
+    let line = if resumes {
+        crate::drain::CAPPED
+    } else {
+        crate::drain::HELD
+    };
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("/attempts/a-qa/events ") && r.contains(line)),
+        "the turn's own events do not say why it stopped"
+    );
+    if resumes {
+        assert_eq!(completions("a-qa-next")[0]["text"], "Resumed.");
+    }
+    for bot in &others {
+        let done = completions(&format!("a-{bot}"));
+        assert_eq!(done.len(), 1, "{bot}: {done:?}");
+        assert_eq!(done[0]["outcome"], "completed", "{bot}");
+    }
+    assert!(!runner.drain.claims_closed());
+    drop(ticks);
+    std::fs::remove_dir_all(dir).ok();
 }
 
 /// A synthetic Claude process: its first turn says something (it acted) and then the model is at capacity; a turn

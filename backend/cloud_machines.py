@@ -48,7 +48,7 @@ elsewhere. A bot joining or leaving the shared machine is an assignment; the mac
 the shared machine are one trust group (one disk, one user with sudo), like the bots sharing any computer; the runner's
 own turns-at-once limit keeps one from crowding the rest.
 
-The manager (`Manager.tick`, every TICK seconds on its own thread, never inside a transaction while HQ answers), per
+The manager (`Manager.tick`, every TICK seconds, each look on a thread, never inside a transaction while HQ answers), per
 machine; a shared machine's facts are its member bots' together:
 
     want     a bot of the machine is active and in cloud mode, and has a turn out, claimable queued work (the claim's
@@ -78,6 +78,12 @@ machine; a shared machine's facts are its member bots' together:
              new turn (`held`), and once no turn is out and no update is under way it stops, Always on too, and starts
              again at that size (HQ resizes only on a start). Work queued meanwhile runs after. A turn is never cut: a
              drain that waits past DRAIN_WARN is on Health. HQ refusing the size (SIZE_REFUSALS) starts it at its own.
+    restart  a running machine that cannot take the claimable work waiting for it is stopped, and that work's wake starts
+             it again on the same disk (`restart_reason`; it is never replaced): an own machine whose runner has been
+             silent, or an own machine or shared Base whose runner reports but has held every start for memory or load
+             with no turn running (`start_held`), for OFFLINE_RESTART_DELAY. The stop first hands back the turns it was
+             given and never started. Restarted once, it is not restarted again until a turn has started there: Agent
+             Ops is told and its work goes to other computers (WEDGED).
     guard    a machine woken for one want that saw no activity is not woken again for that same want: a job its
              runner never takes would otherwise start (4 cents) and idle-stop it forever. New work wakes it. An update
              wake is held the same way, for its release, and flags nothing: no bot's work waits on it.
@@ -211,6 +217,9 @@ SYNC = 60  # seconds between HQ lists
 DELETION_BATCH = 4  # old ids reconciled per look, even when HQ's list cannot be read
 DELETION_WARN = 24 * 60 * 60  # an unsettled disk may still cost money even after its bot has a fresh machine
 HEARTBEAT = 60
+HQ_CALLS = 4  # looks that may be waiting on HQ at once (cloud_machines_manager.HqCalls)
+HQ_SLOW_CALLS = 2  # of those, the most that are HQ's list, a deletion, a create or a start: renewals keep the rest
+HQ_PATIENCE = 0.5  # seconds a look has the manager to itself before the next one starts beside it
 BURST_DRAIN_SECONDS = 60  # Leave time to stop and report before HQ takes the worker away.
 BURST_WAIT = 15  # Base unable to take a turn this long before a pool computer takes its bot, or another is made
 BURST_SIZE = "large"
@@ -218,14 +227,23 @@ BURST_NEXT = "burst-next-launch"
 BURST_FAILURES = "burst-launch-failures"
 BURST_FAILURE_WAIT = 15 * 60  # failed launches back off this long, then try again on their own
 BURST_COOLDOWN_S = 60 * 60  # a pool computer with no guest and no turn this long is deleted
-# An own machine HQ still runs whose runner has been silent this long while claimable work waits is stopped, and the
-# work's wake starts it again (HQ's start leaves a live machine as it is). At most one per OFFLINE_RESTART_GAP, and none
-# again until its runner has checked in since the last. A restart its runner has not checked in from this long after the
-# stop (OFFLINE_RESTART_DELAY again) has failed: it stops saying Restarting and Agent Ops gets a task (`restart_failed`).
+# An own machine HQ still runs whose runner has been silent this long while claimable work waits, or an own machine or
+# shared Base whose runner reports but has held every start this long, is stopped, and the work's wake starts it again
+# (HQ's start leaves a live machine as it is). At most one per OFFLINE_RESTART_GAP, and none again until a turn has
+# started there since the last. A restart its runner has not checked in healthy from this long after the stop
+# (OFFLINE_RESTART_DELAY again) has failed: it stops saying Restarting and Agent Ops gets a task (`restart_failed`).
 OFFLINE_RESTART_DELAY = 15 * 60
 OFFLINE_RESTART_GAP = 60 * 60
 OFFLINE_RESTARTING = "offline_restarting"
 OFFLINE_REASON = "offline_with_work"
+WEDGED_REASON = "held_with_work"
+# What the start after either says: a stop HQ never answered leaves no event of its own.
+RESTARTED_REASON = "restarted"
+WEDGED = "wedged"  # restarted once, and still no turn can start there: no second restart, its work goes elsewhere
+WEDGED_OVER = ("", "stuck", "disk_full", WEDGED)  # the problems it may take the place of: retries key on the others
+HELD_KEY = "cloud-machine-held:"  # + machine key: {since, seen, runner}, how long its runner has held every start
+HELD_SEEN = 60  # a hold still there is written down this often, not at every look
+HELD_LAPSE = 3 * 60  # a hold not seen this long was not continuous: a server that was away starts it over
 PAUSE_MINUTES = 30  # a machine with no Pause after of its own pauses after this many idle minutes
 PAUSE_MIN, PAUSE_MAX = 5, 1440  # the whole minutes a person may set
 BACKOFF, BACKOFF_MAX = 15, 900
@@ -825,11 +843,13 @@ def roomy(disk):
 
 
 def base_open(current):
-    """Whether shared Base row `current` can take another bot: it is not being deleted, and one with no computer yet is
-    not stuck making it (it never enrolled, the company is out of credit, or HQ refused to make it)."""
+    """Whether shared Base row `current` can take another bot: it is not being deleted or WEDGED, and one with no
+    computer yet is not stuck making it (it never enrolled, the company is out of credit, or HQ refused to make it)."""
     if not current or current["deleting"]:
         return False
     problem = current["problem"] or ""
+    if problem == WEDGED:
+        return False
     return current["runner_id"] is not None or not (
         problem in ("no_enroll", "out_of_credit") or problem.startswith("hq:")
     )
@@ -1064,21 +1084,27 @@ def visible_rows(c):
 def checked_in(c, runner_id, release=None):
     """A boot reached this server. Repair old starting rows too, without undoing a stop reservation. A heartbeat's
     `release` (None from an enroll, which reports none) that this server works with clears a stale image's problem: its
-    runner updated past the floor."""
+    runner updated past the floor. A restart is over only once its stop is confirmed, a start has followed it
+    (`restart_begun`) and its computer takes starts again: a beat sent before the stop can arrive long after it."""
     from . import runner_versions
 
     # Every heartbeat reaches here: one read of the small cloud_machines table (a row per cloud bot at most).
     fresh = int(release is not None and not runner_versions.incompatible(release))
+    restarting = c.execute(
+        "SELECT woke_at,start_asked_at,problem_at FROM cloud_machines WHERE runner_id=? AND problem=?",
+        (runner_id, OFFLINE_RESTARTING),
+    ).fetchone()
+    over = OFFLINE_RESTARTING if restarting and restart_begun(restarting) and not start_held(c, runner_id) else None
     moved = c.execute(
         "UPDATE cloud_machines SET state=CASE WHEN state='starting' THEN 'running' ELSE state END,"
         "problem=CASE WHEN problem=? OR (problem=? AND ?) THEN '' ELSE problem END,"
         "problem_at=CASE WHEN problem=? OR (problem=? AND ?) THEN NULL ELSE problem_at END,updated_at=? "
         "WHERE runner_id=? AND (state='starting' OR problem=? OR (problem=? AND ?)) RETURNING bot",
         (
-            *(OFFLINE_RESTARTING, STALE_IMAGE, fresh) * 2,
+            *(over, STALE_IMAGE, fresh) * 2,
             H.now(),
             runner_id,
-            OFFLINE_RESTARTING,
+            over,
             STALE_IMAGE,
             fresh,
         ),
@@ -2017,6 +2043,12 @@ FACTS_LATEST_OPEN_SQL = (
     "SELECT max(coalesce(started_at,created_at)) FROM attempts INDEXED BY attempts_runner_finished "
     "WHERE runner_id=? AND finished_at IS NULL AND +bot_id IN (SELECT value FROM json_each(?))"
 )
+# Two halves, one seek each: the turns still out, then those finished since.
+FACTS_RAN_SQL = (
+    "SELECT 1 FROM attempts INDEXED BY attempts_runner_finished WHERE runner_id=? AND finished_at IS NULL "
+    "AND started_at>? UNION ALL SELECT 1 FROM attempts INDEXED BY attempts_runner_finished "
+    "WHERE runner_id=? AND finished_at>? AND started_at>? LIMIT 1"
+)
 FACTS_WATCHER_SQL = (
     "SELECT max(finished_at) FROM watcher_runs WHERE runner_id=? AND bot IN (SELECT value FROM json_each(?))"
 )
@@ -2028,7 +2060,10 @@ def facts(c, settings, current, at):
     seconds), its first want (a stable key, or None): the newest claimable job of any of its bots, else a bot
     waiting to move here, else a watcher due, and `want_at`, the latest moment any of its bots' wants arose (epoch
     seconds; 0 for none, or a move). `update`: a stopped machine's want to update to this server's release
-    (`runner_behind`), or None; `updating`: its runner is part-way through an update (`runner_updating`)."""
+    (`runner_behind`), or None; `updating`: its runner is part-way through an update (`runner_updating`). For a running
+    machine, `last_seen`: its runner's last beat, `restarted_at`: Tico's last restart of it, `ran_since`: whether a turn
+    has started there since, `held`: its runner reports but holds the work waiting for it (`held_up`), and `held_since`:
+    since when, without a break (`note_hold` keeps it). For a WEDGED one, `holding`: its computer still holds its starts."""
     key = current["bot"]
     runner_id = None if current.get("deleting") else current["runner_id"]
     bots = hosted(c, key)
@@ -2059,16 +2094,29 @@ def facts(c, settings, current, at):
         "updating": False,
         "last_seen": None,
         "restarted_at": None,
+        "ran_since": False,
+        "held": False,
+        "held_since": None,
+        "holding": False,
     }
-    if runner_id and key != SHARED and current["state"] == "running":
+    if runner_id and current["state"] == "running" and not burst_key(key):
         heard = c.execute("SELECT last_seen_at FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone()
         out["last_seen"] = epoch(heard["last_seen_at"]) if heard else None
         restarted = c.execute(
-            "SELECT created_at FROM events WHERE actor=? AND action='cloud_machine.stopped' AND target=? "
-            "AND detail LIKE ? ORDER BY created_at DESC LIMIT 1",
-            (H.TICO_ACTOR, key, f"%{OFFLINE_REASON}%"),
+            "SELECT created_at FROM events WHERE actor=? AND action IN ('cloud_machine.stopped','cloud_machine.started') "
+            "AND target=? AND (detail LIKE ? OR detail LIKE ? OR detail LIKE ?) "
+            "AND json_extract(detail,'$.machine')=? ORDER BY created_at DESC LIMIT 1",
+            (
+                H.TICO_ACTOR,
+                key,
+                *(f'%"{reason}"%' for reason in (OFFLINE_REASON, WEDGED_REASON, RESTARTED_REASON)),
+                current["machine_id"],  # a replacement under the same key has had no restart of its own
+            ),
         ).fetchone()
-        out["restarted_at"] = epoch(restarted["created_at"]) if restarted else None
+        if restarted:
+            since = restarted["created_at"]
+            out["restarted_at"] = epoch(since)
+            out["ran_since"] = bool(c.execute(FACTS_RAN_SQL, (runner_id, since, runner_id, since, since)).fetchone())
     if current["problem"] == "out_of_credit" and not out["frozen"]:
         said = cloud_access.state(c) or {}
         out["retry_now"] = bool(
@@ -2133,7 +2181,91 @@ def facts(c, settings, current, at):
         # work would stay on the old release for good. One more start per release, under a key of its own.
         out["update"] = UPDATE_WANT + releases.version() + UPDATE_AGAIN
     out["updating"] = bool(runner_id) and runner_updating(c, runner_id, at)
+    if runner_id and out["last_seen"] is not None and not out["updating"]:
+        out["held"] = held_up(c, runner_id, out, at)
+        noted = _hold_noted(c, key, runner_id, at) if out["held"] else None
+        out["held_since"] = noted["since"] if noted else None
+        out["holding"] = current["problem"] == WEDGED and start_held(c, runner_id)
     return out
+
+
+PARKED_SQL = (
+    "SELECT id FROM attempts INDEXED BY attempts_runner_state WHERE runner_id=? AND state='leased' "
+    "AND started_at IS NULL AND NOT coalesce(writes,0)>0 "
+    "AND NOT EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt_id=attempts.id AND e.kind='tool') "
+    "AND EXISTS (SELECT 1 FROM start_places p WHERE p.attempt_id=attempts.id AND p.managed=1 "
+    "AND (p.start_until IS NULL OR p.start_until<=?)) ORDER BY id"
+)
+
+
+def parked(c, runner_id):
+    """The turns computer `runner_id` was given and never started, nor has a place to start now: nothing of them has run,
+    so they can go back. One claimed by a runner that asks for no start place (no managed row) starts as it is claimed,
+    before the server hears of it, so it counts as running."""
+    return [r["id"] for r in c.execute(PARKED_SQL, (runner_id, stamp(now())))]
+
+
+def start_held(c, runner_id):
+    """Whether computer `runner_id` reports that memory or load holds its new starts (`start_places.computer_hold`). One
+    that sends no fresh reading is not: silence is `last_seen`'s."""
+    from .start_places import NOT_REPORTING, computer_hold
+
+    hold = computer_hold(c, runner_id, now())
+    return bool(hold) and hold[0] != NOT_REPORTING
+
+
+def held_up(c, runner_id, found, at):
+    """Whether computer `runner_id` is up and still starts none of the work waiting for it: its runner reports, memory or
+    load holds its starts (`start_held`, or a turn it was given waits for that with none running), and nothing runs
+    there. A turn, a compute job or a sign-in running there would be lost by a restart, and may be what holds it."""
+    from . import compute_jobs, runner_online
+
+    waiting = parked(c, runner_id)
+    if not waiting and not any(w.startswith("job:") for w in found["wants"]):
+        return False
+    if at - found["last_seen"] >= runner_online.ONLINE_SECONDS:
+        return False
+    out = c.execute(
+        "SELECT count(*) FROM attempts WHERE runner_id=? AND state IN ('leased','running')", (runner_id,)
+    ).fetchone()[0]
+    if out > len(waiting) or compute_jobs.busy(c, runner_id) or signin_live(c, runner_id, at):
+        return False
+    return start_held(c, runner_id) or bool(
+        c.execute(
+            "SELECT 1 FROM attempts a JOIN start_places p ON p.attempt_id=a.id WHERE a.runner_id=? "
+            "AND a.state='leased' AND p.wait_reason LIKE 'computer busy%' LIMIT 1",
+            (runner_id,),
+        ).fetchone()
+    )
+
+
+def _hold_noted(c, key, runner_id, at):
+    """The hold written down for machine `key` (`note_hold`) if it is this computer's and has not lapsed, else None."""
+    value = _stored_json(c, HELD_KEY + key)
+    try:
+        return value if value["runner"] == runner_id and at - value["seen"] < HELD_LAPSE else None
+    except (TypeError, KeyError):
+        return None
+
+
+def hold_due(c, key, runner_id, found, at):
+    """Whether `note_hold` has something to write: a hold new, over, or not written down for HELD_SEEN."""
+    if not found.get("held"):
+        return _stored_json(c, HELD_KEY + key) is not None
+    noted = _hold_noted(c, key, runner_id, at)
+    return noted is None or at - noted["seen"] >= HELD_SEEN
+
+
+def note_hold(c, key, runner_id, found, at):
+    """Write down that machine `key`'s computer holds its waiting work (`held_up`), kept since it was first seen, or
+    forget it: a hold that let go once starts over. Kept in the database, so a server restart does not lose it. The
+    machine is idle from the end of a hold, not from before it: the work that waited is about to start."""
+    if not found.get("held"):
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (HELD_KEY + key,))
+        save(c, key, active_at=at)
+        return
+    noted = _hold_noted(c, key, runner_id, at)
+    _put(c, HELD_KEY + key, {"since": noted["since"] if noted else at, "seen": at, "runner": runner_id})
 
 
 def runner_behind(c, runner_id):
@@ -2387,21 +2519,22 @@ def decide(current, found, at, idle_s):
     if booting and at >= current["enroll_by"]:
         return "delete", None  # its code expired unused: it can never enroll
     if on:
-        if offline_restart_ready(current, found, at):
+        if restart_ready(current, found, at):
             return "stop", None
         # Work queued for it that its runner has not taken yet is activity: stopping now would only start it again.
         # So is an update under way: stopping it would cut the update short, and the wake for it would be spent. A
-        # restart not back yet is not idle either: it has until its deadline (`restart_failed`) to check in.
+        # restart not back yet is not idle either: it has until its deadline (`restart_failed`) to check in. Nor is a
+        # machine whose computer holds the work waiting for it: a pause and a wake would restart it past the guard.
         last = max(found["activity"] or 0, current["active_at"] or 0, found["want_at"] or 0)
         restarting = current["problem"] == OFFLINE_RESTARTING
         settled = not found["turns"] and not found["updating"] and not booting and not restarting
         if settled and resizing(current):
             return "stop", None  # drained (`held`): the next start is at the size chosen
-        if settled and not current["always_on"] and at - last >= idle_s:
+        if settled and not current["always_on"] and not found.get("held") and at - last >= idle_s:
             return "stop", None
         if at - (current["heartbeat_at"] or 0) >= HEARTBEAT:
             return "heartbeat", None
-        return None, None
+        return None, (WEDGED if restart_spent(current, found, at) and current["problem"] in WEDGED_OVER else None)
     key, stuck = wake_for(current, found)
     if not key:
         # Woken for this once already, and nothing ran. A spent update flags nothing: no bot's work waits on it.
@@ -2416,36 +2549,72 @@ def decide(current, found, at, idle_s):
     return "start", None
 
 
-def offline_restart_ready(current, found, at):
-    """An own machine still up at HQ has gone silent while claimable queued work waits: stop it, and the work's wake
-    starts it again."""
+def restart_begun(current):
+    """Whether HQ was asked to start machine row `current` since the stop of its restart (`problem_at`)."""
+    stopped = epoch(current["problem_at"]) or 0
+    asked = max(current["woke_at"] or 0, current["start_asked_at"] or 0)
+    return asked >= stopped - 0.001  # a timestamp keeps microseconds, the clock more
+
+
+def restart_reason(current, found, at):
+    """Why running machine `current` cannot take the claimable work that has waited OFFLINE_RESTART_DELAY for it, or None:
+    OFFLINE_REASON for an own machine gone silent, WEDGED_REASON for an own machine or shared Base whose runner reports
+    but holds every start (`held_up`)."""
     if (
-        current["bot"] == SHARED
-        or current.get("placement", "own") != "own"
-        or current["state"] != "running"
+        current["state"] != "running"
         or not current["runner_id"]
+        or current["problem"] == OFFLINE_RESTARTING
         or resizing(current)
         or (current.get("stop_until") or 0) > at
-        or found["turns"]
         or found["updating"]
-        or not (found["want"] or "").startswith("job:")
+        or found["frozen"]
         or found.get("last_seen") is None
     ):
-        return False
-    restarted = found.get("restarted_at")
-    if restarted and (found["last_seen"] <= restarted or at - restarted < OFFLINE_RESTART_GAP):
-        return False  # the last restart has not brought it back, or was too recent: no loop
+        return None
+    own = current["bot"] != SHARED and current.get("placement", "own") == "own"
+    if found.get("held") and (own or shared_key(current["bot"])):
+        since = found.get("held_since")
+        return WEDGED_REASON if since is not None and at - since >= OFFLINE_RESTART_DELAY else None
+    if not own or found["turns"] or not (found["want"] or "").startswith("job:"):
+        return None
     waited_since = max(found["last_seen"], found["want_at"] or 0)
-    return at - waited_since >= OFFLINE_RESTART_DELAY
+    return OFFLINE_REASON if at - waited_since >= OFFLINE_RESTART_DELAY else None
 
 
-def reserve(c, settings, key, action, machine_id):
+def restart_ready(current, found, at):
+    """Whether machine `current` is restarted now: it cannot take its work (`restart_reason`), and its last restart, if
+    any, is OFFLINE_RESTART_GAP old and a turn has started there since: one that brought nothing back is no reason for
+    another."""
+    restarted = found.get("restarted_at")
+    if restarted and (not found.get("ran_since") or at - restarted < OFFLINE_RESTART_GAP):
+        return False
+    return restart_reason(current, found, at) is not None
+
+
+def restart_spent(current, found, at):
+    """Whether machine `current` was restarted, came back, and has started no turn since, yet needs a restart again: a
+    person looks, and its work goes elsewhere. It stays so while its computer still holds its starts, though the work
+    has gone and nothing waits there. One that never came back is `restart_failed`'s."""
+    restarted = found.get("restarted_at")
+    return bool(
+        restarted
+        and not found.get("ran_since")
+        and (found.get("last_seen") or 0) > restarted
+        and (restart_reason(current, found, at) or current["problem"] == WEDGED and found.get("holding"))
+    )
+
+
+def reserve(c, settings, key, action, machine_id, execution=None):
     """Hold machine `key` for a stop or delete (`action`) before HQ is asked, in the write transaction a claim also
     takes, so the two serialize: the row as it is now, or None to send nothing. `decide` must still say `action` on
     the facts read here, at the clock read here (a look's own clock may be minutes old by now: HQ's list and other
     machines' calls come first), and no attempt may be leased or running on its computer, whichever bot's: a claim
     that came first has its turn out, and one that comes after finds the reservation (`held`) and takes nothing. The
-    reservation lapses STOP_HOLD after this clock."""
+    reservation lapses STOP_HOLD after this clock.
+
+    A restart of a machine whose computer holds its starts (WEDGED_REASON) first hands back the turns it was given and
+    never started (`execution` does), here, so no claim comes between; and a restart says so from here on, whether or not
+    HQ answers the stop."""
     at = now()
     current = row(c, key)
     if not current or current["machine_id"] != machine_id:
@@ -2455,6 +2624,10 @@ def reserve(c, settings, key, action, machine_id):
         return None
     from . import compute_jobs
 
+    ready = action == "stop" and restart_ready(current, found, at)
+    restart = restart_reason(current, found, at) if ready else None
+    if restart == WEDGED_REASON and execution is not None:
+        give_back(c, execution, current["runner_id"])
     if current["runner_id"] and (
         c.execute(
             "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') LIMIT 1",
@@ -2463,11 +2636,26 @@ def reserve(c, settings, key, action, machine_id):
         or compute_jobs.busy(c, current["runner_id"])
     ):
         return None
-    save(c, key, stop_until=at + STOP_HOLD, start_asked_at=None)
+    # The work it was woken for never ran there: the wake key goes, so that work starts it again.
+    marked = {"problem": OFFLINE_RESTARTING, "problem_at": stamp(at), "wake_key": None} if restart else {}
+    save(c, key, stop_until=at + STOP_HOLD, start_asked_at=None, **marked)
     if action == "delete":
         current = count_enrollment_failure(c, key, machine_id)
         intend_delete(c, current, "never_enrolled")
-    return {**current, "stop_until": at + STOP_HOLD}
+    return {**current, **marked, "stop_until": at + STOP_HOLD, "restart": restart}
+
+
+def give_back(c, execution, runner_id):
+    """Hand back every turn computer `runner_id` was given and never started (`parked`): their work is queued again for
+    whichever computer takes it, and a runner that asks to start one is refused."""
+    return [
+        aid
+        for aid in parked(c, runner_id)
+        if execution.return_payer_claim(c, runner_id, aid, cancel_stopped=True, why=GIVEN_BACK)
+    ]
+
+
+GIVEN_BACK = "Its computer could not start it. It is queued again."
 
 
 RESIZE_HELD = "This cloud machine restarts at a new size once its turns finish. Its bots' work waits for it."
@@ -2681,6 +2869,7 @@ PROBLEMS = {
     "no_enroll": "Made, but it never connected to this server",
     "disk_full": "Disk nearly full",
     OFFLINE_RESTARTING: "Restarting",
+    WEDGED: "Restarted, but still can't start work",
     STALE_IMAGE: "New cloud machines start an old runner; HQ has been told",
 }
 
