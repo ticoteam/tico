@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_ambient_goals.py": {
+    "or-assert": 1
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_runner_entrypoint.py": {
+    "no-ephemeral-port-race": 1
+  }
+}

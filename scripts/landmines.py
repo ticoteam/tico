@@ -1384,6 +1384,561 @@ def duplicate_visibility_helpers(path, text):
     return sorted(lines)
 
 
+# Process-wide time_machine breaks the threaded TestClient event loop (L68: 8+ flaky PRs in Dec 2026).
+API_FIXTURE_ARGS = frozenset({"api", "client", "app"})
+
+
+def _arg_names(args):
+    return {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+
+
+def _uses_test_client(node):
+    if _arg_names(node.args) & API_FIXTURE_ARGS:
+        return True
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            fn = child.func
+            if (isinstance(fn, ast.Name) and fn.id == "TestClient") or (
+                isinstance(fn, ast.Attribute) and fn.attr == "TestClient"
+            ):
+                return True
+    return False
+
+
+def time_machine_with_api(path, text):
+    """Lines where a test/fixture mixes process-wide time_machine with an API TestClient fixture (L68)."""
+    if "time_machine" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not _uses_test_client(node):
+            continue
+        tm_calls = []
+        for child in ast.walk(node):
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                recv = child.func.value
+                if (
+                    isinstance(recv, ast.Name)
+                    and recv.id == "time_machine"
+                    and child.func.attr
+                    in (
+                        "travel",
+                        "move_to",
+                    )
+                ):
+                    tm_calls.append(child.lineno)
+        if tm_calls:
+            lines.extend(tm_calls)
+        elif "time_machine" in _arg_names(node.args):
+            lines.append(node.lineno)
+    return sorted(set(lines))
+
+
+# Rust tests must write executable scripts with crate::util::write_script to avoid ETXTBSY flakes (L30).
+RUST_SCRIPT_WRITE = re.compile(r"\b(?:fs::write|File::create|OpenOptions::new)\b")
+RUST_SET_PERMS = re.compile(r"\bset_permissions\b")
+RUST_TEST_ATTR = re.compile(r"^\s*#\[(?:cfg\(test\)|(?:tokio::)?test\b)")
+
+
+def rust_test_script_scope(path):
+    return path.startswith("runner-rs/src/") and path.endswith(".rs") and path != "runner-rs/src/util.rs"
+
+
+def rust_test_script_writes(path, text):
+    """Lines where runner-rs test code pairs fs::write/File::create with set_permissions instead of write_script."""
+    if "set_permissions" not in text:
+        return []
+    is_test_file = path.endswith("tests.rs") or "/tests/" in path
+    in_test = is_test_file
+    test_depth = 0
+    brace_depth = 0
+    saw_test_attr = False
+    recent_write_line = -999
+    hits = []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = re.sub(r"//.*", "", raw)
+        if RUST_TEST_ATTR.match(line):
+            saw_test_attr = True
+        opens = line.count("{")
+        closes = line.count("}")
+        if saw_test_attr and opens > 0:
+            if not in_test:
+                in_test = True
+                test_depth = brace_depth
+            saw_test_attr = False
+        brace_depth += opens - closes
+        if in_test:
+            if RUST_SCRIPT_WRITE.search(line) and "write_script" not in line:
+                recent_write_line = lineno
+            if RUST_SET_PERMS.search(line) and (lineno - recent_write_line) <= 25:
+                hits.append(lineno)
+            if not is_test_file and brace_depth <= test_depth and closes > 0:
+                in_test = False
+    return hits
+
+
+# Multiline regexes with `^\s*` or `^\s+` cross newlines and backtrack quadratically on long input (PR #7242).
+RE_CALLS = frozenset({"compile", "search", "match", "sub", "subn", "finditer", "findall", "fullmatch", "split"})
+INLINE_MULTILINE = re.compile(r"\(\?[a-zA-Z]*m[a-zA-Z]*[:)]")
+BOL_WHITESPACE = re.compile(r"(?:^|[|()])\^\\s[*+]")
+
+
+def py_shipped_scope(path):
+    return path.startswith(("backend/", "clients/", "scripts/", "setup/")) and py_prod(path)
+
+
+def _const_str(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _const_str(node.left), _const_str(node.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _has_multiline_flag(node):
+    for child in ast.walk(node):
+        if isinstance(child, ast.Attribute) and child.attr in ("MULTILINE", "M"):
+            return True
+    return False
+
+
+def multiline_bol_whitespace_regexes(path, text):
+    """Shipped Python regex calls combining MULTILINE with ^\\s* or ^\\s+ (use ^[^\\S\\n]* instead)."""
+    if "\\s" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "re" and node.func.attr in RE_CALLS):
+            continue
+        if not node.args:
+            continue
+        pat = _const_str(node.args[0])
+        if not pat or "^\\s" not in pat:
+            continue
+        multiline = bool(INLINE_MULTILINE.search(pat))
+        if not multiline:
+            flag_nodes = [*node.args[1:], *(kw.value for kw in node.keywords if kw.arg == "flags")]
+            multiline = any(_has_multiline_flag(fn) for fn in flag_nodes)
+        if multiline and BOL_WHITESPACE.search(pat):
+            hits.append(node.lineno)
+    return sorted(set(hits))
+
+
+# Top-level `assert A or B` hides which outcome happened (L32).
+def or_asserts(path, text):
+    if " or " not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assert) and isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.Or)
+    )
+
+
+# Exact count assertions should not use integer tolerances `assert abs(...) <= N` (L27).
+def count_tolerances(path, text):
+    if "abs(" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        for sub in ast.walk(node.test):
+            if (
+                isinstance(sub, ast.Compare)
+                and len(sub.ops) == 1
+                and isinstance(sub.ops[0], (ast.Lt, ast.LtE))
+                and isinstance(sub.left, ast.Call)
+                and isinstance(sub.left.func, ast.Name)
+                and sub.left.func.id == "abs"
+                and isinstance(sub.comparators[0], ast.Constant)
+                and type(sub.comparators[0].value) is int
+                and sub.comparators[0].value >= 1
+            ):
+                hits.append(node.lineno)
+                break
+    return sorted(set(hits))
+
+
+# Every pytest skip/skipif/xfail and Rust #[ignore] must carry a non-empty reason (L34).
+SKIP_MARKS = frozenset({"skip", "skipif", "xfail"})
+RUST_BARE_IGNORE = re.compile(r"^\s*#\[ignore\]\s*(?://.*)?$")
+
+
+def unreasoned_skip_scope(path):
+    return py_test(path) or (path.startswith(("runner-rs/", "relay-rs/")) and path.endswith(".rs"))
+
+
+def _has_nonempty_reason(call):
+    for kw in call.keywords:
+        if kw.arg == "reason":
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                return bool(kw.value.value.strip())
+            return True  # dynamic non-empty reason expression
+    return False
+
+
+def _is_pytest_mark_skip(node):
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in SKIP_MARKS
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "mark"
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id == "pytest"
+    )
+
+
+def unreasoned_skips(path, text):
+    if path.endswith(".rs"):
+        if "#[ignore]" not in text:
+            return []
+        return [i for i, line in enumerate(text.splitlines(), 1) if RUST_BARE_IGNORE.match(line)]
+    if "pytest.mark." not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+    called_marks = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _is_pytest_mark_skip(node.func):
+            called_marks.add(id(node.func))
+            if not _has_nonempty_reason(node):
+                hits.append(node.lineno)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and _is_pytest_mark_skip(node) and id(node) not in called_marks:
+            hits.append(node.lineno)
+    return sorted(set(hits))
+
+
+# Shipped code must not branch on PYTEST_CURRENT_TEST.
+def env_sniff_scope(path):
+    return path.startswith(("backend/", "clients/", "runner_support/", "setup/", "docker/")) and py_prod(path)
+
+
+def env_sniffs(path, text):
+    if "PYTEST_CURRENT_TEST" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    return sorted(
+        {
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and "PYTEST_CURRENT_TEST" in node.value
+        }
+    )
+
+
+# A deadline poll loop (`while time.monotonic() < deadline:`) must fail loudly if the deadline expires (L02).
+def _is_deadline_while(node):
+    if not isinstance(node, ast.While) or not isinstance(node.test, ast.Compare):
+        return False
+    text = ast.unparse(node.test)
+    return "deadline" in text and ("monotonic" in text or "perf_counter" in text or "time(" in text)
+
+
+def _has_failure_or_assert(stmts):
+    for stmt in stmts:
+        for sub in ast.walk(stmt):
+            if isinstance(sub, (ast.Assert, ast.Raise, ast.Return)):
+                return True
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "fail":
+                return True
+    return False
+
+
+def silent_deadline_polls(path, text):
+    if "deadline" not in text or "while " not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+
+    def check_block(stmts):
+        for idx, stmt in enumerate(stmts):
+            if _is_deadline_while(stmt):
+                if not _has_failure_or_assert(stmt.orelse) and not _has_failure_or_assert(stmts[idx + 1 : idx + 4]):
+                    hits.append(stmt.lineno)
+            for field_name in ("body", "orelse", "finalbody"):
+                sub = getattr(stmt, field_name, None)
+                if isinstance(sub, list):
+                    check_block(sub)
+            for handler in getattr(stmt, "handlers", ()):
+                check_block(handler.body)
+
+    check_block(tree.body)
+    return sorted(set(hits))
+
+
+# Binding port 0 and closing the socket to pick a free port races across parallel pytest workers (#2535, #2856).
+def _is_port_zero_bind(node):
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "bind"):
+        return False
+    if len(node.args) != 1 or not isinstance(node.args[0], ast.Tuple) or len(node.args[0].elts) != 2:
+        return False
+    port = node.args[0].elts[1]
+    return isinstance(port, ast.Constant) and port.value == 0
+
+
+def ephemeral_port_races(path, text):
+    if "getsockname" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With):
+            sock_vars = [
+                item.optional_vars.id
+                for item in node.items
+                if isinstance(item.optional_vars, ast.Name)
+                and isinstance(item.context_expr, ast.Call)
+                and (
+                    (isinstance(item.context_expr.func, ast.Attribute) and item.context_expr.func.attr == "socket")
+                    or (isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == "socket")
+                )
+            ]
+            if not sock_vars:
+                continue
+            bind_lines = [sub.lineno for sub in ast.walk(node) if isinstance(sub, ast.Call) and _is_port_zero_bind(sub)]
+            has_getsockname = any(
+                isinstance(sub, ast.Attribute) and sub.attr == "getsockname" for sub in ast.walk(node)
+            )
+            if not (bind_lines and has_getsockname):
+                continue
+            sock_used_as_server = False
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if (
+                        isinstance(sub.func, ast.Attribute)
+                        and isinstance(sub.func.value, ast.Name)
+                        and sub.func.value.id in sock_vars
+                        and sub.func.attr in ("accept", "recv", "recvfrom", "send", "sendall", "connect")
+                    ):
+                        sock_used_as_server = True
+                        break
+                    if any(isinstance(a, ast.Name) and a.id in sock_vars for a in sub.args) or any(
+                        isinstance(kw.value, ast.Name) and kw.value.id in sock_vars for kw in sub.keywords
+                    ):
+                        sock_used_as_server = True
+                        break
+            if not sock_used_as_server:
+                hits.extend(bind_lines)
+
+    def check_block(stmts):
+        for idx, stmt in enumerate(stmts):
+            names = [
+                sub.func.value.id
+                for sub in ast.walk(stmt)
+                if isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "getsockname"
+                and isinstance(sub.func.value, ast.Name)
+            ]
+            if names:
+                for nxt in stmts[idx + 1 : idx + 3]:
+                    closed = {
+                        sub.func.value.id
+                        for sub in ast.walk(nxt)
+                        if isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Attribute)
+                        and sub.func.attr == "close"
+                        and isinstance(sub.func.value, ast.Name)
+                    }
+                    if closed & set(names):
+                        hits.append(nxt.lineno)
+                        break
+            for field_name in ("body", "orelse", "finalbody"):
+                sub = getattr(stmt, field_name, None)
+                if isinstance(sub, list):
+                    check_block(sub)
+            for handler in getattr(stmt, "handlers", ()):
+                check_block(handler.body)
+
+    check_block(tree.body)
+    return sorted(set(hits))
+
+
+# web/e2e/ browser journeys: avoid fixed sleeps, networkidle, force: true, and screenshots without animations disabled (L53).
+E2E_BAD = re.compile(r"\bwaitForTimeout\(|\bnetworkidle\b|\bforce\s*:\s*true\b")
+E2E_SCREENSHOT = re.compile(r"\.screenshot\s*\(")
+
+
+def e2e_ts_scope(path):
+    return path.startswith("web/e2e/") and path.endswith((".ts", ".js"))
+
+
+def e2e_landmines(path, text):
+    lines = script_lines(text)
+    hits = [i for i, line in enumerate(lines, 1) if E2E_BAD.search(line)]
+    joined = "\n".join(lines)
+    for m in E2E_SCREENSHOT.finditer(joined):
+        depth, i, n = 1, m.end(), len(joined)
+        while i < n and depth > 0:
+            if joined[i] == "(":
+                depth += 1
+            elif joined[i] == ")":
+                depth -= 1
+            i += 1
+        call_args = joined[m.end() : i]
+        if "animations" not in call_args:
+            hits.append(joined.count("\n", 0, m.start()) + 1)
+    return sorted(set(hits))
+
+
+# Tests must read time through an application clock seam (H.now, clock fixture, time_machine) rather than
+# bare datetime.now()/time.time(), which flakes across midnight, minute, or month boundaries (L04).
+CLOCK_SEAM_NAMES = frozenset({"time_machine", "monkeypatch", "clock", "now", "fake_clock"})
+
+
+def _has_clock_seam(func_node):
+    if _arg_names(func_node.args) & CLOCK_SEAM_NAMES:
+        return True
+    for child in ast.walk(func_node):
+        if isinstance(child, ast.Name) and child.id in ("time_machine", "H"):
+            return True
+        if isinstance(child, ast.Attribute) and child.attr in ("now", "travel", "move_to"):
+            if isinstance(child.value, ast.Name) and child.value.id in ("H", "time_machine"):
+                return True
+    return False
+
+
+def unseamed_clocks(path, text):
+    """Lines where a test_* function calls bare datetime.now/utcnow or time.time without a clock seam (L04)."""
+    if "datetime.now" not in text and "datetime.utcnow" not in text and "time.time" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test_"):
+            continue
+        if _has_clock_seam(node):
+            continue
+        for child in ast.walk(node):
+            if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)):
+                continue
+            recv = child.func.value
+            if isinstance(recv, ast.Name) and (
+                (recv.id == "datetime" and child.func.attr in ("now", "utcnow"))
+                or (recv.id == "time" and child.func.attr == "time")
+            ):
+                hits.append(child.lineno)
+    return sorted(set(hits))
+
+
+# Harnesses must lead their own session (setsid / new_group), never just a process group via setpgid (L71, #7336).
+SETPGID_RE = re.compile(r"\bsetpgid\b")
+
+
+def runner_hosts_scope(path):
+    return path.startswith("runner-rs/src/hosts/") and path.endswith(".rs")
+
+
+def setpgid_in_hosts(path, text):
+    if "setpgid" not in text:
+        return []
+    hits = []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = re.sub(r"//.*", "", raw)
+        if SETPGID_RE.search(line):
+            hits.append(lineno)
+    return hits
+
+
+# Every deleted test function since --base must be named in a branch commit message with why it went (L12).
+def _test_def_names(path, source):
+    if not source:
+        return set()
+    if path.endswith(".py") and py_test(path):
+        tree = parsed(source)
+        if tree is None:
+            return set()
+        return {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        }
+    return set()
+
+
+def deleted_test_reasons(root, ref):
+    """Fail when a test_* function deleted since merge-base(HEAD, ref) is not named in any commit message (L12)."""
+    try:
+        fork = subprocess.check_output(
+            ["git", "merge-base", "HEAD", ref],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except subprocess.CalledProcessError:
+        fork = ref
+    try:
+        changed = subprocess.check_output(
+            ["git", "diff", "--name-only", "--diff-filter=MD", fork, "HEAD", "--", "*.py"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).splitlines()
+    except subprocess.CalledProcessError:
+        return []
+    deleted = []
+    for path in changed:
+        if not py_test(path):
+            continue
+        old_text = baseline_files.show_at(root, fork, path) or ""
+        new_file = root / path
+        new_text = new_file.read_text(encoding="utf-8", errors="replace") if new_file.is_file() else ""
+        old_names = _test_def_names(path, old_text)
+        new_names = _test_def_names(path, new_text)
+        for name in sorted(old_names - new_names):
+            deleted.append((path, name))
+    if not deleted:
+        return []
+    try:
+        messages = subprocess.check_output(
+            ["git", "log", f"{fork}..HEAD", "--format=%B"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        return []
+    problems = []
+    for path, name in deleted:
+        if name not in messages:
+            problems.append(
+                f"deleted-test-reason: {path} deleted `{name}` without naming it in a commit message. "
+                f"Name each deleted test in the commit body with why it went and what is now unchecked. "
+                f"See {LESSONS}#L12."
+            )
+    return problems
+
+
 @dataclass
 class Rule:
     id: str
@@ -1717,6 +2272,130 @@ RULES = [
         "backend/visibility/ or backend/teammate_access.py; give domain-specific permission helpers a "
         "domain-qualified name (e.g. `is_finance_admin`) instead of shadowing `is_admin`.",
         find=duplicate_visibility_helpers,
+    ),
+    Rule(
+        "no-time-machine-with-api",
+        "ratchet",
+        py_test,
+        [],
+        "Process-wide time_machine breaks the threaded TestClient event loop. Control the application clock seam "
+        "(patch H.now or the module's clock helper) and leave the event loop on real time.",
+        "L68",
+        find=time_machine_with_api,
+    ),
+    Rule(
+        "rust-test-script-write",
+        "ratchet",
+        rust_test_script_scope,
+        [],
+        "Write test scripts with crate::util::write_script instead of fs::write + set_permissions. Holding a script "
+        "open for writing while another test forks causes ETXTBSY flakes.",
+        "L30",
+        find=rust_test_script_writes,
+    ),
+    Rule(
+        "no-multiline-bol-whitespace-regex",
+        "ratchet",
+        py_shipped_scope,
+        [],
+        "A multiline regex with ^\\s* or ^\\s+ crosses line breaks and backtracks quadratically on long input "
+        "(ReDoS). Match horizontal whitespace with ^[^\\S\\n]* instead.",
+        find=multiline_bol_whitespace_regexes,
+    ),
+    Rule(
+        "or-assert",
+        "ratchet",
+        py_test,
+        [],
+        "An assertion with top-level 'or' passes on either outcome and hides which one the code took. Assert the "
+        "single expected outcome.",
+        "L32",
+        find=or_asserts,
+    ),
+    Rule(
+        "count-tolerance",
+        "ratchet",
+        py_test,
+        [],
+        "A tolerance on an exact count (`assert abs(...) <= N`) hides drift. Pin the test input so the count is exact.",
+        "L27",
+        find=count_tolerances,
+    ),
+    Rule(
+        "no-unreasoned-skip",
+        "ratchet",
+        unreasoned_skip_scope,
+        [],
+        "Every skip, skipif, xfail, or Rust #[ignore] must carry a non-empty reason naming what is missing "
+        "(reason='...' or #[ignore = '...']). Never silently skip a test.",
+        "L34",
+        find=unreasoned_skips,
+    ),
+    Rule(
+        "no-env-sniff",
+        "ban",
+        env_sniff_scope,
+        [],
+        "Shipped product code must not check PYTEST_CURRENT_TEST to alter behavior for tests. Pass the dependency "
+        "or configuration setting in explicitly.",
+        find=env_sniffs,
+    ),
+    Rule(
+        "no-silent-deadline-poll",
+        "ban",
+        py_test,
+        [],
+        "A deadline wait loop (`while time.monotonic() < deadline:`) that exits silently masks hangs and flakes. "
+        "Assert the awaited condition or call pytest.fail(...) when the deadline expires.",
+        "L02",
+        find=silent_deadline_polls,
+    ),
+    Rule(
+        "no-ephemeral-port-race",
+        "ratchet",
+        py_test,
+        [],
+        "Binding port 0 inside `with socket.socket(...)` and closing it to pick a free port races with parallel "
+        "pytest workers (TOCTOU). Pass port 0 directly to the server or keep the bound socket open.",
+        find=ephemeral_port_races,
+    ),
+    Rule(
+        "no-e2e-wait-or-animated-screenshot",
+        "ratchet",
+        e2e_ts_scope,
+        [],
+        "Avoid waitForTimeout, networkidle, force: true, and screenshots without `animations: 'disabled'` in "
+        "web/e2e/. Wait for the UI state and pass `animations: 'disabled'` on settled screenshots.",
+        "L53",
+        find=e2e_landmines,
+    ),
+    Rule(
+        "unseamed-clock",
+        "ratchet",
+        py_test,
+        [],
+        "Control the application clock seam (patch H.now or a module clock helper) instead of reading the real "
+        "wall clock (`datetime.now()`, `time.time()`) directly in a test.",
+        "L04",
+        find=unseamed_clocks,
+    ),
+    Rule(
+        "no-setpgid-in-runner-hosts",
+        "ban",
+        runner_hosts_scope,
+        [],
+        "Use `setsid` (via `hosts::new_group`) instead of `setpgid` in runner-rs/src/hosts/: a separate process "
+        "group alone leaves the harness in the runner's session so another turn's cleanup can kill it.",
+        "L71",
+        find=setpgid_in_hosts,
+    ),
+    Rule(
+        "deleted-test-reason",
+        "ban",
+        lambda _path: False,
+        [],
+        "Name each deleted test in the commit body with why it went and what is now unchecked.",
+        "L12",
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}
@@ -2089,6 +2768,7 @@ def check(base):
             baseline, base_baseline, rules_at(base), renames, moved_imports(ROOT, base, renames, sorted(importers))
         )
         problems += new_hubdb_defs(ROOT, base)
+        problems += deleted_test_reasons(ROOT, base)
     problems += check_lessons()
     return problems
 

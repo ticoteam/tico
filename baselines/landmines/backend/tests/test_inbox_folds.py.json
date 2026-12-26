@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_inbox_folds.py": {
+    "unseamed-clock": 1
+  }
+}

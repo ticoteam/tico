@@ -1,0 +1,5 @@
+{
+  "setup/tests/test_env_example.py": {
+    "or-assert": 1
+  }
+}

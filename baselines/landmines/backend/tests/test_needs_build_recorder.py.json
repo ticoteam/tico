@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_needs_build_recorder.py": {
+    "unseamed-clock": 6
+  }
+}

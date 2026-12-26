@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_connect_github.py": {
+    "or-assert": 1
+  }
+}

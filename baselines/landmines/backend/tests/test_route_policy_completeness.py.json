@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_route_policy_completeness.py": {
+    "or-assert": 1
+  }
+}

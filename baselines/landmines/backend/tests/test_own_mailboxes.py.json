@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_own_mailboxes.py": {
+    "no-time-machine-with-api": 2
+  }
+}

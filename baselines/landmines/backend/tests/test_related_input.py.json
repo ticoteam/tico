@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_related_input.py": {
+    "no-time-machine-with-api": 1,
+    "or-assert": 1
+  }
+}

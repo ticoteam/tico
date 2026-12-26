@@ -1,0 +1,6 @@
+{
+  "runner-rs/src/turn_users.rs": {
+    "no-unreasoned-skip": 1,
+    "rust-test-script-write": 4
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_replication.py": {
+    "or-assert": 2,
+    "unseamed-clock": 2
+  }
+}
