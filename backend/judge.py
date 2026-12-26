@@ -303,9 +303,10 @@ def over_spend_cap(c, settings, at=None, *, gate: bool = False):
     return spent, limit
 
 
-# Calls in flight in this process, as USD reserved for them: a request or batch thread that checks the cap counts
-# what the others have started and not yet written down.
-_METER, _RESERVED = threading.Lock(), {0: 0.0}
+# Keep in-flight reservations in whole millionths of a dollar, the precision of cost_usd. Overlapping calls
+# can release in any order without leaving a floating-point residue in the process-wide balance.
+_MICRO_USD_PER_USD = 1_000_000
+_METER, _RESERVED = threading.Lock(), {0: 0}
 
 
 def reservation(settings, models, state, questions):
@@ -335,12 +336,14 @@ def metered(store, models, state, questions, label, call, *, gate: bool = False,
     settings = store.settings
     with store.read() as c:
         cap = spend_limit(c, settings, gate=gate)
-    reserved = reservation(settings, models, state, questions) if cap > 0 and not free else 0.0
+    reserved = (
+        round(reservation(settings, models, state, questions) * _MICRO_USD_PER_USD) if cap > 0 and not free else 0
+    )
     with _METER:
         if cap > 0:
             with store.read() as c:
                 spent = spent_this_month(c)
-            if spent + _RESERVED[0] + reserved > cap:
+            if spent + (_RESERVED[0] + reserved) / _MICRO_USD_PER_USD > cap:
                 _skip(
                     "every caller", f"the month's decision spend ${spent:.2f} leaves no room under the ${cap:.2f} cap"
                 )
@@ -362,7 +365,7 @@ def metered(store, models, state, questions, label, call, *, gate: bool = False,
         return {**result, "cost_usd": _spend(store, label, paid + [result], state, questions)}
     finally:
         with _METER:
-            _RESERVED[0] = max(0.0, _RESERVED[0] - reserved)
+            _RESERVED[0] -= reserved
 
 
 def _spend(store, label, attempts, state, questions):
