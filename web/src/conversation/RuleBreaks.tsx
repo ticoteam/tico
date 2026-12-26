@@ -76,7 +76,7 @@ export function RuleCheck({ b, onChange, shown, onShow }: { b: RuleBreak; onChan
   if (collapsible && !expanded) {
     return (
       <div ref={boxRef} className="rule-check is-compact" role="group" aria-label="Rule check" data-target={`rule-break:${b.id}`}>
-        <div className="rule-check-compact">
+        <div className="rule-check-acts">
           <span className="rule-check-line">May break a rule</span>
           <button
             type="button"

@@ -1029,16 +1029,27 @@ describe('scrolled up', () => {
 
   it('breaks same-sender message grouping at 15 minutes and on missing or reversed timestamps', async () => {
     serve(() => ({ status: 200, body: {} }));
-    seed([
-      { ...msg(1, 'bot:qa', 'First'), created_at: '2026-10-12T10:00:00Z' },
-      { ...msg(2, 'bot:qa', 'Within burst'), created_at: '2026-10-12T10:14:59Z' },
-      { ...msg(3, 'bot:qa', 'Exact cutoff'), created_at: '2026-10-12T10:29:59Z' },
-      { ...msg(4, 'bot:qa', 'Hours later'), created_at: '2026-10-12T14:43:00Z' },
-      { ...msg(5, 'bot:qa', 'Reversed time'), created_at: '2026-10-12T14:40:00Z' },
-      { ...msg(6, 'bot:qa', 'Missing time'), created_at: undefined },
-    ]);
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    queryClient.setQueryData(key, {
+      pages: [
+        {
+          messages: [
+            { ...msg(1, 'bot:qa', 'First'), created_at: '2026-10-12T10:00:00Z' },
+            { ...msg(2, 'bot:qa', 'Within burst'), created_at: '2026-10-12T10:14:59Z' },
+            { ...msg(3, 'bot:qa', 'Exact cutoff'), created_at: '2026-10-12T10:29:59Z' },
+            { ...msg(4, 'bot:qa', 'Hours later'), created_at: '2026-10-12T14:43:00Z' },
+            { ...msg(5, 'bot:qa', 'Reversed time'), created_at: '2026-10-12T14:40:00Z' },
+            { ...msg(6, 'bot:qa', 'Missing time'), created_at: undefined },
+          ],
+          next_cursor: null,
+          read_marks: { [T]: 10 },
+        },
+      ],
+      pageParams: [null],
+    });
     show();
     await settle();
+    expect(document.querySelector('.day.is-new')).toBeNull();
     const row = (id: string) => document.querySelector(`[data-target="message:${id}"]`)!;
     expect(row('m1').classList.contains('is-cont')).toBe(false);
     expect(row('m2').classList.contains('is-cont')).toBe(true);
