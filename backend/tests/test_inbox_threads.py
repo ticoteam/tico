@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from backend import hubdb as H
+from backend import inbox
 from backend import inbox_cache
 from backend import inbox_threads as IT
 from backend import thread_rail as R
@@ -1381,3 +1382,180 @@ def test_unread_dm_surfaces_older_readable_message_behind_hidden_newest_message(
     with api.app.state.store.read_transaction() as c:
         v = threads.viewer(api.app.state.auth, api.app.state.auth.identity_for_actor(c, "human:cara"))
         assert dm in IT._unread_dms(c, v)
+
+
+def test_mentions_mode_pipeline_task_keeps_later_replies_and_board_pipeline_for_ranking(api):
+    """A mentions-mode pipeline task thread keeps its mention_versions item_version while preserving later task
+    replies for clarity/rewrites (unlike a mentions-mode Slack channel, which drops unrelated top-level chatter),
+    and passes its board pipeline name to rank-only score_input without leaking private fields in public output."""
+    setup_attempt(api, "finance")
+    post(api, "pipelines/releases", {"name": "Releases", "prefix": "R", "stages": [{"id": "check", "name": "Check"}]})
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ana", "Hotfix 1.2", "Details.", "bot:finance", pipeline="releases", lint=False)
+        gen = H.task_create(c, "human:ana", "General ask", "Details.", "bot:finance", lint=False)
+        ch = threads.create(c, "human:ana", audience="company", title="#ops")["id"]
+        now = H.now()
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-ops',?,'#ops','C000999999','ops','active','human:ana',?,?)",
+            (ch, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-ops',?,?,1,'live','manual',?,?)",
+            (ch, "human:ana", now, now),
+        )
+    task_root = made["conversation_id"]
+    gen_root = gen["conversation_id"]
+    asked = say(api, task_root, "@ana approve hotfix 1.2?", actor="bot:finance")
+    say(api, task_root, "Live in production since 03:30 UTC.", actor="bot:finance")
+    say(api, gen_root, "@ana quick check on general task?", actor="bot:finance")
+    say(api, ch, "@ana check ops alert", actor="human:ben")
+    say(api, ch, "Unrelated channel chatter", actor="human:ben")
+
+    with api.app.state.store.read_transaction() as c:
+        who = api.app.state.auth.identity_for_actor(c, "human:ana")
+        cards, _, _ = IT.items(c, api.app.state.auth, who)
+        by_tid = {cd["thread_id"]: cd for cd in cards}
+        tcard = by_tid[task_root]
+        assert tcard["item_version"] == str(asked["seq"])
+        assert tcard["_clarity_replies"] == [("other", "Live in production since 03:30 UTC.")]
+        assert "_clarity_replies" not in by_tid[ch], "Slack top-level chatter stays excluded"
+
+        rank_in = inbox.score_input(tcard, set(), include_clarity=True, include_board=True)
+        assert rank_in["pipeline"] == "Releases"
+        assert rank_in["replies"] == [{"from": "other", "text": "Live in production since 03:30 UTC."}]
+        assert "pipeline" not in inbox.score_input(tcard, set()), "folds/tidy input stays unchanged"
+        assert "pipeline" not in inbox.score_input(by_tid[gen_root], set(), include_board=True), (
+            "General is not a board"
+        )
+
+    public_items = {i["thread_id"]: i for i in get(api, "inbox?lane=threads", token="ana-test")["items"]}
+    assert not any(k.startswith("_") for k in public_items[task_root])
+
+
+def test_extra_on_tasks_mentions_mode_root_matches_readable_version_and_marks_done(api, monkeypatch):
+    """An unwalked mentions-mode pipeline task entering via `extra` (`on_tasks`) uses `mention_versions` (matching
+    `readable_version` so marking Done at `item_version` succeeds) while `_mine_last` still reads raw activity."""
+    setup_attempt(api, "finance")
+    post(api, "pipelines/releases", {"name": "Releases", "prefix": "R", "stages": [{"id": "check", "name": "Check"}]})
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ben", "Hotfix 1.3", "Details.", "bot:finance", pipeline="releases", lint=False)
+    task_root = made["conversation_id"]
+    asked = say(api, task_root, "@ana approve hotfix 1.3?", actor="bot:finance")
+    say(api, task_root, "Live in production.", actor="bot:finance")
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM thread_followers WHERE thread_id=? AND actor='human:ana'", (task_root,))
+
+    monkeypatch.setattr(IT.R, "_walk", lambda *a, **k: iter(()))
+    card = lane(api)[0][task_root]
+    assert card["item_version"] == str(asked["seq"])
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": card["item_ref"], "state": "done", "expected_version": card["item_version"]},
+        token="ana-test",
+    )
+    assert task_root not in lane(api)[0]
+
+
+def test_non_mention_pipeline_reply_invalidates_cached_hide_in_inbox_count(api, monkeypatch):
+    """Astra S1: a non-mention reply on a mentions-mode pipeline task thread changes its clarity input without moving
+    `item_version` (the mark version). `GET /api/v2/inbox/count` must still see the rank-version change and stop
+    reapplying the stale cached Hide."""
+    setup_attempt(api, "finance")
+    post(api, "pipelines/releases", {"name": "Releases", "prefix": "R", "stages": [{"id": "check", "name": "Check"}]})
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ana", "Hotfix 1.5", "Details.", "bot:finance", pipeline="releases", lint=False)
+        c.execute(
+            "INSERT OR REPLACE INTO preferences(actor,key,value,updated_at) VALUES ('human:ana',?,?,?)",
+            (inbox.RULES_PREF, json.dumps({"text": "Hide resolved updates", "rewrite": {"enabled": True}}), H.now()),
+        )
+    task_root = made["conversation_id"]
+    asked = say(api, task_root, "@ana approve hotfix 1.5?", actor="bot:finance")
+    say(api, task_root, "Resolved and live.", actor="bot:finance")
+
+    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: object())
+
+    def fake_rank(store, person, rules, wanted, engine, **kw):
+        verdicts = {}
+        for w in wanted:
+            key = inbox_cache.key_of(
+                person, rules, w.item_ref, w.state, include_clarity=bool(kw.get("include_clarity"))
+            )
+            replies = " ".join(r["text"] for r in w.state.get("replies") or ())
+            v = (
+                inbox_cache.Verdict(0.2, 0.1, 0.95)
+                if "Still need" not in replies
+                else inbox_cache.Verdict(2.5, 0.9, 0.05)
+            )
+            inbox_cache.CACHE.lookup(key, True, item_version=w.cache_version or w.item_version)
+            inbox_cache.CACHE.land(key, v)
+            verdicts[w.item_ref] = v
+        return inbox_cache.Ranking(verdicts, "rules", False)
+
+    monkeypatch.setattr(inbox_cache, "rank", fake_rank)
+    first_list = get(api, "inbox?lane=threads", token="ana-test")
+    assert first_list["counts"]["lanes"]["threads"] == 0 and first_list["counts"]["hidden"] == 1
+    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == 0
+
+    say(api, task_root, "Still need your approval on rollback.", actor="bot:finance")
+    count = get(api, "inbox/count", token="ana-test")
+    assert count["lanes"]["threads"] == 1 and count["hidden"] == 0, "stale Hide must not survive a new task reply"
+    listed = {i["thread_id"]: i for i in get(api, "inbox?lane=threads", token="ana-test")["items"]}
+    assert listed[task_root]["item_version"] == str(asked["seq"]), "mark version stays at the @"
+
+
+def test_woken_snooze_on_mentions_mode_slack_channel_ignores_unrelated_channel_chatter(api):
+    """Neon S1: a woken snooze on a mentions-mode Slack channel entering via `extra` must not be hidden as 'You wrote
+    last' just because the person wrote an unrelated top-level message in the channel."""
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        ch = threads.create(c, "human:ana", audience="company", title="#ops-snooze")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-ops-sn',?,'#ops-snooze','C000777777','ops-snooze','active','human:ana',?,?)",
+            (ch, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-ops-sn',?,?,1,'live','manual',?,?)",
+            (ch, "human:ana", now, now),
+        )
+    asked = say(api, ch, "@ana check this alert", actor="human:ben")
+    future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": "thread:" + ch, "state": "snoozed", "until": future, "expected_version": str(asked["seq"])},
+        token="ana-test",
+    )
+    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE inbox_marks SET until=? WHERE item_ref=?", (past, "thread:" + ch))
+    say(api, ch, "Unrelated top-level channel post", actor="human:ana")
+    assert ch in lane(api)[0], "woken snooze returns to main despite unrelated top-level channel message"
+
+
+def test_opted_in_done_notice_on_mentions_mode_pipeline_task_marks_done_without_409(api):
+    """Astra S2: an opted-in Done notice (`told_extra`) on a finished mentions-mode pipeline task that had an earlier
+    @mention uses raw activity consistently across list, `readable_version`, and `PUT /inbox/marks`."""
+    setup_attempt(api, "finance")
+    post(api, "pipelines/releases", {"name": "Releases", "prefix": "R", "stages": [{"id": "check", "name": "Check"}]})
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ben", "Hotfix 1.6", "Details.", "bot:finance", pipeline="releases", lint=False)
+        c.execute(
+            "INSERT INTO task_notify_done(task_id,actor,created_at) VALUES (?, 'human:ana', ?)", (made["id"], H.now())
+        )
+    task_root = made["conversation_id"]
+    asked = say(api, task_root, "@ana approve hotfix 1.6?", actor="bot:finance")
+    post(api, f"tasks/{made['id']}/done", {"note": "shipped"}, token="ben-test")
+    card = lane(api)[0][task_root]
+    assert int(card["item_version"]) > int(asked["seq"]), "Done notice uses its own newer activity seq"
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": card["item_ref"], "state": "done", "expected_version": card["item_version"]},
+        token="ana-test",
+    )
+    assert task_root not in lane(api)[0]

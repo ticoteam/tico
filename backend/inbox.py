@@ -1083,7 +1083,12 @@ def _clarity_item(cd: dict[str, Any], base: dict[str, Any], *, rules_chars: int 
 
 
 def score_input(
-    cd: dict[str, Any], teammates: set[str], *, include_clarity: bool = False, rules_chars: int = 0
+    cd: dict[str, Any],
+    teammates: set[str],
+    *,
+    include_clarity: bool = False,
+    rules_chars: int = 0,
+    include_board: bool = False,
 ) -> dict[str, Any]:
     """What Decide reads of one item (inbox_cache): only what does not change with the clock. Opted-out viewers, folds,
     daily tidy, mail (stored metadata alone), and structured approvals never carry full bodies; opt-in clarity grading
@@ -1113,6 +1118,11 @@ def score_input(
         "labels": [x for x in labels if x],
         "text": _clip(cd.get("line"), TEXT_CHARS),
     }
+    if include_board:
+        pid = str(cd.get("pipeline_id") or cd.get("_pipeline_id") or "")
+        pname = str(cd.get("pipeline_name") or cd.get("_pipeline_name") or "").strip()
+        if pid and pid != H.GENERAL_PIPELINE and pname:
+            base["pipeline"] = _clip(pname, 200)
     if not include_clarity:
         return base
     return _clarity_item(cd, base, rules_chars=rules_chars)
@@ -1254,6 +1264,16 @@ def _visible(
     ]
 
 
+def rank_version(cd: dict[str, Any]) -> str:
+    """Version for rank-cache freshness (`inbox_cache`): includes raw thread activity on mentions-mode task threads
+    whose later replies feed ranking, while `item_version` stays the mark and `auto_clear` version."""
+    return str(cd.get("_rank_version") or cd.get("item_version") or "")
+
+
+def rank_versions(built: Built) -> dict[str, str]:
+    return {ref: rank_version(cd) for ref, cd in built.by_ref.items()}
+
+
 def wanted(c: Any, built: Built, *, include_clarity: bool = False, rules_chars: int = 0) -> list[inbox_cache.Wanted]:
     """Up to inbox_cache.TOP main-list visible items, round-robin interleaved across lanes in Stage-3 order (ordered by
     each lane's highest-ranked item) so the #1 overall item stays first and a large Threads backlog cannot starve Mail
@@ -1276,9 +1296,11 @@ def wanted(c: Any, built: Built, *, include_clarity: bool = False, rules_chars: 
     teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
     out: list[inbox_cache.Wanted] = []
     for cd in top:
-        base_state = score_input(cd, teammates)
+        base_state = score_input(cd, teammates, include_board=True)
         state = (
-            score_input(cd, teammates, include_clarity=True, rules_chars=rules_chars) if include_clarity else base_state
+            score_input(cd, teammates, include_clarity=True, rules_chars=rules_chars, include_board=True)
+            if include_clarity
+            else base_state
         )
         out.append(
             inbox_cache.Wanted(
@@ -1287,6 +1309,7 @@ def wanted(c: Any, built: Built, *, include_clarity: bool = False, rules_chars: 
                 state,
                 item_version=str(cd.get("item_version") or ""),
                 fallback_state=base_state if include_clarity and state != base_state else None,
+                cache_version=rank_version(cd),
             )
         )
     return out
@@ -1835,6 +1858,7 @@ def get_inbox(
                     False,
                     score_input(cd, set(), include_clarity=True),
                     item_version=cand.item_version,
+                    cache_version=rank_version(cd),
                 )
                 for cand, cd in zip(pre_cands, pre_cards, strict=True)
             ]
@@ -2121,13 +2145,14 @@ def _build_count(
     if not on:
         return built
     versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-    moved = inbox_cache.CACHE.moved(me, rules, versions)
+    rv = rank_versions(built)
+    moved = inbox_cache.CACHE.moved(me, rules, rv)
     if moved:
         asked = wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules)))[: inbox_cache.TOP]
         whole = threads | {ref for ref in moved if built.by_ref[ref]["lane"] == "mail"}
         inbox_cache.want(me, rules, [w for w in asked if w.item_ref in whole], include_clarity=rewrite_on)
         inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked})
-    apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+    apply(built, inbox_cache.rank_cached(me, rules, rv, engine))
     _fold(built, inbox_folds.cached(me, versions))
     return built
 

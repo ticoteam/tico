@@ -152,13 +152,16 @@ class Verdict:
 
 @dataclass(frozen=True)
 class Wanted:
-    """One item a read wants an answer for: its ref, whether it is outside mail, and its input."""
+    """One item a read wants an answer for: its ref, whether it is outside mail, and its input. `cache_version`
+    (defaults to `item_version`) tracks rank-input freshness when a thread's mark version stays at its @mention while
+    later task replies change its ranking input."""
 
     item_ref: str
     mail: bool
     state: dict[str, Any]
     item_version: str = ""
     fallback_state: dict[str, Any] | None = None
+    cache_version: str = ""
 
 
 @dataclass
@@ -768,16 +771,15 @@ def rank(
     for place, w in enumerate(wanted[:TOP]):
         key = keys[w.item_ref]
         fb_key = fallback_keys[w.item_ref]
+        cv = w.cache_version or w.item_version
         if not include_clarity and CACHE.get(key) is None:
             fb_verdict = CACHE.get(fb_key)
             if fb_verdict is not None:
                 if ask:
-                    CACHE.want(fb_key, w.item_version)
+                    CACHE.want(fb_key, cv)
                 found[w.item_ref] = fb_verdict
                 continue
-        verdict, flight, mine = CACHE.lookup(
-            key, ask, item_version=w.item_version, fallback=fb_key if include_clarity else None
-        )
+        verdict, flight, mine = CACHE.lookup(key, ask, item_version=cv, fallback=fb_key if include_clarity else None)
         if verdict is not None:
             found[w.item_ref] = verdict
         elif include_clarity:
@@ -821,7 +823,7 @@ def want(person: str, rules: str, wanted: list[Wanted], *, include_clarity: bool
     for w in wanted[:TOP]:
         key = key_of(person, rules, w.item_ref, w.state, include_clarity=include_clarity)
         fb = _fallback_key(person, rules, w, include_clarity=include_clarity) if include_clarity else None
-        CACHE.want(key, w.item_version, fallback=fb)
+        CACHE.want(key, w.cache_version or w.item_version, fallback=fb)
 
 
 def rank_cached(person: str, rules: str, versions: Mapping[str, str], engine: Any) -> Ranking:

@@ -204,15 +204,78 @@ def mention_versions(c, actor, roots):
     return out
 
 
-def _mentions_mode_roots(c, actor, root_ids, modes=None):
-    """The roots of `root_ids` that are external channels (Slack) the person reads in `mentions` mode."""
+def _mentions_mode_roots(c, actor, root_ids, modes=None, *, sourced=None):
+    """The roots of `root_ids` that are external channels (Slack) or pipelines the person reads in `mentions` mode."""
     from . import inbox
 
-    sourced = _source_roots(c, root_ids)
+    wanted_ids = {str(r) for r in root_ids if r}
+    if not wanted_ids:
+        return set()
+    sourced = _source_roots(c, list(wanted_ids)) if sourced is None else sourced
     if not sourced:
         return set()
     modes = inbox.sources_of(c, actor) if modes is None else modes
-    return {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
+    return {
+        rid
+        for rid, (sid, default_mode) in sourced.items()
+        if rid in wanted_ids and modes.get(sid, default_mode) == "mentions"
+    }
+
+
+def _finished_task_roots(c, root_ids):
+    """Subset of `root_ids` whose conversation belongs to a finished (`done`/`closed`) task."""
+    ids = sorted({str(r) for r in root_ids if r})
+    if not ids:
+        return set()
+    out = set()
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT cv.id FROM conversations cv JOIN tasks t ON t.id=cv.task_id "
+            f"WHERE cv.id IN (SELECT value FROM json_each(?)) AND t.status IN ({_in(FINISHED_TASK_STATUSES)})",
+            (json.dumps(part),),
+        ):
+            out.add(str(r["id"]))
+    return out
+
+
+def current_versions(c, actor, roots, modes=None, *, sourced=None):
+    """{root id: its current Inbox version}: activity for ordinary roots and finished tasks (such as opted-in Done
+    notices), newest @ (`mention_versions`) for open mentions-mode roots, matching `readable_version`."""
+    ids = sorted({str(r) for r in roots if r})
+    if not ids:
+        return {}
+    out = versions(c, ids)
+    mentions_roots = _mentions_mode_roots(c, actor, ids, modes, sourced=sourced)
+    if mentions_roots:
+        mentions_roots -= _finished_task_roots(c, mentions_roots)
+        if mentions_roots:
+            out.update(mention_versions(c, actor, mentions_roots))
+    return out
+
+
+def _rank_ver(row, act, raw):
+    """Rank-cache freshness version: combines mention version and raw activity on mentions-mode task threads whose
+    later replies feed ranking, so non-mention replies still invalidate `inbox_cache` without changing `item_version`."""
+    a, r = str(int(act or 0)), str(int(raw or 0))
+    return f"{a}:{r}" if row.get("task_id") and r != a else a
+
+
+def _task_pipelines(c, task_ids):
+    """{task_id: (pipeline_id, pipeline_name)} for task threads, read in one batched projected query."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT t.id, t.pipeline_id, p.name AS pipeline_name "
+            "FROM tasks t LEFT JOIN pipelines p ON p.id=t.pipeline_id "
+            "WHERE t.id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            if r["pipeline_id"] and r["pipeline_name"]:
+                out[str(r["id"])] = (str(r["pipeline_id"]), str(r["pipeline_name"]))
+    return out
 
 
 def _is_task_started(refs):
@@ -880,15 +943,18 @@ def items(
         rows = {it["row"]["id"]: it["row"] for it in batch if it["row"]["id"] in recheck}
         finished = _finished_roots(c, me, rows, on_tasks, pinned)
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
-        # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
-        # later chatter neither ends a snooze nor makes the card look changed (`mention_versions`).
+        # A mentions-mode channel's or open pipeline task's card is its newest @ of the person: its version is that
+        # message's, so later non-mention chatter neither ends a snooze nor makes the mark version look changed.
         by_mention = {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
+        by_mention -= _finished_task_roots(c, by_mention)
         mention_seq = mention_versions(c, str(who.actor), by_mention)
         for it in batch:
             it["newest"] = int(it["activity"] or 0)
-            if it["row"]["id"] in mention_seq:
-                it["activity"] = int(mention_seq[it["row"]["id"]])
-        channel_mentions.update(mention_seq)
+            rid = it["row"]["id"]
+            if rid in mention_seq:
+                it["activity"] = int(mention_seq[rid])
+                if not it["row"].get("task_id"):
+                    channel_mentions.add(rid)
         active_batch = []
         for it in batch:
             scanned = int(it["scanned"])
@@ -1051,9 +1117,18 @@ def items(
         for rid in marks_only:
             if not T.thread_readable(c, v, open_rows[rid]):
                 open_rows[rid] = None
-    activity = versions(c, list(open_rows))
-    # A mentions-mode channel's version is its @ (`mention_versions`), as its marks hold it.
-    activity.update(mention_versions(c, me, _mentions_mode_roots(c, me, marks_only, modes)))
+    live_extra_ids = [rid for rid, row in open_rows.items() if row]
+    extra_sourced = _source_roots(c, live_extra_ids)
+    raw_activity = versions(c, list(open_rows))
+    # A mentions-mode open root's version is its @ (`mention_versions`), matching `readable_version`; keep
+    # `raw_activity` separately for `_mine_last` on task/ordinary roots and rank-cache freshness.
+    extra_mention_roots = _mentions_mode_roots(
+        c, me, [rid for rid in live_extra_ids if rid not in pinned], modes, sourced=extra_sourced
+    )
+    if extra_mention_roots:
+        extra_mention_roots -= _finished_task_roots(c, extra_mention_roots)
+    extra_mentions = mention_versions(c, me, extra_mention_roots)
+    activity = {**raw_activity, **extra_mentions}
     extra_sections = {
         rid: (marked(rid, activity.get(rid, "0"), rid in on_tasks) if marked else None)
         for rid, row in open_rows.items()
@@ -1063,7 +1138,6 @@ def items(
         c,
         [rid for rid, sec in extra_sections.items() if sec not in ("done", "snoozed") and rid not in pinned],
     )
-    extra_sourced = _source_roots(c, list(open_rows))
     extra_done_mids = {
         mid
         for rid, sec in extra_sections.items()
@@ -1117,21 +1191,24 @@ def items(
         )
     }
     bots, _people = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
-    extra_mine = _mine_last(
-        c, str(who.actor), {rid: int(activity.get(rid, "0") or 0) for rid in extra if rid not in pinned}
-    )
+    unpinned_extra = [rid for rid in extra if rid not in pinned]
+    extra_channels = {rid for rid in unpinned_extra if rid in extra_mentions and not extra[rid].get("task_id")}
+    extra_newest = {rid: int(raw_activity.get(rid, "0") or 0) for rid in unpinned_extra if rid not in extra_channels}
+    extra_newest.update(_thread_newest(c, {rid: int(extra_mentions[rid] or 0) for rid in extra_channels}))
+    extra_mine = _mine_last(c, str(who.actor), extra_newest)
     told_open = {rid: int(told_activity.get(rid, "0") or 0) for rid in told_extra if rid not in pinned}
     told_mine = _mine_last(c, str(who.actor), told_open)
     if count_only and need_cards:
-        # The caller says, by each root's version, whether this count needs its cards whole all the same.
-        at = {it["row"]["id"]: it["activity"] for it in walked}
-        at |= {rid: activity.get(rid) for rid in extra} | {rid: told_activity.get(rid) for rid in told_extra}
-        count_only = not need_cards({"thread:" + rid: str(int(version or 0)) for rid, version in at.items()})
+        # The caller says, by each root's rank version, whether this count needs its cards whole all the same.
+        at = {it["row"]["id"]: _rank_ver(it["row"], it["activity"], it.get("newest", it["activity"])) for it in walked}
+        at |= {rid: _rank_ver(row, activity.get(rid), raw_activity.get(rid)) for rid, row in extra.items()}
+        at |= {rid: str(int(told_activity.get(rid, "0") or 0)) for rid in told_extra}
+        count_only = not need_cards({"thread:" + rid: ver for rid, ver in at.items()})
     if count_only:
 
-        def count_card(row, activity_, mention, new_count, bot, mine=False):
+        def count_card(row, activity_, mention, new_count, bot, mine=False, raw=None):
             audience = T.audience_of(row)
-            return _card(
+            out_card = _card(
                 c,
                 v,
                 row,
@@ -1145,15 +1222,33 @@ def items(
                 direct=bool(mention) or audience == "personal",
                 mine=mine,
             )
+            rv = _rank_ver(row, activity_, activity_ if raw is None else raw)
+            if rv != out_card["item_version"]:
+                out_card["_rank_version"] = rv
+            return out_card
 
         out = [
-            count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot"), it.get("mine_last"))
+            count_card(
+                it["row"],
+                it["activity"],
+                it["mention"],
+                it["new_count"],
+                it.get("bot"),
+                it.get("mine_last"),
+                it.get("newest"),
+            )
             | ({"_person": True} if it.get("person") else {})
             for it in walked
         ]
         out += [
             count_card(
-                row, activity.get(rid, "0"), rid in on_tasks, int(rid in on_tasks), bots.get(rid), rid in extra_mine
+                row,
+                activity.get(rid, "0"),
+                rid in on_tasks,
+                int(rid in on_tasks),
+                bots.get(rid),
+                rid in extra_mine,
+                raw_activity.get(rid),
             )
             | ({"_person": True} if rid in extra_person else {})
             for rid, row in extra.items()
@@ -1177,7 +1272,9 @@ def items(
     previews = _mention_previews(c, v, {rid: ids for rid, ids in mentioned.items() if ids}, seen)
     subthreads = {thread for rid, (_, _, _, _, thread, _, _) in previews.items() if thread and thread != rid}
     lines, recent = _lines(c, v, [*roots, *extra, *told_extra, *subthreads], seen)
-    names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
+    all_rows = [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values())
+    names = T.shown_names(c, v, all_rows)
+    task_pipelines = _task_pipelines(c, [r.get("task_id") for r in all_rows if r.get("task_id")])
     known = teammate_access.Known(c, who, auth)
 
     my_tokens = None
@@ -1206,7 +1303,7 @@ def items(
             continue
         lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean, mid, mseq, mclean)
 
-    def card(row, activity_, mention, new_count, bot, mine=False):
+    def card(row, activity_, mention, new_count, bot, mine=False, raw=None):
         rid = row["id"]
         line, preview_wrote, newest_wrote, msg_id, clean, preview_id, preview_seq, preview_clean = lines.get(
             rid, ("", "", "", "", "", "", 0, "")
@@ -1223,6 +1320,12 @@ def items(
         found = _card(
             c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct, mine=mine
         )
+        rv = _rank_ver(row, activity_, activity_ if raw is None else raw)
+        if rv != found["item_version"]:
+            found["_rank_version"] = rv
+        tid = row.get("task_id")
+        if tid and str(tid) in task_pipelines:
+            found["_pipeline_id"], found["_pipeline_name"] = task_pipelines[str(tid)]
         if rid in mention_at:
             found["created_at"] = mention_at[rid]
         if mention and rid in focus:
@@ -1264,12 +1367,28 @@ def items(
         return found
 
     out = [
-        card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot"), it.get("mine_last"))
+        card(
+            it["row"],
+            it["activity"],
+            it["mention"],
+            it["new_count"],
+            it.get("bot"),
+            it.get("mine_last"),
+            it.get("newest"),
+        )
         | ({"_person": True} if it.get("person") else {})
         for it in walked
     ]
     out += [
-        card(row, activity.get(rid, "0"), rid in on_tasks, int(rid in on_tasks), bots.get(rid), rid in extra_mine)
+        card(
+            row,
+            activity.get(rid, "0"),
+            rid in on_tasks,
+            int(rid in on_tasks),
+            bots.get(rid),
+            rid in extra_mine,
+            raw_activity.get(rid),
+        )
         | ({"_person": True} if rid in extra_person else {})
         for rid, row in extra.items()
     ]
@@ -1385,9 +1504,4 @@ def readable_version(c, auth, who, root_id):
     row = T.thread_row(c, root_id)
     if row is None or row.get("parent_id") or not T.readable(c, viewer(auth, who), row):
         return None
-    me = str(who.actor)
-    if root_id in _mentions_mode_roots(c, me, [root_id]):
-        found = mention_versions(c, me, [root_id]).get(root_id)
-        if found is not None:
-            return found
-    return versions(c, [root_id]).get(root_id)
+    return current_versions(c, str(who.actor), [root_id]).get(root_id)

@@ -221,7 +221,7 @@ def tidy(store: Any, auth: Any, actor: str, day: str, *, deadline: float | None 
         built = inbox.build(c, auth, who, store, prefetched_mail=mail)
         if rules.strip():
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-            inbox.apply(built, inbox_cache.rank_cached(actor, rules, versions, engine))
+            inbox.apply(built, inbox_cache.rank_cached(actor, rules, inbox.rank_versions(built), engine))
             inbox._fold(built, inbox_folds.cached(actor, versions))  # pyright: ignore[reportPrivateUsage]
         held = inbox_marks.marks(c, actor)
         main = [
@@ -439,7 +439,7 @@ def _holding(c: Any, person: str, items: list[dict[str, Any]]) -> list[tuple[dic
         return []
     marks = inbox_marks.marks(c, person, [str(it["item_ref"]) for it in items])
     roots = [str(it["item_ref"]).partition(":")[2] for it in items if str(it["item_ref"]).startswith("thread:")]
-    current = inbox_threads.versions(c, roots) if roots else {}
+    current = inbox_threads.current_versions(c, person, roots) if roots else {}
     now = datetime.now(timezone.utc)
     out = []
     for it in items:

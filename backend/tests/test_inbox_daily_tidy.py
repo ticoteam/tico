@@ -16,7 +16,7 @@ from backend import hubdb as H
 from backend import inbox_cache as C
 from backend import inbox_daily_tidy as T
 from backend import judge
-from backend.tests.helpers.api import get, put, setup_attempt
+from backend.tests.helpers.api import get, post, put, setup_attempt
 from backend.tests.helpers.thread_seed import members_thread, say
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 
@@ -252,3 +252,27 @@ def test_an_agents_ask_is_snoozed_and_a_persons_ask_is_never_asked_about(api, de
     assert mark(api, item["item_ref"])["by"] == "assistant:" + ANA
     put(api, "inbox/marks", {"item_ref": item["item_ref"], "clear_state": True}, token="ana-test")
     assert mark(api, item["item_ref"])["state"] is None
+
+
+def test_tidied_mentions_mode_pipeline_thread_keeps_undo_entry_after_non_mention_reply(api, decide):
+    """A mentions-mode pipeline task thread cleared by daily tidy is marked Done at its mention version; a later
+    non-mention message keeps that Done mark effective, so `GET /api/v2/inbox/tidied` must keep its Undo entry until
+    a new @mention brings the thread back."""
+    setup_attempt(api, "finance")
+    post(api, "pipelines/releases", {"name": "Releases", "prefix": "R", "stages": [{"id": "check", "name": "Check"}]})
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ana", "Hotfix 1.4", "Details.", "bot:finance", pipeline="releases", lint=False)
+    root = made["conversation_id"]
+    say(api, root, "@ana approve hotfix 1.4?", actor="bot:finance")
+    decide.says = {"Hotfix 1.4": ("resolved", 0.96)}
+    assert run(api) == 1
+    assert root not in main_threads(api)
+
+    say(api, root, "Post-deploy check passed.", actor="bot:finance")
+    assert root not in main_threads(api), "non-mention message does not move mention_versions"
+    tidied = get(api, "inbox/tidied", token="ana-test")["items"]
+    assert [i["item_ref"] for i in tidied] == ["thread:" + root], "Undo entry stays available while Done holds"
+
+    say(api, root, "@ana rollback needed?", actor="bot:finance")
+    assert root in main_threads(api), "a new @mention brings the thread back"
+    assert get(api, "inbox/tidied", token="ana-test")["items"] == []
