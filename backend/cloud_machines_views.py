@@ -864,6 +864,7 @@ def remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: An
     completion writes: a start or stop already in flight finishes before the deletion reserves the machine."""
     CM = _CM()
     with service.lock:
+        service.calls.settle()  # one the last look left waiting on HQ
         return CM._remove(service, who, auth, key, request, mutate, replace)
 
 

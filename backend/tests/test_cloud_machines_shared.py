@@ -12,6 +12,7 @@ import pytest
 
 from backend import cloud_access, cloud_machines as CM, maintenance_health, performance, placement, readiness
 from backend import start_places, thread_bot_status, views_machines
+from backend.models import PerformanceSample
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.cloud_access import signals
@@ -1852,6 +1853,132 @@ def test_a_new_bot_never_goes_on_a_base_being_deleted_or_stuck_unmade(cloud):
         assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
         CM.intend_delete(c, CM.row(c, "_shared:2"))
         assert CM.roomiest_base(c, at=cloud.at[0]) == CM.SHARED
+
+
+def overloaded(cloud, *computers):
+    """A minute passes and each computer reports it: load 30, its CPU spent, 20% of its memory used."""
+    cloud.at[0] += 60
+    for computer in computers:
+        reading = PerformanceSample(
+            **sample(int(cloud.at[0]), cpu=97.0, mem=0.2) | {"load": [30.0, 30.0, 30.0], "disk": []}
+        )
+        with cloud.store.transaction() as c:
+            performance.ingest(c, computer["runner_id"], [reading], now=cloud.at[0])
+            beat(c, cloud, computer)
+    cloud.manager.tick()
+
+
+def beat(c, cloud, computer):
+    """A heartbeat as the route takes it (`checked_in`), at the manager's clock."""
+    rid = computer["runner_id"]
+    c.execute("UPDATE runner_states SET last_seen_at=? WHERE runner_id=?", (CM.stamp(cloud.at[0]), rid))
+    CM.checked_in(c, rid)
+
+
+def test_online_wedged_shared_base_restarts_once_keeping_disk(cloud, monkeypatch):
+    """Two Bases report load 30 with 20% of memory used and start nothing for 15 minutes, one of them holding a turn it
+    was given: each is stopped and started once, on the machine it has, and one that comes back and still starts nothing
+    is not restarted again."""
+    keys = (CM.SHARED, "_shared:4")
+    post(cloud.api, "cloud-machines/shared", {"bases": 4})
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES('botops','botops','Agent Ops','active')")
+        c.execute("DELETE FROM cloud_machines WHERE bot IN ('_shared:2','_shared:3')")
+    one, four = (base_computer(cloud, key, 60, hq=True) for key in keys)
+    for key in ("_shared:2", "_shared:3"):  # these two have no bot, and pause
+        base_computer(cloud, key, 30, hq=True)
+    on_base(cloud, one, "ops")
+    on_base(cloud, four, "finance")
+    ready(cloud.api, one, ["ops"])
+    ready(cloud.api, four, ["finance"])
+    for bot in ("ops", "finance"):
+        work(cloud, bot)
+    parked = claim_on(cloud, one, "ops")["attempt"]["id"]  # given to the first Base, which never starts it
+    cloud.at[0] = time.time()
+    monkeypatch.setattr(H, "now", lambda: CM.stamp(cloud.at[0]))  # events are dated on the clock the hold is timed by
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE cloud_machines SET pause_minutes=30,active_at=?", (cloud.at[0],))
+        machines = {key: CM.row(c, key)["machine_id"] for key in keys}
+        homes = placed(cloud)
+
+    def asked(action):
+        return sorted(call[1] for call in cloud.hq.calls if call[0] == action and call[1] in machines.values())
+
+    def minute():
+        with cloud.store.transaction() as c:  # the parked turn's runner renews its lease
+            c.execute("UPDATE attempts SET lease_until=? WHERE state='leased'", (H.shift(H.now(), hours=9),))
+        for machine in machines.values():  # HQ soon lists what it started as running
+            if cloud.hq.machines[machine]["state"] == "starting":
+                cloud.hq.machines[machine]["state"] = "running"
+        overloaded(cloud, one, four)
+
+    cloud.hq.calls.clear()
+    for _ in range(5 + CM.OFFLINE_RESTART_DELAY // 60):  # six readings make a hold, which then lasts 15 minutes
+        minute()
+        assert asked("stop") == [] and leased(cloud, one["runner_id"]) == ["ops"]
+    minute()
+    assert asked("stop") == sorted(machines.values())
+    with cloud.store.read() as c:
+        gone = c.execute("SELECT state,started_at FROM attempts WHERE id=?", (parked,)).fetchone()
+        assert (gone["state"], gone["started_at"]) == ("expired", None)  # handed back, not lost
+        assert [r[0] for r in c.execute("SELECT state FROM jobs WHERE bot_id IN ('ops','finance')")] == ["queued"] * 2
+        assert CM.held(c, one["runner_id"]) and CM.held(c, four["runner_id"])  # no claim comes in between
+    # A heartbeat sent before the stop arrives after it.
+    for key, computer in zip(keys, (one, four), strict=True):
+        with cloud.store.transaction() as c:
+            beat(c, cloud, computer)
+        assert cloud.row(key)["problem"] == CM.OFFLINE_RESTARTING
+    cloud.tick(10)
+    assert asked("start") == sorted(machines.values())
+    with cloud.store.transaction() as c:  # still held by the readings from before: not back yet
+        beat(c, cloud, one)
+    assert cloud.row(CM.SHARED)["problem"] == CM.OFFLINE_RESTARTING
+
+    for computer in (one, four):  # a calm reading and a beat since the start: they are back
+        calm = PerformanceSample(**sample(int(cloud.at[0]) + 50, mem=0.2) | {"disk": []})
+        with cloud.store.transaction() as c:
+            performance.ingest(c, computer["runner_id"], [calm], now=cloud.at[0] + 50)
+    cloud.at[0] += 50
+    for key, computer in zip(keys, (one, four), strict=True):
+        with cloud.store.transaction() as c:
+            beat(c, cloud, computer)
+        assert cloud.row(key)["problem"] == "" and cloud.row(key)["machine_id"] == machines[key]
+    assert placed(cloud) == homes
+
+    # They hold again and no turn has started since. finance's Base was restarted for nothing; ops's turn starts there.
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('ran','ops',?,'completed',?,?,?)",
+            (one["runner_id"], *[CM.stamp(cloud.at[0] + 1)] * 3),
+        )
+    cloud.hq.calls.clear()
+    for _ in range(2 * CM.OFFLINE_RESTART_GAP // 60):
+        minute()  # its look renews the machines, and the next has nothing to send
+        cloud.tick()
+    assert asked("stop") == [machines[CM.SHARED]]  # past the hour, once: a turn had started on it
+    assert [cloud.row(key)["problem"] for key in keys] == [CM.WEDGED] * 2
+    assert sorted(e["target"] for e in events(cloud, "cloud_machine.wedged")) == sorted(keys)
+    with cloud.store.read() as c:
+        found = c.execute("SELECT id FROM tasks WHERE title LIKE 'Check %cloud machine' AND owner_id='bot:botops'")
+        cards = sorted(H.task_words(c, r["id"]) for r in found)
+        assert len(cards) == 2 and "Shared cloud machine 4 was restarted and came back" in cards[0]
+        assert all("will not replace the machine" in card for card in cards)
+        # New bots and overflow go elsewhere, though its disk is the emptiest.
+        assert CM.roomiest_base(c, at=cloud.at[0]) in ("_shared:2", "_shared:3")
+        base = c.execute("SELECT * FROM runners_with_state WHERE id=?", (four["runner_id"],)).fetchone()
+        job = c.execute("SELECT * FROM jobs WHERE bot_id='finance'").fetchone()
+        assert not cloud.manager.base_slot(c, cloud.execution, base, job, cloud.at[0])
+    # Its hold lets go: it is open again.
+    calm = PerformanceSample(**sample(int(cloud.at[0]) + 60, mem=0.2) | {"disk": []})
+    cloud.at[0] += 60
+    with cloud.store.transaction() as c:
+        performance.ingest(c, four["runner_id"], [calm], now=cloud.at[0])
+        beat(c, cloud, four)
+    cloud.tick()
+    cloud.tick(1)
+    assert cloud.row("_shared:4")["problem"] == ""
+    assert not {"create", "delete"} & set(cloud.hq.actions()) and placed(cloud) == homes
 
 
 def test_claim_budget_uses_fresh_disk_points_and_ignores_the_previous_boot(cloud):

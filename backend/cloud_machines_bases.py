@@ -257,8 +257,8 @@ def drain(c: Any, execution: Any, at: Any):
         c.execute("DELETE FROM cloud_machine_codes WHERE bot=?", (key,))
         c.execute("DELETE FROM cloud_machine_enrollment_failures WHERE bot=?", (key,))
         c.execute(
-            "DELETE FROM registry_metadata WHERE key IN (?,?,?)",
-            (MOVED_KEY + key, GENTLE_KEY + key, CM.REPLACES_KEY + key),
+            "DELETE FROM registry_metadata WHERE key IN (?,?,?,?)",
+            (MOVED_KEY + key, GENTLE_KEY + key, CM.REPLACES_KEY + key, CM.HELD_KEY + key),
         )
         c.execute("DELETE FROM cloud_machines WHERE bot=?", (key,))
         CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.base_removed", key, {})

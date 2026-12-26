@@ -82,8 +82,8 @@ exception's message and anything a provider answered are never kept.
 
 A computer's own failures are events too: `runner.harness.failed` (the request's id, a category, and the computer's last
 error lines as it last reported them, scrubbed on the computer and again on the server), `runner.login.failed`,
-`cloud_machine.refused`, `cloud_machine.list_refused`, `cloud_machine.restart_failed`, `bot.go_live_failed`,
-`subscription.rejected` and `attempt.auth_rejected`. A computer's log file itself never leaves it: the server has only
+`cloud_machine.refused`, `cloud_machine.list_refused`, `cloud_machine.restart_failed`, `cloud_machine.wedged` (restarted,
+and it still starts no turn), `bot.go_live_failed`, `subscription.rejected` and `attempt.auth_rejected`. A computer's log file itself never leaves it: the server has only
 the last 50 error lines of its latest heartbeat (`runners[].log`).
 
 **Where to read them.** The owner reads recent history in `GET /api/v2/history` (Settings > Status > History > Log). Support reads the last

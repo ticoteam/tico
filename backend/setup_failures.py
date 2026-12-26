@@ -67,6 +67,7 @@ KINDS = (
     "cloud_machine.refused",
     "cloud_machine.list_refused",
     "cloud_machine.restart_failed",
+    "cloud_machine.wedged",
     "bot.go_live_failed",
     "subscription.rejected",
     "attempt.auth_rejected",
