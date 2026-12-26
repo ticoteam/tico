@@ -485,7 +485,11 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
                 c.execute("DELETE FROM registry_metadata WHERE key=?", (SLOT_JOB_KEY + key,))
         if mode == "auto" and count > floor:
             drained = scheduler.drain(c, execution, members[key], homes, at, True, release=True)
-            if drained and execution:
+            if (
+                drained
+                and execution
+                and not c.execute("SELECT 1 FROM cloud_machine_pools WHERE key=?", (key,)).fetchone()
+            ):
                 counted(count, count - 1, "create_failed")
             if drained or changed:
                 return True

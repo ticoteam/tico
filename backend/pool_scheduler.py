@@ -388,17 +388,27 @@ def relink(c, execution, m, targets, at, release=False):
         changed = True
         if not execution:
             continue
-        if homes and homes[0]["id"] and pooled:
-            asked = SimpleNamespace(runner_id=homes[0]["id"], expected_generation=0)
-            c.execute("SAVEPOINT pool_relink")
-            try:
-                execution.assign(c, execution.auth.owner_identity(c), bot, asked, automatic=True)
-            except Problem:
-                c.execute("ROLLBACK TO pool_relink")
-            finally:
-                c.execute("RELEASE pool_relink")
-        elif homes:
-            reserve(c, bot, homes[0]["key"], H.TICO_ACTOR)
+        if homes:
+            placed = False
+            for home in homes:
+                if home["id"] and pooled:
+                    asked = SimpleNamespace(runner_id=home["id"], expected_generation=0)
+                    c.execute("SAVEPOINT pool_relink")
+                    try:
+                        execution.assign(c, execution.auth.owner_identity(c), bot, asked, automatic=True)
+                        placed = True
+                    except Problem:
+                        c.execute("ROLLBACK TO pool_relink")
+                    finally:
+                        c.execute("RELEASE pool_relink")
+                    if placed:
+                        break
+                else:
+                    reserve(c, bot, home["key"], H.TICO_ACTOR)
+                    placed = True
+                    break
+            if not placed:
+                continue
         elif pooled:
             CM.save(c, bot, mode="computer", base=None)
         else:

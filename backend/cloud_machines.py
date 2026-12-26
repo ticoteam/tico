@@ -1689,7 +1689,7 @@ def cpu_rows(c, at):
     for r in c.execute(
         """SELECT m.bot,m.size,m.machine_size,p.provider,NULL AS reserved_size FROM cloud_machine_deletions d
         JOIN cloud_machines m ON m.bot=d.bot LEFT JOIN cloud_machine_providers p ON p.bot=m.bot
-        WHERE m.machine_id IS NOT NULL AND m.machine_id<>d.machine_id"""
+        WHERE m.machine_id IS NULL OR m.machine_id<>d.machine_id OR m.state='deleted'"""
     ).fetchall():
         count(r, False)
     return found
