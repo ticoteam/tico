@@ -109,14 +109,17 @@ def test_screen_session_carries_optional_turn_display_and_lists_active_displays(
         api,
         "runners/heartbeat",
         {
+            "version": "test",
+            "platform": "test",
             "capabilities": ["screen_v1"],
             "readiness": {
+                "schema_version": 1,
                 "screen": {
                     "available": True,
                     "width": 1440,
                     "height": 900,
                     "displays": [{"display": ":121", "bot": "ops"}],
-                }
+                },
             },
         },
         token=r["token"],
