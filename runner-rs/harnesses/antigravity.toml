@@ -80,7 +80,11 @@ persistent_session = true
 steer = true
 # A plan's weekly and 5-hour windows, read with `agy usage --json` after its turns (crate::agy_usage).
 weekly_usage = "turns"
-mcp_unsupported = "agy takes no http or sse MCP servers over ACP (its initialize offers none), and Tico does not touch the config file in the operator's home (the operator's own servers would reach every bot)"
+# The bot's http MCP servers go in `session/new` (hosts/antigravity.rs `servers`): agy 1.5.22 and later take them,
+# advertised or not (T3 Code's acceptsUnadvertisedHttpMcp). sse ones, and http ones on an older agy, are named on the
+# bot's readiness.
+mcp_transports = ["http"]
+mcp_since = "1.5.22"
 resume_command = "agy --conversation"
 # `agy models` lists the account's models once per thinking level; the sign-in check below runs it, and its output is
 # the list (readiness.rs `listed_models`, backend/harness_models.py).

@@ -557,11 +557,27 @@ pub fn supported(servers: &[Value], runtime: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Readiness warnings for one bot: each MCP server its harness cannot pass. Needs no credential.
-pub fn warnings_for(tools: &Value, runtime: &str) -> Vec<String> {
+/// Readiness warnings for one bot: each MCP server its harness cannot pass, its transport's or, when the installed
+/// `version` is older than the manifest's `mcp_since`, its release's. Needs no credential.
+pub fn warnings_for(tools: &Value, runtime: &str, version: &str) -> Vec<String> {
     let servers: Vec<Value> = declared(tools).iter().map(|(e, m)| json!({"service": service_of(e), "transport": m["transport"], "url": m["url"]})).collect();
-    unsupported(&servers, runtime)
+    let since = crate::harness_tools::caps(runtime).mcp_since;
+    let key = crate::harness_tools::version_key;
+    let old = !since.is_empty() && !version.trim().is_empty() && key(version) < key(&since);
+    let too_old = supported(&servers, runtime)
         .into_iter()
+        .filter(|_| old)
+        .map(|s| {
+            let why = format!(
+                "{} {} takes {} MCP servers from {since} on: update it on this computer",
+                crate::harness_tools::name_for(runtime),
+                version.trim(),
+                text_of(&s["transport"])
+            );
+            (s, why)
+        });
+    too_old
+        .chain(unsupported(&servers, runtime))
         .map(|(s, why)| {
             format!(
                 "{}: its MCP server is not passed to the bot's runs. {why}",
@@ -1062,14 +1078,32 @@ mod tests {
             codex[0].1,
             "Codex cannot use it: it takes http servers, not sse"
         );
-        assert_eq!(supported(&servers, "antigravity").len(), 0);
+        // Antigravity takes http (agy 1.5.22 and later, hosts/antigravity.rs `servers`), not sse.
+        assert_eq!(supported(&servers, "antigravity").len(), 1);
+        assert_eq!(
+            unsupported(&servers, "antigravity")[0].1,
+            "Antigravity cannot use it: it takes http servers, not sse"
+        );
         // Pi takes streamable HTTP only: the SSE server is named, the HTTP one passes.
         assert_eq!(supported(&servers, "pi").len(), 1);
         assert!(unsupported(&servers, "pi")[0]
             .1
             .ends_with("cannot use it: it takes http servers, not sse"));
-        let warnings = warnings_for(&tools(), "codex");
+        let warnings = warnings_for(&tools(), "codex", "0.172.0");
         assert_eq!(warnings, ["docs: its MCP server is not passed to the bot's runs. Codex cannot use it: it takes http servers, not sse"]);
+        // An Antigravity older than its manifest's `mcp_since` drops the http server too, and readiness says so.
+        let sse = "docs: its MCP server is not passed to the bot's runs. Antigravity cannot use it: it takes http servers, not sse";
+        assert_eq!(
+            warnings_for(&tools(), "antigravity", "1.5.21"),
+            [
+                "linear: its MCP server is not passed to the bot's runs. Antigravity 1.5.21 takes http MCP servers from \
+                 1.5.22 on: update it on this computer",
+                sse
+            ]
+        );
+        assert_eq!(warnings_for(&tools(), "antigravity", "1.5.22"), [sse]);
+        // An unread version is unknown, not old.
+        assert_eq!(warnings_for(&tools(), "antigravity", ""), [sse]);
         let claude = claude_config(&servers);
         assert_eq!(
             claude["linear"],

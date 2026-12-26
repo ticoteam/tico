@@ -20,12 +20,14 @@ pub struct PerBot {
 
 impl PerBot {
     /// Readiness rows gain what bot.yaml declares: `mail_request`, `tools` (names, never values) with each MCP
-    /// server's reachability, and a warning per MCP server the bot's harness cannot take.
+    /// server's reachability, and a warning per MCP server the bot's harness cannot take, at the version `runtimes`
+    /// (readiness::runtime_report) says is installed.
     pub fn decorate(
         &self,
         config: &Config,
         checks: &mut [Map<String, Value>],
         candidates: &[Value],
+        runtimes: &Map<String, Value>,
     ) {
         for (row, entry) in checks.iter_mut().zip(candidates) {
             let bot = text_of(&row["bot"]);
@@ -62,7 +64,11 @@ impl PerBot {
                 row.insert("tools".into(), Value::Array(tools));
             }
             let runtime = text_of(&entry["config"]["runtime"]);
-            let warnings = crate::mcp::warnings_for(&access, &runtime);
+            let version = runtimes
+                .get(&runtime)
+                .map(|row| text_of(&row["version"]))
+                .unwrap_or_default();
+            let warnings = crate::mcp::warnings_for(&access, &runtime, &version);
             if let Some(Value::Array(list)) = row.get_mut("warnings") {
                 list.extend(warnings.into_iter().map(Value::String));
             }

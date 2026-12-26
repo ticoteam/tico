@@ -31,6 +31,7 @@ FIELDS = {
     "skill_events": (bool, False),
     "mcp_transports": (list, []),
     "mcp_unsupported": (str, ""),
+    "mcp_since": (str, ""),
     "resume_after_interrupt": (bool, True),
     "steer": (bool, False),
     "persistent_session": (bool, False),

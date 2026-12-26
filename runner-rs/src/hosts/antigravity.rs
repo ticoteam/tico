@@ -589,16 +589,22 @@ pub(crate) fn effort_option(options: &Value, effort: &str) -> Option<String> {
 /// The `mcpServers` a session of agy's is opened with, as T3 Code passes them (AcpSessionRuntime's sessionMcpServers,
 /// adapter.ts's acpMcpContext): Tico's own tools as a stdio server (`clients/hubmcp.py`, the hub's tools over the
 /// turn's credential), which every ACP agent takes and agy 1.5.16 advertises nothing beyond, then the bot's servers
-/// (ACP's names) of the transports agy says it takes (`mcpCapabilities`) only. The hub
+/// (ACP's names) of the transports agy says it takes (`mcpCapabilities`) only, and http ones from agy 1.5.22 on,
+/// which takes them without saying so (T3 Code's acceptsUnadvertisedHttpMcp); an older agy fails the whole session
+/// over one it does not take. The hub
 /// server reads HUB_TOKEN from the token file agy itself reads (`token`, crate::warm), so a kept session's server
 /// follows each turn's lease and the token itself is never in the request. Nothing in the operator's own agy
 /// configuration is read or written.
 fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     let caps = &init["agentCapabilities"]["mcpCapabilities"];
+    let unadvertised_http = agy_at_least(init, (1, 5, 22));
     let taken: Vec<Value> = settings
         .mcp_servers
         .iter()
-        .filter(|s| caps[text_of(&s["transport"]).as_str()] == true)
+        .filter(|s| {
+            let transport = text_of(&s["transport"]);
+            caps[transport.as_str()] == true || (transport == "http" && unadvertised_http)
+        })
         .cloned()
         .collect();
     let mut env = super::bot_env(settings);
@@ -630,6 +636,40 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     let mut out: Vec<Value> = hub.into_iter().collect();
     out.extend(crate::mcp::acp_config(&taken, &settings.env));
     json!(out)
+}
+
+/// A turn diagnostic for each of the bot's http MCP servers `servers` leaves out because this agy is older than
+/// 1.5.22 and does not advertise http: the manifest lets http through, so nothing else tells the owner.
+fn left_out(settings: &Settings, init: &Value) -> Vec<String> {
+    if init["agentCapabilities"]["mcpCapabilities"]["http"] == true
+        || agy_at_least(init, (1, 5, 22))
+    {
+        return vec![];
+    }
+    let version = init["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let agy = if version.is_empty() {
+        "Antigravity".to_string()
+    } else {
+        format!("Antigravity {version}")
+    };
+    settings
+        .mcp_servers
+        .iter()
+        .filter(|s| text_of(&s["transport"]) == "http")
+        .map(|s| {
+            let service = match text_of(&s["service"]) {
+                service if !service.is_empty() => service,
+                _ => text_of(&s["name"]),
+            };
+            format!(
+                "{service}: MCP server not passed. {agy} takes http MCP servers from agy 1.5.22 on: update agy on \
+                 this computer"
+            )
+        })
+        .collect()
 }
 
 /// Shared network-transport failure markers for OAuth / Google endpoints (Orca #69067).
@@ -1595,6 +1635,12 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
 /// `end_turn` and the turn carries on under the new one, its tools and subagents left alone (T3 Code's
 /// antigravitySteersWithPrompt, by `initialize`'s agentInfo.version); the 1.4 harness queues it.
 fn steers_with_prompt(init: &Value) -> bool {
+    agy_at_least(init, (1, 5, 0))
+}
+
+/// Whether the agy that answered `initialize` says (agentInfo.version) it is `least` or later; one that names no
+/// version is not.
+fn agy_at_least(init: &Value, least: (u64, u64, u64)) -> bool {
     use std::sync::OnceLock;
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE
@@ -1605,7 +1651,7 @@ fn steers_with_prompt(init: &Value) -> bool {
         .trim();
     re.captures(version).is_some_and(|c| {
         let n = |i: usize| c[i].parse::<u64>().unwrap_or(0);
-        (n(1), n(2), n(3)) >= (1, 5, 0)
+        (n(1), n(2), n(3)) >= least
     })
 }
 
@@ -2981,6 +3027,14 @@ impl AntigravityHost {
             Err(why) => return Err(End::Closed(why)),
         }
         let servers = servers(settings, &init, Some(c.agent.proc.lease.path()));
+        for text in left_out(settings, &init) {
+            self.emit(event(
+                "diagnostic",
+                Some(c.tid),
+                Some(c.turn),
+                json!({"text": text}),
+            ));
+        }
         let saved = self.inner().provider.clone();
         let mut resumed = None;
         if let Some(saved) = saved {
@@ -6600,20 +6654,56 @@ for line in sys.stdin:
             ],
             ..Default::default()
         };
-        // agy 1.5.16 says none.
+        let docs = json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}]);
+        let init = |version: &str, caps: Value| json!({"agentCapabilities": {"mcpCapabilities": caps}, "agentInfo": {"version": version}});
+        // agy 1.5.16 says none and takes none: one http entry would fail its whole session.
+        assert_eq!(
+            servers(&settings, &init("1.5.16", json!({})), None),
+            json!([])
+        );
         assert_eq!(
             servers(&settings, &json!({"agentCapabilities": {}}), None),
             json!([])
         );
-        let http = servers(
-            &settings,
-            &json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}),
-            None,
+        // One that says http gets the http server, never the sse one.
+        assert_eq!(
+            servers(&settings, &init("1.6.1", json!({"http": true})), None),
+            docs
+        );
+        // agy 1.5.22 and later take http servers without saying so (T3 Code's acceptsUnadvertisedHttpMcp).
+        for version in ["1.5.22", "1.5.30", "agy_acp_server_1.6.0"] {
+            assert_eq!(
+                servers(&settings, &init(version, json!({})), None),
+                docs,
+                "{version}"
+            );
+        }
+        assert_eq!(
+            servers(&settings, &init("1.5.21", json!({})), None),
+            json!([])
+        );
+    }
+
+    #[test]
+    fn an_agy_too_old_for_http_mcp_says_which_server_it_left_out() {
+        let settings = Settings {
+            mcp_servers: vec![
+                json!({"name": "docs", "service": "docs", "transport": "http", "url": "https://docs.acme.example/mcp"}),
+            ],
+            ..Default::default()
+        };
+        let init =
+            |version: &str| json!({"agentCapabilities": {}, "agentInfo": {"version": version}});
+        assert_eq!(
+            left_out(&settings, &init("1.5.21")),
+            ["docs: MCP server not passed. Antigravity 1.5.21 takes http MCP servers from agy 1.5.22 on: update agy on this computer"]
         );
         assert_eq!(
-            http,
-            json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}])
+            left_out(&settings, &json!({"agentCapabilities": {}})),
+            ["docs: MCP server not passed. Antigravity takes http MCP servers from agy 1.5.22 on: update agy on this computer"]
         );
+        assert!(left_out(&settings, &init("1.5.22")).is_empty());
+        assert!(left_out(&Settings::default(), &init("1.5.16")).is_empty());
     }
 
     #[test]

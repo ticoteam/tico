@@ -855,7 +855,8 @@ impl Runner {
             computer_logins,
         )
         .await;
-        self.perbot.decorate(&self.config, &mut checks, &candidates);
+        self.perbot
+            .decorate(&self.config, &mut checks, &candidates, &runtimes);
         self.publish_unpublished(&candidates, &mut checks).await;
         let notes = self.publish_notes.lock().unwrap().clone();
         let hosted: Vec<String> = candidates

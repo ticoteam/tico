@@ -136,6 +136,8 @@ pub struct Capabilities {
     pub skill_events: bool,
     pub mcp_transports: Vec<String>,
     pub mcp_unsupported: String,
+    /// The oldest release that takes `mcp_transports`; an older one installed is a readiness warning per server.
+    pub mcp_since: String,
     pub resume_after_interrupt: bool,
     /// A running turn takes a new message (a steer); without it the message waits for the next turn.
     pub steer: bool,
@@ -183,6 +185,7 @@ impl Default for Capabilities {
             skill_events: false,
             mcp_transports: vec![],
             mcp_unsupported: String::new(),
+            mcp_since: String::new(),
             resume_after_interrupt: true,
             steer: false,
             persistent_session: false,
@@ -745,6 +748,12 @@ fn parse_capabilities(raw: Option<&toml::Value>, at: &str) -> Result<Capabilitie
                 }
             }
             "mcp_unsupported" => c.mcp_unsupported = text(k, v)?,
+            "mcp_since" => {
+                c.mcp_since = text(k, v)?;
+                if version_key(&c.mcp_since).len() != 3 {
+                    return Err(format!("{at}: capabilities.mcp_since is a version (1.2.3)"));
+                }
+            }
             "resume_after_interrupt" => c.resume_after_interrupt = flag(k, v)?,
             "steer" => c.steer = flag(k, v)?,
             "persistent_session" => c.persistent_session = flag(k, v)?,
@@ -2778,7 +2787,10 @@ mod tests {
                 // A plan signs in per turn (model_subscriptions.rs TURN_HOMES); no profile has a home of its own.
                 && !agy.capabilities.subscription_profiles
                 && agy.capabilities.profile_home.is_empty()
-                && agy.capabilities.mcp_transports.is_empty()
+                && agy.capabilities.mcp_transports == ["http"]
+                && agy.capabilities.mcp_unsupported.is_empty()
+                // The release hosts/antigravity.rs `servers` passes unadvertised http servers from.
+                && agy.capabilities.mcp_since == "1.5.22"
         );
         let login = agy.login.as_ref().unwrap();
         assert!(login.terminal && login.connect.contains(&"{home}".to_string()));
