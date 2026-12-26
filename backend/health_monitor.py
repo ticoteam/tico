@@ -139,6 +139,8 @@ TAGS: dict[str, str] = {
     "runner_load": "noisy",
     "performance": "noisy",
     "disk": "noisy",
+    "disk_headroom_trajectory": "noisy",
+    "pool_membership_integrity": "noisy",
     "turns": "noisy",
     "turn_limit": "noisy",  # most often a limit lowered while the bot's turns ran: it clears as they end
 }

@@ -62,6 +62,7 @@ from . import bot_settings as BS
 from .api_contract import api_v2, error as answer_error
 from .deps import Injected
 from . import models as M
+from . import health_compute
 from . import wait_reasons
 from .wait_reasons import BILLING as BILLING, BOT_SETTINGS, COMPUTERS, RUNS
 from .health_fleet import (
@@ -1857,6 +1858,10 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         from .cloud_machines import disk_words
 
         cloud_disks = disk_words(c)  # a cloud machine grows to a bigger size instead
+        awake = {x["id"] for x in computers if x["online"] and x["id"] not in resting_ids}
+        falls, sweeps = health_compute.disk_falls(c, awake), health_compute.empty_sweeps(c, awake)
+        if row := health_compute.pool_membership(c):
+            checks.append(row)
         for computer in computers:
             disk = computer.get("disk") or {}
             cloud = cloud_disks.get(computer["id"])
@@ -1915,6 +1920,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                         [_fix("Open Computers", "#/settings", "devices")],
                     )
                 )
+            if computer["id"] in awake and (
+                row := health_compute.disk_headroom(
+                    computer, disk, falls.get(computer["id"]), sweeps.get(computer["id"], 0)
+                )
+            ):
+                checks.append(row)
             # Diagnostics only: an overload is shown here and on the computer's Performance page; nothing acts on it.
             from .performance import describe
 

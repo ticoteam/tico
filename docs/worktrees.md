@@ -175,7 +175,9 @@ clean-up (`disk_cleanup`): when, and whether the disk is still low; free space b
 count and bytes per kind (`moved_session_worktree`, `orphaned_bot_data` and `migrated_cache` for step 2, `home_cache` for
 step 5, `docker_build_cache` for step 7, `idle_session_worktree` for step 8), with how much free space each really gained
 (`reclaimed_bytes`); and the five largest groups of what it kept, with the reason (`blocked`), never a path. Health's disk
-warning names what it freed and, on a disk still low, the largest group it kept.
+warning names what it freed and, on a disk still low, the largest group it kept. Its **Disk trend** warning comes earlier:
+when an online computer's last five hours project it reaching its low mark within six, or when two clean-ups in a row freed
+nothing and kept something.
 What is left is for the disk to grow (a cloud machine Tico hosts grows its own) or for a person. Agent Ops never deletes
 files by hand: it reads Health and asks a person only about what is outside this list.
 
