@@ -208,11 +208,18 @@ def _mentions_mode_roots(c, actor, root_ids, modes=None, *, sourced=None):
     """The roots of `root_ids` that are external channels (Slack) or pipelines the person reads in `mentions` mode."""
     from . import inbox
 
-    sourced = _source_roots(c, root_ids) if sourced is None else sourced
+    wanted_ids = {str(r) for r in root_ids if r}
+    if not wanted_ids:
+        return set()
+    sourced = _source_roots(c, list(wanted_ids)) if sourced is None else sourced
     if not sourced:
         return set()
     modes = inbox.sources_of(c, actor) if modes is None else modes
-    return {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
+    return {
+        rid
+        for rid, (sid, default_mode) in sourced.items()
+        if rid in wanted_ids and modes.get(sid, default_mode) == "mentions"
+    }
 
 
 def _finished_task_roots(c, root_ids):
@@ -1115,7 +1122,9 @@ def items(
     raw_activity = versions(c, list(open_rows))
     # A mentions-mode open root's version is its @ (`mention_versions`), matching `readable_version`; keep
     # `raw_activity` separately for `_mine_last` on task/ordinary roots and rank-cache freshness.
-    extra_mention_roots = _mentions_mode_roots(c, me, live_extra_ids, modes, sourced=extra_sourced)
+    extra_mention_roots = _mentions_mode_roots(
+        c, me, [rid for rid in live_extra_ids if rid not in pinned], modes, sourced=extra_sourced
+    )
     if extra_mention_roots:
         extra_mention_roots -= _finished_task_roots(c, extra_mention_roots)
     extra_mentions = mention_versions(c, me, extra_mention_roots)
