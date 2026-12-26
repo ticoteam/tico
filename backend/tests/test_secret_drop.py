@@ -31,6 +31,11 @@ def test_every_shared_case_gives_the_items_the_page_gives():
                 assert g[k] == _join(v), (case['id'], k)
 
 
+def test_holds_says_what_a_whole_scan_would_on_every_shared_case():
+    texts = [_join(case['text']) for case in CASES['cases']] + CASES['ordinary']
+    assert [secret_drop.holds(t) for t in texts] == [bool(secret_drop.scan(t)) for t in texts]
+
+
 def test_ordinary_tools_sentences_give_no_matches():
     assert not any(secret_drop.scan(text) for text in CASES["ordinary"])
 
