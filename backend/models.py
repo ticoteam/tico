@@ -1247,18 +1247,19 @@ class OnboardingDraft(Contract):
 
 class SetupToolName(Contract):
     """One tool the owner named in setup's "What tools do you use?" step: a card tool (`id` from its row) or an Other
-    name (`id` empty, made from the name). Names only: a name is at most setup_tools.NAME_MAX characters, checked there
-    after the key check, so a longer text reaches it and a pasted key is refused as a key."""
+    name (`id` empty, made from the name). Names only. No length limit here: setup_tools.clean checks for a key first,
+    then NAME_MAX, so a key is refused as a key however long the text around it. The request's own size limit holds."""
 
     id: str = Field(default="", max_length=40)
-    name: str = Field(min_length=1, max_length=4000)
+    name: str = Field(min_length=1)
     row: Literal["chat", "tasks", "crm", "also", "other"]
 
 
 class SetupTools(Contract):
-    """The step's Done (`named`, at most setup_tools.NAMED_MAX, checked there after the key check) or Skip (`skip`)."""
+    """The step's Done (`named`, at most setup_tools.NAMED_MAX, checked there after the key check as a name's length
+    is) or Skip (`skip`)."""
 
-    named: list[SetupToolName] = Field(default_factory=list, max_length=50)
+    named: list[SetupToolName] = Field(default_factory=list)
     skip: bool = False
 
 
