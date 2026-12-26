@@ -1459,6 +1459,25 @@ impl Follower {
         s.pending.is_some() || s.running || s.restart_due
     }
 
+    /// Whether claims stay closed for an update now, with `jobs` closed while it is decided: an update starts the moment
+    /// nothing runs, and no job may begin under it. With none due they are left open, not even closed for a moment: the
+    /// heartbeat would tell the hub so, and it takes back every job that has not begun.
+    pub async fn holds_claims(
+        &self,
+        jobs: &crate::jobs::Jobs,
+        active: bool,
+        restarting: bool,
+    ) -> bool {
+        if !self.draining() {
+            self.inner.lock().unwrap().active = active;
+            jobs.close(restarting);
+            return false;
+        }
+        let blocked = !jobs.close(true) && self.blocks_claims(active).await;
+        jobs.close(restarting || self.draining());
+        blocked
+    }
+
     /// True while an update is due or under way; starts it once every claim has settled.
     pub async fn blocks_claims(&self, active: bool) -> bool {
         let (pending, since, drain, planned) = {
@@ -2007,6 +2026,27 @@ pub(crate) mod tests {
         );
         assert!(f.blocks_claims(false).await && f.blocks_claims(true).await);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tick with no update due never says that jobs are about to be cut off.
+    #[tokio::test]
+    async fn jobs_are_closed_only_while_an_update_is_due() {
+        let (f, jobs) = (checkout_follower(), crate::jobs::Jobs::default());
+        for active in [true, false] {
+            assert!(!f.holds_claims(&jobs, active, false).await);
+            assert_eq!((jobs.closed(), f.inner.lock().unwrap().active), (0, active));
+        }
+        {
+            let mut s = f.inner.lock().unwrap();
+            s.pending = Some("0.3.45".into());
+            s.pending_since = Some(Instant::now());
+            s.features = json!({"runner_drain": true});
+        }
+        assert!(f.holds_claims(&jobs, true, false).await);
+        assert_eq!(jobs.closed(), 2, "before it is decided, and after");
+        f.inner.lock().unwrap().pending = None;
+        assert!(!f.holds_claims(&jobs, true, false).await && jobs.closed() == 2);
+        assert!(!f.holds_claims(&jobs, true, true).await && jobs.closed() == 3);
     }
 
     /// A drain timeout gives claims back only for the update it deferred: a check that put a newer target in its

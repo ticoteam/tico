@@ -38,6 +38,7 @@ pub const OPTIONAL: &[&str] = &[
     // config answer.
     "browser",
     "relationship_lanes",
+    "compute",
 ];
 
 // ------------------------------------------------------------------------------------- credential grants
@@ -264,7 +265,7 @@ fn result(ok: bool, started: Instant, error: &str) -> Value {
 
 const CONTAINER_LIMIT: Duration = Duration::from_secs(20); // a cached image starts in well under this
 const DOCKER_ANSWER: Duration = Duration::from_secs(10); // listing images or containers
-const PROBE_LABEL: &str = "tico.probe=1";
+pub const PROBE_LABEL: &str = "tico.probe=1";
 /// Images likely to have `true`, best first; any other local image is the fallback.
 const PREFERRED: &[&str] = &[
     "ghcr.io/ticoteam/tico",
@@ -295,7 +296,7 @@ async fn docker(exe: &Path, args: &[&str], limit: Duration) -> Docker {
 }
 
 /// The full ID of a local image to start (container_probe._image): an ID cannot be pulled if the image has gone.
-fn pick_image(listed: &str, wanted: Option<&str>) -> Option<String> {
+pub fn pick_image(listed: &str, wanted: Option<&str>) -> Option<String> {
     let mut images: Vec<(String, String)> = vec![];
     for line in listed.lines() {
         let (ident, name) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));

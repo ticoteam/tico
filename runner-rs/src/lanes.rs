@@ -120,6 +120,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    crate::job_probes::PLAIN,
     crate::jobs::CAPABILITY,
     "inbox_rewrites_v2",
     "inbox_rewrites_v1",
@@ -175,6 +176,7 @@ pub fn capabilities(computer_logins: bool) -> Vec<&'static str> {
         .chain(browser)
         .chain([PLAN_USAGE])
         .chain(computer_logins.then_some(COMPUTER_LOGINS))
+        .chain(crate::job_probes::offers().then_some(crate::job_probes::PLAIN))
         .filter(|c| !held_back(c) && (*c != crate::jobs::CAPABILITY || crate::jobs::RUNS_HERE))
         .collect()
 }
@@ -187,6 +189,7 @@ const ROOT_FIELDS: &[&str] = &[
     "restart",
     "device_id",
     "kept_sessions",
+    "compute_running",
 ];
 
 fn rows<'a>(body: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -367,6 +370,7 @@ mod tests {
                 crate::browser::CAPABILITY,
                 PLAN_USAGE,
                 COMPUTER_LOGINS,
+                crate::job_probes::PLAIN,
             ])
             .collect()
     }
