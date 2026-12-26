@@ -1,5 +1,6 @@
 {
   "backend/tests/test_agent_subscriptions.py": {
+    "no-unscoped-trace-callback": 1,
     "unseamed-clock": 1
   }
 }

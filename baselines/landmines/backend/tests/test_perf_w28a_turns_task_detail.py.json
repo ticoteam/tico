@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w28a_turns_task_detail.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

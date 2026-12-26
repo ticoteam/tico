@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_page_identities_per_read.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

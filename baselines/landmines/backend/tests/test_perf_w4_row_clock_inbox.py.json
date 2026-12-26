@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w4_row_clock_inbox.py": {
+    "no-unscoped-trace-callback": 6
+  }
+}

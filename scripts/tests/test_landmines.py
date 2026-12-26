@@ -2000,3 +2000,10 @@ def test_deleted_test_reasons_uses_merge_base_not_diverged_tip(tmp_path):
     git("commit", "-q", "-m", "main adds test")
     git("checkout", "-q", "feature")
     assert landmines.deleted_test_reasons(tmp_path, "main") == []
+
+
+def test_no_unscoped_trace_callback_finds_bare_callback_and_allows_recorder():
+    assert hits(PY, "c.set_trace_callback(seen.append)\n").get("no-unscoped-trace-callback") == 1
+    assert "no-unscoped-trace-callback" not in hits(
+        PY, "c.set_trace_callback(recorder(seen))\nc.set_trace_callback(None)\n"
+    )

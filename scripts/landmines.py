@@ -1939,6 +1939,37 @@ def deleted_test_reasons(root, ref):
     return problems
 
 
+# SQLite trace callbacks in tests must be scoped through statement_scope.recorder(...) so background threads on
+# pooled connections cannot pollute statement-count assertions (#3893, #2706, #6445, #4198).
+def trace_callback_scope(path):
+    return py_test(path) and path != "backend/tests/helpers/statement_scope.py"
+
+
+def unscoped_trace_callbacks(path, text):
+    """Lines where a test passes a bare callback to set_trace_callback(...) instead of statement_scope.recorder(...)."""
+    if "set_trace_callback" not in text:
+        return []
+    tree = parsed(text)
+    if tree is None:
+        return []
+    hits = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if node.func.attr != "set_trace_callback" or not node.args:
+            continue
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant) and arg.value is None:
+            continue
+        if isinstance(arg, ast.Call) and (
+            (isinstance(arg.func, ast.Name) and arg.func.id == "recorder")
+            or (isinstance(arg.func, ast.Attribute) and arg.func.attr == "recorder")
+        ):
+            continue
+        hits.append(node.lineno)
+    return sorted(set(hits))
+
+
 @dataclass
 class Rule:
     id: str
@@ -2396,6 +2427,15 @@ RULES = [
         [],
         "Name each deleted test in the commit body with why it went and what is now unchecked.",
         "L12",
+    ),
+    Rule(
+        "no-unscoped-trace-callback",
+        "ratchet",
+        trace_callback_scope,
+        [],
+        "Wrap SQLite set_trace_callback(...) callbacks with statement_scope.recorder(...) from "
+        "backend/tests/helpers/statement_scope.py so background threads cannot pollute statement-count tests.",
+        find=unscoped_trace_callbacks,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}

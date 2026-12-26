@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w31d_files_library_links.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

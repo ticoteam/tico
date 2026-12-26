@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w36d_live_brief.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

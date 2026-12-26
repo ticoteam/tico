@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w28c_message_writergate.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

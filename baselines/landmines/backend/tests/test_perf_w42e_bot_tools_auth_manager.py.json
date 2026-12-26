@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w42e_bot_tools_auth_manager.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

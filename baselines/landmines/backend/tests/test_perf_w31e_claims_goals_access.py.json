@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w31e_claims_goals_access.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

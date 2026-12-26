@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w1_sql_caches.py": {
+    "no-unscoped-trace-callback": 11
+  }
+}

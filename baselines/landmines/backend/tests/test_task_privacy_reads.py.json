@@ -1,5 +1,6 @@
 {
   "backend/tests/test_task_privacy_reads.py": {
+    "no-unscoped-trace-callback": 1,
     "or-assert": 1
   }
 }

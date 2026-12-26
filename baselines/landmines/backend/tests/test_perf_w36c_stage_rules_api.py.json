@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w36c_stage_rules_api.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

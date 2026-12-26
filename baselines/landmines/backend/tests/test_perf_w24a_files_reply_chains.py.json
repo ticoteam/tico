@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w24a_files_reply_chains.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

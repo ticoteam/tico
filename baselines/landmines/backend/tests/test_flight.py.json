@@ -1,5 +1,6 @@
 {
   "backend/tests/test_flight.py": {
+    "no-unscoped-trace-callback": 1,
     "unseamed-clock": 1
   }
 }

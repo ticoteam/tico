@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w28d_untagged_task_reads.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

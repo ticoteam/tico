@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_runner_grants_one_pass.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

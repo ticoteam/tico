@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_plan_exit_upkeep.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}
