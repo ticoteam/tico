@@ -1266,7 +1266,7 @@ async fn the_owners_turn_limit_decides_how_many_starts_this_computer_admits() {
         client,
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
-    let start = |id: &str| json!({"id": id, "start_reservation_seconds": 180});
+    let start = |id: &str| json!({"id": id, "start_reservation_seconds": 180, "message": {"from_actor": "human:ana"}});
     // The owner sets 1 under the machine's 2: a turn is running, so a second start waits and asks nothing.
     runner.turn_limit.store(
         crate::config::turn_limit(Some(1), runner.capacity),
@@ -6996,6 +6996,158 @@ async fn a_personal_claim_make_page_included_gets_no_git_credentials_and_only_th
         place.execution_path.starts_with(std::env::temp_dir()) && place.execution_path.exists()
     );
     drop(place);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn routine_cap_keeps_human_slot_and_starts_person_turn_at_the_start_gate() {
+    let _controls = RunControls;
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = drain_runner_on(&url, 300).await;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/turn.jsonl");
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(crate::hosts::pi::testing::fake(&dir, &fixture))
+    });
+    let turn = |id: &str, message: Value| {
+        json!({"id": id, "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+               "start_reservation_seconds": 180, "conversation": {"id": "c1"}, "message": message,
+               "config": {"runtime": "pi", "harness": "pi", "model": "synthetic"}})
+    };
+    let waits = |attempt: Value| {
+        let runner = runner.clone();
+        async move {
+            let flags = lease_flags();
+            let asked = runner.wait_start_place(&attempt, &flags);
+            tokio::time::timeout(Duration::from_millis(300), asked)
+                .await
+                .is_err()
+        }
+    };
+    // Two of three places run routine work: more of it waits here and asks the server nothing.
+    runner.turn_limit.store(3, Ordering::SeqCst);
+    *runner.places.lock().unwrap() = ["r1".into(), "r2".into()].into();
+    for message in [
+        json!({"from_actor": "bot:finance", "refs": {}}),
+        json!({"from_actor": "keeper", "sender_id": "keeper", "refs": {"from": "human:ana"}}),
+    ] {
+        assert!(waits(turn("a-routine", message)).await);
+    }
+    assert_eq!(posted(&seen, "/start-place"), 0);
+    // A person's turn takes the third place and runs to its end.
+    let person = turn("a-person", json!({"from_actor": "human:ana", "refs": {}}));
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        Box::pin(runner.clone().execute(person)),
+    )
+    .await
+    .expect("the person's turn never started")
+    .unwrap();
+    assert_eq!(posted(&seen, "/attempts/a-person/started"), 1);
+    assert!(runner.places.lock().unwrap().contains("a-person"));
+    // The limit is hard for a person too; Tico's carrier of a person's message gets the place once it frees.
+    let carried = json!({"from_actor": "keeper", "sender_id": "keeper",
+                         "refs": {"from": "human:ana", "carries": "m1"}});
+    assert!(waits(turn("a-carried", carried.clone())).await);
+    assert_eq!(runner.places.lock().unwrap().len(), 3);
+    runner.places.lock().unwrap().remove("a-person");
+    assert!(!waits(turn("a-carried", carried)).await);
+    // One turn at once: the place takes either, and nothing is kept.
+    runner.turn_limit.store(1, Ordering::SeqCst);
+    *runner.places.lock().unwrap() = ["r1".into()].into();
+    let routine = turn(
+        "a-routine",
+        json!({"from_actor": "bot:finance", "refs": {}}),
+    );
+    assert!(waits(routine.clone()).await);
+    runner.places.lock().unwrap().clear();
+    assert!(!waits(routine).await);
+    server.abort();
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A turn in line for the copy permit keeps its claim, holds no start place and spends no try. When its own checkout
+/// then runs out of time it goes back unstarted, though a fallback harness is set up: that one would run in the bot's
+/// shared checkout.
+#[tokio::test]
+async fn cold_checkout_serializes_to_one_and_hands_back_on_timeout_unstarted() {
+    let _controls = RunControls;
+    RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+    crate::sessions::WORKTREE_WAIT
+        .with(|v| v.set(Some((Duration::from_millis(50), Duration::from_millis(10)))));
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = drain_runner_on(&url, 300).await;
+    let (projects, main) = crate::gittests::bot_checkout(&dir);
+    let seed = dir.join("bot-ops-seed");
+    std::fs::write(seed.join(".gitattributes"), "*.bin filter=slow\n").unwrap();
+    std::fs::write(seed.join("a.bin"), "evidence\n").unwrap();
+    crate::gittests::sh(&seed, &["add", "-A"]);
+    crate::gittests::sh(&seed, &["commit", "-qm", "slow file"]);
+    crate::gittests::sh(&seed, &["push", "-q", "origin", "HEAD:main"]);
+    crate::gittests::sh(&main, &["fetch", "-q"]);
+    crate::gittests::sh(&main, &["config", "filter.slow.smudge", "sleep 5; cat"]);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi/turn.jsonl");
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(crate::hosts::pi::testing::fake(&dir, &fixture))
+    });
+    let attempt = json!({"id": "a-cold", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+        "start_reservation_seconds": 180, "lane": "task:t-acme", "task": {"id": "t-acme"},
+        "conversation": {"id": "c1"}, "message": {"refs": {}},
+        "config": {"runtime": "pi", "harness": "pi", "model": "synthetic",
+                   "fallback": {"harness": "pi", "model": "synthetic-2"}}});
+    // Its bot's checkout is busy, so the turn does not refresh it first.
+    let checkout = runner.lanes.checkout("ops").lock_owned().await;
+    let permit = runner.lanes.copy_permit.clone().lock_owned().await;
+    let work = Box::pin(runner.clone().execute(attempt));
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting = seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, p, b)| p.ends_with("/start-place") && b.get("waiting").is_some());
+                if waiting && runner.places.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the turn kept its start place in line for the permit");
+        tokio::time::sleep(Duration::from_millis(400)).await; // eight times the whole worktree wait
+        assert_eq!(posted(&seen, "/attempts/a-cold/complete"), 0);
+        assert!(runner.lanes.git_lock(&main).try_lock_owned().is_ok());
+        crate::sessions::ADD_TIMEOUT_S.with(|v| v.set(Some(1)));
+        drop(permit);
+    };
+    let done = tokio::time::timeout(Duration::from_secs(20), async {
+        let (result, ()) = tokio::join!(work, release);
+        result
+    })
+    .await;
+    crate::sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
+    server.abort();
+    done.expect("the turn waited for the bot's shared checkout")
+        .unwrap();
+    assert_eq!(posted(&seen, "/attempts/a-cold/started"), 0);
+    let requests = seen.lock().unwrap();
+    let completions: Vec<_> = requests
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/complete"))
+        .collect();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].2["outcome"], "interrupted");
+    let said: Vec<_> = requests
+        .iter()
+        .flat_map(|(_, _, b)| b["events"].as_array().cloned().unwrap_or_default())
+        .filter(|e| e["payload"]["error_type"] == "CheckoutTimeout")
+        .collect();
+    assert_eq!(said.len(), 1, "{requests:?}");
+    assert!(text_of(&said[0]["payload"]["runner_error"])
+        .starts_with(crate::sessions::CHECKOUT_TIMED_OUT));
+    assert!(!crate::sessions::path_for(&projects, "ops", "t-acme").exists());
+    assert!(runner.lanes.copy_permit.try_lock().is_ok());
+    drop(checkout);
     std::fs::remove_dir_all(dir).ok();
 }
 

@@ -44,6 +44,12 @@ pub const NO_UPSTREAM: &str = "the bot's checkout has no upstream to share betwe
 /// The checkout's upstream could not be read: not proof that it has none, so a task's turn with no worktree of its own
 /// fails rather than run in the shared checkout once its wait is over.
 pub const UPSTREAM_LOOKUP_FAILED: &str = "the bot's checkout's upstream could not be read";
+/// Making the task's worktree ran out of time (`add_timeout`), its half-written copy already removed. Its turn is handed
+/// back to the server unstarted (execute.rs Fail::placement), which tries it again after a wait: in the bot's shared
+/// checkout it would write beside the bot's chats, on a computer whose disk is already behind.
+pub const CHECKOUT_TIMED_OUT: &str = "the task's checkout did not finish in time";
+/// Any other git step on the task's worktree ran out of time.
+const GIT_TIMED_OUT: &str = "TimeoutExpired";
 /// How long a task turn that is not a person's waits for its worktree, retrying, before it runs in the bot's
 /// checkout: in the checkout it would hold every chat with the bot behind it for its whole turn.
 const WORKTREE_WAIT_S: u64 = 120;
@@ -435,7 +441,7 @@ async fn g(path: &Path, env: &Env, args: &[&str], timeout: u64) -> Result<Out, F
 
 fn fault_name(f: &Fault) -> String {
     match f {
-        Fault::Timeout(_) => "TimeoutExpired".into(),
+        Fault::Timeout(_) => GIT_TIMED_OUT.into(),
         Fault::Stopped => gitrun::STOPPED.into(),
         Fault::Io(message) if message.starts_with(UPSTREAM_LOOKUP_FAILED) => message.clone(),
         Fault::Io(_) => "OSError".into(),
@@ -1275,6 +1281,14 @@ pub async fn ensure(
             // next turn would take for a checkout. No turn has had it, so it goes now.
             let made = (!exists && !start.is_empty()).then_some((branch.as_str(), start.as_str()));
             let left = drop_failed_add(main, path, made, &env).await;
+            if matches!(added, Err(Fault::Timeout(_))) {
+                let left = if left.is_empty() {
+                    left
+                } else {
+                    format!(" ({left})")
+                };
+                return Ok((String::new(), format!("{CHECKOUT_TIMED_OUT}{left}")));
+            }
             if !left.is_empty() {
                 return Ok((String::new(), left));
             }
@@ -2217,6 +2231,9 @@ impl LiveTurn {
 pub struct Lanes {
     locks: Mutex<HashMap<String, Lock>>,
     git_locks: Mutex<HashMap<String, Lock>>,
+    /// The one permit on this computer to write a task's new worktree: several at once each write a whole repository to
+    /// one disk, and none of them finishes in time.
+    pub(crate) copy_permit: Lock,
     /// aid -> the live worker's bot, lane and tasks, for every live worker here.
     pub attempts: Mutex<HashMap<String, LiveTurn>>,
     vault: Mutex<HashMap<String, Vec<String>>>,
@@ -2246,6 +2263,7 @@ impl Lanes {
         Lanes {
             locks: Mutex::new(HashMap::new()),
             git_locks: Mutex::new(HashMap::new()),
+            copy_permit: Lock::default(),
             attempts: Mutex::new(HashMap::new()),
             vault: Mutex::new(HashMap::new()),
             repositories,
@@ -3174,10 +3192,15 @@ impl Runner {
         let mut suffix = "";
         if !place.task.is_empty() {
             let session = path_for(&self.config.projects_dir(), &place.bot, &place.task);
+            let mut queued = Duration::ZERO;
             let (mut tracked, mut problem) = self
-                .task_worktree(place, &session, attempt, env, ended)
+                .place_worktree(place, &session, attempt, env, ended, &mut queued)
                 .await?;
-            if !problem.is_empty() && !place.person && problem != MISSING && problem != NO_UPSTREAM
+            if !problem.is_empty()
+                && !place.person
+                && problem != MISSING
+                && problem != NO_UPSTREAM
+                && !problem.starts_with(CHECKOUT_TIMED_OUT)
             {
                 // In the checkout this turn would hold the bot's chats behind it for the whole turn, so it waits for
                 // its worktree first, holding nothing a chat needs.
@@ -3192,8 +3215,11 @@ impl Runner {
                 );
                 #[cfg(test)]
                 let (span, retry) = WORKTREE_WAIT.with(|v| v.get().unwrap_or((span, retry)));
-                let until = Instant::now() + span;
-                while !problem.is_empty() && Instant::now() < until {
+                let mut until = Instant::now() + span;
+                while !problem.is_empty()
+                    && !problem.starts_with(CHECKOUT_TIMED_OUT)
+                    && Instant::now() < until
+                {
                     let aid = text_of(&attempt["id"]);
                     let waited = self
                         .during_drain(&aid, async { Ok(pause(retry, ended).await) })
@@ -3210,10 +3236,23 @@ impl Runner {
                             }
                         }
                     }
+                    queued = Duration::ZERO;
                     (tracked, problem) = self
-                        .task_worktree(place, &session, attempt, env, ended)
+                        .place_worktree(place, &session, attempt, env, ended, &mut queued)
                         .await?;
+                    until += queued; // time in line behind other turns' checkouts is not this one's
                 }
+            }
+            if problem.starts_with(CHECKOUT_TIMED_OUT) || problem == GIT_TIMED_OUT {
+                let why = if problem == GIT_TIMED_OUT {
+                    CHECKOUT_TIMED_OUT
+                } else {
+                    &problem
+                };
+                return Err(format!(
+                    "{why}, so task {} did not run in the bot's shared checkout",
+                    place.task
+                ));
             }
             if problem.starts_with(UPSTREAM_LOOKUP_FAILED) {
                 // Never in the bot's checkout on a guess: with an upstream it can't read, the checkout is not known to
@@ -3322,7 +3361,53 @@ impl Runner {
         false
     }
 
-    /// Add or reuse the task's worktree under the checkout's git lock and rebase it onto its upstream. Err only when
+    /// `task_worktree`, with this computer's one permit to write a new worktree (Lanes::copy_permit) when the task has
+    /// none here. In line for it the turn holds neither the git lock nor the bot's checkout, and its start place goes
+    /// back like any other pre-start wait's (pre_start_lock). `queued` is the time spent in line.
+    async fn place_worktree(
+        &self,
+        place: &mut Place,
+        session: &Path,
+        attempt: &mut Value,
+        env: &Env,
+        ended: &AtomicBool,
+        queued: &mut Duration,
+    ) -> Result<(String, String), String> {
+        let new = !session.join(".git").exists()
+            && place.main_path.join(".git").is_dir()
+            && !crate::product_files::unpushed(&place.bot);
+        let permit = if !new {
+            None
+        } else if let Ok(free) = self.lanes.copy_permit.clone().try_lock_owned() {
+            Some(free)
+        } else {
+            let read = crate::safegit::environment(env);
+            if upstream(&place.main_path, &read)
+                .await
+                .is_ok_and(|tracked| tracked.is_empty())
+            {
+                // Its turn runs in the checkout and copies nothing: no reason to stand in line.
+                return Ok((String::new(), NO_UPSTREAM.into()));
+            }
+            place.checkout = None;
+            let asked = Instant::now();
+            let permit = self
+                .during_drain(&text_of(&attempt["id"]), async {
+                    hold(self.lanes.copy_permit.clone(), ended)
+                        .await
+                        .map_err(crate::execute::Fail::runtime)
+                })
+                .await
+                .map_err(|e| e.text)?;
+            *queued += asked.elapsed();
+            Some(permit)
+        };
+        self.task_worktree(place, session, attempt, env, ended, permit)
+            .await
+    }
+
+    /// Add or reuse the task's worktree under the checkout's git lock and rebase it onto its upstream. `permit` is given
+    /// back once the worktree is written or its failed copy removed. Err only when
     /// a path is unsafe, or the turn ends or a drain hands the claim back while it waits for the lock; none can be
     /// waited out.
     pub(crate) async fn task_worktree(
@@ -3332,6 +3417,7 @@ impl Runner {
         attempt: &mut Value,
         env: &Env,
         ended: &AtomicBool,
+        permit: Option<OwnedMutexGuard<()>>,
     ) -> Result<(String, String), String> {
         crate::repo_safety::outside_installation(session)?;
         if crate::product_files::unpushed(&place.bot) {
@@ -3353,6 +3439,7 @@ impl Runner {
         while result.1.ends_with(CAP_BLOCKED) && self.evict_at_cap(place, session, env).await {
             result = ensure(&place.main_path, session, &place.task, env).await?;
         }
+        drop(permit);
         if result.1.is_empty() {
             attempt["branch_sync_problem"] = json!(sync_shared(session, env).await);
         }
@@ -3857,7 +3944,152 @@ impl crate::disk_clean::Sessions for Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gittests::{bot_checkout, sh, Tmp};
+    use crate::gittests::{bot_checkout, sh, turn_env, Tmp};
+
+    /// Publish a commit of `files` files and one `probe.bin`, which runs the checkout's `probe` filter, from `main`
+    /// without writing them there.
+    fn publish_manifest(root: &Path, main: &Path, files: usize) {
+        use std::io::Write;
+        let blob = |name: &str, text: &str| {
+            let file = root.join(name);
+            std::fs::write(&file, text).unwrap();
+            sh(main, &["hash-object", "-w", file.to_str().unwrap()])
+        };
+        let (attributes, text) = (
+            blob("attributes", "*.bin filter=probe\n"),
+            blob("text", "acme\n"),
+        );
+        let mut tree =
+            format!("100644 blob {attributes}\t.gitattributes\n100644 blob {text}\tprobe.bin\n");
+        for n in 0..files {
+            tree.push_str(&format!("100644 blob {text}\tfile-{n:05}.txt\n"));
+        }
+        let mut made = std::process::Command::new("git")
+            .arg("mktree")
+            .current_dir(main)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = made.stdin.take().unwrap();
+        stdin.write_all(tree.as_bytes()).unwrap();
+        drop(stdin);
+        let made = made.wait_with_output().unwrap();
+        assert!(made.status.success());
+        let tree = String::from_utf8(made.stdout).unwrap();
+        let commit = sh(
+            main,
+            &["commit-tree", tree.trim(), "-p", "HEAD", "-m", "manifest"],
+        );
+        sh(
+            main,
+            &["push", "-q", "origin", &format!("{commit}:refs/heads/main")],
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_checkout_serializes_to_one_and_hands_back_on_timeout() {
+        const MANIFEST: usize = 20_700;
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        publish_manifest(&tmp.0, &ops, MANIFEST);
+        let bare = tmp.0.join("bot-ops.git").display().to_string();
+        let qa = projects.join("bot-qa");
+        let to = qa.display().to_string();
+        sh(&projects, &["clone", "-q", "--no-checkout", &bare, &to]);
+        let log = tmp.0.join("copies.log");
+        let probe = |script: &str| {
+            let smudge = format!("echo start >> '{}'; {script}", log.display());
+            for main in [&ops, &qa] {
+                sh(main, &["config", "filter.probe.smudge", &smudge]);
+            }
+        };
+        let copies = || std::fs::read_to_string(&log).unwrap_or_default();
+        let config = tmp.0.join("runner.json");
+        std::fs::write(&config, json!({"projects_dir": projects}).to_string()).unwrap();
+        let runner = Runner::new(
+            crate::config::Config::load(&config).unwrap(),
+            crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap(),
+            crate::state::State::open(&tmp.0.join("state")).unwrap(),
+        );
+        let env = turn_env(&tmp.0, &[]);
+        let (running, stopped) = (AtomicBool::new(false), AtomicBool::new(false));
+        let turn = |bot: &str, task: &str, from: &str| {
+            json!({"id": format!("{bot}-{task}"), "bot": bot, "lane": format!("task:{task}"), "config": {},
+                   "task": {"id": task}, "message": {"from_actor": from}})
+        };
+        let run = |mut attempt: Value, ended: &'static str| {
+            let (runner, env) = (&runner, &env);
+            let ended = if ended == "stopped" {
+                &stopped
+            } else {
+                &running
+            };
+            async move {
+                let mut place = runner
+                    .enter_lanes(&attempt, &AtomicBool::new(false))
+                    .await?;
+                let placed = runner
+                    .place_turn(&mut place, &mut attempt, env, ended)
+                    .await?;
+                Ok::<_, String>((placed, place))
+            }
+        };
+
+        // Two bots' turns at once: one repository is written, then the other. The one in line waits far longer than its
+        // whole worktree wait and still gets its own worktree.
+        probe(&format!("sleep 0.5; echo end >> '{}'; cat", log.display()));
+        let short = Duration::from_millis(1);
+        WORKTREE_WAIT.with(|v| v.set(Some((short, short))));
+        let (first, second) = tokio::join!(
+            run(turn("ops", "t1", "bot:qa"), ""),
+            run(turn("qa", "t1", "bot:ops"), "")
+        );
+        assert_eq!(copies(), "start\nend\nstart\nend\n");
+        for (placed, place) in [first.unwrap(), second.unwrap()] {
+            assert_eq!(placed, ":worktree");
+            let written = std::fs::read_dir(place.session_path.unwrap()).unwrap();
+            assert!(written.count() > MANIFEST);
+        }
+
+        // Out of time: tried once, its part-written copy and registration gone, the permit free, and neither a person's
+        // turn nor a bot's sent to the shared checkout.
+        probe("sleep 5; cat");
+        WORKTREE_WAIT.with(|v| v.set(Some((Duration::from_secs(30), short))));
+        ADD_TIMEOUT_S.with(|v| v.set(Some(1)));
+        for from in ["human:ana", "bot:qa"] {
+            std::fs::remove_file(&log).unwrap();
+            let why = run(turn("ops", "t2", from), "").await.err().unwrap();
+            assert!(why.starts_with(CHECKOUT_TIMED_OUT), "{why}");
+            assert!(copies().matches("start").count() <= 1, "{}", copies());
+            assert!(!path_for(&projects, "ops", "t2").exists());
+            let trees = sh(&ops, &["worktree", "list", "--porcelain"]);
+            assert_eq!(trees.matches("worktree ").count(), 2, "{trees}");
+            assert!(runner.lanes.copy_permit.try_lock().is_ok());
+            std::fs::write(&log, "").unwrap();
+        }
+        ADD_TIMEOUT_S.with(|v| v.set(None));
+
+        // With the permit taken: a repository with no upstream still runs its task in the checkout at once, and a turn in
+        // line holds no git lock or checkout and leaves the line when it is stopped.
+        let local = projects.join("bot-local");
+        std::fs::create_dir_all(&local).unwrap();
+        sh(&local, &["init", "-q"]);
+        sh(&local, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let busy = runner.lanes.copy_permit.clone().lock_owned().await;
+        let (placed, place) = run(turn("local", "t1", "bot:ops"), "").await.unwrap();
+        assert!(placed.is_empty() && place.session_path.is_none() && place.has_checkout());
+        assert_eq!(place.execution_path, local);
+        let (ended, ()) = tokio::join!(run(turn("ops", "t3", "bot:qa"), "stopped"), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(runner.lanes.git_lock(&ops).try_lock_owned().is_ok());
+            assert!(runner.lanes.checkout("ops").try_lock_owned().is_ok());
+            stopped.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(ended.err().unwrap(), WAIT_ENDED);
+        drop(busy);
+        WORKTREE_WAIT.with(|v| v.set(None));
+    }
 
     #[tokio::test]
     async fn low_disk_and_wake_evict_departed_bot_worktrees_in_batches() {

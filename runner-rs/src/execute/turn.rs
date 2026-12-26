@@ -25,8 +25,8 @@ use super::{
     adopted_key, capacity_continue, clear_epoch, count, drop_session, first_turn_key, keep_session,
     mask, replacement_prompt, reply_parent, scrub_changes, scrub_reply, served, serves_session,
     session_key, source_continue, start_refusal, stateless_chat, thread_updates, tools_settled,
-    unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter, CONTINUE_LOST,
-    OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
+    unstopped, uses_turn_user, voice, Drove, Fail, Flags, Fresh, Meter, CHECKOUT_TIMEOUT,
+    CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL, VOICE_INTERRUPT_WAIT,
 };
 
 #[cfg(test)]
@@ -431,7 +431,7 @@ impl Runner {
                 // Task placement can wait for git, retry its worktree, then wait indefinitely for the checkout.
                 // Keep the delivery lease and all lane/checkout locks, but hold no start place during that wait.
                 self.pre_start_lock(&start_attempt, &flags, async {
-                    self.place_turn(p, &mut attempt, place_env, &flags.ended).await.map_err(Fail::runtime)
+                    self.place_turn(p, &mut attempt, place_env, &flags.ended).await.map_err(Fail::placement)
                 }).await
             }).await?;
             conv.push_str(placed);
@@ -1201,7 +1201,10 @@ impl Runner {
                     &token,
                     "execution interrupted",
                 );
-                unavailable = !OWN_INTERRUPT.iter().any(|p| e.text.contains(p));
+                // A checkout out of time goes back unstarted, and the server ends it when it keeps happening
+                // (backend/run_diagnostics.py stuck): a fallback harness would run in the shared folder instead.
+                unavailable =
+                    e.kind != CHECKOUT_TIMEOUT && !OWN_INTERRUPT.iter().any(|p| e.text.contains(p));
             }
         }
         let native_control = truthy(refs.get("command"))

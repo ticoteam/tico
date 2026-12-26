@@ -29,6 +29,9 @@ pub const RUNNER_RELEASE: &str = env!("TICO_RUNNER_RELEASE");
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
+/// The claimed turns, parked ones included, a server that grants start places lets this computer hold for each turn it
+/// may run (backend/start_places.py LIVE_CAP_FACTOR).
+const CLAIMS_PER_PLACE: usize = 2;
 /// Keys whose values move on every report without anything having changed (service.py VOLATILE).
 const VOLATILE: &[&str] = &[
     "free_bytes",
@@ -1329,6 +1332,15 @@ impl Runner {
         Ok(answer)
     }
 
+    /// Whether this computer may ask for work. Once a server grants start places itself it goes on asking with every
+    /// place taken, up to the claims that server lets it hold (backend/start_places.py live_limit): the server then hands
+    /// out only a person's message, which starts in the place kept for people or waits first in line for the next one.
+    fn may_claim(&self, places: usize, limit: usize) -> bool {
+        places < limit
+            || (self.start_places.load(Ordering::SeqCst)
+                && self.active.lock().unwrap().len() < CLAIMS_PER_PLACE * limit)
+    }
+
     fn has_unanswered_claim(&self) -> bool {
         self.unanswered_claim
             .lock()
@@ -1928,16 +1940,17 @@ impl Runner {
             let replay_only = blocked || draining;
             {
                 let mut places = self.places.lock().unwrap();
+                let limit = self.turn_limit.load(Ordering::SeqCst);
                 if replay_only {
                     if !draining || !self.has_unanswered_claim() {
                         break;
                     }
-                } else if places.len() >= self.turn_limit.load(Ordering::SeqCst)
-                    || !clock.claim_due(&self.events)
-                {
+                } else if !self.may_claim(places.len(), limit) || !clock.claim_due(&self.events) {
                     break;
                 }
-                places.insert("<claim>".into());
+                if replay_only || places.len() < limit {
+                    places.insert("<claim>".into());
+                }
             }
             // An unanswered claim may already own a lease. Resolve it even when new claims are closed.
             let result = if replay_only {
@@ -1949,7 +1962,12 @@ impl Runner {
                 let mut places = self.places.lock().unwrap();
                 places.remove("<claim>");
                 if let Some(attempt) = result.as_ref().ok().and_then(|r| r.attempt.as_ref()) {
-                    places.insert(text_of(&attempt["id"]));
+                    // A turn claimed while every place is taken is parked: it asks for a place when one frees.
+                    if places.len() < self.turn_limit.load(Ordering::SeqCst)
+                        || !attempt.contains_key("start_reservation_seconds")
+                    {
+                        places.insert(text_of(&attempt["id"]));
+                    }
                 }
             }
             let result = result?;
@@ -2383,6 +2401,81 @@ mod tests {
                 && seen[4].contains("\"yielded\":true")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With every routine place taken, and parked routine claims one short of what the server lets it hold, the computer
+    /// still asks for work, so a person's message is claimed into the place kept for it. The hard limit never grows.
+    #[tokio::test]
+    async fn routine_cap_keeps_human_slot_and_starts_person_turn() {
+        let person = r#"{"attempt":{"id":"p1","bot":"ops","start_reservation_seconds":180,"start_reserved":true,"message":{"from_actor":"human:ana"}}}"#;
+        let (url, seen) = crate::client::tests::serve(vec![(200, person), (200, person)]).await;
+        let dir =
+            std::env::temp_dir().join(format!("tico-fast-lane-{}", uuid::Uuid::new_v4().simple()));
+        let config = Config {
+            path: dir.join("runner.json"),
+            data: json!({"projects_dir": dir.join("projects")})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let runner = Arc::new(Runner::new(
+            config,
+            Client::new(&url, "t", 5, 0).unwrap(),
+            State::open(&dir.join("state")).unwrap(),
+        ));
+        runner.stop.store(true, Ordering::SeqCst); // keep background relays out of these ticks
+        let mut maintenance = Some(tokio::spawn(std::future::pending()));
+        // (turns at once, start places, turns in a place, claimed turns) -> the places after one look for work
+        for (limit, managed, placed, claimed, after) in [
+            (3, true, 2, 5, Some(3)), // the third place is the person's
+            (3, true, 3, 6, None),    // no claim left either
+            (3, false, 3, 3, None),   // an older server fills places itself
+            (1, true, 1, 1, Some(1)), // claimed and first in line for the only place
+            (0, true, 0, 0, None),    // paused
+        ] {
+            runner.turn_limit.store(limit, Ordering::SeqCst);
+            runner.start_places.store(managed, Ordering::SeqCst);
+            let ids = |n: usize| (0..n).map(|i| format!("r{i}")).collect::<HashSet<_>>();
+            *runner.places.lock().unwrap() = ids(placed).into_iter().collect();
+            *runner.active.lock().unwrap() = ids(claimed).into_iter().collect();
+            let mut clock = Clock {
+                polled: [None; crate::events::CHANNELS.len()],
+                next_claim: None,
+                idle_claims: 0,
+                claim_hint: (None, CLAIM_IDLE_MAX),
+                claim_live_at: None,
+                last_heartbeat: None,
+            };
+            let mut workers = HashMap::new();
+            let asked = seen.lock().unwrap().len();
+            runner
+                .tick(
+                    &mut clock,
+                    &mut workers,
+                    &mut maintenance,
+                    &mut String::new(),
+                )
+                .await
+                .unwrap();
+            let case = (limit, managed, placed, claimed);
+            let worker = workers.remove("p1");
+            assert_eq!(worker.is_some(), after.is_some(), "{case:?}");
+            if let Some(worker) = worker {
+                worker.abort(); // the turn itself is execute::tests' part
+            }
+            let asks = seen.lock().unwrap().len() - asked;
+            assert_eq!(asks, usize::from(after.is_some()), "{case:?}");
+            let places = runner.places.lock().unwrap();
+            assert_eq!(places.len(), after.unwrap_or(placed), "{case:?}");
+            assert!(places.len() <= limit, "{case:?}");
+            assert_eq!(places.contains("p1"), after == Some(3), "{case:?}");
+        }
+        maintenance.unwrap().abort();
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|r| r.starts_with("POST /api/v2/jobs/claim")
+            && r.contains("\"start_places\":true")
+            && !r.contains("people_only")));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
