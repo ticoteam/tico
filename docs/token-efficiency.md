@@ -13,7 +13,9 @@ review below.
 - 1-hour cache write ×2
 - output ×5
 
-The headline number is **input-equivalent tokens per merged PR** from the engineering bots: Builder, Builder 2,
+The headline number is **input-equivalent tokens per merged PR** (PRs a Tico bot authored, not a person's own
+PRs: count with `gh search prs --owner ticoteam --merged-at FROM..TO --json author` and keep authors ending
+`[bot]`) from the engineering bots: Builder, Builder 2,
 Reviewer 1, Reviewer 2, Engineering Manager, QA Owner and Release Owner. Per-run numbers alone mislead, because fewer,
 larger runs are the point. Product owners now build their own features, so read **all-bot tokens per merged PR**
 beside it: the engineering-bot ratio alone falls when work moves to owners.
@@ -197,8 +199,9 @@ compared; the same-source baseline (Nov 13 09:30Z–Nov 14 02:13Z) is.
 
 | | Baseline, Nov 13 09:30Z–Nov 14 02:13Z | Nov 9–16 (turns from Nov 12) | Nov 16–23 |
 |---|---|---|---|
-| All-bot tokens per merged PR | 2.10M (91 PRs) | not valid | **1.01M** (793 PRs) |
-| Engineering-bot tokens per merged PR | 1.52M | not valid | 0.49M (engineering bots 49% of spend, 72% in the baseline) |
+| All-bot tokens per bot-merged PR (corrected Nov 30) | 2.55M (75 bot PRs) | not valid | **6.76M** (119 bot PRs) |
+| Engineering-bot tokens per bot-merged PR (corrected Nov 30) | 1.85M | not valid | 3.28M (engineering bots 49% of spend, 72% in the baseline) |
+| ~~All-bot / engineering-bot tokens per merged PR, all authors~~ | ~~2.10M / 1.52M (91)~~ | | ~~1.01M / 0.49M (793)~~: wrong, 674 of the 793 were Chris's own PRs |
 | Input-equivalent tokens per hour / per run | 11.5M / 240k | 4.1M / 246k | 4.8M / 183k |
 | Est. cost per hour | $24 | $9.3 | $11.0 |
 | Cost split: cache reads / writes / output / fresh | 55% / 26% / 13% / 7% | 55% / 26% / 14% / 5% | 48% / 35% / 14% / 3% |
@@ -221,13 +224,166 @@ compared; the same-source baseline (Nov 13 09:30Z–Nov 14 02:13Z) is.
 - Builders had no turns all week, so Builder context is not read; the Engineering Manager (145M) and the reviewers
   (93M, 78M) were the costliest bots.
 - Guard, open-to-merge time of merged PRs (ticoteam/tico): median 0.5 h, p90 5.8 h vs 1.3 h and 26.7 h the week
-  before. Review rounds and QA bounces are not in the turns feed.
+  before. Review rounds and QA bounces are not in the turns feed. Corrected Nov 30: bot-authored PRs only, median
+  9.3 h, p90 46.2 h.
+
+## Week 3 read: Nov 23–30 (Monday 00:00Z to Monday 00:00Z)
+
+**Correction first.** The per-PR rows above counted every merged PR in ticoteam, and most are Chris's own work on
+`chris/*` branches (674 of 813 in Nov 16–23, 144 of 349 in Nov 23–30; 16 of 91 in the baseline). Counted on PRs a
+Tico bot authored, the week 2 ratio was **not** half the baseline: it was 2.6 times it. The original 3.1M baseline
+(114 PRs) has the same flaw. The scripts now count bot-authored PRs only.
+
+| | Baseline, Nov 13 09:30Z–Nov 14 02:13Z | Nov 16–23 | Nov 23–30 |
+|---|---|---|---|
+| All-bot tokens per bot-merged PR | 2.55M (75) | 6.76M (119) | **6.89M** (186) |
+| Engineering-bot tokens per bot-merged PR | 1.85M | 3.28M | 5.59M (engineering bots 81% of spend) |
+| Input-equivalent tokens per hour / per run | 11.5M / 240k | 4.8M / 183k | 7.6M / 296k |
+| Est. cost per hour | $24 | $11.0 | $19.4 |
+| Cost split: cache reads / writes / output / fresh | 55% / 26% / 13% / 7% | 48% / 35% / 14% / 3% | 54% / 28% / 13% / 5% |
+| Context per call, median / p90 | 89k / 213k | 68k / 154k | 78k / 203k |
+| Builder context, median / p90 / max | 115k / 299k / 554k | no Builder turns | 160k / 237k / 267k |
+| New sessions | 68% of runs | 48% | 55% |
+| Did nothing | 12.0% of runs, 7.1% of spend | 6.0%, 7.1% | 10.7%, 8.8% |
+| Fallback runs | 272 | 0 | 0 |
+| Runs over compact limit +10% | 15 | 0 | 0 (max 267k) |
+| Model mix | Opus 82% | Opus 88% | Opus 82%, ChatGPT 16%, Haiku 2.5% |
+
+- **Week on week, tokens per bot PR held** (6.76M to 6.89M) while bot PRs rose from 119 to 186: Builders returned on
+  Nov 26 (Builder 255M, Builder 2 271M, the two costliest bots) and Engineering builds again from Product tickets.
+- **Against the baseline it is 2.7 times higher.** The baseline is 16.7 hours in which bots merged 4.5 PRs an hour;
+  this week they merged 1.1 an hour. Work per PR changed too (Product pitch and spec before an Engineering ticket,
+  owners' non-PR work), so per-PR is no longer a clean efficiency read against Nov 13. Read it week on week.
+- **Holding:** compaction (0 over, max 267k), warm resumes within the hour (median write 6.8k, n=1,562), fallbacks
+  (0), reviews from the diff (Reviewer context median 100k, 223k per run).
+- **Did nothing 10.7% of runs, 8.8% of spend, over 5%.** Builders 183 runs (median 6 min, so mostly real work that
+  wrote nothing, such as waiting on tests), Engineering Manager 107 short check-ins (47 s, 15.9M), Agent Ops 101
+  (15 s, 6.3M). Most were on Nov 26, the day Builders returned. Not a model-choice waste; watched.
+- **Cold resumes:** Builders resumed 108 times after 1–8 h idle with a median write of 168k (about 3% of spend), the
+  accepted price of removing keep warm.
+- **Loops:** 118 tasks over 8 runs. The top three (Replacing a cloud computer orphans checkouts, 32 runs; One app open
+  builds Needs you 8 times, 30; Asks and done notes miss the 0.2 s target, 27) are Engineering tickets passed between
+  the Engineering Manager, two or three Builders and a reviewer, with 10–17 no-write check-ins each. Builder hand-offs
+  on the same task cost 3.2M in new-session writes all week: small. PR-check wakes 153, at most 6 on one task. No
+  repeated fallbacks.
+- Guard, open-to-merge of bot PRs (ticoteam/tico): median 2.0 h, p90 9.0 h vs 9.3 h and 46.2 h the week before.
+
+## Week 4 read: Nov 30–Dec 7 (Monday 00:00Z to Monday 00:00Z)
+
+Same source and scripts as week 3; merged PRs are bot-authored only (158 this week, all ticoteam PRs merged were bot PRs).
+The 8-hourly collector ran every slot; stored turns match the `attempts` count per day.
+
+| | Nov 23–30 | Nov 30–Dec 7 |
+|---|---|---|
+| All-bot tokens per bot-authored merged PR | 6.89M (186 PRs) | **5.37M** (158 PRs), -22% |
+| Engineering-bot tokens per bot-authored merged PR | 5.59M | **4.29M**, -23% |
+| Input-equivalent tokens per hour / per run | 7.6M / 296k | 5.0M / 306k |
+| Est. cost per hour | $19.4 | $11.3 |
+| Runs (with usage) | 4,433 (4,329) | 2,798 (2,768) |
+| Cost split: cache reads / writes / output / fresh | 54% / 28% / 13% / 5% | 57% / 22% / 13% / 8% |
+| Context per call, median / p90 | 78k / 203k | 71k / 197k |
+| Builder context median / p90 / max | 160k / 237k / 267k | 157k / 239k / 266k |
+| New sessions | 55% of runs | 64% |
+| Did nothing | 10.7% of runs, 8.8% of spend | 5.6%, 4.0% |
+| Fallback runs | 0 | 0 |
+| Runs over compact limit +10% | 0 | 0 |
+| Model mix | Opus 82%, ChatGPT 16%, Haiku 2.5% | Opus 66%, ChatGPT 28%, Haiku 5.7% |
+
+- **Per PR is down a fifth** on a quieter week (fewer runs, fewer PRs). Per run is flat; the saving is fewer runs per PR.
+- **Model mix moved:** the Engineering Manager, Release Owner and QA Owner run only on ChatGPT since Nov 28. That is why
+  the "tool list" check reads bad (smallest new Claude code-bot session p25 76.7k vs 56.3k): the small-context bots left
+  the Claude sample. Per bot, Builders and reviewers start where they did (reviewer-1 p25 87k both weeks).
+- **Watch:** Release Owner on ChatGPT used 263k per run (342 runs, 90M, 5th costliest bot) vs 175k per ChatGPT run the
+  week before; Engineering Manager 227k vs 134k. Cached reads per run nearly doubled. Not filed: no evidence yet that it
+  is the same work.
+- **Holding:** compaction (max 266k), warm resumes within the hour (median write 4.5k, n=881), reviews from the diff
+  (Reviewer context median 99k, 230k per run), no fallbacks, keep warm off (0 pings).
+- **Costliest tasks** are all finished Engineering tickets, 7-22 runs each: Q-1 test-mock cleanup 9.6M/22, A-5 Finance
+  Off mode 9.4M/7, A-6 Finance turn-off 9.2M/7, B-5 issue sync UI 9.0M/6, FV-8 8.8M/10. 51 tasks ran more than 8 times
+  (118 the week before); the top three (Q-1 22 runs with 8 person messages, M-2c execution.py split 20 runs with 8
+  reviewer runs, FV-17 18 runs with 4 PR-check wakes) are long refactors with review rounds, not loops. PR-check
+  wakes 85 (153), at most 4 on one task.
+- Guard, open-to-merge time of bot-authored PRs: median 1.5 h, p90 46.9 h vs 2.0 h and 9.0 h. The p90 widened; review
+  rounds and QA bounces are not in the turns feed.
+
+## Week 5 read: Dec 7–14 (Monday 00:00Z to Monday 00:00Z)
+
+Same source and scripts as week 4; merged PRs are bot-authored only (111 of 294 ticoteam PRs merged). The 8-hourly
+collector covered the week (1,773 turns); the `attempts` cross-check was not available this week (no read-only
+database access), so a few runs may be missing.
+
+| | Nov 30–Dec 7 | Dec 7–14 |
+|---|---|---|
+| All-bot tokens per bot-authored merged PR | 5.37M (158 PRs) | **5.11M** (111 PRs), -5% |
+| Engineering-bot tokens per bot-authored merged PR | 4.29M | **3.99M**, -7% |
+| Input-equivalent tokens per hour / per run | 5.0M / 306k | 3.4M / 329k |
+| Est. cost per hour | $11.3 | $6.4 |
+| Runs (with usage) | 2,798 (2,768) | 1,773 (1,723) |
+| Cost split: cache reads / writes / output / fresh | 57% / 22% / 13% / 8% | 59% / 19% / 12% / 10% |
+| Context per call, median / p90 | 71k / 197k | 73k / 168k |
+| Builder context median / p90 / max | 157k / 239k / 266k | 131k / 233k / 267k |
+| New sessions | 64% of runs | 61% |
+| Did nothing | 5.6% of runs, 4.0% of spend | 3.5%, 1.5% |
+| Fallback runs | 0 | 0 |
+| Runs over compact limit +10% | 0 | 0 |
+| Model mix | Opus 66%, ChatGPT 28%, Haiku 5.7% | Opus 44%, ChatGPT 46%, Haiku 8.8%, Sonnet 1.8% |
+
+- **Per PR down again**, a smaller step, on another quieter week (fewer runs, fewer PRs).
+- **Engineering Manager is now the costliest bot** (150M, 3.1x the week before): 357 runs at 419k each vs 212 at 227k,
+  all on ChatGPT, much of it multi-fix "Wave" bundles and long Engineering tickets (Wave 5D holds 15 EM runs; the iPhone
+  keyboard-bar ticket 17). Builders ran 197 times (507 the week before). Work moved between bots, so this is a watch,
+  not a regression on the same work. Release Owner held at 258k per run.
+- **Did nothing is under the 5% line** for the first time since Nov 23.
+- **Holding:** compaction (max 267k), warm resumes within the hour (median write 0k, n=557), reviews from the diff
+  (Reviewer context median 119k, 240k per run), no fallbacks, keep warm off (0 pings). "Tool list" still reads bad on
+  the same sample-mix reason as week 4, and improved (p25 72.3k vs 76.7k).
+- **Costliest tasks**, 8-22 runs each: thread cards when a comment can't act 11.5M/20, Wave 5D auto-holds 10.2M/22,
+  Wave 4B private-task lockouts 8.6M/13, cloud VM wake loop 7.2M/19, onboarding tools step 6.8M/14. 41 tasks ran more
+  than 8 times (51 the week before). The top three are long tickets with review rounds and a person steering; on the
+  iPhone keyboard-bar ticket the Engineering Manager's turns often came in threes a few minutes apart, the middle one
+  writing nothing (small, under 0.5M each). PR-check wakes 2.3% of spend; no repeated fallbacks.
+- Guard, open-to-merge time of bot-authored PRs: median 1.2 h, p90 26.9 h vs 1.5 h and 46.9 h. Better.
+
+## Week 6 read: Dec 14–21 (Monday 00:00Z to Monday 00:00Z)
+
+Same source and scripts. A very quiet week: 17 bot-authored PRs merged (of 132), and the engineering bots ran about 20
+times a day from Dec 13 against about 140 before. Week 5 is re-read with the full collector data (112 bot PRs).
+
+| | Dec 7–14 | Dec 14–21 |
+|---|---|---|
+| All-bot tokens per bot-authored merged PR | 5.06M (112 PRs) | 7.34M (17 PRs), too few PRs to compare |
+| Engineering-bot tokens per bot-authored merged PR | 3.96M | 3.51M, too few PRs to compare |
+| Input-equivalent tokens per hour / per run | 3.4M / 329k | 0.74M / 217k |
+| Est. cost per hour | $6.4 | $1.2 |
+| Runs (with usage) | 1,773 (1,723) | 1,241 (576) |
+| Cost split: cache reads / writes / output / fresh | 59% / 19% / 12% / 10% | 45% / 31% / 16% / 9% |
+| Context per call, median / p90 | 73k / 168k | 64k / 80k |
+| Builder context median / p90 / max | 131k / 233k / 267k | 102k / 206k / 249k |
+| New sessions | 61% of runs | 85% |
+| Did nothing | 3.5% of runs, 1.5% of spend | 1.0%, 0.3% |
+| Fallback runs | 0 | 0 |
+| Runs over compact limit +10% | 0 | 0 |
+| Model mix | Opus 44%, ChatGPT 46%, Haiku 8.8% | Opus 36%, ChatGPT 33%, Haiku 31% |
+
+- **Release Owner has failed every run since Dec 19 17:00Z**: OpenAI refuses its ChatGPT plan as signed out
+  ("workspace routing discovery unauthorized (401)"). 1,180 failed runs by Dec 21 15:00Z, about 48 an hour across 11
+  release tasks, each ending before a model call, so no tokens are spent, but no release work is done. That is why only
+  576 of 1,241 runs have usage. Agent Ops asked the owner to sign the plan back in (task 8020, Dec 19).
+- **Mix, not cost:** Haiku is 31% of spend because Bug Triage (Haiku, 168 runs, as many as the week before) became the
+  costliest bot while the rest of the team went quiet. New sessions 85% and the low context p90 come from the same mix.
+- **Holding:** compaction (max 249k), warm resumes within the hour (median write 0k, n=64), reviews from the diff
+  (Reviewer context median 88k, 189k per run), did nothing 1.0%, no fallbacks, keep warm off (0 pings). "Tool list"
+  still reads bad on sample mix and improved again (p25 66.6k vs 72.3k).
+- **Costliest tasks** are small this week: bot daily updates that never start 4.2M/15 (Engineering Manager and
+  Reviewer 1), person-only assistant actions 4.0M/10, tap a picked picture 3.4M/6, dim task windows 3.1M/5. Apart from
+  the Release Owner failures, 3 tasks ran more than 8 times (41 the week before); no repeated fallbacks or PR-check wakes.
+- Guard, open-to-merge time of bot-authored PRs: median 0.7 h, p90 167 h (17 PRs, too few for the p90 to mean much).
 
 ## Weekly review (Performance Owner)
 
 Once a week:
 
-1. Pull seven days of turns for every bot and compute the numbers under "Measuring". Compare with the previous week
+1. Pull seven days of turns for every bot and compute the numbers under "Measuring" (merged PRs: bot-authored only). Compare with the previous week
    and with the baseline above.
 2. List the ten costliest tasks and the five costliest bots, and look for loops. A loop is a task with more than 8 runs,
    repeated PR-check wakes, or repeated fallbacks.
