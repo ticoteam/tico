@@ -4,6 +4,7 @@ one; a computer from before this default keeps what it had."""
 import json
 
 from backend.tests.helpers.api import get, post, runner  # noqa: F401  (the api fixture)
+from backend.tests.helpers.screen import offer
 
 
 def heartbeat(api, r, offers):
@@ -73,25 +74,7 @@ def test_a_computer_from_before_the_default_keeps_its_screen_off_through_restart
 def test_active_turn_displays_list_on_the_computer_and_pass_through_open_screen(api):
     r = runner(api)
     rid = r["runner_id"]
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "test",
-            "capabilities": ["screen_v1"],
-            "readiness": {
-                "schema_version": 1,
-                "screen": {
-                    "available": True,
-                    "width": 1440,
-                    "height": 900,
-                    "displays": [{"display": ":121", "bot": "ops"}],
-                },
-            },
-        },
-        token=r["token"],
-    )
+    offer(api, r, width=1440, height=900, displays=[{"display": ":121", "bot": "ops"}])
     row = next(m for m in get(api, "operations")["computers"] if m["id"] == rid)
     assert row["screen_displays"] == [{"display": ":121", "bot": "ops"}]
 
