@@ -55,14 +55,13 @@ def test_a_lowered_computer_limit_holds_new_turns_at_once_and_clearing_it_restor
 def test_a_raised_computer_limit_admits_more_turns_on_a_runner_that_takes_it(api):
     machine = task_bot(api, lanes=True, capacity=2)
     heartbeat(api, machine, 2, NEW_RUNNER)
-    for title in ("first", "second", "third", "fourth", "fifth", "sixth"):
+    for title in ("first", "second", "third"):
         new_task(api, title)
     assert set_computer(api, machine, 3)["turn_limit"] == 3
     # The runner learns the limit in its heartbeat reply, which is what it gates its own starts on.
     assert heartbeat(api, machine, 2, NEW_RUNNER)["turns_at_once"] == 3
-    # Twice the raised limit (6) may be claimed; the seventh waits.
-    assert [claim(api, machine) is not None for _ in range(6)] == [True] * 6
-    assert claim(api, machine) is None
+    # Two of the three places take routine work, one more than before; the third is kept for a person's message.
+    assert [claim(api, machine) is not None for _ in range(3)] == [True, True, False]
 
 
 def test_a_bot_at_its_limit_holds_its_work_while_another_bot_on_the_computer_runs(api):

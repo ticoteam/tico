@@ -352,7 +352,7 @@ def quiet_pair(cloud, free_gb=80):
     one = base_computer(cloud, CM.SHARED, free_gb)
     two = base_computer(cloud, "_shared:2", free_gb)
     changed(cloud, 8 * DAY, 1, 2)
-    ledger(cloud, (96, {"sat": 30, "ovf": 300, "peak": 3}), (50, {"ovf": 60, "peak": 2}), (10, {"peak": 1}))
+    ledger(cloud, (96, {"sat": 30, "ovf": 300, "peak": 3}), (50, {"ovf": 60, "peak": 1}), (10, {"peak": 1}))
     return one, two
 
 

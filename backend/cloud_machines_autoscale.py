@@ -209,9 +209,9 @@ def fits(c: Any, at: Any, keys: Any):
 
 def fits_on(c, at, keys, disks, runners, pid, moving=None):
     """Whether what is on the last of `keys` fits on the others: their used disk with the `moving` bytes its bots bring
-    within FIT_USED of their disks, and the busiest hour of the last QUIET_DAYS within FIT_PEAK of their turn places.
-    Its system, images and caches stay behind with its disk. When its computer measured nothing, `moving` is all of
-    its used disk: the most it could be."""
+    within FIT_USED of their disks, and the busiest hour of the last QUIET_DAYS within FIT_PEAK of their places for
+    routine work (start_places.routine_limit). Its system, images and caches stay behind with its disk. When its
+    computer measured nothing, `moving` is all of its used disk: the most it could be."""
     from . import cloud_machines_pressure as pressure
 
     rest, last = [disks.get(k) for k in keys[:-1]], disks.get(keys[-1])

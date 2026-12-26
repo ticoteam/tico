@@ -144,7 +144,7 @@ this.
   - **Auto removes a Base** above the floor 24 hours after any change, when each of the last 3
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk with
     what its bots bring (their sessions, not its images and caches), and
-    their turn places would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no
+    their turn places, without the one each keeps for people, would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no
     bot lives there. The highest Base is emptied as below. A Base
     still being emptied when an add is due is kept, with its remaining bots.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
