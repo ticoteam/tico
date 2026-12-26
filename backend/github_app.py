@@ -2938,9 +2938,10 @@ def job_repo(c, service, deps, who, attempt_id, repo):
     row = service.row(c)
     if not row:
         raise Problem("conflict", "GitHub is not connected, so a job cannot fetch a repository", 409)
+    # Whoever the run answers as: in an owner's own chat it carries the owner's role.
+    if attempt_id and rooms.personal_attempt(c, deps.settings.assistant_bot, attempt_id):
+        raise Problem("forbidden", "A person's own chat gets no repository", 403)
     if who.role == "bot":
-        if attempt_id and rooms.personal_attempt(c, deps.settings.assistant_bot, attempt_id):
-            raise Problem("forbidden", "A person's own chat gets no repository", 403)
         found = token_grants(c, H.actor_id(who.actor), row["org"], deps.settings.github_owner)
         names = [g["full_name"] for g in found.grants]
     else:

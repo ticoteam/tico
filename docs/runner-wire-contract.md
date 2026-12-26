@@ -45,7 +45,8 @@ its token from `POST runners/compute/{id}/repo-token`.
 
 Once config says `readiness_compute_jobs`, a heartbeat reports `readiness.compute` (what the computer proved about its
 jobs, and whether it is about to restart) and `compute_running` (the assignments it holds). `compute_jobs_v2` says a job
-without Docker stays in the computer's memory slice and cannot reach Docker.
+without Docker stays in the computer's memory slice and cannot reach Docker. `docker: true` with `docker_bytes: null` is
+a Tico cloud machine that takes Docker jobs while its image sets no memory limit for Docker.
 
 Managed Burst workers receive `burst_lease` on heartbeat and claim replies. The runner anchors `run_seconds`
 to the request's monotonic send time. It keeps the later deadline after renewal and retains it if a reply is lost. The hub reserves the
