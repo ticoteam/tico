@@ -62,7 +62,14 @@ export function ModelPicker({
     ...(all.every((a) => own(a) === own(agent)) ? { harness: own(agent) } : {}),
     ...(all.every((a) => modelOf(a) === modelOf(agent)) ? { model: modelOf(agent) } : {}),
   };
-  const { models: usable, harnesses } = pickable(data, fallback ? { managed: true } : { ...keep, managed: also.length > 0 });
+  const catalog = fallback && data ? {
+    ...data,
+    models: data.models.map((m) => ({
+      ...m,
+      harnesses: m.harnesses?.length ? m.harnesses : m.runtime ? [m.runtime] : [],
+    })),
+  } : data;
+  const { models: usable, harnesses } = pickable(catalog, fallback ? { managed: true } : { ...keep, managed: also.length > 0 });
   const selectedHarness = fallback && !harnesses.some((h) => h.id === harness) ? '' : harness;
   const models = usable.filter((m) => !selectedHarness || !m.harnesses || m.harnesses.includes(selectedHarness));
   const chosen = models.find((m) => m.id === model);
@@ -121,6 +128,7 @@ export function ModelPicker({
       open={open}
       onOpenChange={onOpenChange}
       title={fallback ? "Fallback model" : "Model"}
+      className={fallback ? "mp-fallback" : undefined}
       actions={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>

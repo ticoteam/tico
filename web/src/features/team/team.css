@@ -464,8 +464,9 @@ html:not([data-layout="cards"]) .rec.is-col :is(.wake-calm,.wake-none,.trigger-r
 
 .fallback-model :is(.fact-t,.dd>span){white-space:normal;overflow-wrap:anywhere}
 .fallback-model .dd{height:auto;min-height:var(--ctl-sm);padding-block:var(--s-1)}
-.fallback-model-note{display:grid;gap:var(--s-1);padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+.fallback-model-note{display:grid;min-width:0;overflow-wrap:anywhere;gap:var(--s-1);padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 html[data-layout="cards"] .fallback-model .dd{min-height:var(--tap)}
+html[data-layout="cards"] .mp-fallback .seg.is-fill{flex-wrap:wrap}
 
 .facts .member-permissions .fact{grid-template-columns:minmax(0,1fr)}
 .member-permissions .set-sw .opt{display:grid;align-items:center;gap:var(--s-2);grid-template-columns:minmax(0,1fr) auto;justify-content:stretch;min-height:var(--ctl-sm)}
