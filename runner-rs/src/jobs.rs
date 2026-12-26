@@ -992,7 +992,10 @@ mod tests {
     use super::*;
     use crate::client::tests::serve;
 
-    const ID: &str = "11111111-1111-4111-8111-111111111111";
+    /// An id of its own for each test: a job's end stops every process that carries its id, and tests run side by side.
+    fn id() -> &'static str {
+        Box::leak(uuid::Uuid::new_v4().to_string().into_boxed_str())
+    }
 
     struct Folder(PathBuf);
 
@@ -1034,10 +1037,9 @@ mod tests {
         )
     }
 
-    /// Each with an id of its own: a job's end stops every process that carries its id, and tests run side by side.
     fn job(command: &str) -> ComputeJob {
         serde_json::from_value(json!({
-            "id": uuid::Uuid::new_v4().to_string(), "command": command, "memory_gb": 1.0, "hours": 1.0,
+            "id": id(), "command": command, "memory_gb": 1.0, "hours": 1.0,
             "files_base64": "",
         }))
         .unwrap()
@@ -1047,21 +1049,25 @@ mod tests {
         serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
     }
 
-    fn answer(command: &str) -> &'static str {
-        let job = json!({"id": ID, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": ""});
+    fn answer(id: &str, command: &str) -> &'static str {
+        let job = json!({"id": id, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": ""});
         Box::leak(job.to_string().into_boxed_str())
     }
 
     #[tokio::test]
     async fn a_job_runs_in_its_folder_with_a_bare_environment_and_reports_its_log_files_and_end() {
+        let id = id();
         let dir = Folder::new();
         let answers = vec![
-            (200, answer("echo hello > $OUT/result; pwd; env; exit 3")),
+            (
+                200,
+                answer(id, "echo hello > $OUT/result; pwd; env; exit 3"),
+            ),
             (200, r#"{"stop": false}"#),
             (200, r#"{"stop": true}"#),
         ];
         let (here, seen) = hub(&dir, answers).await;
-        run(&here, ID, &Notify::new()).await.unwrap();
+        run(&here, id, &Notify::new()).await.unwrap();
         let seen = seen.lock().unwrap().clone();
         assert_eq!(
             body(&seen[1]),
@@ -1074,7 +1080,7 @@ mod tests {
         );
         let printed = end["log"].as_str().unwrap();
         assert!(end.get("assigned_at").is_none() && end.get("failure_kind").is_none());
-        let work = here.root.join(ID).join("work");
+        let work = here.root.join(id).join("work");
         assert!(printed.starts_with(&work.display().to_string()));
         assert!(printed.contains(&format!("HOME={}", work.display())));
         assert!(!printed.contains("SYNTH_TOKEN_1") && !printed.contains("CARGO"));
@@ -1082,13 +1088,14 @@ mod tests {
             .decode(end["output_base64"].as_str().unwrap())
             .unwrap();
         assert!(!files.is_empty());
-        assert!(!here.root.join(ID).exists(), "its folder goes with it");
+        assert!(!here.root.join(id).exists(), "its folder goes with it");
     }
 
     #[tokio::test]
     async fn a_second_start_finds_the_folder_as_the_first_left_it() {
+        let id = id();
         let dir = Folder::new();
-        let folder = dir.0.join(ID);
+        let folder = dir.0.join(id);
         unpack(&dir.0, &folder, "", false).await.unwrap();
         std::fs::write(folder.join("work/progress"), "7").unwrap();
         unpack(&dir.0, &folder, "", false).await.unwrap();
@@ -1195,18 +1202,19 @@ mod tests {
 
     #[test]
     fn only_folders_of_jobs_that_moved_on_are_left_behind() {
+        let id = id();
         let dir = Folder::new();
         let gone = "22222222-2222-4222-8222-222222222222";
         let ended = "33333333-3333-4333-8333-333333333333";
         let records = dir.0.join("records");
-        for name in [ID, gone, "notes", "records"] {
+        for name in [id, gone, "notes", "records"] {
             std::fs::create_dir(dir.0.join(name)).unwrap();
         }
-        for name in [ID, gone, ended] {
+        for name in [id, gone, ended] {
             std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();
         }
         let listed = [ListedJob {
-            id: ID.into(),
+            id: id.into(),
             stop: false,
             assigned_at: None,
         }];
@@ -1215,9 +1223,15 @@ mod tests {
 
     const AT: &str = "2026-12-26T10:00:00.000001Z";
 
-    /// What the hub answers for job `ID` in the assignment `at`.
-    fn assignment(command: &str, at: &str, restartable: bool, docker: bool) -> &'static str {
-        let job = json!({"id": ID, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": "",
+    /// What the hub answers for job `id` in the assignment `at`.
+    fn assignment(
+        id: &str,
+        command: &str,
+        at: &str,
+        restartable: bool,
+        docker: bool,
+    ) -> &'static str {
+        let job = json!({"id": id, "command": command, "memory_gb": 1.0, "hours": 1.0, "files_base64": "",
                          "assigned_at": at, "disk_gb": 5.0, "restartable": restartable, "docker": docker,
                          "repo": null, "ref": null});
         Box::leak(job.to_string().into_boxed_str())
@@ -1235,6 +1249,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_end_is_kept_until_the_hub_has_it_and_its_command_never_runs_twice() {
+        let id = id();
         let dir = Folder::new();
         let effects = dir.0.join("effects");
         let ran = || {
@@ -1246,7 +1261,7 @@ mod tests {
         let command = format!("echo once >> {}", effects.display());
         // The hub's answer to the end is lost with the runner: the first process stops while it is still telling.
         let first = vec![
-            (200, assignment(&command, AT, false, false)),
+            (200, assignment(id, &command, AT, false, false)),
             OK,
             (
                 503,
@@ -1259,9 +1274,9 @@ mod tests {
             .lock()
             .unwrap()
             .held
-            .insert(ID.into(), Held::default());
+            .insert(id.into(), Held::default());
         let stop = Notify::new();
-        let telling = run(&here, ID, &stop);
+        let telling = run(&here, id, &stop);
         let stopped = async {
             while seen.lock().unwrap().len() < 3 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1274,28 +1289,29 @@ mod tests {
         assert_eq!(ran(), 1);
         // Its end is on disk, so a restart no longer waits for it, and the hub still hears it is held here.
         assert!(!here.jobs.close(true));
-        assert_eq!(here.jobs.running(), json!([{"id": ID, "assigned_at": AT}]));
+        assert_eq!(here.jobs.running(), json!([{"id": id, "assigned_at": AT}]));
         let sent = seen.lock().unwrap()[2].clone();
         assert_eq!(body(&sent)["assigned_at"], AT);
 
         // The next process sends the same end under the same key, and nothing runs.
         let second = vec![
-            (200, assignment(&command, AT, false, false)),
+            (200, assignment(id, &command, AT, false, false)),
             (200, r#"{"stop": true}"#),
         ];
         let (here, seen) = hub(&dir, second).await;
-        run(&here, ID, &Notify::new()).await.unwrap();
+        run(&here, id, &Notify::new()).await.unwrap();
         let seen = seen.lock().unwrap().clone();
         assert_eq!((seen.len(), ran()), (2, 1));
         assert_eq!(
             (body(&seen[1]), key_of(&seen[1])),
             (body(&sent), key_of(&sent))
         );
-        assert!(!here.root.join(ID).exists() && Kept::read(&here.state, ID).is_none());
+        assert!(!here.root.join(id).exists() && Kept::read(&here.state, id).is_none());
     }
 
     #[tokio::test]
     async fn a_command_cut_off_is_reported_and_runs_again_only_as_a_new_assignment() {
+        let id = id();
         for restartable in [false, true] {
             let dir = Folder::new();
             let effects = dir.0.join("effects");
@@ -1312,18 +1328,18 @@ mod tests {
                 assigned_at: AT.into(),
                 end: None,
             };
-            begun.save(&state, ID).unwrap();
-            let folder = dir.0.join("jobs").join(ID);
+            begun.save(&state, id).unwrap();
+            let folder = dir.0.join("jobs").join(id);
             unpack(&dir.0.join("jobs"), &folder, "", false)
                 .await
                 .unwrap();
             std::fs::write(folder.join("work/progress"), "7").unwrap();
             let answers = vec![
-                (200, assignment(&command, AT, restartable, false)),
+                (200, assignment(id, &command, AT, restartable, false)),
                 (200, r#"{"stop": true}"#),
             ];
             let (here, seen) = hub(&dir, answers).await;
-            run(&here, ID, &Notify::new()).await.unwrap();
+            run(&here, id, &Notify::new()).await.unwrap();
             let told = body(&seen.lock().unwrap()[1]);
             assert_eq!(
                 (&told["state"], &told["failure_kind"]),
@@ -1337,12 +1353,12 @@ mod tests {
             let later = "2026-12-26T10:05:00.000001Z";
             let again = format!("{command}; cat progress");
             let answers = vec![
-                (200, assignment(&again, later, true, false)),
+                (200, assignment(id, &again, later, true, false)),
                 OK,
                 (200, r#"{"stop": true}"#),
             ];
             let (here, seen) = hub(&dir, answers).await;
-            run(&here, ID, &Notify::new()).await.unwrap();
+            run(&here, id, &Notify::new()).await.unwrap();
             let seen = seen.lock().unwrap().clone();
             assert_eq!(
                 (
@@ -1364,6 +1380,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_planned_restart_waits_for_a_job_that_may_not_run_twice_and_starts_no_other() {
+        let id = id();
         let dir = Folder::new();
         let effects = dir.0.join("effects");
         let go = dir.0.join("go");
@@ -1373,7 +1390,7 @@ mod tests {
             go.display()
         );
         let answers = vec![
-            (200, assignment(&command, AT, false, false)),
+            (200, assignment(id, &command, AT, false, false)),
             OK,
             (200, r#"{"stop": true}"#),
         ];
@@ -1383,21 +1400,21 @@ mod tests {
             .lock()
             .unwrap()
             .held
-            .insert(ID.into(), Held::default());
+            .insert(id.into(), Held::default());
         let stop = Notify::new();
         let restarting = async {
             while !effects.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             assert!(here.jobs.close(true), "the restart waits");
-            assert!(!here.jobs.admit(ID, false), "no other such job starts");
+            assert!(!here.jobs.admit(id, false), "no other such job starts");
             assert!(
                 here.jobs.admit("other", true),
                 "one that may run again does"
             );
             std::fs::write(&go, "").unwrap();
         };
-        let (ended, ()) = tokio::join!(run(&here, ID, &stop), restarting);
+        let (ended, ()) = tokio::join!(run(&here, id, &stop), restarting);
         ended.unwrap();
         let told = body(&seen.lock().unwrap()[2]);
         assert_eq!(
@@ -1408,11 +1425,15 @@ mod tests {
         assert!(!here.jobs.close(true), "and goes ahead once it ended");
 
         // Asked for while closing, such a job is left unbegun: the hub hears nothing of a start and takes it back.
-        let (closed, seen) = hub(&dir, vec![(200, assignment(&command, AT, false, false))]).await;
+        let (closed, seen) = hub(
+            &dir,
+            vec![(200, assignment(id, &command, AT, false, false))],
+        )
+        .await;
         closed.jobs.close(true);
-        run(&closed, ID, &Notify::new()).await.unwrap();
+        run(&closed, id, &Notify::new()).await.unwrap();
         assert_eq!(seen.lock().unwrap().len(), 1);
-        assert!(Kept::read(&closed.state, ID).is_none());
+        assert!(Kept::read(&closed.state, id).is_none());
     }
 
     #[tokio::test]
@@ -1473,6 +1494,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // held only to keep other tests' capabilities out of this one
     async fn plain_job_v2_probes_v1_fallback_and_compose_cleanup_residue_gate() {
         use crate::job_probes::tests::{tell, Fake};
+        let id = id();
         let _turn = crate::lanes::holding();
         let slice = || Ok(8 << 30);
         let pc = Fake::new();
@@ -1505,14 +1527,15 @@ mod tests {
         crate::fallback::remember(&json!({"readiness_compute_jobs": true}));
         assert_eq!((offer(None), offer(Some(false))), (false, false));
         let plain: ComputeJob =
-            decode(serde_json::from_str(assignment("true", AT, false, false)).unwrap()).unwrap();
+            decode(serde_json::from_str(assignment(id, "true", AT, false, false)).unwrap())
+                .unwrap();
         assert!(keeping(&plain).ok().unwrap().docker);
         // Once it passes, v2 is offered, and a job placed by it never starts without its limits: this test's computer
         // has none.
         assert_eq!(offer(Some(true)), RUNS_HERE);
         assert_eq!(keeping(&plain).err().unwrap().reason, NOT_KEPT);
         let composed: ComputeJob =
-            decode(serde_json::from_str(assignment("true", AT, false, true)).unwrap()).unwrap();
+            decode(serde_json::from_str(assignment(id, "true", AT, false, true)).unwrap()).unwrap();
         assert_eq!(keeping(&composed).err().unwrap().reason, NOT_KEPT);
         crate::fallback::remember(&json!({}));
         assert!(
@@ -1541,17 +1564,17 @@ mod tests {
             docker: true,
         };
         let ran = command(Path::new("/"), &composed, &how);
-        let project = format!("tico-{ID}");
+        let project = format!("tico-{id}");
         let named = ran
             .as_std()
             .get_envs()
             .any(|(k, v)| k == "COMPOSE_PROJECT_NAME" && v == Some(std::ffi::OsStr::new(&project)));
         assert!(named);
         let compose = format!("com.docker.compose.project={project}");
-        let own = format!("tico.job={ID}");
+        let own = format!("tico.job={id}");
         pc.make("ps.foreign", "");
         pc.make("volume.data", "com.docker.compose.project=acme");
-        pc.before(ID).await.unwrap();
+        pc.before(id).await.unwrap();
         pc.make("ps.web", &compose);
         pc.make("network.net", &compose);
         pc.make("volume.db", &compose);
@@ -1565,7 +1588,7 @@ mod tests {
 
         // The runner died under the next one, which left an unmarked container and volume. They stay, and close the
         // computer to Docker jobs until someone removes both.
-        pc.before(ID).await.unwrap();
+        pc.before(id).await.unwrap();
         pc.make("ps.web", &compose);
         pc.make("ps.stray", "");
         pc.make("volume.cache", "");
