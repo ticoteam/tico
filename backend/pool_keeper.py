@@ -47,11 +47,12 @@ def look(c, pool, at):
         and not CM.low_disk(m["disk"])
         and scheduler.has_capacity(c, m, loads[m["id"]])
     }
-    # A computer that only stopped sending readings is not known to be full.
+    # A computer that only stopped sending readings is not known to be full, and a paused one keeps its agents.
     full = {
         key
         for key, m in members.items()
         if m["online"]
+        and not start_places.paused(m)
         and not scheduler.has_capacity(c, m, loads[m["id"]])
         and (start_places.computer_hold(c, m["id"], row=m, status=loads[m["id"]]) or ("",))[0]
         != start_places.NOT_REPORTING
@@ -62,7 +63,8 @@ def look(c, pool, at):
     found = {
         r["bot"]: key
         for key in (members if guidance else full)
-        if room - {key}
+        if not start_places.paused(members[key])
+        and room - {key}
         and (key not in full or scheduler.elapsed(c, scheduler.GUIDED_KEY + key, at, bases.BASE_MOVE_GAP))
         for r in scheduler.movable(c, members[key], "guided", at)
     }

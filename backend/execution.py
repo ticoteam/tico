@@ -2919,6 +2919,9 @@ class Execution:
         reserved = (
             start_places.reserve(c, row, self.store.settings, harness_allocated=body.harness_allocated)
             if start_places.managed(c, aid)
+            # An older worker holds no start place, but a paused computer starts none of its turns either.
+            else {"reserved": False, "waiting": start_places.PAUSED}
+            if start_places.paused(c.execute(RUNNER_SQL, (row["runner_id"],)).fetchone())
             else {"reserved": not row["stop_requested_at"]}
         )
         if not reserved["reserved"]:

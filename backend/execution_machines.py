@@ -34,6 +34,173 @@ def _E() -> Any:
     return cast(Any, execution)
 
 
+# Computers people work at: closed to automatic placement by default once the company has another computer.
+PERSONAL_PLATFORMS = ("darwin", "macos", "windows")
+# + bot: the closed computer an admin placed a member's bot on, whose own rule would not take it.
+CLOSED_PLACEMENT = "closed-computer-placement:"
+
+
+def _made(c: Any, bot: Any) -> Any:
+    """The bot's (operator, creator), from one read of every bot's a snapshot: a claim asks for each of its bots."""
+    from . import read_cache
+
+    def read() -> dict[Any, Any]:
+        rows = c.execute("SELECT bot,owner_id,created_by FROM bot_config").fetchall()
+        return {r["bot"]: (r["owner_id"], r["created_by"]) for r in rows}
+
+    return read_cache.value(c, "execution_machines.made", read, shared=True).get(bot, (None, None))
+
+
+def _company_owner(c: Any) -> Any:
+    """The roster id of the company's owner, whose computers host any bot."""
+    from . import access, read_cache
+
+    def read() -> Any:
+        email = access.owner_email(c)
+        if not email:
+            return None
+        row = c.execute("SELECT id FROM humans WHERE lower(email)=?", (email,)).fetchone()
+        return row["id"] if row else None
+
+    return read_cache.value(c, "execution_machines.company_owner", read)
+
+
+def _member_made(c: Any, creator: Any) -> bool:
+    """Auth.member_bot from the stored records alone, for callers with no Auth at hand (a preview, a claim)."""
+    from . import access
+    from .auth import standing  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    if not creator or not str(creator).startswith("human:"):
+        return False
+    H = _E().H
+    human = H.human(c, H.actor_id(creator))
+    if not human or cast(Any, standing)(c, human["id"]):
+        return True
+    return str(human.get("email") or "").lower() not in access.owner_and_admin_emails(c)
+
+
+def personal(c: Any, runner: Any) -> bool:
+    """A Mac or Windows computer a person enrolled themselves, not a machine Tico or a host made."""
+    from .plan_exits import PERSONAL_RUNNER
+
+    return str(runner["platform"] or "").lower() in PERSONAL_PLATFORMS and bool(
+        c.execute("SELECT 1 FROM runners r WHERE r.id=? AND " + PERSONAL_RUNNER, (runner["id"],)).fetchone()
+    )
+
+
+def _other_host(c: Any, runner_id: Any = None, device_id: Any = None) -> bool:
+    """Whether the company has another computer automatic placement may use: not a bot's own cloud machine, an
+    overflow computer, or a personal computer closed to it. `device_id`: a computer's earlier registration is not another."""
+    from .cloud_machines import BASE_ROW
+
+    return any(
+        r["accepts_member_bots"] or not personal(c, r)
+        for r in c.execute(
+            "SELECT r.id,r.platform,r.accepts_member_bots FROM runners r LEFT JOIN cloud_machines m ON m.runner_id=r.id "
+            f"WHERE r.revoked_at IS NULL AND r.id IS NOT ? AND (? IS NULL OR r.device_id IS NOT ?) "
+            f"AND (m.bot IS NULL OR {BASE_ROW})",
+            (runner_id, device_id, device_id),
+        ).fetchall()
+    )
+
+
+def private(c: Any, runner: Any) -> bool:
+    """A personal computer closed to automatic placement: outside every Pool (adding it to one offers it to that
+    Pool's bots), not taking members' bots, and not the company's only computer."""
+    return (
+        not runner["accepts_member_bots"]
+        and personal(c, runner)
+        and not c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (runner["id"],)).fetchone()
+        and _other_host(c, runner["id"])
+    )
+
+
+def can_run(c: Any, bot: Any, runner: Any, *, automatic: Any = False, placed: Any = False, pool: Any = None) -> bool:
+    """Whether `bot` may run on `runner`: the one rule that ranking, moves, `assign`, delivery (`assigned`) and the
+    claim share. It answers who may host the bot, never whether the computer has room, is online or is paused: load
+    decides where work goes first, and must not withdraw an assignment.
+
+    Consent: a computer hosts its owner's bots, the company owner's computer hosts the company's, and a member's bot
+    goes on another person's computer only while that one takes members' bots.
+    `automatic`: Tico picks the computer, so no admin's right to pass consent applies, and it must also be in the bot's
+    Pool (`pool`, when the caller asks about one the bot is not in yet), not reserved for other bots, and not `private`.
+    `placed`: the bot is there already. A closed computer an admin chose for it by name keeps it, and so does a machine
+    Tico made for it."""
+    if runner["revoked_at"]:
+        return False
+    operator, creator = _made(c, bot)
+    own = runner["owner_id"] == operator
+    member = (automatic or not own) and _member_made(c, creator)
+    takes = own or (bool(runner["accepts_member_bots"]) if member else runner["owner_id"] == _company_owner(c))
+    if takes and not automatic:
+        return True
+    if placed:
+        from . import read_cache
+
+        chosen = read_cache.metadata(c, CLOSED_PLACEMENT + bot)
+        return bool(chosen and chosen["value"] == runner["id"]) or _made_for(c, bot, runner["id"])
+    if not takes:
+        return False
+    from . import browser_commands, cloud_machines
+
+    home = c.execute("SELECT pool_id FROM compute_pool_members WHERE runner_id=?", (runner["id"],)).fetchone()
+    wanted = pool or next(iter(c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone() or ()), None)
+    if (home["pool_id"] if home else None) != wanted:
+        return False
+    try:
+        cast(Any, cloud_machines).check_host(c, bot, runner["id"])
+        browser_commands.check_placement(c, bot, runner["id"])
+    except _E().Problem:
+        return False
+    return (own and member) or not private(c, runner)
+
+
+def _made_for(c: Any, bot: Any, runner_id: Any) -> bool:
+    """Whether Tico made this machine for the bot: its own, or an overflow computer that borrows its turns. Both are
+    closed to members' bots only so that nobody places another bot there."""
+    from .compute_pool import burst_key
+
+    return any(
+        r["bot"] == bot or burst_key(r["bot"])
+        for r in c.execute("SELECT bot FROM cloud_machines WHERE runner_id=?", (runner_id,))
+    )
+
+
+def keep_closed(c: Any, bot: Any, runner: Any) -> bool:
+    """Record an admin's choice of a closed computer for `bot`, whose own rule would not keep it there: delivery and the
+    claim read it for as long as the placement lasts. Whether there was anything to record."""
+    from . import cloud_machines
+
+    if can_run(c, bot, runner, placed=True):
+        return False
+    cast(Any, cloud_machines).put_meta(c, CLOSED_PLACEMENT + bot, runner["id"])
+    return True
+
+
+def forget_closed(c: Any, *, bot: Any = None, runner_id: Any = None) -> None:
+    """Drop the choice `keep_closed` recorded for this bot, or every one on this computer."""
+    if bot:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (CLOSED_PLACEMENT + bot,))
+    if runner_id:
+        c.execute("DELETE FROM registry_metadata WHERE key GLOB ? AND value=?", (CLOSED_PLACEMENT + "*", runner_id))
+
+
+def _takes_member_bots(c: Any, body: Any, owner: Any) -> bool:
+    """What a computer a person enrolls starts with. A Mac or Windows computer joining a company that has another one
+    stays private until an admin opens it; the company's only computer is open, so a team gets going without asking. The
+    same person's same device enrolling again keeps what it had."""
+    if str(body.platform or "").lower() not in PERSONAL_PLATFORMS:
+        return True
+    before = (
+        body.device_id
+        and c.execute(
+            "SELECT accepts_member_bots FROM runners WHERE device_id=? AND owner_id=? ORDER BY created_at DESC,id DESC LIMIT 1",
+            (body.device_id, owner),
+        ).fetchone()
+    )
+    return bool(before["accepts_member_bots"]) if before else not _other_host(c, device_id=body.device_id)
+
+
 def waking(row: Any, now: Any):
     """When the machine's current stretch of unbroken contact began, given its last one.
 
@@ -108,9 +275,8 @@ def enroll(self: Any, body: Any):
                 "operator": row["owner_id"],
             }  # runner wire: its config keeps it
         rid = E.H.new_id()
-        # A new computer takes members' bots, so a team gets going without asking; an admin closes it per
-        # computer (Settings > Computers). Its Screen starts at Control when it first offers one
-        # (backend/screen.py).
+        # Whether it takes members' bots is an admin's to change per computer (Settings > Computers). Its Screen
+        # starts at Control when it first offers one (backend/screen.py).
         # Computers that existed before these defaults keep what they had.
         c.execute(
             "INSERT INTO runners(id,label,owner_id,token_hash,created_at,platform,device_id,accepts_member_bots,"
@@ -123,7 +289,11 @@ def enroll(self: Any, body: Any):
                 E.H.now(),
                 body.platform,
                 body.device_id,
-                int(cast(Any, cloud_machines).opens(cloud_bot)) if cloud_bot else 1,
+                int(
+                    cast(Any, cloud_machines).opens(cloud_bot)
+                    if cloud_bot
+                    else bool(hosted) or _takes_member_bots(c, body, row["owner_id"])
+                ),
             ),
         )
         c.execute(
@@ -398,8 +568,6 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
 def assigned(self: Any, c: Any, who: Any):
     E = _E()
     runner = self.runner(c, who)
-    # The environment owner hosts any bot; every other operator hosts only their own.
-    owner = self.auth.owner_id(c)
     from . import read_cache  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     all_configs = {r["bot"]: r for r in cast(Any, read_cache).configs(c)}
@@ -432,13 +600,12 @@ def assigned(self: Any, c: Any, who: Any):
 
     configs = all_configs
     payers = E.agent_subscriptions.read(c, [row["bot"] for row in rows])
-    app, creators = (E._github_app(c),), {}
+    app = (E._github_app(c),)
     from .repositories import Homes
 
     homes = Homes(c)
     for row in rows:
-        takes = runner['accepts_member_bots'] and self.auth.member_bot(c, row['bot'], configs.get(row['bot']), creators)
-        if row['owner_id'] != runner['owner_id'] and runner['owner_id'] != owner and not takes:
+        if not can_run(c, row['bot'], runner, placed=True):
             continue
         stored = json.loads(row['config'])
         # A runner accepts a checkout whose bot.yaml names the bot's id, its config's name or its named folder
@@ -476,7 +643,11 @@ def assigned(self: Any, c: Any, who: Any):
     return result
 
 
-def assign(self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_repository: Any = None):
+def assign(
+    self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_repository: Any = None, automatic: Any = False
+):
+    """Put a bot on a computer. `automatic`: Tico chose it, not `who`, so an admin's right to place a member's bot on a
+    closed computer does not apply (can_run)."""
     E = _E()
     bot = (E.H.resolve_bot(c, bot) or cast("dict[Any, Any]", {})).get("id", bot)
     from .shared_bots import check_runner  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -498,14 +669,9 @@ def assign(self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_reposit
     ).fetchone()
     if not runner:
         raise E.Problem("not_found", "Computer is not registered", 404)
-    operator = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()[0]
     member_bot = self.auth.member_bot(c, bot)
-    if (
-        member_bot
-        and not runner["accepts_member_bots"]
-        and runner["owner_id"] != operator
-        and not self.auth.bot_admin(who)
-    ):
+    allowed = can_run(c, bot, runner) or (member_bot and not automatic and self.auth.bot_admin(who))
+    if not allowed and member_bot:
         # A member's bot goes on its own operator's computer, or on one an admin has opened to members' bots:
         # never on another member's.
         raise E.Problem(
@@ -516,10 +682,12 @@ def assign(self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_reposit
         )
     # A computer hosts its operator's bots and the owner's; a member's bot may also go on a computer an
     # admin has opened to members' bots, and an admin may put a member's bot on any computer.
-    if runner["owner_id"] not in (operator, self.auth.owner_id(c)) and not (
-        member_bot and (runner["accepts_member_bots"] or self.auth.bot_admin(who))
-    ):
+    if not allowed:
         raise E.Problem("forbidden", "This machine's operator is not authorized to host this bot", 403)
+    if automatic and not can_run(c, bot, runner, automatic=True):
+        raise E.Problem(
+            "computer_private", "That computer takes this bot only when a person chooses it for the bot", 409
+        )
     from . import cloud_machines
 
     cast(Any, cloud_machines).check_host(c, bot, body.runner_id)
@@ -559,6 +727,8 @@ def assign(self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_reposit
         "updated_by=excluded.updated_by RETURNING *",
         (bot, body.runner_id, generation + 1, E.H.now(), who.actor),
     ).fetchone()
+    forget_closed(c, bot=bot)
+    keep_closed(c, bot, runner)
     if not old or old["runner_id"] != body.runner_id:
         if old:
             c.execute("DELETE FROM burst_guests WHERE bot=? AND runner_id=?", (bot, old["runner_id"]))

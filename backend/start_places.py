@@ -49,6 +49,8 @@ def ready_waiting(c, runner_id):
 
 MEMORY_HOLD = 'computer busy: memory'
 NOT_REPORTING = 'computer not reporting'
+# "Turns at once" is 0. Its start waits like one on a busy computer, in claim order, once it is raised again.
+PAUSED = 'computer busy: paused'
 # Queued work its release policy holds (jobs.held): a notice wait, a digest, a routine run before its Due.
 HELD_WAIT = 'a scheduled release'
 
@@ -253,7 +255,7 @@ def held_totals(c):
     return {r[0]: r[1] for r in c.execute(HELD_TOTALS_SQL, (now, now))}
 
 
-# A computer's "Turns at once" (runners.turns_at_once, NULL: automatic, its own capacity).
+# A computer's "Turns at once" (runners.turns_at_once, NULL: automatic, its own capacity; 0: paused).
 BOT_KEY = "turns_at_once"
 MAX_TURNS = 256
 # The wait a parked turn shows when the bot is at its own limit: the same words Health and the task use for it.
@@ -265,6 +267,11 @@ def turn_limit(runner):
     reported = runner["capacity"] or 1
     setting = runner["turns_at_once"]
     return reported if setting is None else setting
+
+
+def paused(runner):
+    """Whether the owner paused this computer for agents (`Turns at once` 0): it starts no turn, a person's included."""
+    return turn_limit(runner) < 1
 
 
 # One build at once per this many bytes of a computer's reported disk. A turn on a task with a worktree on the computer
@@ -570,8 +577,16 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     place = c.execute("SELECT * FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone()
     person = from_person(c, attempt['job_id'])
-    hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
     from . import org_turns
+
+    if paused(runner) and not (harness_allocated and place and (place['start_until'] or '') > H.now()):
+        # Before an earlier grant is honored: one given just before the pause must not start a turn after it.
+        if stopped(c, aid, settings):
+            waiting(c, aid, org_turns.REASON, place=place)
+            return {'reserved': False, 'waiting': org_turns.REASON}
+        waiting(c, aid, PAUSED, place=place)
+        return {"reserved": False, "waiting": PAUSED}
+    hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
 
     if hold:
         if stopped(c, aid, settings):
@@ -832,6 +847,9 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             continue
         if not why and rid not in asleep and runner_versions.holding_since(c, rid):
             add(rid, phrase("updating"), row['n'], row['oldest'], "updating")
+            continue
+        if not why and rid not in asleep and runner and paused(runner):
+            add(rid, PAUSED, row['n'], row['oldest'])
             continue
         if not why and (rid in asleep or (runner and classify and row['has_payer'])):
             # Paid by follows the job's tool. A sleeping computer's reported readiness may also be stale.

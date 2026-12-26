@@ -26,7 +26,8 @@ Health's **Stuck bots** check and `tico health check` name the bot, its queue sp
 that can start, jobs behind an interrupted run awaiting review, jobs held after repeated refusals until cooldown,
 jobs held on purpose), the oldest age, why it cannot
 start, and a fix or a command to inspect its runs. Work held on purpose never makes a bot stuck. The web Stuck list
-and the silent-computer line split the queue the same way. Settings > Status > Health > Details
+and the silent-computer line split the queue the same way. The silent-computer line also says how many jobs moved to other
+computers since it went silent, and how many can't move because their bot is pinned or its work is saved only there. Settings > Status > Health > Details
 shows the same summaries.
 
 **Tasks** shows the hourly never-stuck reading. It counts broken rules and tasks on a retry, with a manager, at the

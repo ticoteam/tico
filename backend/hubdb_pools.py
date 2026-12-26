@@ -126,6 +126,18 @@ def add(c, pid, rid, actor):
     return {"runner_id": rid, "tier": int(bool(machine)), "draining": False}
 
 
+def gone(c, rid):
+    """Whether this computer was removed and never comes back to save a checkout or end a job: only its agents still
+    have to move. One whose rented machine still exists is not gone, since that disk may hold the only copy."""
+    return bool(
+        c.execute(
+            """SELECT 1 FROM runners r WHERE r.id=? AND r.revoked_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM cloud_machines m WHERE m.runner_id=r.id)""",
+            (rid,),
+        ).fetchone()
+    )
+
+
 def remove(c, pid, rid):
     from . import compute_jobs
     from .cloud_machines_bases import unsaved
@@ -136,14 +148,7 @@ def remove(c, pid, rid):
         WHERE (a.runner_id=? OR g.base_runner=?) AND b.pool_id=?""",
         (rid, rid, pid),
     ).fetchone()
-    # A computer already removed never comes back to save a checkout or end a job: only its agents still have to move.
-    # One whose rented machine still exists stays, since that disk may hold the only copy.
-    gone = c.execute(
-        """SELECT 1 FROM runners r WHERE r.id=? AND r.revoked_at IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM cloud_machines m WHERE m.runner_id=r.id)""",
-        (rid,),
-    ).fetchone()
-    busy = busy or not gone and (unsaved(c, rid) or compute_jobs.busy(c, rid))
+    busy = busy or not gone(c, rid) and (unsaved(c, rid) or compute_jobs.busy(c, rid))
     action = "UPDATE compute_pool_members SET draining=1" if busy else "DELETE FROM compute_pool_members"
     if not c.execute(action + " WHERE pool_id=? AND runner_id=?", (pid, rid)).rowcount:
         raise Problem("not_found", "Computer is not in this Pool", 404)

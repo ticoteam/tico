@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from . import bot_settings, cloud_machines as CM, cloud_machines_autoscale as scale
 from . import cloud_machines_bases as bases, compute_pool, gateway_connection, hybrid_cloud, models_preset, performance
-from . import runner_online, runner_versions, start_places
+from . import execution_machines, hubdb_pools, runner_online, runner_versions, start_places
 from .store import H, Problem, readiness_document, bot_readiness
 
 OFFLINE_EVICT_DELAY = 10 * 60
@@ -17,7 +17,8 @@ GUIDING_FOR = 3600
 
 
 def fleet(c, pid, at):
-    """Key paid machines by their stable HQ key, BYO computers by runner id."""
+    """Key paid machines by their stable HQ key, BYO computers by runner id. A BYO computer removed from the company
+    stays listed as `gone` while it still has the Pool's bots (`drain`)."""
     rows = c.execute(
         f"""SELECT r.*,x.tier,x.draining,m.bot AS machine FROM compute_pool_members x
         JOIN runners_with_state r ON r.id=x.runner_id
@@ -42,6 +43,7 @@ def fleet(c, pid, at):
             "doc": doc,
             "online": runner_online.is_online(row["last_seen_at"]),
             "cloud": machine,
+            "gone": bool(row["revoked_at"]) and hubdb_pools.gone(c, rid),
         }
     for row in c.execute(
         f"""SELECT m.bot FROM cloud_machine_pools p JOIN cloud_machines m ON m.bot=p.bot
@@ -58,6 +60,7 @@ def fleet(c, pid, at):
             online=False,
             disk=None,
             draining=False,
+            gone=False,
             revoked_at=None,
             label=CM.base_label(key),
         )
@@ -93,6 +96,7 @@ def steady(m, at):
 
 
 def available(c, m):
+    """Whether it takes work now, whichever bot asks; whether it may host one bot is execution_machines.can_run."""
     if m["revoked_at"] or m["draining"]:
         return False
     if m["tier"]:
@@ -125,7 +129,11 @@ def ranked(c, bot, members, at):
     eligible = [
         m
         for m in members
-        if available(c, m) and not CM.low_disk(m["disk"]) and (not m["online"] or compatible(m, bot, config))
+        if available(c, m)
+        # A machine not made yet enrolls as the company's, open to every bot of its Pool.
+        and (not m["id"] or execution_machines.can_run(c, bot, m, automatic=True, pool=m["pool_id"]))
+        and not CM.low_disk(m["disk"])
+        and (not m["online"] or compatible(m, bot, config))
     ]
 
     online = [m["id"] for m in eligible if m["online"]]
@@ -245,6 +253,7 @@ def transfer(c, execution, source, targets, reason, at, only=None):
         for target in ranked(c, bot, targets, at):
             if execution is None:
                 return True
+            waiting = queued_jobs(c, bot)
             c.execute("SAVEPOINT pool_move")
             try:
                 if target["id"]:
@@ -253,6 +262,7 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                         execution.auth.owner_identity(c),
                         bot,
                         SimpleNamespace(runner_id=target["id"], expected_generation=row["generation"]),
+                        automatic=True,
                     )
                 else:
                     reserve(c, bot, target["key"], H.TICO_ACTOR)
@@ -268,17 +278,19 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
             else:
                 bases.settle(c, bot, at)
-            H.event(
-                c,
-                H.TICO_ACTOR,
-                "cloud_machine.base_moved",
-                bot,
-                {"from": source["key"], "to": target["key"], "reason": reason},
-            )
+            detail = {"from": source["key"], "to": target["key"], "reason": reason}
+            if target["id"]:
+                detail["jobs"] = waiting
+            H.event(c, H.TICO_ACTOR, "cloud_machine.base_moved", bot, detail)
             if reason == "reclaim":
                 CM.put_meta(c, RECLAIM_KEY + target["id"], str(at))
             return True
     return False
+
+
+def queued_jobs(c, bot):
+    """The bot's queued work its release policy does not hold, as Health counts it behind a silent computer."""
+    return c.execute("SELECT count(*) FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,)).fetchone()[0]
 
 
 def elapsed(c, key, at, gap):
@@ -309,6 +321,34 @@ def reclaimable(c, m, at, slow_disk):
         and elapsed(c, RECLAIM_KEY + rid, at, RECLAIM_GAP)
         and has_capacity(c, m, slow_disk=slow_disk)
     )
+
+
+def clear_gone(c, execution, m, targets, at):
+    """Finish a BYO computer removed from the company: nothing on it can be saved or finished any more, so its bots with
+    published work waiting move first, then its idle ones, one a look, and its Pool row goes with the last. A pinned
+    bot, or one whose checkout was never published, stays and keeps the row, so people see what is left."""
+    moved = bool(hosted(c, m)) and any(transfer(c, execution, m, targets, why, at) for why in ("offline", "drain"))
+    if hosted(c, m):
+        return moved
+    if execution:
+        c.execute("DELETE FROM compute_pool_members WHERE runner_id=?", (m["id"],))
+    return True
+
+
+def clear_replaced(c, execution, pid):
+    """Delete the rows of paid runners no machine names any more. Their bots follow the machine's stable key, so there
+    is nothing to move and no machine to delete; a row waits only for work still recorded on its old runner."""
+    rows = c.execute(
+        """SELECT x.runner_id FROM compute_pool_members x WHERE x.pool_id=? AND x.tier=1
+        AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.runner_id=x.runner_id)
+        AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.runner_id=x.runner_id OR g.base_runner=x.runner_id)
+        AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.runner_id=x.runner_id AND a.state IN ('leased','running'))""",
+        (pid,),
+    ).fetchall()
+    done = [(rid,) for (rid,) in rows if hubdb_pools.gone(c, rid)]
+    if execution:
+        c.executemany("DELETE FROM compute_pool_members WHERE runner_id=?", done)
+    return bool(done)
 
 
 def drain(c, execution, m, targets, at, cloud):
@@ -361,15 +401,21 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
     for pool in c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall():
         changed = False
         pid = pool["id"]
+        changed |= clear_replaced(c, execution, pid)
         guided = pool["guidance"] and not elapsed(c, GUIDING_KEY + pid, at, GUIDING_FOR)
-        members = fleet(c, pid, at)
+        everyone = fleet(c, pid, at)
+        # A computer that is gone has no room to count and must not hold the others' scaling and moves.
+        members = {k: m for k, m in everyone.items() if not m["gone"]}
         if not drain_only and scale.pool_scale(c, execution, pool, members, at, looks, cloud):
             any_changed = True
-            members = fleet(c, pid, at)
+            everyone = fleet(c, pid, at)
+            members = {k: m for k, m in everyone.items() if not m["gone"]}
         targets = [m for m in members.values() if (cloud or not m["tier"]) and available(c, m)]
-        for key, m in members.items():
+        for key, m in everyone.items():
             others = [t for t in targets if t["key"] != key]
-            if m["draining"]:
+            if m["gone"]:
+                changed |= clear_gone(c, execution, m, others, at)
+            elif m["draining"]:
                 changed |= drain(c, execution, m, others, at, cloud)
             elif drain_only or not m["id"] or m["revoked_at"]:
                 continue

@@ -165,9 +165,10 @@ fn sized(cpus: usize, memory_gb: f64) -> usize {
 }
 
 /// The turns that may hold a place here: the owner's "Turns at once" from the heartbeat reply, or the machine's
-/// capacity when none is set. The owner's number may go above the machine's capacity; it is kept to 1..MAX_TURNS.
+/// capacity when none is set. The owner's number may go above the machine's capacity, up to MAX_TURNS; 0 pauses the
+/// computer, so only a missing number falls back to the machine's.
 pub fn turn_limit(server: Option<usize>, machine: usize) -> usize {
-    server.unwrap_or(machine).clamp(1, MAX_TURNS)
+    server.unwrap_or(machine.max(1)).min(MAX_TURNS)
 }
 
 #[cfg(test)]
@@ -259,13 +260,26 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_limit_is_the_owners_number_kept_to_1_to_256_and_the_machine_when_automatic() {
+    fn a_turn_limit_is_the_owners_number_up_to_256_and_the_machine_when_automatic() {
         assert_eq!(turn_limit(None, 5), 5);
         assert_eq!(turn_limit(Some(1), 5), 1);
         assert_eq!(turn_limit(Some(3), 2), 3);
         assert_eq!(turn_limit(Some(256), 5), 256);
         assert_eq!(turn_limit(Some(300), 5), 256);
-        assert_eq!(turn_limit(Some(0), 5), 1);
         assert_eq!(turn_limit(None, 300), 256);
+        assert_eq!(turn_limit(None, 0), 1);
+    }
+
+    #[test]
+    fn a_config_of_zero_turns_at_once_stays_a_pause_and_is_never_the_machines_capacity() {
+        let owner = |reply: &str| {
+            serde_json::from_str::<crate::wire::HeartbeatAnswer>(reply)
+                .unwrap()
+                .turns_at_once
+                .map(|n| n as usize)
+        };
+        assert_eq!(turn_limit(owner(r#"{"turns_at_once":0}"#), 5), 0);
+        assert_eq!(turn_limit(owner(r#"{"turns_at_once":null}"#), 5), 5);
+        assert_eq!(turn_limit(owner("{}"), 5), 5);
     }
 }

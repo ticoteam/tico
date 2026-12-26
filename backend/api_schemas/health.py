@@ -142,7 +142,7 @@ SCHEMAS.update(
                 **items(ref("HealthStuck")),
                 "description": "Bots with queued work that is not starting, or left in setup for over a day (the caller may "
                 "read them): bot, name, queued, oldest, computer, reason (not_ready, computer_offline, no_computer, "
-                "slow, limit, updating, restarting, setup, or a reason the claim holds the work: draining, maintaining, "
+                "slow, limit, updating, restarting, setup, or a reason the claim holds the work: draining, computer_closed, maintaining, "
                 "lane_held, uncertain, scoped, bot_limit, cooling_off, run_hold, budget, backoff, "
                 "readiness_unknown, "
                 "sign_in_rejected, not_isolated, "

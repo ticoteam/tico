@@ -263,7 +263,7 @@ def test_first_work_creates_the_machine_and_its_runner_is_that_bots_only(cloud):
     with cloud.store.read() as c:
         computer = dict(c.execute("SELECT * FROM runners_with_state WHERE id=?", (enrolled["runner_id"],)).fetchone())
         placed = c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()["runner_id"]
-        others = placement.candidates(c, cloud.api.app.state.auth, "cpo")
+        others = placement.candidates(c, "cpo")
     assert computer["label"] == "ops (cloud)" and not computer["accepts_member_bots"]
     assert placed == enrolled["runner_id"] and cloud.row()["runner_id"] == enrolled["runner_id"]
     assert enrolled["runner_id"] not in {r["id"] for r in others}

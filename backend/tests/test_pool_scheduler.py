@@ -1,14 +1,29 @@
 """Named Pool scheduling with real assignments, a fake clock and no external machines."""
 
+from types import SimpleNamespace
+
 from backend import cloud_machines as CM
 from backend import cloud_machines_bases as bases
 from backend import cloud_machines_pressure as pressure
-from backend import compute_jobs, compute_pool, computers, placement, providers, start_places
+from backend import (
+    built_on,
+    compute_jobs,
+    compute_pool,
+    computers,
+    health,
+    migrations,
+    placement,
+    providers,
+    start_places,
+    views_machines,
+)
 from backend import hubdb_pools as pools
 from backend import pool_scheduler as scheduler
-from backend.store import H, encode
-from backend.tests.helpers.api import assign, claim, get, post, put, ready, runner
-from backend.tests.helpers.cloud_machines import SIZES, cloud, work
+from backend.auth import Identity
+from backend.execution_machines import can_run
+from backend.store import H, Problem, encode
+from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner
+from backend.tests.helpers.cloud_machines import SIZES, adopt, cloud, enroll_made, work
 from backend.tests.helpers.cloud_machines_shared import balance, base_computer
 from backend.tests.helpers.compute_pool import PREP, SWITCH, heartbeat, machine, prepare, saturate_base
 from backend.tests.helpers.model_subscriptions import on
@@ -243,7 +258,7 @@ def test_drain_preserves_runner_and_standalone_bots(cloud):
     report(api, src, 50, "ops", "finance")
     with cloud.store.transaction() as c:
         assert pools.remove(c, pid, src["runner_id"])["draining"]
-        assert not placement.candidates(c, cloud.execution.auth, "cpo")
+        assert not placement.candidates(c, "cpo")
         bases.drain(c, cloud.execution, cloud.at[0])
     balance(cloud)
     assert where(api) == dst["runner_id"] and where(api, "finance") == src["runner_id"]
@@ -860,6 +875,9 @@ def test_a_full_owned_machine_counts_only_ready_jobs_in_pool_pressure(cloud):
     with cloud.store.transaction() as c:
         assert pressure.queued_at_capacity(c, cloud.at[0], cloud.execution) == set()
         assert pressure.queued_at_capacity(c, at, cloud.execution) == {pid}
+        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (local["runner_id"],))
+        assert pressure.queued_at_capacity(c, at, cloud.execution) == set(), "a paused computer is not a full one"
+        c.execute("UPDATE runners SET turns_at_once=1 WHERE id=?", (local["runner_id"],))
         c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
         assert pressure.queued_at_capacity(c, at, cloud.execution) == set()
 
@@ -891,3 +909,314 @@ def test_disk_floor_rescues_queued_work_on_a_warm_peer_only(cloud):
     ready(api, dst, ["ops"])
     assert claim(api, dst, "ops") is not None
     assert claim(api, src, "ops") is None
+
+
+def member_made(cloud, bot, person="cara"):
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id=?,created_by=? WHERE bot=?", (person, "human:" + person, bot))
+
+
+def opened_to_members(cloud, r, accepts):
+    post(cloud.api, f"computers/{r['runner_id']}/member-bots", {"accepts": accepts})
+
+
+def delivered(cloud, r):
+    who = Identity("runner:" + r["runner_id"], "runner", runner_id=r["runner_id"])
+    with cloud.store.read() as c:
+        return [a["bot"] for a in cloud.execution.assigned(c, who)]
+
+
+def test_transfer_and_assigned_agree_on_member_consent(cloud, monkeypatch):
+    """A computer that stops taking members' bots between a move's choice and its commit gets none, and what the
+    computer is told to run is what its claim hands out."""
+    api, execution = cloud.api, cloud.execution
+    pid = pool(api)
+    src, shut, spare = [add(api, pid, 70, runner(api, "ben", label=name)) for name in ("Source", "Shut", "Spare")]
+    member_made(cloud, "cpo")
+    host(api, pid, src, "cpo")
+    report(api, src, 70, "cpo")
+    real = execution.assign
+
+    def flips(c, who, bot, body, **kw):
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (shut["runner_id"],))
+        return real(c, who, bot, body, **kw)
+
+    monkeypatch.setattr(execution, "assign", flips)
+    with cloud.store.transaction() as c:
+        fleet = scheduler.fleet(c, pid, cloud.at[0])
+        here, there = fleet[src["runner_id"]], fleet[shut["runner_id"]]
+        assert scheduler.ranked(c, "cpo", [there], cloud.at[0]) == [there]
+        assert not scheduler.transfer(c, execution, here, [there], "drain", cloud.at[0])
+    monkeypatch.undo()
+    assert where(api, "cpo") == src["runner_id"]
+    # Its owner's right to place it by hand is not Tico's: the closed computer is not offered at all now.
+    opened_to_members(cloud, shut, False)
+    with cloud.store.read() as c:
+        assert shut["runner_id"] not in {m["id"] for m in scheduler.options(c, pid, "cpo")}
+        for bot in ("cpo", "ops"):  # the rule reads the stored records as Auth reads its own
+            assert can_run(c, bot, c.execute("SELECT * FROM runners WHERE id=?", (spare["runner_id"],)).fetchone()) is (
+                execution.auth.member_bot(c, bot)
+            )
+    ready(api, src, ["cpo"])
+    work(cloud, "cpo")
+    opened_to_members(cloud, src, False)
+    assert delivered(cloud, src) == [] and claim(api, src) is None
+    asked = {"runner_id": src["runner_id"], "expected_generation": 1}
+    refused = api.post("/api/v2/bots/cpo/assignment", json=asked, headers=headers("cara-test"))
+    assert refused.json()["error"]["code"] == "computer_closed"
+    # An admin who puts it there by name means it: the same closed computer delivers and starts it.
+    post(api, "bots/cpo/assignment", asked, token="ben-test")
+    assert delivered(cloud, src) == ["cpo"]
+    ready(api, src, ["cpo"])
+    assert claim(api, src, "cpo")["bot"] == "cpo"
+
+
+def test_closing_the_owners_mac_stops_a_members_bot_until_an_admin_places_it_there(cloud):
+    api, execution = cloud.api, cloud.execution
+    mac = enroll(api, "Owner Mac", "darwin")
+    runner(api, label="Server")
+    member_made(cloud, "cpo")
+    with cloud.store.transaction() as c:
+        body = SimpleNamespace(runner_id=mac["runner_id"], expected_generation=0)
+        execution.assign(c, execution.auth.owner_identity(c), "cpo", body, automatic=True)
+    ready(api, mac, ["cpo"])
+    work(cloud, "cpo")
+    assert delivered(cloud, mac) == ["cpo"]
+
+    def close(accepts=False):
+        opened_to_members(cloud, mac, accepts)
+
+    def confirm():
+        bot = get(api, "bots/cpo")
+        asked = {"runner_id": mac["runner_id"], "expected_revision": bot["revision"], "expected_generation": 1}
+        return post(api, "bots/cpo/placement", asked, token="ben-test")
+
+    def chosen():
+        with cloud.store.read() as c:
+            return [r[0] for r in c.execute("SELECT value FROM registry_metadata WHERE key GLOB 'closed-computer*'")]
+
+    close()
+    assert delivered(cloud, mac) == [] and claim(api, mac) is None, "Tico's own choice does not outlast the consent"
+    assert confirm()["assignment"]["generation"] == 1, "the bot is already there: nothing restarts"
+    close()  # closed already: the admin's choice stands
+    assert delivered(cloud, mac) == ["cpo"] and claim(api, mac, "cpo")["bot"] == "cpo"
+    close(True)
+    close()
+    assert (delivered(cloud, mac), chosen()) == ([], []), "opening it forgets who was let in while it was closed"
+    for asked, kept in (({}, []), ({"computer": "Owner Mac"}, [mac["runner_id"]])):
+        assert post(api, "bots/cpo/place", asked, token="ben-test")["already"]
+        assert chosen() == kept, "only naming the computer lets the bot stay"
+    with cloud.store.transaction() as c:
+        computers.revoke(c, "human:ana", mac["runner_id"])
+    assert chosen() == []
+
+
+def test_the_upgrade_keeps_members_bots_already_on_the_owners_closed_computer(cloud):
+    api = cloud.api
+    mac = runner(api, label="Owner computer")
+    overflow = runner(api, label="Overflow")
+    for bot in ("cpo", "finance"):
+        member_made(cloud, bot)
+        assign(api, mac, bot)
+    assign(api, mac, "ops")
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (mac["runner_id"],))
+    assert delivered(cloud, mac) == ["ops"]
+    [path] = migrations.DIRECTORY.glob("*_closed_computer_placements.sql")
+    lent = {"bot": "finance", "runner_id": overflow["runner_id"], "base_runner": mac["runner_id"]}
+    with cloud.store.transaction() as c:
+        assert compute_pool.move(c, lent, 2)
+        c.execute(path.read_text())
+        compute_pool.recall(c, overflow["runner_id"])
+    assert delivered(cloud, mac) == ["cpo", "finance", "ops"]
+
+
+def test_a_bots_own_cloud_machine_and_an_overflow_computer_take_a_members_bot(cloud):
+    api = cloud.api
+    member_made(cloud, "cpo")
+    adopt(cloud, "cpo", "own")
+    work(cloud, "cpo")
+    own = enroll_made(cloud, "cpo")
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM registry_metadata WHERE key GLOB 'closed-computer*'")
+    assert delivered(cloud, own) == ["cpo"]
+    overflow = runner(api, label="Overflow")
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (overflow["runner_id"],))
+        row = c.execute("SELECT * FROM runners WHERE id=?", (overflow["runner_id"],)).fetchone()
+        assert not can_run(c, "cpo", row, placed=True)
+        c.execute(
+            "INSERT INTO cloud_machines(bot,state,placement,runner_id) VALUES('_burst:1','running','own',?)",
+            (row["id"],),
+        )
+        assert can_run(c, "cpo", row, placed=True) and not can_run(c, "cpo", row, automatic=True)
+
+
+def enroll(api, label, platform, operator="ana", device=None):
+    code = post(api, "enrollments", {"operator": operator})["code"]
+    body = {"code": code, "label": label, "platform": platform, **({"device_id": device} if device else {})}
+    return post(api, "runners/enroll", body)
+
+
+def accepts(api, r):
+    with api.app.state.store.read() as c:
+        return bool(c.execute("SELECT accepts_member_bots FROM runners WHERE id=?", (r["runner_id"],)).fetchone()[0])
+
+
+def test_personal_mac_default_private_with_peer_and_open_when_sole_host(api):
+    execution = api.app.state.execution
+
+    def placeable(bot="cpo"):
+        with api.app.state.store.read() as c:
+            return [r["id"] for r in placement.candidates(c, bot)]
+
+    first = enroll(api, "Ana Mac", "darwin", device="a" * 64)
+    mac = first["runner_id"]
+    assert accepts(api, first) and placeable() == [mac], "the only computer takes everything"
+    server = enroll(api, "Server", "linux")
+    assert accepts(api, server) and accepts(api, first), "a computer joining changes no other"
+    second = enroll(api, "Ben PC", "windows", "ben")
+    assert not accepts(api, second)
+    again = enroll(api, "Ana Mac", "darwin", device="a" * 64)
+    assert accepts(api, again), "the same device keeps what it had"
+    for r in (first, second, server):
+        heartbeat(api, r, bots={})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), again["runner_id"]))
+        c.execute("DELETE FROM assignments WHERE bot IN ('cpo','botops')")
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('ops',?,1,?,'t') "
+            "ON CONFLICT(bot) DO UPDATE SET runner_id=excluded.runner_id",
+            (mac, H.now()),
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO bots(id,slug,display_name,state) VALUES('botops','agent-ops','Agent Ops','active')"
+        )
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('botops',?,1,?,'t')",
+            (mac, H.now()),
+        )
+    assert placeable()[0] == server["runner_id"], "Agent Ops on a busier Mac does not pull new bots onto it"
+    with api.app.state.store.transaction() as c:
+        built_on.remember(c, "cpo", mac)
+    assert placeable()[0] == mac, "unless only that Mac has the checkout"
+    # Closed by an admin: Tico no longer picks it, and a person still may.
+    post(api, f"computers/{mac}/member-bots", {"accepts": False})
+    assert placeable() == [server["runner_id"]]
+    post(api, f"computers/{second['runner_id']}/member-bots", {"accepts": True})
+    assert set(placeable()) == {server["runner_id"], second["runner_id"]}, "opening one offers it again"
+    post(api, f"computers/{second['runner_id']}/member-bots", {"accepts": False})
+    pid = pool(api)
+    with api.app.state.store.transaction() as c:
+        built_on.forget(c, "cpo")
+        pools.add(c, pid, server["runner_id"], "human:ana")
+        c.execute("UPDATE bots SET state='active' WHERE id='cpo'")
+        assert placement.auto_place(c, execution, "cpo") is None, "a Pool's computer is not an unpooled bot's"
+        for refused in (mac, server["runner_id"]):
+            try:
+                body = SimpleNamespace(runner_id=refused, expected_generation=0)
+                execution.assign(c, execution.auth.owner_identity(c), "cpo", body, automatic=True)
+            except Problem as problem:
+                assert problem.code == "computer_private"
+            else:
+                raise AssertionError("Tico placed a bot where only a person may")
+    assert assign(api, first, "cpo")["runner_id"] == mac
+    # The company's only computer again: nothing else can take its bots, so it does.
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot='cpo'")
+        c.execute("DELETE FROM compute_pool_members")
+        c.execute(
+            "UPDATE runners SET revoked_at=? WHERE id IN (?,?)", (H.now(), server["runner_id"], second["runner_id"])
+        )
+    assert placeable() == [mac]
+
+
+def test_zero_turns_at_once_pauses_claims_and_starts_and_raising_it_resumes(api):
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    peer = runner(api, label="Peer")
+    heartbeat(api, peer, bots={})
+    granted = {}
+    for name in ("managed", "legacy"):
+        post(api, "chat/ops", {"text": name})
+        granted[name] = claim(api, machine)
+        if name == "managed":
+            assert post(api, f"attempts/{granted[name]['id']}/start-place", {}, machine["token"])["reserved"]
+        else:
+            with api.app.state.store.transaction() as c:
+                c.execute("DELETE FROM start_places WHERE attempt_id=?", (granted[name]["id"],))
+        if name == "managed":
+            post(api, f"computers/{machine['runner_id']}/turns-at-once", {"turns_at_once": 0})
+            started = f"attempts/{granted[name]['id']}/started"
+            refused = post(api, started, {"thread_id": "t"}, machine["token"], expected=409)
+            assert refused["error"]["code"] == "start_wait" and "paused" in str(refused)
+            place = post(api, f"attempts/{granted[name]['id']}/start-place", {}, machine["token"])
+            assert (place["reserved"], place["waiting"]) == (False, start_places.PAUSED)
+            assert claim(api, machine) is None, "a person's message waits too"
+            post(api, "chat/ops", {"text": "While it is paused"})
+            with api.app.state.store.read() as c:
+                [wait] = start_places.summary(c, machine["runner_id"], api.app.state.store.settings)["waits"]
+                label = views_machines.queued_label(c, "ops", views_machines.machine(c, "ops"), human=True)[0]
+            assert (wait["reason"], label) == (
+                start_places.PAUSED,
+                "Saved — Test Mac is paused; this starts when it's resumed",
+            )
+            with api.app.state.store.read() as c:
+                assert [r["label"] for r in placement.candidates(c, "cpo")] == ["Peer", "Test Mac"]
+            post(api, f"computers/{machine['runner_id']}/turns-at-once", {"turns_at_once": None})
+            assert post(api, f"attempts/{granted[name]['id']}/start-place", {}, machine["token"])["reserved"]
+            post(api, started, {"thread_id": "t"}, machine["token"])
+            with api.app.state.store.transaction() as c:
+                c.execute("UPDATE attempts SET state='completed' WHERE id=?", (granted[name]["id"],))
+                c.execute("UPDATE jobs SET state='completed' WHERE attempt_id=?", (granted[name]["id"],))
+    post(api, f"computers/{machine['runner_id']}/turns-at-once", {"turns_at_once": 0})
+    started = f"attempts/{granted['legacy']['id']}/started"
+    assert post(api, started, {"thread_id": "t"}, machine["token"], expected=409)["error"]["code"] == "start_wait"
+
+
+def test_offline_byo_partitions_all_forty_one_waiters(cloud):
+    api = cloud.api
+    pid = pool(api)
+    silent, peer = add(api, pid), add(api, pid)
+    host(api, pid, silent, "ops", "finance", "cpo")
+    report(api, silent, 70, "ops", "finance", "cpo")
+    for bot, jobs in (("ops", 14), ("finance", 9), ("cpo", 18)):
+        for n in range(jobs):
+            work(cloud, bot, f"Synthetic request {n}")
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO assignment_pins(bot) VALUES('cpo')")
+    away(api, silent, 3600)
+    with cloud.store.read() as c:
+        [before] = health.silent_computers(c)
+    assert (before["queued"], before["moved"], before["blocked"]) == (41, 0, 18)
+    for _ in range(4):
+        report(api, peer, 70)
+        balance(cloud)
+    assert [where(api, bot) for bot in ("ops", "finance", "cpo")] == [
+        peer["runner_id"],
+        peer["runner_id"],
+        silent["runner_id"],
+    ]
+    with cloud.store.read() as c:
+        [after] = health.silent_computers(c)
+        words = health._silent_words(after)
+    assert (after["moved"], after["blocked"], after["queued"], after["bots"]) == (23, 18, 18, ["cpo"])
+    assert after["moved"] + after["blocked"] == 41
+    with cloud.store.transaction() as c:  # a shared Base's moves name its key, not its runner
+        c.execute(
+            "UPDATE events SET detail=json_set(detail,'$.from','_shared') WHERE action='cloud_machine.base_moved'"
+        )
+        assert health.silent_computers(c)[0]["moved"] == 0
+        c.execute(
+            "INSERT INTO cloud_machines(bot,state,placement,runner_id) VALUES('_shared','running','shared',?) "
+            "ON CONFLICT(bot) DO UPDATE SET state='running',runner_id=excluded.runner_id",
+            (silent["runner_id"],),
+        )
+        assert health.silent_computers(c)[0]["moved"] == 23
+        c.execute("DELETE FROM bot_pools WHERE bot='cpo'")
+        assert health.silent_computers(c)[0]["blocked"] == 0, "outside a Pool nothing was going to move"
+    assert (
+        words
+        == "18 jobs queued and 18 of them can't move (pinned, or saved only there) and 23 jobs moved to other computers"
+    )

@@ -317,6 +317,8 @@ def test_over_mcp_a_required_key_sent_as_null_resets_where_its_schema_allows_nul
     assert not uncapped["isError"] and api.calls[-1][2]["per_day"] is None
     assert not call("tico_computer_turns_at_once", {"computer": "c1", "limit": 1.0})["isError"]
     assert api.calls[-1][2] == {"turns_at_once": 1} and type(api.calls[-1][2]["turns_at_once"]) is int
+    assert not call("tico_computer_turns_at_once", {"computer": "c1", "limit": 0})["isError"]
+    assert api.calls[-1][2] == {"turns_at_once": 0}, "0 pauses the computer; it is not a missing limit"
     assert not call("tico_task_cap_set", {"sender": "bot:seo", "receiver": "person:p1", "per_day": 3.0})["isError"]
     assert type(api.calls[-1][2]["per_day"]) is int
 

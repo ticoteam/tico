@@ -1,27 +1,27 @@
 """Every active bot has a computer.
 
 A bot that becomes active (added, built by Agent Ops, activated, resumed) with no computer is placed here, so it never
-sits active and silent: on the company's only computer, or the least busy one that takes it. A member's bot goes
-on that member's own computer or one that takes members' bots, the same rule a person placing it meets
-(`Execution.assign`). With no computer that takes it the bot stays as it is and Health says so; the sweep
+sits active and silent: on the company's only computer, or the least busy one that takes it. Which computers take it
+is execution_machines.can_run, the rule `Execution.assign` checks again: a member's bot goes on that member's own
+computer or one that takes members' bots, and a private personal computer takes only bots a person puts on it. With no
+computer that takes it the bot stays as it is and Health says so; the sweep
 in the scheduler tries again as computers arrive.
 """
 
 from types import SimpleNamespace
 
-from . import runner_online
-from .store import H, Problem
+from . import execution_machines, runner_online, start_places
+from .store import H, Problem, bot_readiness
 from . import bot_settings as BS
 
 SWEEP_LIMIT = 20
 
 
-def candidates(c, auth, bot):
-    """The computers that may host `bot`, best first: online before offline, then the fewest bots, then the oldest."""
-    config = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
-    if not config:
+def candidates(c, bot):
+    """The computers that may host `bot`, best first: online before offline, running before paused (`Turns at once` 0),
+    any other before a private personal one, then the fewest bots, then the oldest."""
+    if not c.execute("SELECT 1 FROM bot_config WHERE bot=?", (bot,)).fetchone():
         return []
-    operator, owner, member = config["owner_id"], auth.owner_id(c), auth.member_bot(c, bot)
     online = {r["id"] for r in runner_online.online_rows(c)}
     load = {
         r["runner_id"]: r["n"]
@@ -31,14 +31,6 @@ def candidates(c, auth, bot):
         )
     }
 
-    def takes(r):
-        # A member's bot: its member's computer, or one opened to members' bots. Any other: its operator's or the owner's.
-        return (
-            (r["owner_id"] == operator or bool(r["accepts_member_bots"]))
-            if member
-            else r["owner_id"] in (operator, owner)
-        )
-
     from .cloud_machines import cloud_runners
 
     others = cloud_runners(c, but=bot)  # a cloud machine (another bot's own, or the shared one) never is
@@ -46,16 +38,49 @@ def candidates(c, auth, bot):
     rows = [
         r
         for r in c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL")
-        if takes(r) and r["id"] not in others
+        if r["id"] not in others and execution_machines.can_run(c, bot, r, automatic=True)
     ]
     # A bot Agent Ops builds has its repository on Agent Ops's computer, so it goes there when that computer takes it; a starter
     # the runner sets up itself goes anywhere.
     declared = H._json((BS.one(c, bot) or {"config": "{}"})["config"], {}) or {}
     home = c.execute("SELECT runner_id FROM assignments WHERE bot='botops'").fetchone()
     home = home["runner_id"] if home and not declared.get("materialize") and bot != "botops" else None
+    at_home = next((r for r in rows if r["id"] == home), None)
+    if (
+        at_home
+        and execution_machines.personal(c, at_home)
+        and any(
+            r["id"] in online
+            and not start_places.paused(r)
+            and has_checkout(c, bot, r)
+            and not execution_machines.personal(c, r)
+            for r in rows
+        )
+    ):
+        home = None  # Agent Ops's Mac is no reason to load a personal computer while a team computer has the checkout
     return sorted(
-        rows, key=lambda r: (r["id"] not in online, r["id"] != home, load.get(r["id"], 0), r["created_at"], r["id"])
+        rows,
+        key=lambda r: (
+            r["id"] not in online,
+            start_places.paused(r),
+            execution_machines.private(c, r),
+            r["id"] != home,
+            load.get(r["id"], 0),
+            r["created_at"],
+            r["id"],
+        ),
     )
+
+
+def has_checkout(c, bot, runner):
+    """Whether this computer can have the bot's repository: it reports it, or nothing says that only the computer the
+    bot was built on holds it (backend/built_on.py), so GitHub gives it to any."""
+    from . import built_on
+
+    if bot_readiness(runner["readiness"], bot).get("published") is True:
+        return True
+    built = built_on.computer(c, bot)
+    return not built or built["id"] == runner["id"]
 
 
 def auto_place(c, execution, bot, requester=None):
@@ -79,7 +104,7 @@ def auto_place(c, execution, bot, requester=None):
         who = requester if requester and requester.role in ("owner", "human") else execution.auth.owner_identity(c)
     except Problem:
         return None
-    choices = pool_scheduler.options(c, pool[0], bot) if pool else candidates(c, execution.auth, bot)
+    choices = pool_scheduler.options(c, pool[0], bot) if pool else candidates(c, bot)
     for runner in choices:
         if not runner["id"]:
             pool_scheduler.reserve(c, bot, runner["key"], actor)
@@ -91,6 +116,7 @@ def auto_place(c, execution, bot, requester=None):
                 who,
                 bot,
                 SimpleNamespace(runner_id=runner["id"], expected_generation=0),
+                automatic=True,
             )
         except Problem:
             c.execute("ROLLBACK TO auto_place")

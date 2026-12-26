@@ -494,6 +494,10 @@ def _claim_refusal(
     ready = E.runner_readiness.local_sign_ins(ready)
     if draining:
         return ("moving" if draining == 2 else "draining"), None
+    from .execution_machines import can_run
+
+    if not can_run(c, bot, runner, placed=True):
+        return "computer_closed", None  # its delivery leaves the bot out for the same reason
     # The company pause, a locked Tico Cloud company, and the bot's failed runs: held, or waiting out a back-off that a
     # person's waiting message goes past (backend/holds.py).
     if why := E.holds.why(c, bot, kinds=E.holds.CLAIM_BOT, claim=True, loads=loads):

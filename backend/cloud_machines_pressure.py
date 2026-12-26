@@ -122,7 +122,10 @@ def queued_at_capacity(c, at, execution):
     for row in rows:
         rid = row["id"]
         if rid not in busy:
-            busy[rid] = sum(start_places.held(c, rid).values()) >= start_places.turn_limit(row)
+            # A paused computer is not a full one: its work waits for a person, and more computers would not help it.
+            busy[rid] = not start_places.paused(row) and sum(
+                start_places.held(c, rid).values()
+            ) >= start_places.turn_limit(row)
         if busy[rid]:
             full.setdefault((row["pool_id"], rid), set()).add(row["bot_id"])
     if not full or org_turns.admission(c)["at_stop"]:
