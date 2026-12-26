@@ -488,7 +488,9 @@ esac
                 ports: vec![],
             };
             let fake = Fake { dir, computer };
+            // Both stand in front of the ones the computer that runs the test may have.
             fake.sudo("exit 1");
+            crate::util::write_script(&fake.dir.join("bin/docker"), "#!/bin/sh\nexit 1\n");
             fake
         }
 

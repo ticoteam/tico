@@ -1260,7 +1260,8 @@ mod tests {
             .unwrap()
             .held
             .insert(ID.into(), Held::default());
-        let telling = run(&here, ID, &Notify::new());
+        let stop = Notify::new();
+        let telling = run(&here, ID, &stop);
         let stopped = async {
             while seen.lock().unwrap().len() < 3 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
