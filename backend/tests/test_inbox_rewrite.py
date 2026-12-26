@@ -404,16 +404,23 @@ def test_stale_version_and_rate_limit_discard_or_bound_rewrites(api, env, monkey
     say(api, tid, "@ben can we cut the beta branch after QA finishes the smoke pass?", actor=ANA)
     env.clarity_map["Launch checklist"] = ("buried", 0.9)
 
+    monkeypatch.setitem(limits.CEILINGS, RW.REWRITE_LIMIT_ACTION, {"hr": 2, "day": 2})
+    update = "Update: QA found a blocker, holding the cut until Monday."
     started = threading.Event()
     release = threading.Event()
+    calls: list[str] = []
 
     def fake_writer(store, c, auth, who, pool, model, **kw):
         def write(system, user):
-            started.set()
-            assert release.wait(5)
-            return J.Written(
-                {"ask": "Cut the beta branch after QA smoke pass?"}, {"input_tokens": 90, "output_tokens": 12}
-            )
+            source = json.loads(user)
+            calls.append(source["title"])
+            if any(message["text"] == update for message in source["messages"]):
+                ask = "Hold the beta cut until Monday?"
+            else:
+                started.set()
+                assert release.wait(5), "the thread update never released the original rewrite"
+                ask = "Cut the beta branch after QA smoke pass?"
+            return J.Written({"ask": ask}, {"input_tokens": 90, "output_tokens": 12})
 
         setattr(write, "model", model)
         return write
@@ -421,39 +428,35 @@ def test_stale_version_and_rate_limit_discard_or_bound_rewrites(api, env, monkey
     monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
 
     get(api, "inbox", token="ben-test")
-    assert started.wait(5)
+    try:
+        assert started.wait(5), "the original rewrite never reached the provider"
+        say(api, tid, update, actor=ANA)
+    finally:
+        release.set()
+    assert C.idle(10) and RW.idle(10)
 
-    # A new message lands while inference is in flight -> version changes!
-    say(api, tid, "Update: QA found a blocker, holding the cut until Monday.", actor=ANA)
-    release.set()
-    assert C.idle(10)
-    assert RW.idle(10)
+    # Check what the original worker kept before another Inbox read can produce a fresh result.
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute(
+                "SELECT ask FROM inbox_rewrites WHERE person_id=? AND item_ref=?", (BEN, f"thread:{tid}")
+            ).fetchone()
+            is None
+        )
 
-    # Stale rewrite for the older version was discarded and is NOT shown on the new version.
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
     after = get(api, "inbox", token="ben-test")
-    card = next(it for it in after["items"] if it["title"] == "Launch checklist")
-    assert "rewrite" not in card
+    card = next(it for it in after["items"] if it["item_ref"] == f"thread:{tid}")
+    assert card["rewrite"] == {"ask": "Hold the beta cut until Monday?"}
 
-    # Exhaust per-viewer inbox.rewrite rate limit -> new unclear item makes zero LLM calls.
-    monkeypatch.setitem(limits.CEILINGS, RW.REWRITE_LIMIT_ACTION, {"hr": 1, "day": 1})
+    # The original and fresh provider calls spent the viewer's quota.
     tid2 = members_thread(api, members=(ANA, BEN), title="Budget signoff")
     say(api, tid2, "@ben please review the revised marketing numbers and confirm Q1 cap", actor=ANA)
     env.clarity_map["Budget signoff"] = ("buried", 0.9)
-    calls = 0
-
-    def counting_writer(store, c, auth, who, pool, model, **kw):
-        def write(system, user):
-            nonlocal calls
-            calls += 1
-            return J.Written({"ask": "Confirm Q1 marketing cap?"}, {"input_tokens": 80, "output_tokens": 10})
-
-        setattr(write, "model", model)
-        return write
-
-    monkeypatch.setattr(RW, "writer_for_choice", counting_writer)
     get(api, "inbox", token="ben-test")
     assert C.idle(10) and RW.idle(10)
-    assert calls == 0, "hourly inbox.rewrite ceiling already spent by prior call"
+    assert calls == ["Launch checklist", "Launch checklist"]
 
 
 def test_revoked_config_discards_in_flight_rewrite_and_rules_share_one_jev_pass(api, env, monkeypatch):

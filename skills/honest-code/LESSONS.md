@@ -133,6 +133,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L69 | Start the database once, check transport readiness separately and fail on process exit or authentication errors. | 2026-12-22 0777377d47 (run 51158956866 lost the MongoDB startup error while waiting for a ping) | judgment | 1 | open | `backend/tests/test_mongodb.py` |
 | L70 | Use a store without app workers for a failed snapshot test that must borrow the same connection again. Refuse BEGIN on that connection through SQLite. | 2026-12-22 eb81ed7d8a (queue run 51169894185: the file metadata worker borrowed from the pool while the test replaced its checkout and return methods) | judgment | 1 | open | `backend/tests/test_visibility_and_org_chain.py` |
 | L71 | Check that a harness starts in its own session when turn cleanup follows session membership. A separate process group alone leaves it in the runner's session. | 2026-12-23 21590917e2 (validation 51363596896: Pi failed after restart during another turn's cleanup) | judgment | 1 | open | `runner-rs/src/hosts/isolationtests.rs` |
+| L72 | Check whether a stale rewrite was stored before an Inbox read can queue a fresh one. Return different answers for the two inputs and verify which reaches the card. | 2026-12-26 167bb315f2 (validation 51905572446 found a rewrite on a card the test expected to be empty) | judgment | 1 | open | `backend/tests/test_inbox_rewrite.py` |
 
 ## Ids not used
 
