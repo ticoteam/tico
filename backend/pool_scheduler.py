@@ -364,7 +364,8 @@ def clear_replaced(c, execution, pid):
 def relink(c, execution, m, targets, at, release=False):
     """Settle the bots a paid machine still counts as its own though none of their work is there: one placed elsewhere
     belongs to that computer, and one with no computer goes to another. `release` lets go of one nothing can take, for
-    a machine that will never be made. Whether anything changed."""
+    a machine that will never be made. A bot in no Pool goes on rented machines only, bound there once one is up: the
+    Pool's own computers refuse it. Whether anything changed."""
     changed = False
     for bot in CM.members(c, m["key"]):
         at_home = c.execute(
@@ -380,13 +381,14 @@ def relink(c, execution, m, targets, at, release=False):
                 CM.placed(c, bot, at_home["runner_id"], H.TICO_ACTOR)
             changed = True
             continue
-        homes = ranked(c, bot, targets, at)
+        pooled = c.execute("SELECT 1 FROM bot_pools WHERE bot=?", (bot,)).fetchone()
+        homes = ranked(c, bot, targets if pooled else [t for t in targets if t["tier"]], at)
         if not homes and not release:
             continue
         changed = True
         if not execution:
             continue
-        if homes and homes[0]["id"]:
+        if homes and homes[0]["id"] and pooled:
             asked = SimpleNamespace(runner_id=homes[0]["id"], expected_generation=0)
             c.execute("SAVEPOINT pool_relink")
             try:
@@ -397,9 +399,23 @@ def relink(c, execution, m, targets, at, release=False):
                 c.execute("RELEASE pool_relink")
         elif homes:
             reserve(c, bot, homes[0]["key"], H.TICO_ACTOR)
-        else:
+        elif pooled:
             CM.save(c, bot, mode="computer", base=None)
+        else:
+            let_go(c, bot)
     return changed
+
+
+def let_go(c, bot):
+    """A bot in no Pool waits for no machine any more. On `computer` it would read as a person's choice and nothing would
+    ask for a machine for it again, so with no machine of its own it is as one nobody placed yet (`cloud_machines.adopt`,
+    the autoscaler's `_unhoused`), and with one it goes back there: that row is what names the machine."""
+    own = CM.row(c, bot)
+    there = own["machine_id"] and own["state"] != "deleted"
+    if there or own["deleting"] or own["create_asked_at"] is not None:
+        CM.save(c, bot, placement="own", base=None)
+    else:
+        c.execute("DELETE FROM cloud_machines WHERE bot=?", (bot,))
 
 
 def blocked(c, m):

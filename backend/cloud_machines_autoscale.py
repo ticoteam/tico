@@ -386,25 +386,27 @@ def slot_failed(machine):
 
 def _unhoused(c, pid, members, at):
     """The Pool's bots with work that could start now and no computer that can take it: none of the Pool's computers is
-    up or can be woken, and the bot has none, or one silent too long to wait for. Empty while any computer is. A Tico
-    Cloud company's default Pool answers for its bots in no Pool too: they go on its Bases, and with none rented
-    (`cloud_machines.unrented`) nothing else would ask for one."""
+    up or can be woken, and the bot has none, or one silent too long to wait for. A Tico Cloud company's default Pool
+    answers for its bots in no Pool too: they go on its Bases, and with none rented (`cloud_machines.unrented`) nothing
+    else would ask for one. The company's own computers in the Pool never take those, so only a Base is room for them.
+    """
     from . import agents, pool_scheduler as scheduler
     from .execution_claims import queued_jobs_sql
 
     CM = _CM()
-    if any(scheduler.available(c, m) for m in members.values()):
+    room = [m for m in members.values() if scheduler.available(c, m)]
+    if any(m["tier"] for m in room):
         return []
     out = []
     for row in c.execute(
         """SELECT b.id AS bot,a.runner_id,s.last_seen_at FROM bots b LEFT JOIN bot_pools p ON p.bot=b.id
         LEFT JOIN assignments a ON a.bot=b.id LEFT JOIN runner_states s ON s.runner_id=a.runner_id
         LEFT JOIN cloud_machines m ON m.bot=b.id
-        WHERE b.state='active' AND (p.pool_id=? OR ? AND p.bot IS NULL AND a.bot IS NULL
+        WHERE b.state='active' AND (? AND p.pool_id=? OR ? AND p.bot IS NULL AND a.bot IS NULL
             AND coalesce(m.mode,'cloud')='cloud' AND coalesce(m.placement,'shared')='shared')
         AND EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=b.id AND j.state='queued' AND j.held=0)
         ORDER BY b.id""",
-        (pid, pid == "default" and CM.hybrid_cloud.hosted(c)),
+        (not room, pid, pid == "default" and CM.hybrid_cloud.hosted(c)),
     ).fetchall():
         if not row["runner_id"] and agents.external_harness(c, row["bot"]):
             continue

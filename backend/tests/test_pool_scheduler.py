@@ -1365,6 +1365,83 @@ def test_an_automatic_default_pool_at_none_adds_a_base_for_work_of_an_agent_in_n
     assert "create" in cloud.hq.actions()
 
 
+def unpooled_work(cloud, own=True):
+    """An automatic default Pool at none, and queued work of an agent in no Pool. `own`: the Pool has a computer of the
+    company's own online with room, which never takes that agent."""
+    roomy_company(cloud)
+    pid = pool(cloud.api, "Default", tico_machines_mode="auto")
+    if own:
+        add(cloud.api, pid)
+    work(cloud)
+    return pid
+
+
+def swept(cloud):
+    with cloud.store.transaction() as c:
+        placement.sweep(c, cloud.execution)
+
+
+def test_a_pools_own_computer_online_keeps_no_base_from_an_agent_in_no_pool(cloud):
+    pid = unpooled_work(cloud)
+    swept(cloud)
+    with cloud.store.read() as c:
+        assert not c.execute("SELECT 1 FROM assignments WHERE bot='ops'").fetchone()
+    looked(cloud, ["up"])
+    assert state(cloud, pid)[:2] == (1, "work")
+    computer = enroll_made(cloud, CM.SHARED)
+    ready(cloud.api, computer, ["ops"])
+    cloud.tick(60)
+    assert claim(cloud.api, computer, "ops")["bot"] == "ops"
+    looked(cloud, ["up"])
+    assert state(cloud, pid)[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("pool_computer", "own_machine"),
+    [(False, False), (True, False), (False, True)],
+    ids=["nothing else", "a Pool computer online", "its own machine asleep"],
+)
+def test_an_agent_in_no_pool_runs_after_the_base_made_for_it_was_refused(cloud, pool_computer, own_machine):
+    pid = unpooled_work(cloud, own=pool_computer)
+    looked(cloud, ["up"])
+    with cloud.store.transaction() as c:
+        assert CM.members(c, CM.SHARED) == ["ops"]
+        if own_machine:  # from before a person moved it to the shared one
+            CM.save(c, "ops", machine_id="m-ops", state="stopped")
+    refusing(cloud, pid, "size_unavailable", 409)
+    looked(cloud)
+    assert state(cloud, pid) == (0, "create_failed", {}), "it holds up no slot"
+    assert not looked(cloud, execution=False), "and has no look write again"
+    if own_machine:
+        row = cloud.row("ops")
+        assert (row["mode"], row["placement"], row["machine_id"]) == ("cloud", "own", "m-ops")
+        return
+    cloud.at[0] += 6 * 3600 + 60
+    swept(cloud)
+    looked(cloud, ["up"])
+    assert state(cloud, pid)[:2] == (1, "work")
+    computer = enroll_made(cloud, CM.SHARED)
+    ready(cloud.api, computer, ["ops"])
+    cloud.tick(60)
+    assert claim(cloud.api, computer, "ops")["bot"] == "ops"
+
+
+def test_an_agent_in_no_pool_leaves_a_failed_slot_for_a_base_that_is_up(cloud):
+    roomy_company(cloud)
+    pid = pool(cloud.api, "Default", tico_machines_mode="auto", tico_machines_count=2)
+    up = add(cloud.api, pid, paid=base_computer(cloud, CM.SHARED, 70, hq=True))
+    with cloud.store.transaction() as c:
+        CM.ensure_shared(c, "_shared:2")
+        CM.save(c, "_shared:2", problem="hq:size_unavailable")
+        c.execute("INSERT INTO cloud_machine_pools VALUES('_shared:2',?)", (pid,))
+        scheduler.reserve(c, "ops", "_shared:2", "human:ana")
+    looked(cloud)
+    count, reason, slots = state(cloud, pid)
+    assert (count, reason, list(slots)) == (1, "create_failed", [CM.SHARED])
+    cloud.tick(60)
+    assert where(cloud.api) == up["runner_id"]
+
+
 @both_pools
 def test_a_full_disk_adds_a_base_with_no_bot_to_move_and_its_queue_follows(cloud, name):
     """Under the turn floor (5 percent, 5 GB) the only bot has work queued, so nothing can move to a new Base first."""
