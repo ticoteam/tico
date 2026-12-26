@@ -172,7 +172,7 @@ describe('a task’s tabs: pages and plain files', () => {
   });
 
   it('names a tab without its extension but keeps a version number whole', () => {
-    expect(tabLabel('TIDY Response - Nov 18 2026.pdf')).toBe('TIDY Response - Nov 18 2026');
+    expect(tabLabel('Acme Response - Nov 18 2026.pdf')).toBe('Acme Response - Nov 18 2026');
     expect(tabLabel('deadlines.md')).toBe('deadlines');
     expect(tabLabel('Plan v1.2')).toBe('Plan v1.2');
     expect(tabLabel('.env')).toBe('.env');

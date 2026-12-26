@@ -206,7 +206,7 @@ def is_scalar_metadata_update(fields: Any) -> bool:
 
 
 def normalize_link_url(raw: Any) -> str:
-    """Auto-prepend https:// for bare domain URLs (e.g. github.com/..., c.tidy.com/...), never bare filenames."""
+    """Auto-prepend https:// for bare domain URLs (e.g. github.com/..., app.acme.example/...), never bare filenames."""
     url = str(raw or "").strip()
     if _BARE_DOMAIN_URL.match(url):
         return f"https://{url}"

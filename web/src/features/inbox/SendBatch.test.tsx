@@ -109,7 +109,7 @@ describe('SendBatch', () => {
       if (route === 'GET /api/v2/email/sends/{sid}') {
         const sid = params.path.sid!;
         return Promise.resolve({
-          send: { id: sid, subject: `Subject ${sid}`, mailbox: 'chris@tidy.com', attachments: [] },
+          send: { id: sid, subject: `Subject ${sid}`, mailbox: 'ana@acme.example', attachments: [] },
           to: [`${sid}@example.com`],
           cc: ['cc@example.com'],
           bcc: [],

@@ -131,7 +131,15 @@ jobs:
             marker() {
               gh api "repos/$GITHUB_REPOSITORY/git/trees/$1" --jq '.tree[] | select(.path == ".browser-security-release") | .sha'
             }
-            base_marker="$(marker "$PREVIOUS")"
+            if ! base_marker="$(marker "$PREVIOUS" 2>&1)"; then
+              if grep -q "HTTP 404" <<< "$base_marker"; then
+                echo "::notice::$PREVIOUS is not a git tag in $GITHUB_REPOSITORY; treating previous browser-security marker as empty"
+                base_marker=""
+              else
+                echo "::error::Could not read $PREVIOUS tree: $base_marker"
+                exit 1
+              fi
+            fi
             candidate_marker="$(marker "$SHA")"
             if [ "$base_marker" != "$candidate_marker" ]; then
               echo "::error::This candidate requires omit_previous_page_assets=true."

@@ -1500,10 +1500,10 @@ def test_an_own_domain_needs_the_flag(ready):
 
 
 def test_an_own_domain_company_can_be_hosted_own(ready):
-    answer = ready(*move_args(ready, "--hosted", "own", slug="tidy", domain="tidy.rocks"))
-    assert answer["ok"] and answer["url"] == "https://tidy.rocks"
-    env = envfile.parse((ready.root / "companies" / "tidy" / ".env").read_text())
-    assert env["TICO_HOSTED"] == "own" and env["TICO_DOMAIN"] == "tidy.rocks"
+    answer = ready(*move_args(ready, "--hosted", "own", slug="acme", domain="portal.acme.example"))
+    assert answer["ok"] and answer["url"] == "https://portal.acme.example"
+    env = envfile.parse((ready.root / "companies" / "acme" / ".env").read_text())
+    assert env["TICO_HOSTED"] == "own" and env["TICO_DOMAIN"] == "portal.acme.example"
     assert env["TICO_AUTH_PROXY"] == "oidc" and len(env["TICO_OWNER_LINK_HASH"]) == 64
 
 
@@ -1657,15 +1657,15 @@ def test_a_new_slug_never_ends_in_visuals(ready):
 def test_tunnel_config_lists_hosts_the_wildcard_misses_first():
     companies = [
         {"domain": "hub.tico.team", "aliases": ["runner.tico.team", "hub.ticofiles.com"]},
-        {"domain": "tidy.rocks", "aliases": ["a.b.tico.team"]},
+        {"domain": "portal.acme.example", "aliases": ["a.b.tico.team"]},
         {"domain": "boatyard.tico.team"},
     ]
     hosts = cell.tunnel_hosts("tico.team", companies)
-    assert hosts == ["a.b.tico.team", "hub.ticofiles.com", "tidy.rocks"]
+    assert hosts == ["a.b.tico.team", "hub.ticofiles.com", "portal.acme.example"]
     text = cell.tunnel_config("tico.team", hosts)
     assert (
         text.index('"hub.ticofiles.com"')
-        < text.index('"tidy.rocks"')
+        < text.index('"portal.acme.example"')
         < text.index('"*.tico.team"')
         < text.index("http_status:404")
     )
@@ -1722,8 +1722,8 @@ def test_a_tunnel_that_fails_to_restart_gets_its_old_routes_back(tunneled):
 
 
 def test_without_a_tunnel_the_routes_are_written_but_nothing_restarts(ready):
-    ready(*move_args(ready, slug="tidy", domain="tidy.rocks"))
-    assert '"tidy.rocks"' in (ready.root / "tunnel" / "cloudflared.yml").read_text()
+    ready(*move_args(ready, slug="acme", domain="portal.acme.example"))
+    assert '"portal.acme.example"' in (ready.root / "tunnel" / "cloudflared.yml").read_text()
     assert restarts(ready, 0) == 0
 
 

@@ -455,8 +455,8 @@ def test_people_can_change_visible_task_links_but_bots_need_task_rights(api):
     post(api, path, {'remove': worktree['id']}, token='priya-test', expected=403)
     token = bot_token(api, 'ops')
     # Active workspace bots can add/remove plain url/doc/issue links on non-private company tasks, and bare domains get https://.
-    bot_link = post(api, path, {'url': 'c.tidy.com/clients/123'}, token=token)['links'][-1]
-    assert bot_link['url'] == 'https://c.tidy.com/clients/123'
+    bot_link = post(api, path, {'url': 'app.acme.example/clients/123'}, token=token)['links'][-1]
+    assert bot_link['url'] == 'https://app.acme.example/clients/123'
     post(api, path, {'remove': bot_link['id']}, token=token)
     # Low-risk metadata edits (due, size, labels_add/labels_remove) from a bot skip seen_version; full-list labels,
     # note, and title still enforce version.

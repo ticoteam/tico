@@ -77,7 +77,7 @@ def test_mail_quiet_for_thirty_days_goes_to_hidden_unless_pinned_or_snoozed():
 
 def test_an_agent_thread_quiet_for_ten_days_is_marked_done_and_its_next_message_brings_it_back(api):
     setup_attempt(api, "finance")
-    quiet = bot_at(api, "Doc Updater can't read #rental-sales")
+    quiet = bot_at(api, "Doc Updater can't read #sales")
     fresh = bot_at(api, "Fresh numbers")
     person = members_thread(api, title="From Cara")
     say(api, person, "@ana a word on the lease?")

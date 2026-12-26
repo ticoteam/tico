@@ -9,10 +9,10 @@ import { validateFleetSearch, type FleetSearch } from './routing';
 const PEOPLE: Person[] = [
   { id: 'human:maya', name: 'Maya', human: true },
   { id: 'human:larissa', name: 'Larissa', human: true, parent: 'human:maya', team: 'Success' },
-  { id: 'human:thomaz', name: 'Thomaz', human: true, parent: 'human:maya', team: 'Growth' },
+  { id: 'human:ben', name: 'Ben', human: true, parent: 'human:maya', team: 'Growth' },
   { id: 'human:sam', name: 'Sam', human: true, parent: 'human:larissa', team: 'Support' },
   { id: 'bot:concierge', name: 'Concierge Bot', human: false, slug: 'concierge', parent: 'human:sam', team: 'Support' },
-  { id: 'bot:helper', name: 'Helper Bot', human: false, slug: 'helper', parent: 'human:thomaz', team: 'Growth' },
+  { id: 'bot:helper', name: 'Helper Bot', human: false, slug: 'helper', parent: 'human:ben', team: 'Growth' },
 ];
 
 const GOALS: Objective[] = [

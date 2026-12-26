@@ -127,7 +127,7 @@ caller's rights; a task that can't change stays, and the board says how many and
   There is no undo: move it back the same way.
 - Anyone who can read the task may move it, into any pipeline. A bot never lands a task past a person's OK, and only a
   person moves a task into a private pipeline (entering one makes it private and adds the pipeline's readers).
-- The history reads "Steven moved it from Dev › Ideas to Backlog › On ice — why". The event is `task.moved` (from and
+- The history reads "Ben moved it from Dev › Ideas to Backlog › On ice — why". The event is `task.moved` (from and
   to pipeline and stage, who, and the bulk move's id); the old stage's leaves and the new stage's enters fire on
   `task.step_changed`.
 

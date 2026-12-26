@@ -434,18 +434,18 @@ def test_metadata_edits_merge_with_stale_version_and_links_normalize_bare_domain
     # Bare domain links auto-prepend https:// and keep PR kind inference; unsafe schemes and bare filenames stay refused.
     pr = H.task_link(c, BUILDER, row["id"], "github.com/acme/app/pull/42")
     assert pr["url"] == "https://github.com/acme/app/pull/42" and pr["kind"] == "pr"
-    plain = H.task_link(c, BUILDER, row["id"], "c.tidy.com/clients/123")
-    assert plain["url"] == "https://c.tidy.com/clients/123" and plain["kind"] == "url"
-    sub = H.task_link(c, BUILDER, row["id"], "c.tidy.com")
-    assert sub["url"] == "https://c.tidy.com" and sub["kind"] == "url"
+    plain = H.task_link(c, BUILDER, row["id"], "app.acme.example/clients/123")
+    assert plain["url"] == "https://app.acme.example/clients/123" and plain["kind"] == "url"
+    sub = H.task_link(c, BUILDER, row["id"], "app.acme.example")
+    assert sub["url"] == "https://app.acme.example" and sub["kind"] == "url"
     for bad in ("javascript:alert(1)", "ftp://example.com/a", "not a url", "localhost", "README.md", "app.py"):
         with _refused("kind"):
             H.task_link(c, BUILDER, row["id"], bad)
     # Links and notes succeed on ended (Done) tasks.
     done = H.task_done(c, BUILDER, row["id"], "Shipped", _version(c, row["id"]))
     assert done["status"] == "done"
-    post_link = H.task_link(c, BUILDER, row["id"], "c.tidy.com/homekeepers/99")
-    assert post_link["url"] == "https://c.tidy.com/homekeepers/99"
+    post_link = H.task_link(c, BUILDER, row["id"], "app.acme.example/homekeepers/99")
+    assert post_link["url"] == "https://app.acme.example/homekeepers/99"
     noted = H.task_update(c, HELPER, row["id"], note="Post-ship verification note")
     assert noted["note"] == "Post-ship verification note"
 
