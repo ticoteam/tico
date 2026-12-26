@@ -3706,7 +3706,8 @@ mod tests {
         let taken = std::sync::atomic::AtomicUsize::new(0);
         let enough = || taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
         idle_sessions(&sessions, &enough, &scope, &mut tally).await;
-        let r = report(&tally, 1, 2, 30, 0.0);
+        // The measured gain is this computer's own volume's, which the made-up sizes say nothing about.
+        let r = without_details(report(&tally, 1, 2, 30, 0.0));
         assert_eq!(
             r["classes"],
             json!([{"kind": "idle_session_worktree", "count": 1, "bytes": 1_750_000_000u64}])
