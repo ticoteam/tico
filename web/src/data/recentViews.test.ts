@@ -58,7 +58,7 @@ describe('recent views', () => {
     expect(keys()).toHaveLength(5);
     // open on one address, the other address of the same view is not listed either
     act(() => setRecentHere(ME, 'page:/company/finance'));
-    expect(result.current.map((r) => r.trail.join(' › '))).toEqual(['Library › Docs', "Team › Legal Owner › legal@tidy.com's inbox"]);
+    expect(result.current.map((r) => r.trail.join(' › '))).toEqual(['Library › Docs', "Team › Legal Owner › legal@acme.example's inbox"]);
   });
 
   it('keeps the last view of each as it was last seen: its address and its trail', () => {
