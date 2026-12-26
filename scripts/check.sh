@@ -145,7 +145,7 @@ fi
 # reads relay-rs/src/ and live-timer-reassigned-uncleared web/src/live/. lint.sh runs landmines.py only when the lint
 # job above runs, so a change to those files alone is checked here.
 if ! touched "$lint_inputs" \
-  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts|relay-rs/src)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
+  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts|relay-rs/src|runner-rs/src)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
   job "landmines (SQL, docs and build files)" python3 scripts/landmines.py --check --base "$ratchet"
 else
   skip "landmines (SQL, docs and build files)" "the lint job runs it, or no file its bans read changed"

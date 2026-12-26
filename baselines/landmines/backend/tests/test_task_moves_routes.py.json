@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_task_moves_routes.py": {
+    "or-assert": 2
+  }
+}

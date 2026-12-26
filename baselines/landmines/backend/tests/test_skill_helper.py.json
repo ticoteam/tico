@@ -1,0 +1,6 @@
+{
+  "backend/tests/test_skill_helper.py": {
+    "no-ephemeral-port-race": 1,
+    "unseamed-clock": 1
+  }
+}

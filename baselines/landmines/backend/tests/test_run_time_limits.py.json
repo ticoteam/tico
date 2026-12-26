@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_run_time_limits.py": {
+    "no-time-machine-with-api": 1
+  }
+}

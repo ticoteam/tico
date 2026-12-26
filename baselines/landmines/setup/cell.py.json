@@ -1,0 +1,5 @@
+{
+  "setup/cell.py": {
+    "no-multiline-bol-whitespace-regex": 1
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/calls/call_voice.py": {
+    "no-multiline-bol-whitespace-regex": 1
+  }
+}

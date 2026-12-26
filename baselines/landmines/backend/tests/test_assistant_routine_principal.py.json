@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_assistant_routine_principal.py": {
+    "or-assert": 1
+  }
+}

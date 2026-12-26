@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_issue_sync_doorbell.py": {
+    "unseamed-clock": 3
+  }
+}

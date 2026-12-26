@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_assistant_acts_as_you.py": {
+    "or-assert": 1
+  }
+}

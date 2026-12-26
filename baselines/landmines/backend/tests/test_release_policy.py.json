@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_release_policy.py": {
+    "or-assert": 2
+  }
+}

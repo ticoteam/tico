@@ -1026,8 +1026,14 @@ def test_a_true_lessons_table_passes():
     cited_elsewhere = (
         "L02",
         "L03",
+        "L04",
+        "L12",
         "L26",
+        "L27",
+        "L30",
         "L31",
+        "L32",
+        "L34",
         "L35",
         "L36",
         "L37",
@@ -1040,6 +1046,9 @@ def test_a_true_lessons_table_passes():
         "L47",
         "L48",
         "L49",
+        "L53",
+        "L68",
+        "L71",
     )  # the real rules cite rows this one-row table does not have
     assert [p for p in lesson_problems(text) if not any(i in p for i in cited_elsewhere)] == []
 
@@ -1856,3 +1865,138 @@ def test_the_real_architecture_ratchet_counts_equal_their_baselines():
         for path, counts in landmines.read_baseline().items()
     }
     assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "no-time-machine-with-api",
+            PY,
+            "import time_machine\ndef test_x(api):\n    with time_machine.travel('2026-10-26T12:00:00Z', tick=False):\n        api.get('/x')\n",
+            "def test_x(api, monkeypatch):\n    monkeypatch.setattr(H, 'now', lambda: '2026-10-26T12:00:00Z')\n    api.get('/x')\n",
+        ),
+        (
+            "no-time-machine-with-api",
+            PY,
+            "def test_y(api, time_machine):\n    time_machine.move_to('2026-10-26T12:00:00Z', tick=False)\n",
+            "def test_y(time_machine):\n    time_machine.move_to('2026-10-26T12:00:00Z', tick=False)\n",
+        ),
+        (
+            "rust-test-script-write",
+            "runner-rs/src/hosts/codex.rs",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::fs::write(&p, '#!/bin/sh\\n').unwrap();\n        std::fs::set_permissions(&p, perms).unwrap();\n    }\n}\n",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        crate::util::write_script(&p, '#!/bin/sh\\n');\n    }\n}\n",
+        ),
+        (
+            "no-multiline-bol-whitespace-regex",
+            "backend/mail_parse.py",
+            "import re\nUNSUB = re.compile(r'(?im)^\\s*unsubscribe\\s*:\\s*(\\S+)')\n",
+            "import re\nUNSUB = re.compile(r'(?im)^[^\\S\\n]*unsubscribe\\s*:\\s*(\\S+)')\n",
+        ),
+        (
+            "no-multiline-bol-whitespace-regex",
+            "backend/mail_parse.py",
+            "import re\nR = re.compile(r'^\\s+foo', re.MULTILINE)\n",
+            "import re\nR = re.compile(r'^\\s+foo')\n",
+        ),
+        (
+            "or-assert",
+            PY,
+            "def test_x():\n    assert status == 200 or status == 201\n",
+            "def test_x():\n    assert status == 200\n",
+        ),
+        (
+            "count-tolerance",
+            PY,
+            "def test_x():\n    assert abs(more - steps) <= 5\n",
+            "def test_x():\n    assert more == steps\n",
+        ),
+        (
+            "no-unreasoned-skip",
+            PY,
+            "@pytest.mark.skip\ndef test_x():\n    pass\n",
+            "@pytest.mark.skip(reason='requires docker daemon')\ndef test_x():\n    pass\n",
+        ),
+        (
+            "no-unreasoned-skip",
+            PY,
+            "@pytest.mark.skipif(True)\ndef test_x():\n    pass\n",
+            "@pytest.mark.skipif(True, reason='linux only')\ndef test_x():\n    pass\n",
+        ),
+        (
+            "no-unreasoned-skip",
+            "runner-rs/src/foo.rs",
+            "#[test]\n#[ignore]\nfn slow() {}\n",
+            "#[test]\n#[ignore = 'requires docker']\nfn slow() {}\n",
+        ),
+        (
+            "no-env-sniff",
+            "backend/thing.py",
+            "import os\nif os.environ.get('PYTEST_CURRENT_TEST'):\n    pass\n",
+            "import os\n# PYTEST_CURRENT_TEST is never checked here\nif os.environ.get('TICO_MODE'):\n    pass\n",
+        ),
+        (
+            "no-silent-deadline-poll",
+            PY,
+            "import time\ndef test_x():\n    deadline = time.monotonic() + 5\n    while time.monotonic() < deadline:\n        if ready():\n            break\n    print('done')\n",
+            "import time\ndef test_x():\n    deadline = time.monotonic() + 5\n    while time.monotonic() < deadline:\n        if ready():\n            break\n    assert ready(), 'never became ready'\n",
+        ),
+        (
+            "no-ephemeral-port-race",
+            PY,
+            "import socket\ndef free_port():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n        return s.getsockname()[1]\n",
+            "import socket\ndef serve_bound():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n        port = s.getsockname()[1]\n        serve(s, port)\n",
+        ),
+        (
+            "no-e2e-wait-or-animated-screenshot",
+            "web/e2e/journeys.ts",
+            "await page.screenshot({ path: 'a.png' });\n",
+            "await page.screenshot({ path: 'a.png', animations: 'disabled' });\n",
+        ),
+        (
+            "no-e2e-wait-or-animated-screenshot",
+            "web/e2e/journeys.ts",
+            "await page.waitForTimeout(300);\n",
+            "await expect(page.getByText('Ready')).toBeVisible();\n",
+        ),
+        (
+            "unseamed-clock",
+            PY,
+            "from datetime import datetime, timezone\ndef test_x():\n    now = datetime.now(timezone.utc)\n",
+            "from datetime import datetime, timezone\ndef test_x(monkeypatch):\n    now = datetime.now(timezone.utc)\n",
+        ),
+        (
+            "no-setpgid-in-runner-hosts",
+            "runner-rs/src/hosts/mod.rs",
+            "unsafe { libc::setpgid(0, 0); }\n",
+            "unsafe { libc::setsid(); }\n",
+        ),
+    ],
+)
+def test_each_regression_guard_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_deleted_test_reasons_uses_merge_base_not_diverged_tip(tmp_path):
+    """A test added on main after the branch point must not be reported as deleted on a behind-main branch."""
+    git = lambda *args: subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    test_file = tmp_path / "backend/tests/test_demo.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_old():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("checkout", "-q", "-b", "feature")
+    (tmp_path / "backend/tests/test_feature.py").write_text("def test_feat():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "feature")
+    git("checkout", "-q", "main")
+    test_file.write_text("def test_old():\n    assert True\n\ndef test_added_on_main():\n    assert True\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "main adds test")
+    git("checkout", "-q", "feature")
+    assert landmines.deleted_test_reasons(tmp_path, "main") == []
