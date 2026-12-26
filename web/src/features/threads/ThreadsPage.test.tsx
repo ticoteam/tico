@@ -291,15 +291,6 @@ describe('The second chat @s225 @s226', () => {
   });
 });
 
-describe('The Agent bar reads the member-private DM @4857-S28', () => {
-  it('asks for the private DM, never an older pair chat', async () => {
-    const dm = thread({ id: 't9', title: '', audience: 'personal', root_id: 't9', members: { members: [{ actor: 'human:me' }, { actor: 'bot:qa' }] } });
-    serve((url) => (url.includes('/threads/dm?') ? ok(dm) : undefined));
-    show(<ChatSheet chat="agent:qa" dm />, '/tasks');
-    await waitFor(() => expect(calls.some((c) => c.url.includes('/api/v2/threads/dm?with=bot%3Aqa&private=true'))).toBe(true));
-  });
-});
-
 describe('A thread that is gone', () => {
   it('says so, with no Try again, box or menu for what cannot work', async () => {
     serve((url) => (url.includes('/threads/t1') ? { status: 404, body: { error: { code: 'not_found', detail: 'Thread not found' } } } : undefined));
@@ -311,7 +302,7 @@ describe('A thread that is gone', () => {
   });
 });
 
-describe('The Agent bar that did not load @4857-S16', () => {
+describe('The second chat that did not load @4857-S16', () => {
   it('keeps its head, the agent named and linked, where the frame puts its fold control, and says why', async () => {
     serve((url) => (url.includes('/threads/dm?') ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : undefined));
     queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });

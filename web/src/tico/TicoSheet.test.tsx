@@ -168,12 +168,11 @@ describe("Tico's head", () => {
         page={<p>Page</p>}
         menu={<p>Menu</p>}
         chat={<textarea aria-label="Draft" defaultValue="Still here" />}
-        labels={{ chat: 'QA' }}
         faces={{ chat: <span>QA</span> }}
         tico={<TicoSheet />}
       />
     ), false, 'room1');
-    const mark = screen.getByRole('button', { name: 'Conversations with QA' });
+    const mark = screen.getByRole('button', { name: 'Conversations' });
     fireEvent.click(mark);
     const sheet = within(await screen.findByRole('region', { name: 'Threads' }));
     const assistant = sheet.getByRole('button', { name: 'Tico Assistant' });

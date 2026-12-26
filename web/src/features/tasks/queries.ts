@@ -1219,9 +1219,6 @@ export interface Flow {
   /** Each approval (an OK or a page) that waits on the person, from every row of the list, one per requirement: `items`
       keeps one row per task, the oldest, which may be another ask (the thread cards read this). */
   approvals?: ApprovalItem[];
-  /** Each ask an agent put to the person that still waits, with the pipeline of its task when it is on one: the Agent
-      bar opens for its page's owner on that page (a pipeline's on that pipeline's page). */
-  asks?: { id: string; kind: 'ask'; by: string; pipeline: string | null; href: string | null; task: string | null; wait: string }[];
   /** Every row's id (a task row's task, a request's own), in the server's order. */
   order?: string[];
   /** The server's version of the list as read (needsYouRead): a live `needs` event naming this version changed
@@ -1334,22 +1331,11 @@ export const flowQuery = queryOptions({
     const approvals = new Map<string, ApprovalItem>();
     const requests: FlowRequest[] = [];
     const taskless: FlowTaskless[] = [];
-    const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
     const { items: needs, nextWake, version } = await needsYouRead();
     for (const it of needs) {
-      // whose it is, as the server's needs_actor reads it (backend/views_needs.py): the agent that wrote what an OK lets
-      // go for the person, else an ask's asker, else, for an OK the stage asks for, the task's owner, then who asked for
-      // the task, whichever is an agent
-      const task = it.task as (typeof it.task & { requester_id?: string | null }) | undefined;
-      const by = it.kind === 'ask' ? [it.ask?.via, it.ask?.asked_by, task?.owner_id, task?.requester_id].find((a) => !!a?.startsWith('bot:')) : null;
-      // where it waits (its chat, or its task), which the Agent bar links
-      const href = it.href ?? (it.conversation_id ? `/threads/${encodeURIComponent(it.conversation_id)}` : it.task?.id ? `/task/${encodeURIComponent(it.task.id)}` : null);
-      // its task and what it waits on there (as `waits` names it): an answer takes it out of the bar (needsYouWithout)
-      const on = it.task?.id ?? it.task_id ?? null;
       const wait = it.ask?.requirement_id ?? it.requirement_id ?? it.id;
-      if (by?.startsWith('bot:')) asks.push({ id: it.id, kind: 'ask', by, pipeline: it.task?.pipeline_id ?? null, href, task: on, wait });
       // a paused item names its tasks in task_ids (backend/views.py), which the generated type leaves out
       for (const id of new Set([it.task_id, it.task?.id, ...pausedOf(it).task_ids])) {
         if (!id) continue;
@@ -1390,7 +1376,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], order, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

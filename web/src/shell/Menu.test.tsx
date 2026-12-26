@@ -333,7 +333,7 @@ describe('Menu', () => {
   });
 
   /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team opening in place, Help, then
-     the pick at its foot; threads are the Inbox's. Search and the page owner's chat sit over it (PhoneCards). */
+     the pick at its foot; threads are the Inbox's. PhoneCards puts Search over it. */
   it('on a phone, ≡ is the rail: Home, Inbox, Tasks and the sections (each lit on its pages), then Team and Help, the pick at its foot', async () => {
     localStorage.clear();
     const help = vi.fn();

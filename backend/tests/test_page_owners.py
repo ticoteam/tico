@@ -138,7 +138,7 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)
     assert {p['bot'] for p in pages.values()} == {'bot:general-manager'}
-    # it owns its own pages; on the others it stands in, and their bar opens for none of its asks (#4857 N1)
+    # it owns its own pages; on the others it only stands in (#4857 N1)
     assert (pages['tasks']['own'], pages['finance']['own']) == (True, False)
     assert pages['finance']['name'] == 'Finance'
     # The bot that does the page's work wins once the company has it.
@@ -324,8 +324,8 @@ def test_from_page_is_trimmed_before_it_is_checked_and_stored_trimmed(api):
 
 
 def test_a_message_to_ones_dm_with_an_agent_lands_in_that_exact_private_dm_never_a_group_or_an_older_chat(api):
-    # #4857 S28: the Agent bar names the agent, not a thread; the server writes to the viewer's member-private DM with
-    # exactly that one, the one the bar reads (?private=true): never a group with it, never an older pair chat read by
+    # #4857 S28: the message names the agent, not a thread; the server writes to the viewer's member-private DM with
+    # exactly that one, the one ?private=true reads: never a group with it, never an older pair chat read by
     # its participant list (setup's), which the company's owner could read. A post and an upload alike.
     setup(api)
     older = get(api, 'threads/dm?with=bot:ops')

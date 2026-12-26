@@ -145,7 +145,7 @@ def test_a_request_goes_to_the_bots_own_owner_alone_when_they_can_see_it_through
     assert [p.actor for p in people] == ["human:ben"] and len(seen) < 40, len(seen)
 
 
-def test_a_card_is_read_by_its_recipient_alone_in_their_agent_bar_chat_even_when_the_tools_owner_is_shared(api):
+def test_a_card_is_read_by_its_recipient_alone_in_their_private_dm_even_when_the_tools_owner_is_shared(api):
     world(api)
     owned_by_ben(api)
     with api.app.state.store.transaction() as c:  # one shared room for Ben, Cara (and Ana, the company's owner)
@@ -167,7 +167,7 @@ def test_a_card_is_read_by_its_recipient_alone_in_their_agent_bar_chat_even_when
         # Cara, in the Tools Owner's shared room with Ben, reads neither the card's chat nor the card.
         assert not threads.readable(c, cara, where) and not threads.readable(c, cara, card)
     get(api, f"threads/{where}", "cara-test", expected=404)
-    # Ben finds it in the chat his Agent bar opens with the Tools Owner, and in his Needs you.
+    # Ben finds it in his private chat with the Tools Owner, and in his Needs you.
     assert get(api, "threads/dm?with=bot:support&private=true&create=false", "ben-test")["id"] == where
     needs = [i["id"] for i in get(api, "needs-you", "ben-test")["items"] if i["kind"] == "access"]
     assert needs == ["access:" + asked["id"]]

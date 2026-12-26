@@ -480,11 +480,11 @@ Tools Owner and people name the bot with `--for`). It never files a task for it.
 
 ## Keys dropped in the Tools chat
 
-Tools has its owner's chat at the right (the built-in Tools Owner by default, else an IT Support Specialist the company
-hired; Settings > General > Page owners). A company with
-neither has the General Manager's chat there, which stays an ordinary chat: no key guard and no key cards. In that
-chat's composer, and no other, a paste, dropped text or typed words are scanned in the browser before they reach the
-text box, with the credential formats in `backend/secret_rules.json`, including vendor key prefixes, PEM private key
+The Tools chat is a person's chat with the Tools page's owner (the built-in Tools Owner by default, else an IT Support
+Specialist the company hired; Settings > General > Page owners). In a company with neither, the General Manager stands
+in, and the chat with it stays an ordinary chat: no key guard and no key cards. In the Tools chat's composer, and no
+other, a paste, dropped text or typed words are scanned in the browser before they reach the text box, with the
+credential formats in `backend/secret_rules.json`, including vendor key prefixes, PEM private key
 blocks, JWTs and passwords in URLs. Each match becomes a locked item showing its kind, a variable name you can change and a
 preview (first 3 and last 3 of a key, dots for a password); the words go in as text and nothing is kept as a draft. On
 Send each value goes straight to this vault (`POST /api/v2/credentials`, source `tools-chat`), and only then does the

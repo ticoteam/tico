@@ -626,8 +626,8 @@ def card_of(c: Any, row: Any) -> Any:
 
 def _post_card(c: Any, person: Any, row: Any) -> Any:
     """One card in `person`'s chat with the poster bot; its message id, or None when there is nowhere to put it. The chat
-    is their member-private DM with it, the one their Agent bar opens (`threads.dm`, private), read by them alone: never
-    the bot's shared room or Home, whose other readers would see the tool and the reason (#5078)."""
+    is their member-private DM with it (`threads.dm`, private), read by them alone: never the bot's shared room or
+    Home, whose other readers would see the tool and the reason (#5078)."""
     threads = _mod("threads")
 
     poster = _poster(c)

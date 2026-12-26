@@ -160,25 +160,6 @@ it('waits for All tasks as the list it is, never a board', async () => {
   expect(page.className).toContain('pk-list');
 });
 
-it('names the agents with an ask waiting on the person, not those with tasks, pauses or requests @4857-S9', async () => {
-  serve(() => ({
-    status: 200,
-    body: {
-      items: [
-        { id: 'a1', kind: 'ask', ask: { kind: 'ok', asked_by: 'bot:fin' }, task: { id: 't9', pipeline_id: 'finance' } },
-        { id: 'a2', kind: 'ask', ask: { kind: 'ok', asked_by: null }, task: { id: 't8', pipeline_id: 'eng', owner_id: 'human:me', requester_id: 'bot:eng' } },
-        { id: 't1', kind: 'task', from_id: 'bot:ops' },
-        { id: 'p1', kind: 'paused', bots: ['bot:ops'] },
-        { id: 'r1', kind: 'access', from_id: 'bot:tools' },
-      ],
-    },
-  }));
-  expect((await queryClient.fetchQuery(flowQuery)).asks).toEqual([
-    { id: 'a1', kind: 'ask', by: 'bot:fin', pipeline: 'finance', href: '/task/t9', task: 't9', wait: 'a1' },
-    { id: 'a2', kind: 'ask', by: 'bot:eng', pipeline: 'eng', href: '/task/t8', task: 't8', wait: 'a2' },
-  ]);
-});
-
 it('finishes the route’s Needs you read when the shell unsubscribes', async () => {
   let respond!: (reply: Reply) => void;
   serve(() => new Promise((resolve) => { respond = resolve; }));
@@ -186,7 +167,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], version: null, itemIds: [], itemOrder: [], nextWake: null });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], order: [], version: null, itemIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {

@@ -282,15 +282,6 @@ export interface Send {
   files?: File[];
   /** The page it was written on (`from_page`, backend/page_owners.py check_from). */
   from?: FromPage | null;
-  /** The Agent bar's: sent to the sender's DM with exactly this agent, which the server finds (or makes) as it writes
-      (`/threads/dm/messages`, `to_dm`), never to a thread named by the id the page holds. */
-  toDm?: string;
-  /** With `toDm`: the server wrote to another thread than the one shown (the DM is new, or another one now); the
-      chat shows that one from here on. */
-  onMoved?: (thread: string) => void;
-  /** With `toDm`: the send failed (any refusal or fault, the DM changed under it included); nothing of it stays in the
-      timeline. */
-  onFailed?: (e: unknown) => void;
   me: string;
   /** The message box it was written in (its draft's id): its words go back there if the page loads again before it is sent. */
   box?: string;
@@ -315,7 +306,7 @@ export interface Send {
 /** What Retry sends again of a pending row (ChatMessage.resend): its request, less what tells the page about it. Its
     Idempotency-Key is kept by the row's id (`sendKeys`). */
 export interface Resend {
-  request: Omit<Send, 'onMoved' | 'onFailed' | 'retry'>;
+  request: Omit<Send, 'retry'>;
 }
 
 /** Where a task's chat sends: the task, and the agent whose session it is (`to`). */
@@ -329,8 +320,8 @@ type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } 
 /** `/threads/dm/messages`: the sender's DM with `to_dm`, found or made by the server as it writes (thread_api DM_ADDRESS). */
 const DM_ADDRESS = 'dm';
 
-/** A thread message as every sender here writes it: its words, the page it was written on, and, sent to an agent's DM
-    by owner (`toDm`), that agent. */
+/** A thread message as every sender here writes it: its words, the page it was written on, and, for the sender's DM with
+    an agent (`sendToDm`), that agent (`toDm`). */
 const messageBody = (text: string, from: FromPage | null | undefined, toDm?: string) => ({
   text,
   refs: from ? { from_page: from } : {},
@@ -339,7 +330,6 @@ const messageBody = (text: string, from: FromPage | null | undefined, toDm?: str
 
 /** The server looked up the DM a `to_dm` message meant, and it was not the same one by the time it wrote (409). */
 const dmChanged = (e: unknown) => e instanceof ApiError && e.code === 'dm_changed';
-export const isDmChanged = dmChanged;
 
 function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const files = s.files ?? [];
@@ -369,16 +359,15 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
     const body = { text: s.text, ...(to && { to }), ...reply };
     return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, body, opts);
   }
-  const where = s.toDm ? DM_ADDRESS : enc(s.under ?? s.id);
+  const where = enc(s.under ?? s.id);
   if (!files.length) {
-    const body = { ...messageBody(s.text, s.from, s.toDm), ...reply };
+    const body = { ...messageBody(s.text, s.from), ...reply };
     return api.post<Sent>(`/api/v2/threads/${where}/messages`, body, opts);
   }
   const f = new FormData();
   f.set('text', s.text);
   if (s.replyTo) f.set('in_reply_to', s.replyTo);
   if (s.from) f.set('from_page', JSON.stringify(s.from));
-  if (s.toDm) f.set('to_dm', s.toDm);
   for (const file of files) f.append('files', file);
   return api.post<Sent>(`/api/v2/uploads/threads/${where}/messages`, f, opts);
 }
@@ -392,7 +381,7 @@ const answerOf = (r: Sent): ChatMessage | null => {
 /**
  * A message to an agent from a page that is not its chat (Mail's box, an outside thread's box): to
  * the sender's DM with exactly that agent, which the server finds (or makes with this message) as it writes
- * (`/threads/dm/messages`, `to_dm`, the Agent bar's path and checks). `from` says the page, and what is open there as
+ * (`/threads/dm/messages`, `to_dm`). `from` says the page, and what is open there as
  * a pointer {kind, id}. Resolves with the message, whose thread is where it went, or null when it was held.
  */
 export async function sendToDm(agent: string, text: string, from: FromPage): Promise<ChatMessage | null> {
@@ -489,9 +478,6 @@ const failedSend = (error: unknown) => ({
 /** What a message says of its page: what is open there (a doc, a mail) goes only to Tico, which acts with the person's
     own rights; any other chat's members may not read it, so they are told the page alone. Every send passes here. */
 const pageFor = (s: Send): FromPage | null => (!s.from ? null : s.variant === 'tico' ? s.from : { page: s.from.page, label: s.from.label });
-
-/** The thread a `toDm` send was written to, when it is not the one the chat shows. */
-const movedTo = (s: Send, real: ChatMessage) => !!s.toDm && !!(real.conversation_id || real.thread_id) && (real.conversation_id || real.thread_id) !== s.id;
 
 /**
  * The Idempotency-Key of each send not yet taken, by its pending row: Retry of a "Not sent" message sends it under the
@@ -598,9 +584,8 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
   // Retry sends the row's own request (kept on the row, so it goes when the row does) under its kept key: one that
   // reached the server before its answer was lost is written once, whatever the box aims at by then
   const kept = given.retry ? pendingRow(timelineKey(given.id, given.view), given.retry)?.resend : undefined;
-  const { onMoved, onFailed } = given;
-  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given) });
-  const s: Send = { ...request, onMoved, onFailed, ...(given.retry && { retry: given.retry }) };
+  const request: Resend['request'] = kept ? kept.request : (({ retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given) });
+  const s: Send = { ...request, ...(given.retry && { retry: given.retry }) };
   const tmp = s.retry ?? `tmp:${newId()}`;
   const idempotencyKey = sendKeys.get(tmp) ?? newId();
   sendKeys.set(tmp, idempotencyKey);
@@ -622,7 +607,7 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     ...(s.files?.length && { files: s.files }),
     ...(s.replyTo && { in_reply_to: s.replyTo, reply_to: s.quote ?? { id: s.replyTo } }),
   };
-  if (!s.toDm) keepUnsent(timeline, tmp, row);
+  keepUnsent(timeline, tmp, row);
   const waiting = setTimeout(() => {
     if (!unsent.get(timeline)?.has(tmp)) return;
     stuck.add(tmp);
@@ -636,16 +621,13 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       settle: (d: Timeline | undefined, answer: Sent) => {
         const real = answerOf(answer);
         if (!real) return withRows(d, markRow(tmp, { pending: 'held' }));
-        // written elsewhere (`toDm`): this timeline keeps nothing of it; the chat switches to that thread (below)
-        if (movedTo(s, real)) return withRows(d, (rows) => rows.filter((m) => m.id !== tmp && m.id !== real.id));
         if (!d) return d;
         const has = d.pages.some((p) => p.messages.some((m) => m.id === real.id));
         const out = withRows(d, (rows) => rows.filter((m) => m.id !== tmp));
         return has ? out : withRows(out, (rows) => [...rows, real]);
       },
-      // A failed send is not taken back: it stays, marked, so the words are not lost. The Agent bar's goes, its words
-      // back in its box (`onFailed`).
-      revert: (d: Timeline | undefined, error) => withRows(d, s.toDm ? (rows) => rows.filter((m) => m.id !== tmp) : markRow(tmp, failedSend(error))),
+      // A failed send is not taken back: it stays, marked, so the words are not lost.
+      revert: (d: Timeline | undefined, error) => withRows(d, markRow(tmp, failedSend(error))),
       offline: 'hold',
       idempotencyKey,
     });
@@ -653,7 +635,6 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     ambiguous.delete(tmp);
     keepUnsent(timeline, tmp, null);
     const real = answerOf(answer);
-    if (real && movedTo(s, real)) s.onMoved?.(real.conversation_id ?? real.thread_id ?? '');
     if (real) {
       const target = real.conversation_id ?? real.thread_id ?? s.under ?? s.id;
       void queryClient.invalidateQueries({ queryKey: waitsKey(rootOf(target)), exact: true });
@@ -661,13 +642,6 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
     return real;
   } catch (e) {
     const refused = refusedOutright(e);
-    // The Agent bar keeps no failed row (`revert`): its words go back into its box (`onFailed`), for Send again
-    if (s.toDm) {
-      sendKeys.delete(tmp);
-      ambiguous.delete(tmp);
-      s.onFailed?.(e);
-      return null;
-    }
     // signed out meanwhile: nothing of it is kept for whoever signs in next, its words for its own sender alone
     if (sessionEpoch() !== epoch) {
       if (s.box) keepUnsentWords(s.me, s.box, s.text);

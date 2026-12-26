@@ -158,7 +158,7 @@ class ThreadPost(BaseModel):
     unmarked: list[str] = Field(default_factory=list, max_length=50)
     # Files already in Tico shared with the message, as `<file id>@<version>` or {ref, title} (shared_files).
     attachments: list[M.Attachment] = Field(default_factory=list, max_length=10)
-    # Posted to /threads/dm/messages: the poster's DM with exactly this one (the Agent bar's), found or made at write time.
+    # Posted to /threads/dm/messages: the poster's DM with exactly this one, found or made at write time.
     to_dm: str | None = Field(None, max_length=200)
 
 
@@ -645,7 +645,7 @@ def start_place(auth, who, start, parent_message_id=None):
 
 def dm_target(c, auth, who, body):
     """Where `/threads/dm/messages` (DM_ADDRESS) writes, read only: the poster's member-private DM with exactly `to_dm`
-    (the one the Agent bar reads, `GET /threads/dm?private=true`), or None when there is none yet. Then the message
+    (the one `GET /threads/dm?private=true` reads), or None when there is none yet. Then the message
     starts it (`dm_start`), made only when the send goes through."""
     if not body.to_dm:
         raise Problem("to_dm", "Name who the DM is with in to_dm", 422)
@@ -962,8 +962,8 @@ def dm_thread(
 ):
     """My DM with `with`: the open one with exactly us two, or a new one. Only starting one needs Write on them (the
     reply-back rule applies): 404 when I cannot see them, 403 naming Write when I can see them but may not message
-    them. `create=false` makes nothing: 404 `no_dm` when there is none yet. `private`: only a member-private one (the
-    Agent bar's, as `/threads/dm/messages` writes to it), never an older chat read by its participant list."""
+    them. `create=false` makes nothing: 404 `no_dm` when there is none yet. `private`: only a member-private one (as
+    `/threads/dm/messages` writes to), never an older chat read by its participant list."""
     v = threads.viewer(deps.auth, request.state.identity)
     if not create or getattr(
         request.state.identity, "view", ""

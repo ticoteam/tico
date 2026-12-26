@@ -177,7 +177,7 @@ vi.mock('@/features/tasks/routing', async () => {
   })),
   flowQuery: {
     queryKey: ['flow'],
-    queryFn: async (ctx: never) => (needsRead.real ? real.flowQuery.queryFn!(ctx) : { count: 4, items: [], asks: [] }),
+    queryFn: async (ctx: never) => (needsRead.real ? real.flowQuery.queryFn!(ctx) : { count: 4, items: [] }),
     staleTime: Infinity,
   },
   pipelinesQuery: q('pipelines', []),
