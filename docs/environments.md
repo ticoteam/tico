@@ -76,7 +76,7 @@ GB), at least 4 and at most 64. Turns mostly wait on their model provider, so th
 number is kept (up to 256), so set `"capacity": 80` to go higher. The `"capacity": 4` that setups before October 14,
 2026 wrote becomes `"auto"` once (`capacity_auto` marks it done); set 4 again to keep it. The owner's **Turns at once**
 for a computer (`tico computer turns-at-once`) replaces this number for that computer, 0 (paused) to 256: the runner takes
-it from its heartbeat reply. Mode 0600 is
+it from its heartbeat reply. At 2 or more, one of these turns is kept for people's messages. Mode 0600 is
 enforced on every command. Profiles add three more keys:
 
 ```json
