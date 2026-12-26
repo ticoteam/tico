@@ -101,8 +101,9 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    `node_modules` and `.next` folders above. A data folder with Git checkouts in it goes when Git shows that origin has
    everything in each of them. Otherwise the published checkouts go and the rest stays. A checkout stays when it has a
    change, an ignored file outside build folders, a stash, a commit on any local branch or tag that origin lacks, a Git
-   step or lock in progress, or no origin outside the folder. Whether the bot is back, what processes hold open and Git's
-   locks are checked again just before each one goes.
+   step or lock in progress, or no origin outside the folder, and it keeps any checkout inside it. A bare repository
+   stays too, as it may be the only copy. Whether the bot is back, what processes hold open and Git's locks are checked
+   again just before each one goes.
 3. Rebuildable folders (virtual environments, Cargo `target`, `node_modules`, pytest caches) in task folders under
    `tasks/` whose every worktree link is a finished task's and a bot's. A folder is left whole when Tico lists no
    worktree for it, when any of its tasks is open, when a person owns one of its worktrees, when a cleanup there was

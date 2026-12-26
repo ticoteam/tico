@@ -3609,11 +3609,11 @@ impl Runner {
         let mut wait = interval;
         let mut moved = MovedSweep::default();
         let held: Held = Arc::new(crate::disk_clean::held_paths);
+        let (mut began, mut clock) = (Instant::now(), SystemTime::now());
         while !self.stopping() {
-            let (began, clock) = (Instant::now(), SystemTime::now());
             tokio::time::sleep(wait).await;
-            wait = self.sweep_sessions(&self.assignments_seen()).await;
-            // `Instant` does not count a sleep.
+            // `Instant` does not count a sleep. Told before the sweep, which can take minutes: an answer that comes
+            // meanwhile is a fresh one.
             if clock
                 .elapsed()
                 .is_ok_and(|passed| passed.saturating_sub(began.elapsed()) >= SLEPT)
@@ -3621,6 +3621,8 @@ impl Runner {
                 moved.woke(self.assignments_answers());
                 self.disk_clean.woke();
             }
+            (began, clock) = (Instant::now(), SystemTime::now());
+            wait = self.sweep_sessions(&self.assignments_seen()).await;
             if moved.due(self.assignments_answers()) {
                 let left = self.moved_worktrees();
                 let gone = self.evict_moved(left, &held, &|| false).await.gone;

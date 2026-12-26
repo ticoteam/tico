@@ -424,6 +424,8 @@ struct Tree {
     /// A clone in it that a worktree outside it still uses (`.git/worktrees/<name>/gitdir` naming a `.git` that is
     /// there): removing it would break that worktree.
     linked: bool,
+    /// A repository without a checkout is in it: it may be the only copy of its commits.
+    bare: bool,
     /// A folder or entry in it could not be read: what it holds is unknown.
     unread: bool,
     /// It has more than WALK_MAX_ENTRIES entries: the walk stopped, and what it holds is unknown.
@@ -434,6 +436,10 @@ struct Tree {
 }
 
 impl Tree {
+    fn repository(&self) -> bool {
+        self.git || self.bare
+    }
+
     /// What rules the removal out, a `.git` aside, as the report names it.
     fn blocker(&self) -> Option<&'static str> {
         [
@@ -475,6 +481,9 @@ struct Published {
     /// Every path Git tracks in it, unchanged, and the folders those are in.
     tracked: HashSet<PathBuf>,
 }
+
+/// What every repository's own folder holds.
+const BARE_PARTS: &[&str] = &["HEAD", "objects", "refs"];
 
 /// Files Git leaves in a Git folder while something is still going on in it.
 const GIT_UNFINISHED: &[&str] = &[
@@ -603,12 +612,24 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
                 tree.unread = true;
                 continue;
             };
+            let mut parts = 0;
             for entry in entries {
                 match entry.and_then(|e| e.path().symlink_metadata().map(|m| (e.path(), m))) {
-                    Ok((path, meta)) => stack.push((path, meta, credential_source_tree)),
+                    Ok((path, meta)) => {
+                        parts += usize::from(
+                            path.file_name()
+                                .is_some_and(|n| BARE_PARTS.iter().any(|part| n == *part)),
+                        );
+                        stack.push((path, meta, credential_source_tree));
+                    }
                     Err(_) => tree.unread = true,
                 }
             }
+            // A checkout's own Git folder, and those of its submodules and worktrees in it, are no bare repository.
+            tree.bare |= parts == BARE_PARTS.len()
+                && !path
+                    .strip_prefix(root)
+                    .is_ok_and(|rest| rest.iter().any(|part| part == ".git"));
         }
     }
     tree
@@ -1228,7 +1249,7 @@ fn survey(scope: &Scope) -> (Vec<Candidate>, Blocked) {
                 let tree = walk(&path, dev, guard(SecretContext::Orphan));
                 let cause = if held_under(&path, held) {
                     Some("in_use")
-                } else if tree.git {
+                } else if tree.repository() {
                     // `orphan_checkouts` asks Git about it, and says why what it leaves stays.
                     continue;
                 } else {
@@ -1462,7 +1483,7 @@ fn try_remove(
     if let Some(cause) = tree.blocker() {
         return Err(cause);
     }
-    if tree.git && !checkout_ok {
+    if (tree.git && !checkout_ok) || (tree.bare && c.class == Class::OrphanedBotData) {
         return Err("git_checkout");
     }
     if tree.foreign && c.class != Class::FinishedTaskCache {
@@ -1606,6 +1627,18 @@ impl Tally {
         }
     }
 
+    fn merge(&mut self, other: Tally) {
+        for (class, (count, bytes)) in other.classes {
+            let e = self.classes.entry(class).or_default();
+            e.0 += count;
+            e.1 += bytes;
+        }
+        for (class, bytes) in other.reclaimed {
+            *self.reclaimed.entry(class).or_default() += bytes;
+        }
+        self.left(other.blocked);
+    }
+
     /// One removal's outcome, counted and logged; `before`: the volume's free bytes ahead of it.
     fn settle(
         &mut self,
@@ -1651,8 +1684,7 @@ impl Tally {
 
 /// Free bytes of each volume the clean-up looks at, under the first name it goes by here.
 fn volumes(scope: &Scope) -> Vec<(&'static str, PathBuf, u64)> {
-    let mut seen = HashSet::new();
-    std::iter::once(("workspace", scope.workspace.clone()))
+    let found = std::iter::once(("workspace", scope.workspace.clone()))
         .chain(scope.home.iter().map(|h| ("home", h.clone())))
         .chain(scope.temps.iter().map(|t| ("tmp", t.clone())))
         .chain(std::iter::once((
@@ -1662,8 +1694,22 @@ fn volumes(scope: &Scope) -> Vec<(&'static str, PathBuf, u64)> {
         .filter_map(|(name, path)| {
             let dev = path.metadata().ok()?.dev();
             let free = crate::readiness::disk_usage(&path)?.1;
-            seen.insert(dev).then_some((name, path, free))
+            Some((name, path, dev, free))
+        });
+    distinct_volumes(found)
+}
+
+/// The first of each name and of each device: the server takes four volumes at most, and two temp folders can each be
+/// on a volume of their own.
+fn distinct_volumes(
+    found: impl Iterator<Item = (&'static str, PathBuf, u64, u64)>,
+) -> Vec<(&'static str, PathBuf, u64)> {
+    let (mut names, mut devices) = (HashSet::new(), HashSet::new());
+    found
+        .filter(|(name, _, dev, _)| {
+            !names.contains(name) && devices.insert(*dev) && names.insert(*name)
         })
+        .map(|(name, path, _, free)| (name, path, free))
         .collect()
 }
 
@@ -2173,10 +2219,7 @@ fn checkouts_under(data: &Path, dev: u64) -> Option<Vec<PathBuf>> {
                 return None;
             }
             let name = entry.file_name();
-            if ["HEAD", "objects", "refs", ".git"]
-                .iter()
-                .any(|n| name == *n)
-            {
+            if name == ".git" || BARE_PARTS.iter().any(|part| name == *part) {
                 names.insert(name.clone());
             }
             if name != ".git"
@@ -2187,7 +2230,7 @@ fn checkouts_under(data: &Path, dev: u64) -> Option<Vec<PathBuf>> {
             }
         }
         let has = |name: &str| names.contains(std::ffi::OsStr::new(name));
-        if has(".git") || (has("HEAD") && has("objects") && has("refs")) {
+        if has(".git") || BARE_PARTS.iter().all(|part| has(part)) {
             found.push(dir);
         }
     }
@@ -2211,7 +2254,7 @@ fn departed_with_checkouts(scope: &Scope, tally: &mut Tally) -> Vec<Departed> {
             continue;
         }
         let tree = walk(&path, dev, None);
-        if !tree.git {
+        if !tree.repository() {
             continue;
         }
         let Some(repos) = checkouts_under(&path, dev) else {
@@ -2265,6 +2308,9 @@ async fn published(repo: &Path, workspace: &Path, env: &Env) -> Result<Published
         worktrees::git(repo, env, args, true)
             .await
             .map_err(|_| "git_unreadable")
+    }
+    if repo.join(".git").symlink_metadata().is_err() {
+        return Err("bare_repository");
     }
     let named = ask(
         repo,
@@ -2378,7 +2424,8 @@ async fn published(repo: &Path, workspace: &Path, env: &Env) -> Result<Published
 
 /// Departed bots' data folders with checkouts in them, until `enough`. Each checkout is asked about on its own: when
 /// origin has everything in all of them the whole folder goes, otherwise those that are published go and the rest
-/// stays. A checkout that stays and borrows objects from another (`git clone --reference`) keeps them all.
+/// stays. A checkout that stays keeps every one inside it, and one that borrows objects from another
+/// (`git clone --reference`) keeps them all. Goes before `survey`, which judges a folder with no repository left.
 async fn orphan_checkouts(
     scope: &Scope,
     live: &Live,
@@ -2449,16 +2496,22 @@ async fn orphan_checkouts(
             };
             whole = Some(cause);
         }
-        for (repo, cause) in kept {
-            let bytes = crate::util::off_worker(move || walk(&repo, dev, None).bytes).await;
+        // What sits in a checkout that stays is part of its work, and of its size.
+        let in_kept = |root: &Path| kept.iter().any(|(k, _)| k != root && root.starts_with(k));
+        for (repo, cause) in &kept {
+            if in_kept(repo) {
+                continue;
+            }
+            let root = repo.clone();
+            let bytes = crate::util::off_worker(move || walk(&root, dev, None).bytes).await;
             tally.block(data.class, cause, bytes);
         }
         if borrows {
             continue;
         }
         for repo in clear.iter() {
-            // An outer checkout took it along.
-            if repo.root.symlink_metadata().is_err() {
+            // Or an outer checkout took it along.
+            if in_kept(&repo.root) || repo.root.symlink_metadata().is_err() {
                 continue;
             }
             let root = repo.root.clone();
@@ -2476,8 +2529,11 @@ async fn orphan_checkouts(
         }
         if let Some(cause) = whole {
             let path = data.path.clone();
-            let bytes = crate::util::off_worker(move || walk(&path, dev, None).bytes).await;
-            tally.block(data.class, cause, bytes);
+            let left = crate::util::off_worker(move || walk(&path, dev, None)).await;
+            // A folder with no repository left in it is `survey`'s to judge and count.
+            if left.repository() {
+                tally.block(data.class, cause, left.bytes);
+            }
         }
     }
 }
@@ -2523,14 +2579,16 @@ async fn daily_sweep(
     let was = volumes(&scope);
     let ws = workspace.to_path_buf();
     let enough = move || free(&ws) >= mark;
-    let mut tally = {
-        let (scope, live, enough) = (scope.clone(), live.clone(), enough.clone());
+    let env = crate::env::process_environment();
+    let mut tally = Tally::default();
+    orphan_checkouts(&scope, &live, &env, Some(&quiet), &enough, &mut tally).await;
+    let swept = {
+        let (scope, live) = (scope.clone(), live.clone());
         tokio::task::spawn_blocking(move || clean_sweep(&scope, &enough, &live))
             .await
             .unwrap_or_default()
     };
-    let env = crate::env::process_environment();
-    orphan_checkouts(&scope, &live, &env, Some(&quiet), &enough, &mut tally).await;
+    tally.merge(swept);
     if tally.classes.is_empty() {
         return None;
     }
@@ -5149,6 +5207,8 @@ mod tests {
         let live = live(&[&open], &["bot-back"]);
         let mut tally = Tally::default();
         orphan_checkouts(&s, &live, &env(), None, &|| false, &mut tally).await;
+        // The plain folders are judged next, as in a clean-up: each one that stays is counted once.
+        tally.left(survey(&live.scope(&s).unwrap()).1);
         assert!(!ws.join("bot-clean.data").exists());
         assert!(!mixed.join("done").exists() && mixed.join("busy/draft.md").exists());
         // A secret beside the checkout keeps the folder, not the checkout origin has.
@@ -5171,6 +5231,7 @@ mod tests {
         assert_eq!(causes["ignored_files"], 1);
         assert_eq!(causes["locked"], 1);
         assert!(causes["recent"] == 1 && causes["credential_name"] == 1);
+        assert_eq!(causes["bare_repository"], 1); // gone's own origin
         let r = report(&tally, 1, 2, 30, 0.0);
         assert_eq!(r["blocked"].as_array().unwrap().len(), MOST_BLOCKED);
         assert!(r["blocked"][0]["bytes"].as_u64().unwrap() > 0);
@@ -5194,6 +5255,94 @@ mod tests {
             orphan_checkouts(&s, &blind, &env(), None, &|| false, &mut t).await;
             assert!(t.classes.is_empty() && at("clean").exists());
         }
+    }
+
+    #[tokio::test]
+    async fn a_checkout_that_stays_keeps_the_published_one_inside_it() {
+        let (_g, root) = temp("nested-in-kept");
+        let s = scope(&root);
+        pushed_checkout(&root, &root.join("seed"));
+        let app = s.workspace.join("bot-qa.data/app");
+        let sub = app.join("libs/sub");
+        let beside = s.workspace.join("bot-qa.data/done");
+        for tree in [&app, &sub, &beside] {
+            clone_of_origin(&root, tree);
+        }
+        write(&app.join("draft.md"), "unsaved");
+        age_tree(&s.workspace.join("bot-qa.data"), ORPHAN_DATA_AGE + 600.0);
+        assert!(published(&sub, &s.workspace, &env()).await.is_ok());
+        let mut tally = Tally::default();
+        orphan_checkouts(&s, &live(&[], &[]), &env(), None, &|| false, &mut tally).await;
+        assert!(sub.join(".gitignore").exists() && sub.join(".git/HEAD").exists());
+        assert!(app.join("draft.md").exists() && !beside.exists());
+        let kept: Vec<_> = tally.blocked.iter().map(|(k, v)| (*k, v.0)).collect();
+        assert_eq!(kept, [((Class::OrphanedBotData, "unsaved_work"), 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_bare_repository_in_a_departed_bots_folder_outlives_the_checkouts_beside_it() {
+        let (_g, root) = temp("bare");
+        let s = scope(&root);
+        pushed_checkout(&root, &root.join("seed"));
+        let data = s.workspace.join("bot-qa.data");
+        clone_of_origin(&root, &data.join("done"));
+        let bare = data.join("only-copy.git");
+        git(&root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        // The second pass meets a folder with no checkout left in it.
+        for _ in 0..2 {
+            age_tree(&data, ORPHAN_DATA_AGE + 600.0);
+            let mut tally = Tally::default();
+            let live = live(&[], &[]);
+            orphan_checkouts(&s, &live, &env(), None, &|| false, &mut tally).await;
+            let now = live.scope(&s).unwrap();
+            assert!(plan(&now).iter().all(|c| c.path != data));
+            assert_eq!(remove(&forged(Class::OrphanedBotData, &data), &now), 0);
+            assert!(bare.join("HEAD").exists() && !data.join("done").exists());
+            assert_eq!(
+                tally.blocked[&(Class::OrphanedBotData, "bare_repository")].0,
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn the_report_names_each_volume_once_and_never_more_than_the_server_takes() {
+        let at = |name: &'static str, dev: u64| (name, PathBuf::from(format!("/{dev}")), dev, dev);
+        let names = |found: Vec<(&'static str, PathBuf, u64, u64)>| -> Vec<(&'static str, u64)> {
+            let kept = distinct_volumes(found.into_iter());
+            kept.into_iter()
+                .map(|(name, _, free)| (name, free))
+                .collect()
+        };
+        // Five volumes, two of them temp folders.
+        assert_eq!(
+            names(vec![
+                at("workspace", 1),
+                at("home", 2),
+                at("tmp", 3),
+                at("tmp", 4),
+                at("docker", 5)
+            ]),
+            [("workspace", 1), ("home", 2), ("tmp", 3), ("docker", 5)]
+        );
+        // The first temp folder is on the workspace's volume: the second is the one named.
+        assert_eq!(
+            names(vec![
+                at("workspace", 1),
+                at("home", 1),
+                at("tmp", 1),
+                at("tmp", 4),
+                at("docker", 4)
+            ]),
+            [("workspace", 1), ("tmp", 4)]
+        );
+        let (_g, root) = temp("volumes");
+        let s = Scope {
+            temps: vec![root.join("tmp"), PathBuf::from("/tmp"), "/dev".into()],
+            ..scope(&root)
+        };
+        let named: Vec<_> = volumes(&s).into_iter().map(|v| v.0).collect();
+        assert!(named.len() <= 4 && named.iter().collect::<HashSet<_>>().len() == named.len());
     }
 
     #[tokio::test]
