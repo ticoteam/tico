@@ -122,7 +122,8 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const subs = useQuery({
     ...subscriptionsQuery,
     refetchInterval: (query) => {
-      const deadline = subscriptionsQuery.refetchInterval(query);
+      const interval = subscriptionsQuery.refetchInterval;
+      const deadline = typeof interval === 'function' ? interval(query) : interval;
       // Another tab can use the saved key and learn it was refused before Setup finishes.
       if (query.state.data?.subscriptions.some((s) => isApiKey(s) && providerReady(s))) {
         return Math.min(deadline || KEY_STATUS_POLL_MS, KEY_STATUS_POLL_MS);
