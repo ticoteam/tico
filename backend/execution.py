@@ -1267,7 +1267,7 @@ class Execution:
         (brief.turn_start) and the attempt's `finance` is None here.
         `replan`: a list the claim route passes while it may still plan again. A `selected` job this write finds no
         longer eligible is added to it and the claim answers none at once, so the route scans the queue in a fresh read
-        snapshot instead of here, under the write lock."""
+        snapshot instead of here, under the write lock, and calls again with the same list."""
         failed = ClaimFaults() if failed is None else failed
         self.hold_failed(c, failed)
         runner = self.runner(c, who)
@@ -1294,12 +1294,17 @@ class Execution:
         # wakes of every kind, while preserving people's messages and explicitly resumed jobs.
         # A Tico notice of a person's own act still owes that person its answer (H._write_message).
         # A self-filed task left parked when its filing turn ended waits for its actual trigger instead.
-        obsolete = c.execute(
-            "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
-            + obsolete_notices_sql(c)
-            + " ORDER BY j.created_at,j.id LIMIT ?",
-            (who.runner_id, H.TICO_ACTOR, now, CLAIM_MAINTENANCE),
-        ).fetchall()
+        # One page a claim, however often it plans again.
+        obsolete = (
+            []
+            if replan
+            else c.execute(
+                "SELECT j.id,j.bot_id,j.attempt_id,j.message_id,t.id AS task_id "
+                + obsolete_notices_sql(c)
+                + " ORDER BY j.created_at,j.id LIMIT ?",
+                (who.runner_id, H.TICO_ACTOR, now, CLAIM_MAINTENANCE),
+            ).fetchall()
+        )
         for old in obsolete:
             if not prepared:
                 selected = None

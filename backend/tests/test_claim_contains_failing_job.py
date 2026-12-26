@@ -711,12 +711,11 @@ def test_a_wake_preset_release_and_replan_leave_a_claim_hold_to_its_own_wait(api
     assert hold_of(api, job["id"]) == before
 
 
-@pytest.mark.parametrize("past", [0, 1])
-def test_a_claim_passes_over_at_most_claim_picks_pages_of_obsolete_notices(api, monkeypatch, past):
-    """Each write of a claim cancels one page of obsolete notices and, when its pick was among them, gives the lock back
-    and chooses again in a new snapshot: at most CLAIM_PICKS writes. Past that it answers none, and the next claim cancels
-    the rest and hands the open job out."""
-    obsolete = execution.CLAIM_MAINTENANCE * (execution.CLAIM_PICKS - 1) + past
+@pytest.mark.parametrize("obsolete_ahead", [execution.CLAIM_PICKS - 2, execution.CLAIM_PICKS - 1])
+def test_a_claim_passes_over_at_most_claim_picks_obsolete_notices(api, monkeypatch, obsolete_ahead):
+    """A claim cancels a page of obsolete notices, then drops the candidates it still reaches under its lock: at most
+    CLAIM_PICKS in all, the snapshot's stale first pick among them. Past that it answers none, and the next claim
+    cancels the rest and hands the open job out."""
     machine = runner(api, "ana")
     assign(api, machine, "ops")
     ready(api, machine, ["ops"])
@@ -726,7 +725,7 @@ def test_a_claim_passes_over_at_most_claim_picks_pages_of_obsolete_notices(api, 
         H.task_done(c, H.TICO_ACTOR, done, "Exported.")
         c.execute("UPDATE jobs SET state='canceled' WHERE bot_id='ops' AND state='queued'")
         conversation = H.task(c, done)["conversation_id"]
-        for n in range(obsolete):
+        for n in range(execution.CLAIM_MAINTENANCE + obsolete_ahead):
             H.say(
                 c,
                 H.TICO_ACTOR,
@@ -737,15 +736,14 @@ def test_a_claim_passes_over_at_most_claim_picks_pages_of_obsolete_notices(api, 
                 refs={"task": done, "trigger": "other", "wake": "update"},
             )
     with store.read() as c:
-        assert (
-            c.execute("SELECT count(*) FROM jobs WHERE bot_id='ops' AND state='queued' AND held=0").fetchone()[0]
-            == obsolete
-        )
+        assert c.execute("SELECT count(*) FROM jobs WHERE bot_id='ops' AND state='queued' AND held=0").fetchone()[
+            0
+        ] == (execution.CLAIM_MAINTENANCE + obsolete_ahead)
     with store.transaction() as c:
         open_task = H.task_create(c, H.TICO_ACTOR, "Open export", "Do it.", H.bot_actor("ops"), lint=False)["id"]
     [open_job] = task_jobs(api, open_task)
 
-    if not past:
+    if obsolete_ahead < execution.CLAIM_PICKS - 1:
         assert claim(api, machine)["job_id"] == open_job["id"]
     else:
         assert claim(api, machine) is None

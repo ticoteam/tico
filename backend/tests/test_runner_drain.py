@@ -12,7 +12,7 @@ def test_drain_requeues_three_unstarted_claims_and_waits_only_for_the_started_tu
     attempts, tasks = [], []
     for bot in bots:
         assign(api, machine, bot)
-    ready(api, machine, bots, capabilities=RUNNER_CAPABILITIES)
+    ready(api, machine, bots, capabilities=RUNNER_CAPABILITIES, capacity=8)
     for bot in bots:
         tasks.append(
             post(api, "tasks", {"owner": bot, "title": "Check the synthetic report", "body": "Use only fixture data."})

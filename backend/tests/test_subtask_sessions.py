@@ -457,7 +457,8 @@ def test_a_subtask_keeps_its_own_session_and_lane_beside_its_parent(api):
     plan = claim(api, machine)
     assert plan["lane"] == "task:" + parent
     post(api, f"attempts/{plan['id']}/started", {"thread_id": "t-parent"}, machine["token"])
-    # Two turns at once on this computer, and this bot's subtasks keep sessions of their own (subtask_session: own).
+    # Two routine turns at once on this computer, and this bot's subtasks keep sessions of their own (subtask_session:
+    # own).
     post(
         api,
         "runners/heartbeat",
@@ -465,7 +466,7 @@ def test_a_subtask_keeps_its_own_session_and_lane_beside_its_parent(api):
             "version": "test",
             "platform": "test",
             "readiness": {"ops": True},
-            "capacity": 2,
+            "capacity": 3,
             "capabilities": RUNNER_CAPABILITIES,
         },
         token=machine["token"],
