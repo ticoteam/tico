@@ -24,6 +24,7 @@ SPREAD_BELOW_PCT = 35  # a Base under this much free disk (the runner's own swee
 SPREAD_GAP_PCT = 30  # to a roomy Base with at least this many more percentage points free
 LOAD_RATIO = 2  # a Base with this many times another's turn time this week, while turns waited, gives it a bot
 TURN_WINDOW = 7 * 86400  # the turn time `turn_minutes` adds up
+WARM_FOR = 15 * 60  # a bot whose last turn ended this recently still has a warm session: it leaves last (`move_order`)
 LOOKS = ("up", "down", "gentle")  # the slower looks `balance` may take (cloud_machines_autoscale, `gentle_rebalance`)
 
 
@@ -65,8 +66,43 @@ def wanted(c: Any, at: Any, looks: Any = LOOKS, *, cloud: bool = True):
     return "gentle" in looks and bool(gentle_moves(c, at))
 
 
+def session_bytes(document: Any, bot: Any):
+    """The bytes of `bot`'s session worktrees on the computer that sent this readiness (`session_worktrees`), which its
+    leaving frees there; 0 for a bot it did not name, None from a computer that has not measured any."""
+    report = document.get("session_worktrees") if isinstance(document, dict) else None
+    bots = report.get("bots") if isinstance(report, dict) else None
+    if not isinstance(bots, dict):
+        return None
+    found = bots.get(bot)
+    size = found.get("bytes") if isinstance(found, dict) else 0
+    return size if type(size) is int and size > 0 else 0
+
+
+def moving_bytes(document: Any, bots: Any):
+    """What these bots would bring with them, as their computer measured it, or None when it has measured nothing."""
+    sizes = [session_bytes(document, bot) for bot in bots]
+    return None if None in sizes else sum(sizes)
+
+
+def warm(c: Any, bot: Any, at: Any):
+    """Whether `bot` has a turn out, or had one end in the last WARM_FOR."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM attempts WHERE bot_id=?1 AND finished_at>?2 UNION ALL "
+            "SELECT 1 FROM attempts WHERE bot_id=?1 AND finished_at IS NULL AND state IN ('leased','running') LIMIT 1",
+            (bot, _CM().stamp(at - WARM_FOR)),
+        ).fetchone()
+    )
+
+
+def move_order(c: Any, bots: Any, document: Any, at: Any):
+    """Who leaves a computer first: a bot that is idle before one still warm, then the one whose leaving frees the most
+    known bytes, so one move makes the most room and costs the least context. The id only settles a tie."""
+    return sorted(bots, key=lambda bot: (warm(c, bot, at), -(session_bytes(document, bot) or 0), bot))
+
+
 def movable(c: Any, key: Any, worktrees: bool = True):
-    """The bots on shared Base `key`'s computer that can move to another Base now, in id order: nothing ties them to it
+    """The bots on shared Base `key`'s computer that can move to another Base now, in `move_order`: nothing ties them to it
     (`compute_pool.stays_put`: no turn out, no live call, no pin, and with `worktrees` no task worktree), no turn queued
     that could start soon or must start there, and that computer says their checkout is published, so nothing only its
     disk has is left behind. A queued turn of a bot no claim takes (paused, planned, archived: only active and
@@ -88,7 +124,8 @@ def movable(c: Any, key: Any, worktrees: bool = True):
         f"AND {CM.compute_pool.stays_put(worktrees)} ORDER BY a.bot",
         (CM.SHARED, key, current["runner_id"]),
     )
-    return [r["bot"] for r in found if bot_readiness(document, r["bot"]).get("published") is True]
+    bots = [r["bot"] for r in found if bot_readiness(document, r["bot"]).get("published") is True]
+    return move_order(c, bots, document, CM.now())
 
 
 def left_behind_checkouts(c: Any, computer: Any):
@@ -319,6 +356,11 @@ def settle(c: Any, bot: Any, at: Any):
             c.execute("DELETE FROM registry_metadata WHERE key=?", (found[0],))
 
 
+def unsettle(c: Any, bot: Any):
+    """Forget that `bot` moved lately: a move its computer's trouble forced is no reason to keep it where it went."""
+    c.execute("DELETE FROM registry_metadata WHERE key=?", (SETTLED_KEY + bot,))
+
+
 def making(c: Any, keys: Any):
     """Whether one of the company's Bases `keys` is being made (no computer yet, with a bot or a create asked) or
     deleted, or a Base past the count is being emptied (`extra`)."""
@@ -363,7 +405,7 @@ def gentle_moves(c: Any, at: Any):
         at,
         made,
         disks,
-        lambda key: [bot for bot in movable(c, key) if not settled(c, bot, at)],
+        lambda key: [bot for bot in movable(c, key) if not settled(c, bot, at) and not warm(c, bot, at)],
         lambda key: base_load(c, key, at),
         "default",
     )

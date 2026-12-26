@@ -95,6 +95,7 @@ def test_a_new_pool_borrows_paid_machines_only_on_a_hosted_server(api, monkeypat
 def test_pool_placement_drain_and_standalone(cloud):
     api = cloud.api
     post(api, "pools", {"name": "Default"})
+    change(api, "PATCH", "pools/default", {"tico_machines_mode": "fixed", "tico_machines_count": 1})
     adopt(cloud, "ops", "shared")
     work(cloud, "ops")
     enrolled = enroll_made(cloud, CM.SHARED)
@@ -140,9 +141,10 @@ def test_enrollment_preserves_an_explicit_machine_pool(cloud):
     api = cloud.api
     post(api, "pools", {"name": "Default"})
     dev = post(api, "pools", {"name": "Dev"})
+    change(api, "PATCH", "pools/dev", {"tico_machines_mode": "fixed", "tico_machines_count": 1})
     adopt(cloud, "ops", "shared")
     with cloud.store.transaction() as c:
-        c.execute("INSERT INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (CM.SHARED, dev["id"]))
+        c.execute("INSERT OR REPLACE INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (CM.SHARED, dev["id"]))
     post(api, "cloud-machines/shared", {"bases": 1})
     work(cloud, "ops")
     rid = enroll_made(cloud, CM.SHARED)["runner_id"]

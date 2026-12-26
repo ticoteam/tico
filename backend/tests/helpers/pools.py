@@ -43,7 +43,13 @@ def add(api, pid, free=70, paid=None):
     heartbeat(api, r, bots={})
     report(api, r, free)
     with api.app.state.store.transaction() as c:
-        pools.add(c, pid, r["runner_id"], "human:ana")
+        if pools.add(c, pid, r["runner_id"], "human:ana")["tier"]:
+            # A Pool that rents nothing empties a machine at once, so one given a machine here rents that many.
+            c.execute(
+                "UPDATE compute_pools SET tico_machines_mode='fixed',tico_machines_count=(SELECT count(*) "
+                "FROM compute_pool_members WHERE pool_id=?1 AND tier=1) WHERE id=?1 AND tico_machines_mode='off'",
+                (pid,),
+            )
     return r
 
 

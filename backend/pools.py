@@ -148,14 +148,15 @@ def delete_pool(request: Request, pool: str, deps: Injected):
     "/api/v2/pools/{pool}/members", **api_v2("Computers", "addPoolMember", "Add a computer to a Pool", PoolMembership)
 )
 def add_member(request: Request, pool: str, body: PoolMember, deps: Injected):
-    return write(
-        request,
-        deps,
-        body,
-        lambda c: pools.add(
-            c, pools.find(c, pool)["id"], pools.computer(c, body.runner_id), request.state.identity.actor
-        ),
-    )
+    def run(c):
+        found, rid = pools.find(c, pool), pools.computer(c, body.runner_id)
+        rented = c.execute("SELECT 1 FROM cloud_machines WHERE runner_id=?", (rid,)).fetchone()
+        if rented and found["tico_machines_mode"] == "off":
+            # The next look would empty and delete it.
+            raise Problem("conflict", "This Pool rents no Tico machines. Set its machines to auto or fixed first", 409)
+        return pools.add(c, found["id"], rid, request.state.identity.actor)
+
+    return write(request, deps, body, run)
 
 
 @router.delete(

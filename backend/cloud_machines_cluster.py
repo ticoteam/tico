@@ -46,8 +46,8 @@ def _metadata(c: Any, key: str) -> dict[str, Any]:
 
 # ----------------------------------------------------------------------------- what HQ offers
 def parse_providers(value: Any) -> list[dict[str, Any]]:
-    """HQ's `providers`, field by field: the ones this server knows, each {id, enabled, runtimes, sizes}. Anything else
-    (an older HQ sends none) is left out."""
+    """HQ's `providers`, field by field: the ones this server knows, each {id, enabled, runtimes, sizes} and `max_cpu`,
+    the most CPUs the company may use there, when HQ says one. Anything else (an older HQ sends none) is left out."""
     CM = _CM()
     out: dict[str, dict[str, Any]] = {}
     rows: list[Any] = value if isinstance(value, list) else []
@@ -69,8 +69,16 @@ def parse_providers(value: Any) -> list[dict[str, Any]]:
             "enabled": found.get("enabled") is True,
             "runtimes": [r for r in RUNTIMES[pid] if r in runtimes],
             "sizes": sizes,
+            **({"max_cpu": most} if type(most := found.get("max_cpu")) is int and most > 0 else {}),
         }
     return list(out.values())
+
+
+def max_cpu(c: Any, provider: str) -> int | None:
+    """The most CPUs the company may use on `provider`, or None when HQ lists only the company's own ceiling."""
+    rows: list[Any] = _metadata(c, _CM().SIZES_KEY).get("providers") or []
+    most = next((row.get("max_cpu") for row in rows if row.get("id") == provider), None)
+    return most if type(most) is int else None
 
 
 def offers(c: Any) -> dict[str, dict[str, Any]]:

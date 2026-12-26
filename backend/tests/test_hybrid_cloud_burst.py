@@ -258,13 +258,11 @@ def test_without_a_public_https_address_hq_is_not_asked_and_nothing_is_offered(s
 def pool_base(server):
     """A Pool's Tico machine, chosen for Finance, with work waiting: the shared Base HQ is asked to make."""
     with server.store.transaction() as c:
-        pools.update(
-            c,
-            pools.find(c, "early")["id"],
-            {"tico_machines_mode": "fixed", "tico_machines_count": 1, "burst_enabled": 1},
-        )
+        pid = pools.find(c, "early")["id"]
+        pools.update(c, pid, {"tico_machines_mode": "fixed", "tico_machines_count": 1, "burst_enabled": 1})
         pool_scheduler.reserve(c, "finance", CM.SHARED, "human:ana")
         CM.ensure_shared(c)
+        c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (CM.SHARED, pid))
     post(server.api, "chat/finance", {"text": "Match the receipts."})
 
 
@@ -277,7 +275,7 @@ def takes_bots(server):
 
 
 @pytest.mark.parametrize("wait", [60, CM.CREDIT_FRESH + 1], ids=["at once", "after the reason lapsed"])
-def test_a_pools_machine_out_of_credit_takes_bots_again_once_the_company_may_burst(server, wait):
+def test_a_pools_machine_out_of_credit_is_made_once_the_company_may_burst(server, wait):
     server.tick()
     server.portal.update(has_payment_method=True, cloud_burst_eligible=False, billing_url=BILLING)
     server.refresh()
@@ -287,9 +285,6 @@ def test_a_pools_machine_out_of_credit_takes_bots_again_once_the_company_may_bur
     server.tick(60)  # HQ still lists: that alone does not say there is credit
     assert server.shown()["hybrid"]["reason"] == "frozen"
     assert server.rows()[CM.SHARED]["problem"] == "out_of_credit" and not takes_bots(server)
-    # Nothing asks for the machine any more, so no new refusal renews the reason.
-    with server.store.transaction() as c:
-        c.execute("DELETE FROM cloud_machines WHERE bot='finance'")
     server.clock[0] += wait
     server.hq.fail.clear()
     server.portal["cloud_burst_eligible"] = True
@@ -297,7 +292,9 @@ def test_a_pools_machine_out_of_credit_takes_bots_again_once_the_company_may_bur
         CS._write(c, {**CS._row(c), "checked": ""})
     server.tick(60)
     assert server.shown()["hybrid"]["reason"] == ""
-    assert server.rows()[CM.SHARED]["problem"] == "" and takes_bots(server)
+    # The Pool still counts the machine, so the first check after the company may burst has HQ make it.
+    base = server.rows()[CM.SHARED]
+    assert (base["problem"], base["state"], base["machine_id"]) == ("", "starting", "m1") and CM.base_open(base)
 
 
 def test_verifying_the_link_again_ends_an_address_mismatch_and_keeps_what_people_chose(server):
@@ -594,6 +591,7 @@ def test_bots_leave_a_cloud_machine_hq_will_not_start_for_the_pools_own_computer
     local = runner(api, label="Office Mac")
     with server.store.transaction() as c:
         pid = pools.find(c, "early")["id"]
+        pools.update(c, pid, {"tico_machines_mode": "fixed", "tico_machines_count": 1})
         CM.ensure_shared(c)
         code = CM.mint(c, CM.SHARED, "ana")
         CM.save(c, CM.SHARED, machine_id="m1", machine_size="large", state="stopped", next_try_at=server.clock[0] + 600)

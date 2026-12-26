@@ -144,7 +144,7 @@ describe('CloudPoolSummary', () => {
     vi.stubGlobal('fetch', async (url: string) => {
       if (url.endsWith('/pools/dev')) return Response.json({
         id: 'dev', name: 'Dev', bots: [], bot_count: 0, tico_machines_mode: 'off',
-        members: [{ runner_id: 'r', label: 'Studio', tier: 0, online: true, draining: true }],
+        members: [{ runner_id: 'r', label: 'Studio', tier: 0, online: true, draining: true, blocked: 'A turn is still running here' }],
       });
       if (url.includes('/pools')) return Response.json(url.includes('offset=1')
         ? { pools: [{ id: 'dev' }], next_offset: null } : { pools: [], next_offset: 1 });
@@ -152,7 +152,7 @@ describe('CloudPoolSummary', () => {
     });
     show({ offered: false, shared: null });
     const card = await screen.findByRole('region', { name: 'Dev' });
-    expect(within(card).getByRole('link', { name: /Studio.*Draining/ })).toBeTruthy();
+    expect(within(card).getByRole('link', { name: /Studio.*Draining.*A turn is still running here/ })).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: /Settings/ }));
     expect(within(card).queryByRole('button', { name: 'Delete pool' })).toBeNull();
   });

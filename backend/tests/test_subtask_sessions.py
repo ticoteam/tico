@@ -230,14 +230,14 @@ def test_an_exact_continuation_waits_for_its_computer_and_preserves_the_thread(a
     first = claim(api, home)
     post(api, f"attempts/{first['id']}/started", {"thread_id": "saved-here"}, home["token"])
     post(api, f"attempts/{first['id']}/complete", {"outcome": "completed", "last_seq": 0}, home["token"])
+    generation = assign(api, other, "ops", generation=first["generation"])["generation"]
+    # Its turn is queued again only now: a bot with one that must go on here could not have been moved.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE attempts SET result=json_set(result,'$.lease_continue',1) WHERE id=?", (first["id"],))
         c.execute(
             "UPDATE jobs SET state='queued',created_at=? WHERE id=?",
             (H.shift(H.now(), minutes=-60), first["job_id"]),
         )
-
-    generation = assign(api, other, "ops", generation=first["generation"])["generation"]
     ready(api, other, ["ops"], RUNNER_CAPABILITIES)
     assert claim(api, other) is None
     [held] = [row for row in get(api, "health")["stuck"] if row["reason"] == "continuation_home"]

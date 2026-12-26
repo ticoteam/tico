@@ -664,13 +664,17 @@ def record_mismatch(c: Connection, attempt: Any, readiness: str) -> None:
     )
 
 
-def hold_for_recovery(c: Connection, attempt: Any, *, checkout: str | None = None, session: bool = False) -> bool:
+def hold_for_recovery(
+    c: Connection, attempt: Any, *, checkout: str | None = None, session: bool = False, reason: str = ""
+) -> bool:
+    """`reason`: why it is held, for one that never was on a Burst computer."""
+    told = reason
     reason = {
         "mismatch": "The prepared Burst checkout changed before the turn could start.",
         "unpublished": "Burst could not publish all checkout changes. Recover them before retrying.",
         "lost": "Burst was lost before the checkout could be confirmed published.",
-    }.get(checkout or "", "")
-    if session:
+    }.get(checkout or "", told)
+    if session and not told:
         reason += (" " if reason else "") + (
             "The saved Burst session is unavailable on Base. After reviewing the run, its operator can retry in a fresh session."
         )
@@ -723,6 +727,22 @@ def check_recovery(c: Connection, attempt_id: str, *, fresh_session: bool = Fals
         raise Problem("continuation_home", "Explicitly request a fresh session to recover this Burst job.", 409)
     if fresh_session and not session_held:
         raise Problem("continuation_home", "This job has no Burst session hold.", 409)
+
+
+def retire_session(c: Connection, job_id: str) -> None:
+    """Let a job stop waiting for the session an earlier run saved. The saved threads stay as evidence."""
+    c.execute(
+        "UPDATE attempts SET result=json_remove(result,'$.source_continue','$.capacity_continue',"
+        "'$.lease_continue','$.quota_continue') WHERE job_id=?",
+        (job_id,),
+    )
+
+
+def ask_fresh(c: Connection, job: Any) -> None:
+    """Have job `job` start in a session of its own (`fresh_recovery`)."""
+    release = _H._json(job["release"], {})  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - release can already be decoded
+    release = {**(cast(Row, release) if isinstance(release, dict) else {}), "burst_fresh_session": True}
+    c.execute("UPDATE jobs SET release=? WHERE id=?", (encode(release), job["id"]))
 
 
 def fresh_recovery(job: Any) -> bool:

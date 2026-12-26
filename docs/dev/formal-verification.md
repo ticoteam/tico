@@ -61,6 +61,7 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 | `TicoMeetCallAccess` | `backend/modules/channels/calls/calls.py` | RevokedParticipantIsEjected, NoEjectOfAllowedMember, NoZombieRecorder, AtMostOneRecorder |
 | `TicoWebCallLifecycle` | `web/src/features/calls/session.ts` | NoCallAfterSignOut, NoLeakedMicTrack, NoGhostOnServer, NoPoisonedLoader |
 | `ComputeReservations` | `backend/compute_ledger.py` work and operate, `backend/compute_service.py` reserve and reconcile | NoConcurrentExecution, NoDoubleDebit, LateArrivalQuarantined |
+| `PoolAutoscale` | `backend/cloud_machines_autoscale.py` pool_scale, `backend/pool_scheduler.py` drain, `backend/cloud_machines_manager.py` _act, `backend/cloud_machines.py` cpu_over | UniqueCurrentKey, FundedCapacity, OffNoNewCommit, NoUnsafeDelete, OffProgress, RollbackProgress, SeedlessProgress |
 | `TurnAdmissionAndProbes` | `backend/start_places.py` reserve, `execution_lapses.py` expire and return_payer_claim, `execution.py` start_claimed | OrgTurnsStopRespected, GatewayMetaParity, FailingProbeNotBurned, LoginProbeLiveness |
 | `DesktopShellAndCallLifecycle` | `desktop/src/main/shell.ts`, `callWindow.ts`, `web/src/desktop/index.ts` | NoZombieCallWindow, RendererCallIdParity, NoUnsolicitedReloadOfLiveCompany, CancelledAddNeverCommits, NoLatchedQuitWithLiveCall |
 | `MergeQueueSourceActions` | `backend/source_actions.py` run, `backend/item_sources/github.py` carry_out, recorded, gave_up, tracked; `backend/task_engine.py` on_delete; `backend/merge_order.py` | NoMergeOfUnapprovedOrDeletedTask, NoStaleMergeOkGreen, NoStrandedActiveVisit, MergeOrderPreserved |
@@ -72,7 +73,8 @@ Both set `CHECK_DEADLOCK FALSE` (a model may stop when its work is done) and dif
 
 Each spec's header names the function every action stands for, and what the model leaves out. The fixes the
 `ApplyFixes = TRUE` side describes land in their own pull requests; until one does, that model describes the design the
-code is moving to, and its broken config describes main.
+code is moving to, and its broken config describes main (`PoolAutoscale`'s also leaves out two guards main had, which
+its header names).
 
 Read a failure as a story in the code's words: `Init -> Hold -> StartFlush -> ClearHeld -> Hold -> SendOk` is "a write
 is held, the queue starts sending it, the person signs out, a new write is held, the first send answers, and the flush

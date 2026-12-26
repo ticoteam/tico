@@ -10,7 +10,11 @@ In **Settings → Computers**, [create a Pool](computers.md#pools) for each grou
 share work. A Pool can combine your own enrolled computers with Tico machines. The default Pool holds
 the existing shared fleet. Dedicated Tico machines and temporary overflow machines stay out of the picker.
 
-Open a Pool’s **Settings** to set how many Tico machines it uses. **Off** leaves the Pool to your machines.
+Open a Pool’s **Settings** to set how many Tico machines it uses. **Off** leaves the Pool to your machines: nothing more
+is made or started for it, whatever changed lately, and each Tico machine it has is emptied and deleted, a sleeping one
+too. One that holds the only copy of something (a turn still running, a checkout not saved to GitHub, an agent no other
+computer can take) stays until that is safe, and its row in the Pool says what it waits for. While the default Pool is
+off or set to 0 machines, no agent can be put on the shared machine and no sign-in starts it.
 **Fixed** sets a count from 0 to 8. **Automatic** sets a minimum from 0 to 8. A minimum of zero lets all
 Tico machines scale down while your machines remain in the Pool. For example,
 `tico pool set production --tico-machines auto --min 0` sets that policy for Production alone.
@@ -21,7 +25,8 @@ separately. The default Pool shows active overflow machines and their visiting a
 
 A server you host yourself never needs Tico Cloud. Link it to a Tico Cloud company in **Settings → General** to add
 cloud machines to your own. Linking starts nothing: agents stay on your computers, and every Pool keeps
-**Tico machines** and **Burst overflow** off, until an admin turns one on or places an agent on a cloud machine.
+**Tico machines** and **Burst overflow** off, until an admin turns one on. An agent can still be given a Tico machine of
+its own.
 **Automatic** with a minimum of 0 suits most Pools.
 
 Cloud machines need three things: a public `https://` address for the server (`TICO_PUBLIC_URL`), a payment method on
@@ -110,7 +115,8 @@ this.
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
 - **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
-  on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. A new Base starts
+  on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. In a Pool, a machine the
+  Pool counts is made whether or not a bot could move to it yet, and queued work moves there once it is up. A new Base starts
   with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base.
   - **How many.** By default Tico chooses (`auto`, with a floor of 1 Base). Owners and admins may fix the count
     (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
@@ -120,7 +126,7 @@ this.
     `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
-    job, quiet or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
+    job, work, quiet, off or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
   - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
     Each Pool shows working and assigned agents, machine status and free disk where reported.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
@@ -128,19 +134,28 @@ this.
     `hybrid` there says whether the server is linked to Tico Cloud and what its cloud machines wait for (`reason`, `billing_url`).
   - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
     company is open: when no Base has room to take another bot and one has been under 15% or 10 GB free for 6 hours
-    (disk) or under 8% or 8 GB free for 2 hours (disk_critical). It can also add capacity
-    when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
+    (disk) or under 8% or 8 GB free for 2 hours (disk_critical). A missing disk reading keeps that time but never adds
+    a Base itself. It also adds one when turns waited on a Base 60% of the last 3 hours, with overflow on or off
     (load, from the pool pressure ledger, `cloud-pool-pressure`). A Pool on Automatic also adds one when a compute job
-    has waited 15 minutes for room that no computer has and a new machine would (job); the 6 hours then count only from
-    the last machine added for a job. Before that, a paused machine with the room is woken for it. One idle bot
-    from the fullest or busiest Base moves to a new Base at once, so its machine is made now.
-  - **Auto removes a Base** above the floor 7 days after an add and 72 hours after any change, when each of the last 3
-    days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk, and
-    their turn places would have held those days' busiest hour at 60%. The highest Base is emptied as below. A Base
+    has waited 15 minutes for room that no computer has and a new machine would (job; one that needs Docker counts on
+    the sizes HQ says run it), or when a bot has work that could start and no computer of the Pool can take it (work);
+    the 6 hours then count only from the last machine added for either. Before that, a paused machine with the room is
+    woken for a job. One idle bot from the fullest or busiest Base moves to a new Base at once, when one can.
+  - **Auto removes a Base** above the floor 24 hours after any change, when each of the last 3
+    days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk with
+    what its bots bring (their sessions, not its images and caches), and
+    their turn places would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no
+    bot lives there. The highest Base is emptied as below. A Base
     still being emptied when an add is due is kept, with its remaining bots.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
-    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile.
+    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. In a Pool that is the exact machine
+    that failed, and one its minimum or fixed count asks for stays and is tried again. A create whose answer was lost
+    keeps its place until HQ's list says whether the machine exists.
+  - **CPU ceilings.** Every create and start, of a Base, a bot's own machine or an overflow machine, first adds up the
+    CPUs in use: machines that run, start, stop without HQ having said they stopped, are asked for, or are replaced but not yet gone,
+    each at its own provider's size. One that would pass the company's ceiling (`caps.max_cpu` on HQ's list) or its
+    provider's (`max_cpu` beside that provider's sizes) is not asked for: it waits as if HQ had refused it (`cpu_cap`).
   - **Placement.** A pool skips computers reporting less than 15% or 10 GiB free, even if every computer
     is low. A compatible sleeping machine with space can wake. If none qualify, placement waits.
     Among otherwise equal choices, computers within 10 GiB of the most free space compete on least turn
@@ -155,10 +170,13 @@ this.
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
+    Bots idle for 15 minutes go first, then the one whose sessions take the most space. No bot leaves the computer
+    where a queued turn must go on in its saved session. If that computer was removed, the turn starts fresh, or
+    waits for a person when its run had already done some work.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
     turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
-    gently stays 7 days; nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
+    gently stays 7 days (one moved off a silent or full computer goes home as soon as that computer is well); nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
     Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
     task worktree.
