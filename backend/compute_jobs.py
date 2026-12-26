@@ -592,6 +592,16 @@ def rested(job, asleep, left, plain):
     return next(able, None), False
 
 
+def booting(job, found):
+    """The machine woken for this job so lately that it may take it yet, or None: it is starting, or it is up and its
+    first reading is still due or shows a CPU busy with the start."""
+    for m in found:
+        cloud = m["member"]["cloud"]
+        if m["member"]["key"] == job["woke"] and CM.covers(cloud["wake_key"], want_key(job)):
+            return m if CM.now() - (cloud["woke_at"] or 0) < BOOT_SECONDS else None
+    return None
+
+
 def take(m, job):
     """Count what a computer was just given against its room, for the jobs looked at after this one."""
     m["jobs_memory"] += job["memory_gb"] * GB
@@ -681,7 +691,11 @@ def place(c, pid, execution=None):
         fits = [m for m in computers if not short[m["id"]]]
         # A busy CPU passes, so it is no reason to wake or pay for another computer.
         lacks = not fits and "CPU" not in short.values()
-        rest, chosen = rested(job, asleep, left, plain) if lacks else (None, False)
+        coming = None if fits else booting(job, found)
+        # One that is up already is the machine this job woke: it needs no second one yet.
+        rest, chosen = (
+            rested(job, asleep, left, plain) if lacks and not (coming and not coming["asleep"]) else (None, False)
+        )
         # An agent moves between turns, so a machine woken during one could have paused again by then.
         turning = bool(
             rest
@@ -694,6 +708,9 @@ def place(c, pid, execution=None):
             if not chosen:
                 c.execute("UPDATE compute_jobs SET woke=? WHERE id=?", (rest["member"]["key"], job["id"]))
                 take(rest, job)
+            turns.count(job)
+        elif coming:
+            # Let go of now, the machine would stop before it can take the job, and is not woken for it again.
             turns.count(job)
         elif job["woke"] and not job["moves"]:
             # No machine holds a place for it any more. A move keeps its machine up until the agent's turn ends.

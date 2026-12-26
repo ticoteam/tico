@@ -413,6 +413,53 @@ def test_a_waiting_job_wakes_one_paused_machine_with_the_room_once(cloud):
     assert get(api, f"compute/jobs/{found}", token="ana-test")["state"] == "queued"
 
 
+@pytest.mark.parametrize("first", ["reading", "busy", "nothing"])
+def test_a_machine_woken_for_a_job_stays_up_until_it_may_take_it(cloud, first):
+    pid, own = pool_short_of_room(cloud, tico_machines_mode="fixed", tico_machines_count=2)
+    paid = sleeping(cloud, pid)
+    takes_jobs(cloud, paid, free=75)
+    second = add(cloud.api, pid, 75, base_computer(cloud, "_shared:2", 75, hq=True))
+    takes_jobs(cloud, second, free=75)
+    away(cloud.api, second, 7200)
+    with cloud.store.transaction() as c:
+        CM.save(c, "_shared:2", state="stopped")
+    cloud.hq.machines["m-_shared:2"]["state"] = "stopped"
+    cloud.tick(7200)
+    away(cloud.api, paid, 7200)
+    found = job(cloud, pid, disk_gb=60)
+    cloud.tick()
+    assert cloud.hq.actions().count("start") == 1
+
+    def looks(up=True):
+        """What the job's loop and then the machine's make of it: its state, the machine and the places it is promised."""
+        away(cloud.api, paid, 0 if up else 7200)
+        look(cloud, pid)
+        cloud.tick(10)
+        with cloud.store.read() as c:
+            row = c.execute("SELECT state,woke,actor FROM compute_jobs WHERE id=?", (found,)).fetchone()
+            used = compute_jobs.Turns(c, []).running(row["actor"])[0]
+        return row["state"], row["woke"], used
+
+    # Still starting, while another computer with the room is only busy.
+    takes_jobs(cloud, own, free=90, cpu=95)
+    assert looks(up=False) == ("queued", CM.SHARED, 1)
+    takes_jobs(cloud, own, free=40)
+    # Up, with no reading but the one from before its pause.
+    for _ in range(3):
+        assert looks() == ("queued", CM.SHARED, 1), "its place there is promised"
+    assert "stop" not in cloud.hq.actions()
+    if first == "nothing":
+        cloud.tick(compute_jobs.BOOT_SECONDS)
+        assert looks() == ("queued", "_shared:2", 1), "it had its time, and the next one is tried"
+        return
+    if first == "busy":
+        takes_jobs(cloud, paid, free=75, cpu=95)
+        assert looks() == ("queued", CM.SHARED, 1), "a start keeps its CPU busy"
+    takes_jobs(cloud, paid, free=75)
+    assert looks() == ("running", None, 1)
+    assert cloud.hq.actions().count("start") == 1 and "stop" not in cloud.hq.actions()
+
+
 def test_jobs_sent_together_wake_the_machines_they_need_before_any_is_added(cloud):
     pid, _ = pool_short_of_room(cloud, tico_machines_mode="auto", tico_machines_count=2)
     takes_jobs(cloud, sleeping(cloud, pid), free=75)
