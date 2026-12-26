@@ -3,8 +3,13 @@
 from importlib import import_module
 
 from backend import cloud_machines as CM
+from backend import computers
+from backend import pool_scheduler as scheduler
+from backend.store import H
 from backend.tests.helpers.api import get, headers, post, ready, runner
 from backend.tests.helpers.cloud_machines import adopt, cloud, enroll_made, work
+from backend.tests.helpers.cloud_machines_shared import balance, base_computer
+from backend.tests.helpers.pools import add, host, pool, report, where
 
 
 def change(api, method, path, body=None, status=200, token="ana-test"):
@@ -212,3 +217,58 @@ def test_cli_and_mcp_share_pool_arguments(cloud):
     assert cli("cloud", "set", "--bases", "0", "--min", "0")["shared"]["bases"] == 0
     assert cli("bot", "place", "cpo", "--pool", "default")["waiting"]
     assert cli("bot", "place", "cpo", "--computer", "Test Studio")["placed"]
+
+
+def test_revoked_byo_and_replaced_base_drain_and_delete_row(cloud):
+    """Pool rows of computers that never come back finish by themselves, and no live machine is touched for them."""
+    api = cloud.api
+    pid = pool(api)
+    old = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70, hq=True))["runner_id"]
+    fresh = runner(api, label="Fresh base")
+    byo, peer = add(api, pid), add(api, pid, 60)
+    host(api, pid, byo, "ops", "finance", "cpo")
+    report(api, byo, 70, "ops", "finance", "cpo")
+    work(cloud, "ops")
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO assignment_pins(bot) VALUES('cpo')")
+        c.execute(
+            "INSERT INTO compute_jobs(id,pool_id,runner_id,actor,name,command,memory_gb,disk_gb,hours,state,created_at,"
+            "queued_at,started_at) VALUES('job-1',?,?,'human:ana','Nightly','true',1,1,1,'running',?,?,?)",
+            (pid, byo["runner_id"], *[H.now()] * 3),
+        )
+        # The Base is made again: its machine names the new computer, and the old row names nothing.
+        computers.mark_revoked(c, old)
+        assert not c.execute("SELECT draining FROM compute_pool_members WHERE runner_id=?", (old,)).fetchone()[0]
+        CM.save(c, CM.SHARED, runner_id=fresh["runner_id"])
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at) VALUES('last','x',?,'running','now')", (old,)
+        )
+        computers.revoke(c, "human:ana", byo["runner_id"])
+
+    def rows():
+        with cloud.store.read() as c:
+            return {r[0]: r[1] for r in c.execute("SELECT runner_id,draining FROM compute_pool_members")}
+
+    assert rows()[byo["runner_id"]] == 1
+    with cloud.store.read() as c:
+        gone = scheduler.fleet(c, pid, cloud.at[0])[byo["runner_id"]]
+        assert gone["gone"] and not scheduler.available(c, gone)
+    before = list(cloud.hq.calls)
+    balance(cloud)
+    assert where(api, "ops") == peer["runner_id"], "queued work leaves first"
+    assert where(api, "finance") == byo["runner_id"] and old in rows(), "a run still recorded there keeps the row"
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM attempts WHERE id='last'")
+    balance(cloud)
+    assert where(api, "finance") == peer["runner_id"] and where(api, "cpo") == byo["runner_id"]
+    settled = {byo["runner_id"]: 1, peer["runner_id"]: 0}
+    assert rows() == settled
+    with cloud.store.read() as c:
+        assert not scheduler.balance(c, None, cloud.at[0], (), True), "nothing left to do while a person's pin holds"
+    balance(cloud)
+    assert rows() == settled and where(api, "cpo") == byo["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignment_pins WHERE bot='cpo'")
+    balance(cloud)
+    assert where(api, "cpo") == peer["runner_id"] and rows() == {peer["runner_id"]: 0}
+    assert cloud.hq.calls == before and cloud.row(CM.SHARED)["runner_id"] == fresh["runner_id"]

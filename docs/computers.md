@@ -377,6 +377,13 @@ provisions where available. A Pool can contain both kinds.
    Once the machine is standalone, add it to another Pool. An owner or admin can delete an empty Pool
    under **Settings**, except for the default Pool.
 
+Removing a computer from the company also takes it out of its Pool. Tico moves its agents to the Pool's other
+computers, those with work waiting first, and the Pool forgets the computer when the last one has moved. An agent you pinned
+there, or one whose work was never saved to GitHub, stays listed until you place it.
+
+To pause a computer without moving anything, set its turns at once to 0 with
+`tico computer turns-at-once studio 0`; `automatic` resumes it.
+
 The CLI accepts a Pool slug and a computer label or ID. For example, to create Dev and allow its
 [Tico machines](cloud-machines.md) to scale down to zero, run
 

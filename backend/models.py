@@ -988,10 +988,11 @@ class RunnerTurnsAtOnce(Contract):
     # Required: an omitted field is a 422, not a null that would silently set automatic. Null itself clears it.
     turns_at_once: int | None = Field(
         ...,
-        ge=1,
+        ge=0,
         le=256,
         strict=True,
-        description="Most turns this computer runs at once. Null is automatic: its own capacity.",
+        description="Most turns this computer runs at once. Null is automatic: its own capacity. 0 pauses it: turns "
+        "running finish and no new one starts.",
     )
 
 

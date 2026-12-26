@@ -94,9 +94,11 @@ def test_only_a_bot_manager_or_an_admin_sets_the_limits_and_the_bounds_hold(api)
     as_member(api, "ben@acme.example")
     set_bot(api, 3, expected=403, token="ben-test")
     post(api, f"computers/{machine['runner_id']}/turns-at-once", {"turns_at_once": 3}, token="ben-test", expected=403)
-    for bad in (0, 257, -1, "3", True, 1.5):
+    for bad in (257, -1, "3", True, 1.5):
         set_bot(api, bad, expected=422)
         post(api, f"computers/{machine['runner_id']}/turns-at-once", {"turns_at_once": bad}, expected=422)
+    set_bot(api, 0, expected=422)  # 0 pauses a computer; a bot has its own pause
+    post(api, f"computers/{machine['runner_id']}/turns-at-once", {"turns_at_once": 0})
 
 
 def test_the_bot_limit_is_in_the_settings_history_and_undo_restores_the_previous_value(api):

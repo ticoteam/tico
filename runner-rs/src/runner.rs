@@ -2415,6 +2415,7 @@ mod tests {
     ) {
         let (url, _seen) = crate::client::tests::serve(vec![
             (200, r#"{"ok":true,"turns_at_once":1}"#),
+            (200, r#"{"ok":true,"turns_at_once":0}"#),
             (200, r#"{"ok":true}"#),
         ])
         .await;
@@ -2440,6 +2441,8 @@ mod tests {
         let mut body = json!({"version": "test"});
         assert!(runner.post_heartbeat(&mut body).await.0.is_ok());
         assert_eq!(runner.turn_limit.load(Ordering::SeqCst), 1);
+        assert!(runner.post_heartbeat(&mut body).await.0.is_ok());
+        assert_eq!(runner.turn_limit.load(Ordering::SeqCst), 0, "paused");
         assert!(runner.post_heartbeat(&mut body).await.0.is_ok());
         assert_eq!(runner.turn_limit.load(Ordering::SeqCst), 3);
         assert_eq!(

@@ -366,6 +366,9 @@ def _runner_checks(c, settings, stuck=None):
     for x in health.silent_computers(c):
         if x["id"] in stuck:
             continue  # its update_stuck finding
+        # Its Pool already moved what it could: these wait for a person, or for the computer.
+        stuck_here = f" ({x['blocked']} of them can't move: pinned, or saved only there)" if x["blocked"] else ""
+        left = f" {counted(x['moved'], 'job', 'jobs')} already moved to other computers." if x["moved"] else ""
         out.append(
             _finding(
                 "computer_silent:" + x["id"],
@@ -373,7 +376,7 @@ def _runner_checks(c, settings, stuck=None):
                 SETUP,
                 f"{x['label']} has not checked in for {minutes_words(x['minutes'])}",
                 f"Computer {x['label']} was last heard from on {day_time(x['last_seen_at'])}; "
-                f"{counted(x['queued'] + x['dead'], 'job waits', 'jobs wait')} for {_names(c, x['bots'])}.",
+                f"{counted(x['queued'] + x['dead'], 'job waits', 'jobs wait')} for {_names(c, x['bots'])}{stuck_here}.{left}",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "
                 "(`tico-computer status`; `tico-computer restart` starts it again), or move its agents to an online computer.",
             )

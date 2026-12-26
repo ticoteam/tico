@@ -188,7 +188,7 @@ def placement(
             if not options:
                 return {"bot": bot, "placed": False, "already": False, "waiting": True}
         else:
-            options = [wanted] if wanted else [built] if built else placing.candidates(c, auth, bot)
+            options = [wanted] if wanted else [built] if built else placing.candidates(c, bot)
         if not options and (first := cloud_machines.first_home(c, bot)):
             options = [first]  # a cloud-mode bot whose own machine is not made yet: the shared one first
         if not options and cloud_machines.hosted_offered(c, settings) and cloud_machines.adopt(c, bot, who.actor):
@@ -208,7 +208,8 @@ def placement(
         if not options:
             raise Problem(
                 "no_computer",
-                "No computer can take this bot yet: add one, or ask an admin to open one to members' bots",
+                "No computer can take this bot yet: add one, choose one by name, or ask an admin to open one to "
+                "members' bots",
                 409,
             )
         generation = current["generation"] if current else 0
@@ -599,11 +600,12 @@ after_go_live_router = api_routing.router()
     **api_v2(
         "Computers",
         "setComputerTurnsAtOnce",
-        "Set the most turns a computer runs at once: null is automatic (its own capacity)",
+        "Set the most turns a computer runs at once: null is automatic (its own capacity), 0 pauses it",
     ),
 )
 def runner_turns_at_once(request: Request, rid: str, body: M.RunnerTurnsAtOnce, deps: Injected):
-    """How many turns a computer runs at once; null is automatic, its own capacity. Owners and admins."""
+    """How many turns a computer runs at once; null is automatic, its own capacity, and 0 pauses it: turns running
+    finish and no new one starts, a person's message included. Owners and admins."""
     who = request.state.identity
 
     def work(c):

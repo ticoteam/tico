@@ -86,6 +86,12 @@ REASONS: dict[str, Reason] = {
         COMPUTERS,
         "a move to its own cloud machine",
     ),
+    # Its computer's owner may not host it (execution_machines.can_run): a member's bot on a computer closed since.
+    "computer_closed": _r(
+        "{computer} is closed to this agent: move it to another computer, or let {computer} take members' agents",
+        COMPUTERS,
+        "a computer that takes it",
+    ),
     "restarting": _r("{computer} is restarting: it starts new work once its running turns end", COMPUTERS, "a restart"),
     # A cloud or pool computer under the disk floor for new turns (start_places.disk_full).
     "disk_full": _r(

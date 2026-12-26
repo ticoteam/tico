@@ -470,14 +470,19 @@ Computers without process isolation still share one user and filesystem ([SECURI
 created by a member has Instructions the Team has not reviewed, so it does not go on just any Computer. Each computer has
 **Accepts members' bots** (Settings > Computers, owners and admins):
 
-- **On** for every new computer, whoever enrols it, so members' bots go on any computer without asking; an owner or an admin turns
-  it off per computer. A computer that existed before this default keeps what it had: turn it on where you want it.
+- **On** for a new server, whoever enrols it, so members' bots go on it without asking. **Off** for a new Mac or Windows
+  computer when the company has another computer that takes members' bots, so nobody's own machine fills up with them;
+  on when it is the company's only one. An owner or an admin changes it per computer.
+  A computer that existed before this default, or is enrolled again, keeps what it had.
+- While a Mac or Windows computer has it off and is in no Pool, Tico never picks that computer for a bot by itself, unless it is the
+  company's only one: only bots made by the member who enrolled it go there without a person choosing it. An owner or an admin
+  can still place any bot there by name.
 - A bot created by a member can only be placed on **its own owner's computer, or a computer that takes members' bots**.
   With none, it stays planned, and the answer says to ask an admin to place it or to open a computer. Admins may place a member's
   bot on any computer. Placing a member's bot never hands it to the computer's owner: it stays theirs.
 - Setup that places bots for you (a computer enrolling, the wizard) leaves a member's bot alone unless the computer is its owner's
   or takes members' bots.
-- **Turns at once** on a computer is set by owners and admins only. A member who manages a bot sets that bot's **Turns
+- **Turns at once** on a computer is set by owners and admins only; 0 pauses it. A member who manages a bot sets that bot's **Turns
   at once** in its editor, like its other settings.
 
 A computer still hosts its owner's bots and the team owner's; taking members' bots adds members' bots, it does not move anyone else's.
@@ -770,7 +775,7 @@ The commands (with MCP tools of the same names):
 | `tico automation update <id> --enable\|--disable` | an automation (a routine) on or off |
 | `tico computer list [--computer C [--section S --offset N]]`, `tico health check` | the computers a bot may go on, one short row each (one computer in full with `--computer`, large sections paged); what is wrong with the bots, most urgent first, each with its fix |
 | `tico computer performance <computer> [--hours 24]` | the computer's CPU and memory over the window, its overloads and what ran in them, and its busiest processes |
-| `tico computer turns-at-once <computer> <N\|automatic>` | turns at once, 1 to 256 or `automatic`; owners and admins |
+| `tico computer turns-at-once <computer> <N\|automatic>` | turns at once, 0 to 256 or `automatic`; 0 pauses the computer: turns already running finish and nothing new starts; owners and admins |
 | `tico credential request\|set\|list` | a card for a credential in the chat, storing one a human pasted, the credentials with their bots (never a value); see [credential-vault.md](credential-vault.md) |
 | `tico credential grant <name> --to <bot>`, `tico credential revoke <name> --from <bot>` | give a bot a stored credential, or take it away; at once for a credential administrator, the person who stored it (for a bot they own or manage), or a holder delegating to a bot they own or run; revoke the delegation to take it away |
 | `tico credential import <VAR> --from-bot <bot>` | move one variable from that bot's own secrets file into Credentials, granted to that bot; the computer sends the value itself and nobody sees it |
@@ -825,7 +830,7 @@ tool's key at its level, a key on no tool, a website account), one row per servi
 ### A computer for every active bot
 
 A bot that becomes active without a computer (added active, turned on, resumed, or built by Agent Ops) is placed by the server: on the team's
-only computer, else the least busy online one that takes it (a bot Agent Ops builds prefers Agent Ops's own computer, where its repository is). A member's bot goes on that member's own computer or one opened to members' bots,
+only computer, else the least busy online one that takes it (a bot Agent Ops builds prefers Agent Ops's own computer, where its repository is, unless that is a Mac or Windows computer and another one online can have the repository). A paused computer comes after the others. A member's bot goes on that member's own computer or one opened to members' bots,
 and never on a closed one. With none that takes it the bot stays as it is and the answer says so; the scheduler places it as soon as one can
 (`backend/placement.py`). Humans see a bot that is only set up, not yet turned on, as "Setting up".
 

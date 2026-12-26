@@ -141,7 +141,8 @@ see [Chat goals](chat-goals.md).
 
 A bot works its tasks at the same time, each in its own session and worktree. The computer decides how many turns it
 runs at once from its size (`capacity` in [runner.json](environments.md#runnerjson)). An owner or an admin can set
-**Turns at once** on the computer instead (Settings > Computers), up to 256; clearing it goes back to the size. A runner
+**Turns at once** on the computer instead (`tico computer turns-at-once`), up to 256; clearing it goes back to the size.
+0 pauses the computer: turns already running finish, and nothing new starts there, a person's message included. A runner
 that predates `turns_at_once_v1` runs at most the capacity it reports, and Settings says so. Turns on the same task,
 and in the Home, still take turns.
 

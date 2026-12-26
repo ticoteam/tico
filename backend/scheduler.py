@@ -249,7 +249,7 @@ def _placement_due(c, execution):
             return True
         if pool and pool_scheduler.options(c, pool[0], bot):
             return True
-        if not pool and placement.candidates(c, execution.auth, bot):
+        if not pool and placement.candidates(c, bot):
             return True
     return False
 

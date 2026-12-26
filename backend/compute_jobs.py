@@ -399,7 +399,7 @@ def shift(c, execution, job, fits):
         c.execute("SAVEPOINT compute_move")
         try:
             asked = SimpleNamespace(runner_id=m["id"], expected_generation=held["generation"] if held else 0)
-            execution.assign(c, execution.auth.owner_identity(c), bot, asked)
+            execution.assign(c, execution.auth.owner_identity(c), bot, asked, automatic=True)
         except (Problem, H.Refused) as refused:
             c.execute("ROLLBACK TO compute_move")
             why = AFTER_TURN if getattr(refused, "code", "") == "busy" else refused.detail[:300]

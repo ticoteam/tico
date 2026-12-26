@@ -146,7 +146,7 @@ def test_one_shared_machine_wakes_for_any_member_and_hosts_them_all(cloud):
     rid = post(cloud.api, "runners/enroll", {"code": code, "label": "boat-vm", "platform": "linux"})["runner_id"]
     with cloud.store.read() as c:
         computer = dict(c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone())
-        offered = {r["id"] for r in placement.candidates(c, cloud.api.app.state.auth, "cpo")}
+        offered = {r["id"] for r in placement.candidates(c, "cpo")}
     assert (
         computer["label"] == "Shared cloud machine"
         and computer["accepts_member_bots"]

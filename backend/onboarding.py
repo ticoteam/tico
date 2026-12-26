@@ -34,6 +34,7 @@ from . import groups as Groups
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
 from . import read_cache
+from .execution_machines import can_run
 
 log = logging.getLogger(__name__)
 
@@ -1117,10 +1118,10 @@ class Onboarding:
         who = self.auth.owner_identity(c)
         placed = []
         computer = c.execute(
-            "SELECT owner_id,accepts_member_bots FROM runners WHERE id=? AND revoked_at IS NULL", (runner_id,)
+            "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (runner_id,)
         ).fetchone()
         for row in c.execute(
-            f"SELECT bc.bot,{BS.CONFIG} AS config,bc.owner_id FROM bot_config bc {BS.JOIN} "
+            f"SELECT bc.bot,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} "
             "LEFT JOIN bots b ON b.id=bc.bot WHERE COALESCE(b.state,'active')<>'archived' "
             "ORDER BY bc.bot"
         ).fetchall():
@@ -1130,12 +1131,11 @@ class Onboarding:
                 continue  # a bot a person already placed is never moved
             if c.execute("SELECT 1 FROM cloud_machines WHERE bot=? AND mode='cloud'", (row["bot"],)).fetchone():
                 continue  # it runs on a cloud machine (backend/cloud_machines.py)
-            if self.auth.member_bot(c, row["bot"]) and not (
-                computer and (computer["accepts_member_bots"] or computer["owner_id"] == row["owner_id"])
-            ):
-                continue  # a member's bot goes on its member's computer, or one open to members' bots
+            if not computer or not can_run(c, row["bot"], computer, automatic=True):
+                continue  # a member's bot on a computer closed to it, another Pool's bot, or a private computer
             try:
-                self.execution.assign(c, who, row["bot"], SimpleNamespace(runner_id=runner_id, expected_generation=0))
+                asked = SimpleNamespace(runner_id=runner_id, expected_generation=0)
+                self.execution.assign(c, who, row["bot"], asked, automatic=True)
             except Problem as refusal:
                 if refusal.code not in ("inbox_isolation", "shared_runner", "browser_host"):
                     raise
