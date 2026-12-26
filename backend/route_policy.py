@@ -384,6 +384,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"github/app/disconnect", agent_ops="confirm", proposable=("botops",), admin_only=True),
     _p(None, r"github/app/replace-lost-key", assistant="person"),
     _p(None, r"github/token", support_cap="none", stores_secret=True),
+    _p("POST", r"compute/jobs", assistant="person"),
+    _p(None, rf"runners/compute/{_S}/repo-token", support_cap="none", stores_secret=True),
     _p("POST", r"enrollments", support_cap="none", always_card=True, assistant="person", proposable=("botops",)),
     _p(None, r"enrollments", support_cap="none"),
     _p("POST", r"runners/enroll", assistant="person"),

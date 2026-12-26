@@ -9,8 +9,21 @@
   no Tico token and no granted credential (runner-rs/src/jobs.rs), and reports its log and its end.
 - A job is no way around access: an agent uses only its own Pool, and one whose turns run as a user of their own (or on
   the Tico Gateway) is refused, since a job as the shared bot user would reach more than its turns do.
-- A computer that restarts runs the command again in the same folder; one gone for GONE_SECONDS, or whose disk fills
-  up, gives the job back to the queue. MAX_STARTS starts in all.
+- `assigned_at` names one assignment: a report about another one changes nothing, and `started_at` says the command may
+  have begun in this one. A job that has not begun goes back to the queue whatever happens to its computer. One that may
+  have begun runs again only when it is `restartable` and nothing of it can still be running: its runner ended it, or
+  the provider confirmed the machine is gone. Any other ends `failed` with UNKNOWN. MAX_STARTS starts in all.
+- A computer whose disk runs low stops one job. Only the job that used more than it asked for (`disk_quota`) starts again
+  asking for more; one stopped to save the computer (`host_disk_pressure`) keeps what it asked for.
+- One computer runs JOBS_PER_COMPUTER jobs and one Docker job, one actor RUNNING_PER_ACTOR and DOCKER_PER_ACTOR, and the
+  actor with the fewest running is served first. A computer reports its load late, so each job just given to it also
+  counts CPU_PER_JOB of its CPU.
+- A job without Docker prefers the computers that proved it is kept in their memory slice and out of Docker (PLAIN); a
+  Docker job runs only where Docker has a memory limit of its own, or on a Tico machine whose image does not set that
+  limit yet (`takes_docker`, runner-rs/src/job_probes.rs).
+- A `repo` at a `ref` is one the actor reads by its own grants. The runner fetches it with a token for that alone
+  (`repo_token`); the job never sees the token. Nobody starts a job for somebody else (`own_ask`): it would run by the
+  other one's grants.
 - The agent that asked is woken, on the task or in the chat it asked from, when its job ends and once when it has
   waited STUCK_SECONDS, so it can ask for less or say what it needs.
 - An agent whose own turns need more room asks to move (`moves`): the same queue finds the computer, the move happens once
@@ -24,27 +37,33 @@ import logging
 import sqlite3
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal, cast
 
 from fastapi import Query, Request
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from . import api_routing, blobs as B, bot_settings, cloud_machines as CM, cloud_machines_bases as bases
 from . import cloud_machines_cluster as cluster
-from . import compute_pool, hubdb_pools as pools, performance, pool_scheduler
+from . import compute_pool, hubdb_pools as pools, outbound_lane, performance, pool_scheduler
 from . import runner_online, start_places
 from . import task_privacy as privacy
 from .api_answers.compute_jobs import ComputeJob, ComputeJobList, ComputeOutput
 from .api_contract import api_v2
 from .deps import Injected
 from .models import Contract, Empty
-from .store import H, Problem
+from .store import H, Problem, readiness_document
 
 CAPABILITY = "compute_jobs_v1"
+PLAIN = "compute_jobs_v2"  # a job without Docker is kept in the computer's memory slice and cannot reach Docker
 FILES_MAX = 10_000_000  # one tar.gz in or out; larger data moves by the command's own links
 BODY = api_routing.BodyLimit(14_000_000, roles=("bot", "human", "owner"))
 REPORT = api_routing.BodyLimit(14_000_000, roles=("runner",))
 OPEN_PER_ACTOR = 20
+RUNNING_PER_ACTOR = 3
+DOCKER_PER_ACTOR = 1
+JOBS_PER_COMPUTER = 4
+CPU_PER_JOB = 20
+CPU_SEEN_SECONDS = 60  # a reading taken sooner after a job came does not show its work yet
 DISK_MAX = 2000
 AFTER_TURN = "It moves when none of your turns is running"
 QUEUE_HOURS = 24
@@ -52,8 +71,11 @@ STUCK_SECONDS = 15 * 60
 BOOT_SECONDS = 10 * 60  # a machine woken less than this ago and not heard from yet is on its way
 SEEN_MEMORY = 0.9  # of a size's memory; its computer reports a little less than the size says
 FRESH_DISK = 0.7  # of a new Tico machine's disk; the rest is its system, checkouts and what must stay free
-# How a runner says it ended a job because the disk was nearly full (`over` in runner-rs/src/jobs.rs).
-DISK_FILLED = "ran short of disk space"
+UNKNOWN = "unknown outcome — inspect before retrying"
+OVER_DISK = "used more disk than it asked for; ask for more with --disk"
+WENT_AWAY = "Its computer went away"
+OWN_TURN = "Waiting for one of your running jobs to end"
+NO_DOCKER = "No computer of this Pool runs Docker jobs: none keeps Docker under a memory limit of its own"
 # Longer than a runner goes on with a job while it cannot reach the server (CUT_OFF in runner-rs/src/jobs.rs), so one job
 # never runs on two computers.
 GONE_SECONDS = 30 * 60
@@ -66,6 +88,13 @@ GB = 1024**3
 
 log = logging.getLogger("hub")
 router = api_routing.router()
+# When each assignment, (job, assigned_at), was last heard of here, or first looked for. Only this server's memory: after
+# a restart each one has GONE_SECONDS again.
+heard: dict[tuple[str, str], float] = {}
+
+
+def _now() -> float:
+    return time.time()
 
 
 class ComputeRun(Contract):
@@ -76,8 +105,17 @@ class ComputeRun(Contract):
     disk_gb: float = Field(5, ge=0, le=DISK_MAX)
     hours: float = Field(1, gt=0, le=24)
     docker: bool = False
+    restartable: bool = False
+    repo: str | None = Field(None, max_length=200, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    ref: str | None = Field(None, pattern=r"^[0-9a-f]{40}$")
     pool: str | None = Field(None, max_length=100)
     files_base64: str = Field("", max_length=13_400_000)
+
+    @model_validator(mode="after")
+    def _repo_at_a_commit(self):
+        if bool(self.repo) != bool(self.ref):
+            raise ValueError("Give both a repository and the full commit to fetch, or neither")
+        return self
 
 
 class ComputeMove(Contract):
@@ -89,11 +127,17 @@ class ComputeMove(Contract):
 
 class ComputeReport(Contract):
     state: str = Field(pattern="^(running|done|failed|stopped)$")
+    assigned_at: str | None = Field(None, max_length=40)  # None from a runner of before it
+    failure_kind: Literal["disk_quota", "host_disk_pressure", "runner_restart"] | None = None
     starting: bool = False
     exit_code: int | None = None
     reason: str = Field("", max_length=300)
     log: str = Field("", max_length=16_384)
     output_base64: str = Field("", max_length=13_400_000)
+
+
+class ComputeFetch(Contract):
+    assigned_at: str = Field(max_length=40)
 
 
 def view(row, *, log=True):
@@ -102,6 +146,9 @@ def view(row, *, log=True):
     return {
         **out,
         "docker": bool(row["docker"]),
+        "restartable": bool(row["restartable"]),
+        "repo": row["repo"],
+        "ref": row["ref"],
         "moves": bool(row["moves"]),
         "computer": row["label"],
         "log": row["log"] if log else "",
@@ -156,18 +203,29 @@ def unpacked(text):
     return data
 
 
-def pool_for(c, deps, who, asked):
-    """The Pool a job may use: an agent's own, or for an admin the one they name."""
-    if who.role != "bot":
-        return pools.find(c, asked or "default")
+def own_ask(who):
+    """Refuse a call an agent makes in a person's name: the person's Pools and repositories are not the agent's."""
+    if (who.task_actor and who.task_actor != who.actor) or (who.role != "bot" and who.attempt_id):
+        raise Problem("forbidden", "An agent runs jobs as itself, never for the person it is working for", 403)
+
+
+def shares_user(c, bot):
+    """Refuse an agent whose turns are kept apart from the others: a job as the shared bot user reaches more."""
     from clients import harness_manifests
 
     from . import gateway_connection
 
-    bot = who.actor.removeprefix("bot:")
     config = bot_settings.read(c, bot)
     if harness_manifests.of(config).get("isolated_user") or gateway_connection.is_tico(config.get("model")):
         raise Problem("forbidden", "This agent's runs are kept apart from the others, so it cannot run jobs", 403)
+
+
+def pool_for(c, deps, who, asked):
+    """The Pool a job may use: an agent's own, or for an admin the one they name."""
+    if who.role != "bot":
+        return pools.find(c, asked or "default")
+    bot = who.actor.removeprefix("bot:")
+    shares_user(c, bot)
     own = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
     if not own:
         raise Problem("conflict", "This agent is not in a Pool; an admin can place it in one", 409)
@@ -175,6 +233,13 @@ def pool_for(c, deps, who, asked):
     if asked and asked not in (found["id"], found["slug"]):
         raise Problem("forbidden", "An agent runs jobs only on its own Pool", 403)
     return found
+
+
+def takes_docker(m):
+    """Whether this computer takes Docker jobs: its runner says so. One too old to say is taken at its Docker's word on a
+    Tico machine, whose Docker serves this company alone; on any other computer it is not."""
+    says = (m.get("doc") or {}).get("compute") or {}
+    return pool_scheduler.docker(m) and (says.get("docker") is True if says else bool(m["tier"]))
 
 
 def room(c, pid, at):
@@ -201,22 +266,15 @@ def room(c, pid, at):
         ):
             members.append({**m, "asleep": going or starting, "starting": starting})
     load = performance.load_statuses(c, [m["id"] for m in members], at)
-    held = {
-        r["runner_id"]: r
-        for r in c.execute(
-            """SELECT runner_id,sum(memory_gb) AS memory,sum(disk_gb) AS disk FROM compute_jobs
-            WHERE pool_id=? AND state='running' GROUP BY runner_id""",
-            (pid,),
-        )
-    }
-    promised = {
-        r["woke"]: r
-        for r in c.execute(
-            """SELECT woke,sum(memory_gb) AS memory,sum(disk_gb) AS disk FROM compute_jobs
-            WHERE pool_id=? AND state='queued' AND woke IS NOT NULL GROUP BY woke""",
-            (pid,),
-        )
-    }
+    held, promised = {}, {}
+    for r in c.execute("SELECT runner_id,memory_gb,disk_gb,docker,assigned_at FROM compute_jobs WHERE state='running'"):
+        held.setdefault(r["runner_id"], []).append(r)
+    for r in c.execute(
+        """SELECT woke,memory_gb,disk_gb,docker,moves FROM compute_jobs
+        WHERE pool_id=? AND state='queued' AND woke IS NOT NULL""",
+        (pid,),
+    ):
+        promised.setdefault(r["woke"], []).append(r)
     out = []
     for m in members:
         sample = load[m["id"]]["latest_sample"] or {}
@@ -225,7 +283,11 @@ def room(c, pid, at):
             sample = {}
         if m["asleep"]:
             sample = {"mem_total": memory_of(size_of(CM.machine_sizes(c, m["cloud"]), m["cloud"]["size"]))}
-        jobs = promised.get(m["key"]) if m["asleep"] else held.get(m["id"])
+        jobs = (promised.get(m["key"]) if m["asleep"] else held.get(m["id"])) or []
+        commands = [j for j in jobs if not (m["asleep"] and j["moves"])]
+        unseen = (sample.get("at") or 0) - CPU_SEEN_SECONDS
+        fresh = commands if m["asleep"] else [j for j in commands if CM.epoch(j["assigned_at"]) > unseen]
+        says, speaks = (m.get("doc") or {}).get("compute") or {}, json.loads(m["capabilities"] or "[]")
         out.append(
             {
                 "id": m["id"],
@@ -233,16 +295,27 @@ def room(c, pid, at):
                 "member": m,
                 "asleep": m["asleep"],
                 "starting": m["starting"],
-                "runs_jobs": CAPABILITY in json.loads(m["capabilities"] or "[]"),
+                "runs_jobs": CAPABILITY in speaks,
+                "plain": CAPABILITY in speaks and PLAIN in speaks,
+                "fetches": bool(says),
+                "closing": bool(says.get("closing")),
+                "capped_docker": takes_docker(m),
+                "docker_bytes": says.get("docker_bytes") or 0,
+                "work_bytes": says.get("work_bytes") or 0,
+                "jobs": len(commands),
+                "docker_jobs": sum(bool(j["docker"]) for j in commands),
+                "jobs_cpu": len(fresh) * CPU_PER_JOB,
                 "disk": m["disk"],
                 "disk_busy": start_places.disk_busy(m),
                 "docker": pool_scheduler.docker(m),
                 "cpu": sample.get("cpu_pct") or 0,
-                "turns": sample.get("running_turns") or 0,
+                "turns": 0
+                if m["asleep"]
+                else max(sample.get("running_turns") or 0, sum(start_places.held(c, m["id"]).values())),
                 "total": sample.get("mem_total") or 0,
                 "free": (sample.get("mem_total") or 0) - (sample.get("mem_used") or 0),
-                "jobs_memory": (jobs["memory"] if jobs else 0) * GB,
-                "jobs_disk": (jobs["disk"] if jobs else 0) * GB,
+                "jobs_memory": sum(j["memory_gb"] for j in jobs) * GB,
+                "jobs_disk": sum(j["disk_gb"] for j in jobs) * GB,
             }
         )
     return out
@@ -259,6 +332,32 @@ def refusal(m, memory, disk, docker=False):
     if m["jobs_memory"] + memory > m["total"] / 2 or m["free"] < memory + SPARE_MEMORY:
         return "memory"
     return "CPU" if m["cpu"] >= BUSY_CPU else ""
+
+
+def unfit(m, job):
+    """`refusal` for a command: also what it needs of the computer's runner, and what the jobs just given to it take
+    before its next reading shows them."""
+    if job["docker"] and not m["capped_docker"]:
+        return "Docker"
+    if job["repo"] and not m["fetches"]:
+        return "a newer Tico version"
+    if m["closing"] and not job["restartable"]:
+        return "a restart to finish"
+    if m["jobs"] >= JOBS_PER_COMPUTER:
+        return "a free job place"
+    if job["docker"] and m["docker_jobs"]:
+        return "Docker"
+    memory = job["memory_gb"] * GB
+    if why := refusal(m, memory, job["disk_gb"] * GB):
+        return why
+    if job["docker"] and m["docker_bytes"] and memory > m["docker_bytes"]:
+        return "memory"
+    if m["work_bytes"] and (
+        m["jobs_memory"] + memory > m["work_bytes"] / 2
+        or m["jobs_memory"] + memory + m["turns"] * start_places.TURN_MEMORY > m["work_bytes"]
+    ):
+        return "memory"
+    return "CPU" if m["cpu"] + m["jobs_cpu"] >= BUSY_CPU else ""
 
 
 def woken_for(c, key):
@@ -290,7 +389,7 @@ def wants_machine(c, pool):
     size = size_of(CM.sizes(c, provider), name)
     memory, disk = memory_of(size) / 2, (size.get("disk_gb") or 0) * GB * FRESH_DISK
     docker = any(j["docker"] for j in jobs) and any(
-        m["tier"] and pool_scheduler.docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
+        m["tier"] and takes_docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
     )
     fit = (
         j for j in jobs if j["memory_gb"] * GB <= memory and j["disk_gb"] * GB <= disk and (docker or not j["docker"])
@@ -321,7 +420,7 @@ def end(c, row, state, reason, **more):
 def again(c, row, reason, **more):
     """Queue a job again after its computer let it down, where it may start `MAX_STARTS` times in all."""
     values = {"state": "queued", "runner_id": None, "assigned_at": None, "queued_at": H.now(), "reason": reason}
-    values |= {"stuck_at": None, "filled": None, "short_at": None, "woke": None, **more}
+    values |= {"stuck_at": None, "filled": None, "short_at": None, "woke": None, "started_at": None, **more}
     c.execute(f"UPDATE compute_jobs SET {','.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), row["id"]))
 
 
@@ -333,12 +432,44 @@ def give_back(c):
         (SELECT id FROM runners_with_state WHERE last_seen_at>=? AND instr(capabilities,?))""",
         (H.shift(now, seconds=-GONE_SECONDS), f'"{CAPABILITY}"'),
     ).fetchall():
-        if row["stopped_by"]:
-            end(c, row, "stopped", "Stopped")
-        elif row["starts"] >= MAX_STARTS:
-            end(c, row, "failed", "Its computer went away")
-        else:
-            again(c, row, "Its computer went away")
+        lost(c, row)
+
+
+def lost(c, row, *, destroyed=False):
+    """Settle a job whose computer no longer speaks for it. Silence alone proves nothing about a command that may have
+    begun, so only `destroyed`, the provider's word that the machine is gone, lets a restartable one run again."""
+    if row["stopped_by"]:
+        end(c, row, "stopped", "Stopped")
+    elif row["started_at"] and not (destroyed and row["restartable"]):
+        end(c, row, "failed", UNKNOWN)
+    elif row["starts"] >= MAX_STARTS:
+        end(c, row, "failed", WENT_AWAY)
+    else:
+        again(c, row, WENT_AWAY)
+
+
+def machine_destroyed(c, runner_id):
+    """The provider confirmed this computer's machine is gone, with everything that ran on it."""
+    for row in c.execute("SELECT * FROM compute_jobs WHERE state='running' AND runner_id=?", (runner_id,)).fetchall():
+        lost(c, row, destroyed=True)
+
+
+def unreported(c, at):
+    """Settle the jobs an online runner has said nothing of for GONE_SECONDS: it dropped them. Only a runner that lists
+    what it runs (`readiness.compute`) can be told apart from one that has nothing to say."""
+    running = c.execute(
+        """SELECT j.*,r.readiness AS says FROM compute_jobs j JOIN runners_with_state r ON r.id=j.runner_id
+        WHERE j.state='running'"""
+    ).fetchall()
+    for gone in set(heard) - {(row["id"], row["assigned_at"]) for row in running}:
+        heard.pop(gone, None)
+    for row in running:
+        if not readiness_document(row["says"]).get("compute"):
+            continue
+        key = (row["id"], row["assigned_at"])
+        if at - heard.setdefault(key, at) >= GONE_SECONDS:
+            lost(c, row)
+            heard.pop(key, None)
 
 
 def waits(c, job, why, computers, leaving=False):
@@ -435,10 +566,18 @@ def refused(m, job, left):
     """`refusal` for this job, whose files filled the disk of computer `left`."""
     if m["id"] == left:
         return "disk space"
-    return refusal(m, job["memory_gb"] * GB, job["disk_gb"] * GB, job["docker"])
+    if job["moves"]:
+        return refusal(m, job["memory_gb"] * GB, job["disk_gb"] * GB, job["docker"])
+    return unfit(m, job)
 
 
-def rested(job, asleep, left):
+def runs(m, job, plain):
+    """Whether this computer runs such a job at all; `plain`: some computer of the Pool keeps plain jobs apart, so they
+    go to no other kind, not even while that one is full."""
+    return bool(job["moves"] or (m["plain"] if plain and not job["docker"] else m["runs_jobs"]))
+
+
+def rested(job, asleep, left, plain):
     """The paused or starting machine this job waits for, and whether it was already chosen. One woken for it before
     without taking it is not tried again."""
     tried = lambda m: CM.covers(m["member"]["cloud"]["wake_key"], want_key(job))
@@ -446,7 +585,7 @@ def rested(job, asleep, left):
         (m for m in asleep if m["member"]["key"] == job["woke"] and (m["starting"] or not tried(m))), None
     ):
         return chosen, True
-    able = (m for m in asleep if (job["moves"] or m["runs_jobs"]) and not tried(m) and not refused(m, job, left))
+    able = (m for m in asleep if runs(m, job, plain) and not tried(m) and not refused(m, job, left))
     return next(able, None), False
 
 
@@ -455,11 +594,53 @@ def take(m, job):
     m["jobs_memory"] += job["memory_gb"] * GB
     m["jobs_disk"] += job["disk_gb"] * GB
     m["free"] -= job["memory_gb"] * GB
+    if not job["moves"]:
+        m["jobs"] += 1
+        m["docker_jobs"] += bool(job["docker"])
+        m["jobs_cpu"] += CPU_PER_JOB
+
+
+class Turns:
+    """Whose waiting job is looked at next, and which actors run as many as they may. A job a machine was woken for
+    counts as running: its place there is already promised."""
+
+    def __init__(self, c, waiting):
+        self.left = {}
+        for job in waiting:
+            self.left.setdefault(job["actor"], []).append(job)
+        self.used = {
+            r["actor"]: [r["jobs"], r["docker"]]
+            for r in c.execute(
+                """SELECT actor,count(*) AS jobs,coalesce(sum(docker),0) AS docker FROM compute_jobs
+                WHERE moves=0 AND (state='running' OR state='queued' AND woke IS NOT NULL) GROUP BY actor"""
+            )
+        }
+
+    def __iter__(self):
+        while self.left:
+            actor = min(self.left, key=lambda a: (self.running(a)[0], self.left[a][0]["created_at"]))
+            job = self.left[actor].pop(0)
+            if not self.left[actor]:
+                del self.left[actor]
+            yield job
+
+    def running(self, actor):
+        return self.used.setdefault(actor, [0, 0])
+
+    def count(self, job, by=1):
+        if not job["moves"]:
+            used = self.running(job["actor"])
+            used[0] += by
+            used[1] += by * bool(job["docker"])
+
+    def full(self, job):
+        jobs, docker = self.running(job["actor"])
+        return not job["moves"] and (jobs >= RUNNING_PER_ACTOR or bool(job["docker"]) and docker >= DOCKER_PER_ACTOR)
 
 
 def place(c, pid, execution=None):
-    """Give the Pool's waiting jobs a computer, oldest first; a small one may pass a large one that finds no room. Moves
-    are for the loop, which has `execution`: a job asked for or ended in between leaves them as they are."""
+    """Give the Pool's waiting jobs a computer, in the order of `Turns`; a small one may pass a large one that finds no
+    room. Moves are for the loop, which has `execution`: a job asked for or ended in between leaves them as they are."""
     now = H.now()
     for row in c.execute(
         "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' AND queued_at<?",
@@ -467,7 +648,7 @@ def place(c, pid, execution=None):
     ).fetchall():
         end(c, row, "failed", f"It waited a day. {row['reason']}".strip())
     waiting = c.execute(
-        "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at LIMIT 100", (pid,)
+        "SELECT * FROM compute_jobs WHERE pool_id=? AND state='queued' ORDER BY created_at", (pid,)
     ).fetchall()
     waiting = [job for job in waiting if execution or not job["moves"]]
     if not waiting:
@@ -476,8 +657,20 @@ def place(c, pid, execution=None):
 
     found = room(c, pid, CM.now())
     everywhere, asleep = [m for m in found if not m["asleep"]], [m for m in found if m["asleep"]]
-    for job in waiting:
-        computers = [m for m in everywhere if job["moves"] or m["runs_jobs"]]
+    plain, capped = any(m["plain"] for m in found), any(m["capped_docker"] for m in found)
+    turns = Turns(c, waiting)
+    for job in turns:
+        if job["woke"]:
+            turns.count(job, -1)
+        if turns.full(job):
+            # Its own jobs hold it up, so it keeps no machine awake and is no reason to add one.
+            c.execute(
+                """UPDATE compute_jobs SET reason=?,woke=NULL,short_at=NULL
+                WHERE id=? AND (reason<>? OR woke IS NOT NULL OR short_at IS NOT NULL)""",
+                (OWN_TURN, job["id"], OWN_TURN),
+            )
+            continue
+        computers = [m for m in everywhere if runs(m, job, plain)]
         # The computer whose disk just filled still shows the room it had, until its readings from before are too old.
         fresh = job["queued_at"] > H.shift(now, seconds=-performance.DISK_FRESH_S)
         left = job["filled"] if fresh else None
@@ -485,7 +678,7 @@ def place(c, pid, execution=None):
         fits = [m for m in computers if not short[m["id"]]]
         # A busy CPU passes, so it is no reason to wake or pay for another computer.
         lacks = not fits and "CPU" not in short.values()
-        rest, chosen = rested(job, asleep, left) if lacks else (None, False)
+        rest, chosen = rested(job, asleep, left, plain) if lacks else (None, False)
         # An agent moves between turns, so a machine woken during one could have paused again by then.
         turning = bool(
             rest
@@ -494,9 +687,14 @@ def place(c, pid, execution=None):
                 "SELECT 1 FROM attempts WHERE bot_id=? AND state IN ('leased','running') LIMIT 1", (job["bot"],)
             ).fetchone()
         )
-        if rest and not chosen and not turning:
-            c.execute("UPDATE compute_jobs SET woke=? WHERE id=?", (rest["member"]["key"], job["id"]))
-            take(rest, job)
+        if rest and not turning:
+            if not chosen:
+                c.execute("UPDATE compute_jobs SET woke=? WHERE id=?", (rest["member"]["key"], job["id"]))
+                take(rest, job)
+            turns.count(job)
+        elif job["woke"] and not job["moves"]:
+            # No machine holds a place for it any more. A move keeps its machine up until the agent's turn ends.
+            c.execute("UPDATE compute_jobs SET woke=NULL WHERE id=?", (job["id"],))
         since = (job["short_at"] or now) if lacks and (chosen or not rest) else None
         if since != job["short_at"]:
             c.execute("UPDATE compute_jobs SET short_at=? WHERE id=?", (since, job["id"]))
@@ -506,6 +704,8 @@ def place(c, pid, execution=None):
         if not fits:
             lacking = " or ".join(sorted(set(short.values())))
             why = f"Waiting for {lacking} on a computer" if short else "Waiting for a computer that can run jobs"
+            if job["docker"] and not job["moves"] and not capped:
+                why = NO_DOCKER
             waits(c, job, why, computers)
             continue
         fits.sort(key=lambda m: (m["disk_busy"], m["jobs_memory"], m["turns"], m["cpu"], m["id"]))
@@ -516,10 +716,12 @@ def place(c, pid, execution=None):
             continue
         best = fits[0]
         c.execute(
-            "UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,reason='' WHERE id=?",
-            (best["id"], now, job["id"]),
+            """UPDATE compute_jobs SET state='running',runner_id=?,assigned_at=?,started_at=NULL,woke=NULL,reason=''
+            WHERE id=?""",
+            (best["id"], H.now(), job["id"]),
         )
         take(best, job)
+        turns.count(job)
         events.tell_runners(c, "capacity", "SELECT ? AS rid", (best["id"],))
 
 
@@ -528,7 +730,7 @@ class Upkeep:
 
     def __init__(self, store, execution=None):
         self.store, self.execution = store, execution
-        self.since = self.last = time.time()
+        self.since = self.last = _now()
 
     def periodic(self):
         from . import loops
@@ -539,9 +741,10 @@ class Upkeep:
         log.error("Compute jobs look failed", exc_info=exc)
 
     def one_pass(self, at=None):
-        at = time.time() if at is None else at
+        at = _now() if at is None else at
         if at - self.last > 4 * LOOK:  # this server slept: no computer could check in meanwhile
             self.since = at
+            heard.clear()
         self.last = at
         with self.store.read() as c:
             if not c.execute(
@@ -552,17 +755,39 @@ class Upkeep:
             # A computer counts as gone only once this server has been there to hear it for as long.
             if at - self.since >= GONE_SECONDS:
                 give_back(c)
+            unreported(c, at)
             for row in c.execute("SELECT DISTINCT pool_id FROM compute_jobs WHERE state='queued'").fetchall():
                 place(c, row["pool_id"], self.execution)
             forget(c)
 
 
-def for_runner(c, runner_id):
-    """The heartbeat's part: every job this computer should be running. Placing them is the loop's (`Upkeep`)."""
-    return [
-        {"id": r["id"], "stop": bool(r["stopped_by"])}
-        for r in c.execute("SELECT id,stopped_by FROM compute_jobs WHERE state='running' AND runner_id=?", (runner_id,))
-    ]
+def for_runner(c, runner_id, says=None, running=None):
+    """The heartbeat's part: every job this computer should be running. Placing them is the loop's (`Upkeep`). `says` is
+    its `readiness.compute`: a job that has not begun leaves a computer that would not start it now. `running`: the
+    assignments it holds."""
+    at, says, listed = _now(), says or {}, []
+    for held in running or ():
+        heard[held.id, held.assigned_at] = at
+    held_here = c.execute(
+        """SELECT id,stopped_by,started_at,assigned_at,docker,restartable,disk_gb,repo,ref FROM compute_jobs
+        WHERE state='running' AND runner_id=?""",
+        (runner_id,),
+    ).fetchall()
+    for r in held_here:
+        waits_here = says and not r["started_at"] and not r["stopped_by"]
+        if waits_here and says.get("closing") and not r["restartable"]:
+            again(c, r, "Its computer is about to restart")
+        elif waits_here and r["docker"] and not says.get("docker"):
+            again(c, r, "Docker is closed to jobs on its computer")
+        else:
+            listed.append({"id": r["id"], "stop": bool(r["stopped_by"]), **terms(r)})
+    return listed
+
+
+def terms(row):
+    """What a runner needs beside the command: which assignment this is, and what may be done with it."""
+    out = {k: row[k] for k in ("assigned_at", "disk_gb", "repo", "ref")}
+    return out | {k: bool(row[k]) for k in ("docker", "restartable")}
 
 
 def busy(c, runner_id):
@@ -637,7 +862,10 @@ def registered(c, actor, kept):
 )
 @api_routing.guarded(body_limit=BODY)
 def run_job(request: Request, body: ComputeRun, deps: Injected):
+    from . import github_app
+
     who = request.state.identity
+    own_ask(who)
     mine(deps, who)
     files = keep(request, unpacked(body.files_base64), "input.tar.gz") if body.files_base64 else None
     # The files' digest stands for them in the retry receipt, so a retry is matched without hashing the bytes again.
@@ -651,6 +879,9 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
         if count >= OPEN_PER_ACTOR:
             raise Problem("conflict", f"{OPEN_PER_ACTOR} of your jobs are still open; wait for one or stop it", 409)
         attempt, now = who.attempt_id or None, H.now()
+        repo = (
+            github_app.job_repo(c, request.app.state.github_app, deps, who, attempt, body.repo) if body.repo else None
+        )
         task = c.execute("SELECT task_id FROM attempts WHERE id=?", (attempt,)).fetchone() if attempt else None
         row = {
             "id": H.new_id(),
@@ -666,6 +897,9 @@ def run_job(request: Request, body: ComputeRun, deps: Injected):
             "disk_gb": body.disk_gb,
             "hours": body.hours,
             "docker": body.docker,
+            "restartable": body.restartable,
+            "repo": repo,
+            "ref": body.ref,
             "state": "queued",
             "input_blob": registered(c, who.actor, files),
             "created_at": now,
@@ -792,9 +1026,11 @@ def stop_job(request: Request, job: str, body: Empty, deps: Injected):
     return deps.mutate(request, body, run)
 
 
-def assigned(c, who, job_id):
+def assigned(c, who, job_id, assigned_at=None):
+    """The job, while it is this computer's. A runner that says which assignment it means gets no other one."""
     row = c.execute(
-        "SELECT * FROM compute_jobs WHERE id=? AND runner_id=? AND state='running'", (job_id, who.runner_id)
+        "SELECT * FROM compute_jobs WHERE id=? AND runner_id=? AND state='running' AND assigned_at=coalesce(?,assigned_at)",
+        (job_id, who.runner_id, assigned_at),
     ).fetchone()
     if not row:
         raise Problem("not_found", "This job is not this computer's", 404)
@@ -808,8 +1044,64 @@ def runner_job(request: Request, job: str, deps: Injected):
         row = assigned(c, request.state.identity, job)
         return {
             **{k: row[k] for k in ("id", "command", "memory_gb", "hours")},
+            **terms(row),
             "files_base64": content(request, c, row["input_blob"]),
         }
+
+
+@router.post("/api/v2/runners/compute/{job}/repo-token")
+@outbound_lane.on(outbound_lane.GITHUB)
+def repo_token(request: Request, job: str, body: ComputeFetch, deps: Injected):
+    """A short-lived token that reads the one repository of a job this computer holds, if the actor still may read it."""
+    from . import github_app
+
+    who, service = request.state.identity, request.app.state.github_app
+    with deps.store.read_transaction() as c:
+        request.app.state.execution.runner(c, who)
+        row = assigned(c, who, job, body.assigned_at)
+        if not row["repo"]:
+            raise Problem("not_found", "This job fetches no repository", 404)
+        asked_by = (
+            deps.auth.identity_for_actor(c, row["actor"])
+            if not row["bot"]
+            else SimpleNamespace(role="bot", actor=row["actor"])
+        )
+        mine(deps, asked_by)
+        if row["bot"]:
+            if (H.bot(c, row["bot"]) or {}).get("state") != "active":
+                raise Problem("forbidden", "The agent that asked for this job is paused or archived", 403)
+            shares_user(c, row["bot"])
+        repo = github_app.job_repo(c, service, deps, asked_by, row["attempt_id"], row["repo"])
+    value, expires, _, cached, _ = cast(
+        tuple, service.mint_reachable([repo], github_app.READ_PERMISSIONS, include_cache_status=True)
+    )
+    if not value:
+        raise Problem("github_repo_not_accessible", f"GitHub does not let Tico read {repo}", 409)
+    if not cached:
+        with deps.store.transaction() as c:
+            service.keep_tokens(c, [value])
+            H.event(c, who.actor, "github.token", row["actor"], {"repository": repo, "purpose": "compute_job"})
+    return {"token": value, "expires_at": expires, "repository": repo, "ref": row["ref"]}
+
+
+def outcome(row, starts, state, reason, kind, runner_id):
+    """How a job ends that its runner says ended: (state, reason, None), or (None, reason, what changes) to run it again.
+    The runner has ended all the job left running, so a restartable one is free to start elsewhere."""
+    if row["stopped_by"]:
+        return "stopped", "Stopped", None  # a late exit 0 included: the person or agent already called it off
+    if not kind:
+        return state, reason, None
+    more = row["restartable"] and starts < MAX_STARTS
+    if kind == "disk_quota":
+        if more and row["disk_gb"] < DISK_MAX:
+            return None, reason, {"disk_gb": min(max(row["disk_gb"], 5) * 2, DISK_MAX), "filled": runner_id}
+        return "failed", OVER_DISK, None
+    if not row["restartable"]:
+        return "failed", UNKNOWN, None
+    if not more:
+        return "failed", f"It was started {MAX_STARTS} times and never finished", None
+    # The computer ran short, not the job, so it is no reason to pay for another machine (`wants_machine`).
+    return None, reason, {"filled": runner_id, "added": 1} if kind == "host_disk_pressure" else {}
 
 
 @router.post("/api/v2/runners/compute/{job}")
@@ -821,23 +1113,27 @@ def runner_report(request: Request, job: str, body: ComputeReport, deps: Injecte
 
     def run(c):
         request.app.state.execution.runner(c, who)
-        row = assigned(c, who, job)
+        row = assigned(c, who, job, body.assigned_at)
         now, state, reason = H.now(), body.state, body.reason
         starts = row["starts"] + body.starting
-        if state == "running" and body.starting and starts > MAX_STARTS:
-            state, reason = "failed", "Its computer restarted too many times"
-        ended = state != "running"
-        # Other work can fill a disk that had room when the job was placed, and a job can need more than it asked for.
-        moves = state == "failed" and DISK_FILLED in reason and starts < MAX_STARTS and not row["stopped_by"]
+        if state == "running" and body.starting:
+            if row["started_at"] and not row["restartable"]:
+                state, reason = "failed", UNKNOWN
+            elif starts > MAX_STARTS:
+                state, reason = "failed", "Its computer restarted too many times"
+        heard[row["id"], row["assigned_at"]] = _now()
         c.execute(
             "UPDATE compute_jobs SET starts=?,started_at=coalesce(started_at,?),log=? WHERE id=?",
             (starts, now, body.log or row["log"], row["id"]),
         )
-        if moves:
-            again(c, row, reason, disk_gb=min(max(row["disk_gb"], 5) * 2, DISK_MAX), filled=who.runner_id)
-        elif ended:
-            end(c, row, state, reason, exit_code=body.exit_code, output_blob=registered(c, row["actor"], files))
+        ended = state != "running"
         if ended:
+            state, reason, changed = outcome(row, starts, state, reason, body.failure_kind, who.runner_id)
+            if state:
+                output = registered(c, row["actor"], files)
+                end(c, row, state, reason, exit_code=body.exit_code, output_blob=output)
+            else:
+                again(c, row, reason, **(changed or {}))
             place(c, row["pool_id"])
         return {"stop": ended or bool(row["stopped_by"])}
 

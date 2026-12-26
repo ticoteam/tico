@@ -352,6 +352,7 @@ def _computers(c: Any, runners_online: Any, settings: Any, limits: Any = None) -
                 "disk": HE._disk_row(disks.get(r["id"]), document, names),
                 "owner_id": r["owner_id"],
                 "container_exec": document.get("container_exec"),
+                "compute": document.get("compute"),
                 "github_auth": document.get("github_auth"),
                 "browser_launch": document.get("browser_launch"),
                 "engine": document.get("engine"),

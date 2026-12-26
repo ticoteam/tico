@@ -27,7 +27,7 @@ attempt's provider, revision and runtime and stops the turn if it cannot install
 it is asked to update before it takes a paid turn. A Codex shell payer is scoped to that agent
 and sent in `attempt_credential.shell`. Both server and runner omit its value from durable receipts. When the
 credential disappears before use, the job returns to the queue without a failed start.
-Heartbeats can carry 40 capabilities. If an older hub refuses the count, the runner drops `burst_lease_v1` when sent, then `antigravity_acp_v1`
+Heartbeats can carry 48 capabilities. If an older hub, which takes 40, refuses the count, the runner drops `burst_lease_v1` when sent, then `antigravity_acp_v1`
 first, then `burst_preparation_v1`, then `model_exit_codex_v1`, then `model_exit_claude_v1`, then `antigravity_plan_v1`, then `model_exit_v1`, then
 `attempt_credentials_v1` if needed. Only a runner with `antigravity_acp_v1` gets an Antigravity plan's Connect, install
 or turns: 0.6.250 to 0.6.253 report `antigravity_plan_v1` but run agy headless.
@@ -36,6 +36,17 @@ A runner that advertises `compute_jobs_v1` gets `compute_jobs` on every heartbea
 be running, and whether to stop it ([Pools](computers.md#run-a-command-on-a-pool)). It reads a job with
 `GET runners/compute/{id}` and reports the start, the log and the end with `POST` to the same path. HTTP 404 from
 either means the job is no longer that computer's.
+
+Each listed job carries `assigned_at`, which names one assignment, and `docker`, `disk_gb`, `restartable`, `repo` and
+`ref`. The runner repeats `assigned_at` in its reports; one about another assignment gets 404 and changes nothing. It
+keeps the end of a job on disk until the server took it, and sends the same one again after a restart. `failure_kind`
+says why the runner itself ended a job: `disk_quota`, `host_disk_pressure` or `runner_restart`. A job with a `repo` gets
+its token from `POST runners/compute/{id}/repo-token`.
+
+Once config says `readiness_compute_jobs`, a heartbeat reports `readiness.compute` (what the computer proved about its
+jobs, and whether it is about to restart) and `compute_running` (the assignments it holds). `compute_jobs_v2` says a job
+without Docker stays in the computer's memory slice and cannot reach Docker. `docker: true` with `docker_bytes: null` is
+a Tico cloud machine that takes Docker jobs while its image sets no memory limit for Docker.
 
 Managed Burst workers receive `burst_lease` on heartbeat and claim replies. The runner anchors `run_seconds`
 to the request's monotonic send time. It keeps the later deadline after renewal and retains it if a reply is lost. The hub reserves the

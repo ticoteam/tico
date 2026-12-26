@@ -447,6 +447,46 @@ def test_a_job_joins_a_machine_that_is_still_starting(cloud):
     assert cloud.hq.actions().count("start") == 1
 
 
+def test_a_tico_machine_takes_docker_jobs_before_its_runner_or_image_caps_docker(cloud):
+    """The server updates before the runners, and both before the image that gives Docker its limit."""
+    pid, own = pool_short_of_room(cloud, tico_machines_mode="auto")
+    paid = add(cloud.api, pid, 75, base_computer(cloud, CM.SHARED, 75, hq=True))
+    takes_jobs(cloud, paid, free=75)
+
+    def says(r, compute=None):
+        doc = {"schema_version": 1, "bots": {}, "container_exec": {"ok": True}, "compute": compute}
+        with cloud.store.transaction() as c:
+            c.execute("UPDATE runner_states SET readiness=? WHERE runner_id=?", (encode(doc), r["runner_id"]))
+
+    def shown(found):
+        look(cloud, pid)
+        return get(cloud.api, f"compute/jobs/{found}", token="ana-test")
+
+    def done(found):
+        with cloud.store.transaction() as c:
+            c.execute("UPDATE compute_jobs SET state='done',ended_at=? WHERE id=?", (H.now(), found))
+
+    says(own)
+    first = job(cloud, pid, docker=True)
+    assert shown(first)["reason"] == compute_jobs.NO_DOCKER, "a computer of the company's own has to prove its limit"
+    # A runner from before this server says nothing of jobs: its Docker's answer is enough on a Tico machine.
+    says(paid)
+    assert (shown(first)["state"], shown(first)["computer"]) == ("running", CM.SHARED)
+    second = post(cloud.api, "compute/jobs", {"command": "make", "pool": pid, "docker": True}, token="ben-test")["id"]
+    assert shown(second)["reason"] == "Waiting for Docker on a computer", "one at a time"
+    waited(cloud, second)
+    with cloud.store.read() as c:
+        assert compute_jobs.wants_machine(c, pools.find(c, pid)) == second, "one more like it would take the job"
+    # A newer one is taken at its word, with no limit to give.
+    done(first)
+    says(paid, {"plain": False, "docker": False, "docker_bytes": None})
+    assert shown(second)["state"] == "queued"
+    with cloud.store.read() as c:
+        assert compute_jobs.wants_machine(c, pools.find(c, pid)) is None
+    says(paid, {"plain": False, "docker": True, "docker_bytes": None})
+    assert shown(second)["state"] == "running"
+
+
 def test_a_machine_just_told_to_stop_is_given_no_job(cloud):
     pid, _ = pool_short_of_room(cloud)
     paid = add(cloud.api, pid, 75, base_computer(cloud, CM.SHARED, 75, hq=True))
