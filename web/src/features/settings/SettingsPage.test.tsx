@@ -154,6 +154,30 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Settings', () => {
+  it('keeps the owner’s Add person button visible under the phone styles', async () => {
+    // Load the shipped styles because Vitest skips CSS imports.
+    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+    const here = import.meta.url;
+    const styles = document.createElement('style');
+    styles.textContent = fs.readFileSync(new URL('../../pagekinds/pagekinds.css', here), 'utf8')
+      + fs.readFileSync(new URL('./settings.css', here), 'utf8');
+    document.head.append(styles);
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      serveFull();
+      queryClient.setQueryData(accessQuery.queryKey, FULL);
+      show(<SettingsPage section="people" />, '/settings/people');
+      const add = await screen.findByText('Add person', { exact: true });
+      for (let element: HTMLElement | null = add; element; element = element.parentElement) {
+        expect(getComputedStyle(element).display).not.toBe('none');
+      }
+      expect(getComputedStyle(add).visibility).toBe('visible');
+    } finally {
+      delete document.documentElement.dataset.layout;
+      styles.remove();
+    }
+  });
+
   it('offers Social in the Settings navigation and opens its Gateway setup state', async () => {
     serve((url) => url === '/api/v2/social/status' ? ok({ gateway_connected: false, configured: false, accounts_count: 0 }) : undefined);
     show(<SettingsPage section="social" />, '/settings/social');
