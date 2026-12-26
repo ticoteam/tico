@@ -188,7 +188,8 @@ export function SettingsPage({
   });
   const loading = !forbidden && !failed && ((main.data === undefined && main.isPending) || waiting);
   const Body = BODY[section];
-  const headAction = section === 'status' ? (statusView === 'health' ? <CheckNow /> : undefined) : HEAD[section];
+  const addAction = HEAD[section];
+  const headAction = addAction ?? (section === 'status' && statusView === 'health' ? <CheckNow /> : undefined);
   const switchStatus = (next: StatusView) =>
     void navigate({
       to: '/settings/$section',
@@ -245,8 +246,8 @@ export function SettingsPage({
       nav={<Nav current={section} />}
       actions={
         !searching && !forbidden && !failed && headAction && (
-          // while the section is read its button keeps its place, unseen, so the search beside it stays put
-          <span className={loading ? 'set-act is-waiting' : 'set-act'} inert={loading}>
+          // The phone layout looks at the wrapper. While loading, the hidden button still holds its space.
+          <span className={loading ? 'set-act is-waiting' : 'set-act'} data-phone={addAction ? true : undefined} inert={loading}>
             <Suspense fallback={null}>{headAction}</Suspense>
           </span>
         )

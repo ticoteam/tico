@@ -659,6 +659,47 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   clean(page);
 });
 
+test('phone settings: Add keeps its place while loading and opens the person, agent and computer forms', async ({ browser, hub }) => {
+  const access = Promise.withResolvers<void>();
+  const page = await open(browser, hub, '/settings/people', {
+    ...PHONE,
+    prep: (context) => context.route('**/api/v2/access', async (route) => {
+      await access.promise;
+      await route.continue();
+    }),
+  });
+  const head = page.locator('.set-page .pk-head');
+  const person = head.getByText('Add person', { exact: true });
+  const title = head.getByRole('heading', { name: 'Settings' });
+  let waitingBox;
+  let waitingTitle;
+  try {
+    await expect(page.locator('html')).toHaveAttribute('data-layout', 'cards');
+    await expect(person).toHaveCSS('visibility', 'hidden');
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    waitingBox = await person.evaluate((button) => button.getBoundingClientRect().toJSON());
+    waitingTitle = await title.boundingBox();
+  } finally {
+    access.resolve();
+  }
+  const addPerson = head.getByRole('button', { name: 'Add person', exact: true });
+  await expect(addPerson).toBeVisible();
+  expect(await addPerson.evaluate((button) => button.getBoundingClientRect().toJSON())).toEqual(waitingBox);
+  expect(await title.boundingBox()).toEqual(waitingTitle);
+  await addPerson.tap();
+  await expect(page.getByRole('dialog', { name: 'Add a person' }).getByRole('textbox', { name: 'Email' })).toBeVisible();
+
+  await page.goto(`${hub.url}/settings/agents`);
+  await head.getByRole('button', { name: 'Add agent', exact: true }).tap();
+  await page.getByRole('dialog', { name: 'Add teammate' }).getByRole('button', { name: 'New agent' }).tap();
+  await expect(page.getByRole('dialog', { name: 'New agent' }).getByRole('textbox', { name: 'Name' })).toBeVisible();
+
+  await page.goto(`${hub.url}/settings/computers`);
+  await head.getByRole('button', { name: 'Add computer', exact: true }).tap();
+  await expect(page.getByRole('dialog', { name: 'Add a computer' }).getByRole('button', { name: 'Get code' })).toBeVisible();
+  clean(page);
+});
+
 test('settings: change the model a new agent uses; add a Cloud agent', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/settings/agents');
   const pick = page.locator('[data-target="setting:default-model"]').getByRole('combobox');
