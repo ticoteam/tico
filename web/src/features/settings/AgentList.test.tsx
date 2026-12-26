@@ -32,12 +32,16 @@ vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}
 
 type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
-/** Anything `reply` leaves (undefined) answers 200 with {} or the default idle view. */
+/** Serve the seeded provider list unless the test simulates a change on the server. */
 function serve(reply: (url: string, method: string) => Reply | Promise<Reply | undefined> | undefined = () => undefined) {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = (await reply(String(url), method)) ?? ok(url === '/api/v2/sleep' ? { sleep: { hosted: false } } : {});
+    const r = (await reply(String(url), method)) ?? ok(
+      method === 'GET' && url === '/api/v2/model-subscriptions'
+        ? queryClient.getQueryData(subscriptionsQuery.queryKey)
+        : url === '/api/v2/sleep' ? { sleep: { hosted: false } } : {},
+    );
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
@@ -416,6 +420,18 @@ describe('Settings › Providers', () => {
     order: null, revision: 1, created_at: '', updated_at: '',
   });
   const restart = { status: 409, body: { error: { code: 'confirm_restart', detail: '2 running runs will stop and start again', running: 2 } } };
+
+  it('shows a key refused since the last time the provider list was read', async () => {
+    const key = { ...plan, id: 'key-1', name: 'Work key', kind: 'anthropic_key' as const, status: 'working' as const };
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ subscriptions: [key] }));
+    serve((url) => url === '/api/v2/model-subscriptions' ? ok(plansList({
+      subscriptions: [{ ...key, status: 'needs_reconnect', status_detail: 'The provider refused this API key.' }],
+    })) : undefined);
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    expect(await screen.findByText('Needs connection')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'More for Work key' }));
+    expect(await screen.findByRole('menuitem', { name: 'Replace key' })).toBeTruthy();
+  });
 
   it('reconnects the selected plan only after confirming the restart', async () => {
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [claude], subscriptions: [plan] }));

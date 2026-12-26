@@ -554,7 +554,7 @@ function Pool({
 }
 
 export function Providers({ open }: { open?: string }) {
-  const { data } = useQuery(subscriptionsQuery);
+  const { data } = useQuery({ ...subscriptionsQuery, refetchOnMount: 'always' });
   const { data: me } = useQuery(meQuery);
   const providers = useQuery(providersQuery).data;
   const decide = providers?.decide;

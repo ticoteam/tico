@@ -11,6 +11,10 @@ export function limitReset(s: Subscription) {
 
 export const needsReconnect = (s: Subscription) => s.status === 'needs_reconnect' || s.expired;
 
+export const isApiKey = (s: Subscription) => s.kind === 'anthropic_key' || s.kind === 'openai_key';
+
+export const uncheckedKey = (s: Subscription) => isApiKey(s) && s.status === 'new' && !!s.status_detail;
+
 export const atUsageLimit = (s: Subscription) => s.usage?.used_pct != null && s.usage.used_pct >= USAGE_LIMIT_PCT;
 
 export const providerReady = (s: Subscription) => !s.problem && !needsReconnect(s) && s.available !== false;
@@ -18,6 +22,7 @@ export const providerReady = (s: Subscription) => !s.problem && !needsReconnect(
 export function providerBadge(s: Subscription) {
   if (needsReconnect(s)) return { label: 'Needs connection', detail: s.status_detail || s.problem };
   if (s.problem) return { label: 'Problem', detail: s.problem };
+  if (uncheckedKey(s)) return { label: 'Not checked yet', detail: s.status_detail };
   const hold = s.usage?.quota_hold_until;
   if (hold) return { label: `At limit until ${fmtWhen(hold)}` };
   if (atUsageLimit(s)) {

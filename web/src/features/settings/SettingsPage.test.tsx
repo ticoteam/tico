@@ -381,17 +381,16 @@ describe('Settings', () => {
 describe('A model sign-in @s746', () => {
   const CODE = 'WDJB-MJHT';
   const PAGE = `https://auth.example/device?user_code=${CODE}`;
+  const antigravity = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
 
   it('keeps the provider’s code and page in the dialog only, never in the query cache', async () => {
-    serve((url, method) =>
-      method === 'POST' && url.endsWith('/api/v2/model-subscriptions/connect')
-        ? { status: 200, body: { id: 'l1', runner_id: 'r1', kind: 'codex_login', state: 'starting' } }
-        : url.endsWith('/api/v2/computers/r1/logins/l1')
-          ? { status: 200, body: { id: 'l1', runner_id: 'r1', state: 'waiting', url: PAGE, code: CODE, lines: [`Enter ${CODE}`] } }
-          : { status: 404, body: { detail: 'not_found' } },
-    );
     const kind = { connect: true, paste: true, help: '', kind: 'codex_login' as const, label: 'ChatGPT plan', owned: true, runtime: 'codex' as const, secret_label: 'auth.json' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
+    serve((url, method) => {
+      if (url === '/api/v2/model-subscriptions') return ok(plansList({ kinds: [kind] }));
+      if (method === 'POST' && url === '/api/v2/model-subscriptions/connect') return ok({ id: 'l1', runner_id: 'r1', kind: 'codex_login', state: 'starting' });
+      if (url === '/api/v2/computers/r1/logins/l1') return ok({ id: 'l1', runner_id: 'r1', state: 'waiting', url: PAGE, code: CODE, lines: [`Enter ${CODE}`] });
+      return { status: 404, body: { detail: 'not_found' } };
+    });
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /ChatGPT plan/ }));
@@ -405,13 +404,13 @@ describe('A model sign-in @s746', () => {
     let finish!: (reply: Reply) => void;
     const pending = new Promise<Reply>((resolve) => { finish = resolve; });
     let codeSent = false;
+    const kind = { connect: true, paste: true, help: '', kind: 'claude_token' as const, label: 'Claude plan', owned: true, runtime: 'claude' as const, secret_label: 'Setup token' };
     serve((url) => {
+      if (url === '/api/v2/model-subscriptions') return ok(plansList({ kinds: [kind] }));
       if (url.endsWith('/connect')) return ok(waiting);
       if (url.endsWith('/logins/l1/code')) return pending;
       if (url.endsWith('/logins/l1')) return ok({ ...waiting, code_sent: codeSent });
     });
-    const kind = { connect: true, paste: true, help: '', kind: 'claude_token' as const, label: 'Claude plan', owned: true, runtime: 'claude' as const, secret_label: 'Setup token' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Claude plan/ }));
@@ -431,11 +430,10 @@ describe('A model sign-in @s746', () => {
   it('asks for the code only after the person opens the sign-in page', async () => {
     const waiting = { id: 'l1', runner_id: 'r1', state: 'waiting', url: PAGE, accepts_code: true, computer: 'Ana Mac' };
     serve((url) => {
+      if (url === '/api/v2/model-subscriptions') return ok(plansList({ kinds: [antigravity] }));
       if (url.endsWith('/connect')) return ok(waiting);
       if (url.endsWith('/logins/l1')) return ok(waiting);
     });
-    const kind = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Antigravity plan/ }));
@@ -451,9 +449,10 @@ describe('A model sign-in @s746', () => {
     [ok({ id: '', kind: 'connect', runner_id: '', state: 'requested', waking: true, message: 'Installing Antigravity on Ana Mac.' }), 'Installing Antigravity on Ana Mac.'],
     [{ status: 409, body: { error: { code: 'offline', detail: 'Connect needs a computer online, on the latest Tico, with Antigravity installed' } } }, 'Connect needs a computer online, on the latest Tico, with Antigravity installed'],
   ] as const)('an Antigravity plan says why it waits and never offers Paste', async (reply, said) => {
-    serve((url, method) => (method === 'POST' && url.endsWith('/connect') ? reply : undefined));
-    const kind = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
+    serve((url, method) => {
+      if (url === '/api/v2/model-subscriptions') return ok(plansList({ kinds: [antigravity] }));
+      if (method === 'POST' && url.endsWith('/connect')) return reply;
+    });
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Antigravity plan/ }));
@@ -636,10 +635,14 @@ describe('Settings › Computers › when idle', () => {
 
 describe('Settings › Providers › a subscription', () => {
   it('Rename saves the name without changing ownership @s747', async () => {
-    serve((url, method) => (method === 'POST' ? { status: 200, body: {} } : url.startsWith('/api/v2/access') ? { status: 200, body: ACCESS } : { status: 404, body: { detail: 'not_found' } }));
     const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
     const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', preview: 'ben@acme.test', owner_id: 'human:p2', owner_name: 'Ben Sample' });
-    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
+    serve((url, method) => {
+      if (url === '/api/v2/model-subscriptions') return ok(plansList({ kinds: [kind], subscriptions: [plan] }));
+      if (method === 'POST') return ok({});
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      return { status: 404, body: { detail: 'not_found' } };
+    });
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
     fireEvent.click(await screen.findByRole('button', { name: 'More for ben@acme.test' }));

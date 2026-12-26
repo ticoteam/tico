@@ -1,6 +1,7 @@
 """Helpers that other tests share, moved out of test_onboarding.py so they import no test file."""
 
 import uuid
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -151,6 +152,7 @@ def environment(tmp_path):
             **{"owner_email": OWNER_EMAIL, "enabled_providers": ("openai",), **COMPANY, **overrides},
         )
         client = TestClient(create_app(settings))
+        client.app.state.model_key_check_transport = httpx.MockTransport(lambda request: httpx.Response(200))
         client.__enter__()
         clients.append(client)
         with client.app.state.store.transaction() as c:

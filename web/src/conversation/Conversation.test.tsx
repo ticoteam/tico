@@ -1275,6 +1275,18 @@ describe('an agent answering', () => {
     expect(screen.queryByRole('button', { name: 'Wait' })).toBeNull();
   });
 
+  it('offers replacement without a Wait button after a provider refuses a key', () => {
+    show();
+    const href = '/settings/providers';
+    waiting(wait('cant_reply', 'm2', {
+      detail: 'The provider refused this API key. Replace it in Settings > Providers.',
+      code: 'payer_key_refused',
+      fix: { label: 'Replace API key', href },
+    }));
+    expect(screen.getByRole('link', { name: 'Replace API key' }).getAttribute('href')).toBe(href);
+    expect(screen.queryByRole('button', { name: 'Wait' })).toBeNull();
+  });
+
   it('offers Wake now when a wake ran nothing, and taking it asks the server to wake the machine (#3967)', async () => {
     serve(() => ({ status: 200, body: { woken: true } }));
     show();

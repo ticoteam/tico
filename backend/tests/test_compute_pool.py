@@ -818,6 +818,32 @@ def test_a_late_burst_hand_back_forgets_what_the_run_was_handed(api, fleet, scal
         assert gateway_connection.handed(c, aid) == {}
 
 
+def test_unpublished_burst_checkout_keeps_recovery_and_records_the_key_refusal(api, fleet):
+    store, _, burst = fleet
+    sid = add(api, "openai_key", "sk-acme-made-up")["id"]
+    pick(api, "ops", "codex", sid, kind="key")
+    queue_prepared(api, burst)
+    attempt = claim(api, burst, "ops")
+    assert attempt["attempt_credential"]["id"] == sid
+    aid = attempt["id"]
+    post(api, f"attempts/{aid}/started", {"thread_id": "on-burst"}, burst["token"])
+    post(
+        api,
+        f"attempts/{aid}/complete",
+        {
+            "outcome": "interrupted",
+            "last_seq": 0,
+            "burst_checkout": "unpublished",
+            "failure": {"kind": "permission_error", "code": "api_error_401", "retryable": False},
+        },
+        burst["token"],
+    )
+    [sub] = get(api, "model-subscriptions")["subscriptions"]
+    assert sub["status"] == "needs_reconnect" and sub["problem"]
+    with store.read() as c:
+        assert compute_pool.recovery_hold(c, aid)
+
+
 @pytest.mark.parametrize("issue", ["unpublished", "quota", "fallback"])
 def test_burst_holds_checkout_and_session_recovery_on_base(api, fleet, issue):
     store, base, burst = fleet

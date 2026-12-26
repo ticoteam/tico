@@ -120,14 +120,16 @@ def payment(notice):
     return bool(_PAYMENT_RE.search(str(notice or "")))
 
 
-_KEY_RE = re.compile(r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key\b|\bapi key (?:has )?expired\b", re.I)
+_KEY_RE = re.compile(
+    r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key\b|\bapi key (?:has |is |was )?(?:expired|revoked|invalid)\b", re.I
+)
 
 
-def key_refused(notice):
-    """Whether a notice says the provider refused the API key itself: a wait for a reset won't fix it. Claude Code words
-    a refused sign-in the same way, with "Please run /login"; that one is a plan's, not a key's."""
+def key_refused(notice, *, known_api_key=False):
+    """Whether a notice says the provider refused the API key itself. Claude Code can word a refused sign-in the
+    same way, with "Please run /login". That notice needs separate evidence that the attempt used an API key."""
     notice = str(notice or "")
-    return bool(_KEY_RE.search(notice)) and "/login" not in notice
+    return bool(_KEY_RE.search(notice)) and (known_api_key or "/login" not in notice)
 
 
 # A provider turning the request down: the turn may carry the login's limit, but this line is what stopped it.
@@ -908,13 +910,14 @@ def after_turn(
     hop_profile = body.profile_used if body.fallback and body.profile_used is not None else profile
     claimed = (c.execute("SELECT created_at FROM attempts WHERE id=?", (attempt_id,)).fetchone() or [""])[0] or ""
     kept = {}
-    from .model_subscriptions import handed, row
+    from .model_subscriptions import API_KINDS, api_key_refused, handed, row
 
     for n, (rt, notice, limited) in enumerate(steps):
         # A step signed in with a company subscription met its limit (or worked) on that subscription, wherever it
         # runs; any other step on the computer's own login.
         given = handed(c, attempt_id, rt)
-        if given and not row(c, given["subscription_id"]):
+        sub = row(c, given["subscription_id"]) if given else None
+        if given and not sub:
             continue  # a plan removed while the turn ran: its hold went with it (model_subscriptions.remove)
         last = n == len(steps) - 1
         on_gateway = gateway_notice(notice) or (n == 0 and primary_gateway) or (last and ended_gateway)
@@ -928,6 +931,13 @@ def after_turn(
                 if given
                 else canonical(c, runner_id, profile if n == 0 else hop_profile, rt, subscription=False)
             )
+            # A late result cannot override a refusal or hold the replacement key it did not use.
+            if (
+                sub
+                and sub["kind"] in API_KINDS
+                and (sub["revision"] != given["revision"] or api_key_refused(sub, get(c, runner_id, login, rt)))
+            ):
+                continue
         if limited:
             if n == 0 and body.primary_held:
                 continue  # never tried: its hold stands as it is

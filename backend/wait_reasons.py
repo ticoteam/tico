@@ -20,6 +20,8 @@ LIMITS: Fix = ("Open Limits", "#/limits", "")
 USAGE: Fix = ("Raise limit", "#/limits", "")
 # The agent's model and Paid by choice: a plan at its usage limit is fixed by switching model (or by waiting).
 SWITCH_MODEL: Fix = ("Switch model", "#/settings", "bots")
+PROVIDERS: Fix = ("Replace API key", "#/settings", "providers")
+KEY_REFUSED = "The provider refused this API key. Replace it in Settings > Providers."
 # Where a task's checkout or a turn's saved session is: the fix opens that one computer (Settings > Computers).
 HOME_CODES = ("worktree_home", "worktree_conflict", "continuation_home")
 
@@ -137,6 +139,7 @@ REASONS: dict[str, Reason] = {
         SWITCH_MODEL,
         "its Paid by plan",
     ),
+    "payer_key_refused": _r(KEY_REFUSED, PROVIDERS, "a replacement API key"),
     "payer_update": _r("Update {computer} to use its Paid by plan", COMPUTERS, "a runner update"),
     "readiness_unknown": _r("{computer} has not said whether it can run this agent", COMPUTERS, "computer readiness"),
     "not_ready": _r(

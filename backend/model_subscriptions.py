@@ -14,7 +14,7 @@ import base64
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, cast
+from typing import Any, Callable, cast
 import sqlite3
 from contextlib import AbstractContextManager
 
@@ -23,10 +23,11 @@ from pydantic import Field, SecretStr
 
 from . import api_routing
 from . import bot_settings as BS
-from . import hubdb as H, plan_exits, read_cache
+from . import hubdb as H, model_key_check, plan_exits, read_cache, wait_reasons
+from .auth import validate_identity
 from .credentials import SERVICE, Vault, keep_service
 from .deps import Injected
-from .models import Contract, Empty, ID
+from .models import AuthRejected, Completion, Contract, Empty, ID
 from .plain_time import day_time
 from .store import Problem, encode, readiness_document
 from .api_contract import KEYLESS, api_v2, error, ref
@@ -330,6 +331,8 @@ def checked(kind, secret):
     text = text.strip()
     if not text or any(ch.isspace() for ch in text) or len(text) > 4096:
         raise Problem("secret", "Paste the token or key on its own", 422)
+    if kind in API_KINDS and not all(33 <= ord(ch) <= 126 for ch in text):
+        raise Problem("secret", "Paste the API key as given by the provider", 422)
     prefix = {"claude_token": "sk-ant-", "anthropic_key": "sk-ant-", "openai_key": "sk-"}.get(kind, "")
     if not text.startswith(prefix):
         what = {
@@ -472,10 +475,16 @@ def _given_rows(c, runner_ids=None):
     only = f" AND g.runner_id IN ({','.join('?' * len(runner_ids))})" if runner_ids is not None else ""
     for r in c.execute(
         "SELECT g.runner_id AS runner_id,g.runtime AS runtime,g.person AS person,s.id,s.name,s.kind,s.revision,"
-        "s.status,s.owner_id,l.access_expires_at AS access_expires_at " + _GIVEN_FROM + only + " ORDER BY g.rowid",
+        "s.status,s.owner_id,s.credential_at,l.access_expires_at AS access_expires_at "
+        + _GIVEN_FROM
+        + only
+        + " ORDER BY g.rowid",
         list(runner_ids or ()),
     ):
-        sub = {k: r[k] for k in ("id", "name", "kind", "revision", "status", "owner_id", "access_expires_at")}
+        sub = {
+            k: r[k]
+            for k in ("id", "name", "kind", "revision", "status", "owner_id", "credential_at", "access_expires_at")
+        }
         if r["person"]:
             sub = {**{k: v or "" for k, v in sub.items()}, "person": r["person"], "members": []}
             people.add(r["person"])
@@ -541,10 +550,26 @@ def _held(c, sid, runtime, loads=None):
     return login_holds.holding(c, "", login_holds.subscription_login(sid), runtime, loads=loads) == "held"
 
 
-def _hold_end(c, sid, runtime, loads=None):
+def subscription_hold(c, sid, runtime, loads=None):
     from . import login_holds
 
-    return login_holds.get(c, "", login_holds.subscription_login(sid), runtime, loads).get("until") or ""
+    return login_holds.get(c, "", login_holds.subscription_login(sid), runtime, loads)
+
+
+def _hold_end(c, sid, runtime, loads=None):
+    return subscription_hold(c, sid, runtime, loads).get("until") or ""
+
+
+def api_key_refused(sub, hold):
+    from . import login_holds
+
+    return sub["kind"] in API_KINDS and (
+        sub["status"] == "needs_reconnect"
+        or (
+            (not hold.get("since") or hold["since"] >= (sub.get("credential_at") or ""))
+            and login_holds.key_refused(hold.get("error"), known_api_key=True)
+        )
+    )
 
 
 def _expired(c, sub, runtime, exits=None):
@@ -562,14 +587,17 @@ def _expired(c, sub, runtime, exits=None):
 def available(c, sub, runtime, loads=None, *, exits=None):
     """Whether a plan can sign a turn in now: not waiting to be reconnected, not held at its usage limit until a reset,
     of that runtime, with a current access token for logins whose refresh is managed by Tico."""
-    return (
+    eligible = (
         bool(sub)
         and bool(sub.get("id"))
         and sub["status"] != "needs_reconnect"
         and KINDS.get(sub["kind"], {}).get("runtime") == runtime
         and not _expired(c, sub, runtime, exits)
-        and not _held(c, sub["id"], runtime, loads)
     )
+    if not eligible:
+        return False
+    hold = subscription_hold(c, sub["id"], runtime, loads)
+    return not hold or (not api_key_refused(sub, hold) and (hold.get("until") or "") <= H.now())
 
 
 def pick_key(sub, usage):
@@ -1523,7 +1551,9 @@ def problem(c, sub, loads=None):
     from . import login_holds
 
     runtime = (KINDS.get(sub["kind"]) or {}).get("runtime", "")
-    hold = login_holds.get(c, "", login_holds.subscription_login(sub["id"]), runtime, loads) if runtime else {}
+    hold = subscription_hold(c, sub["id"], runtime, loads) if runtime else {}
+    if api_key_refused(sub, hold):
+        return wait_reasons.KEY_REFUSED
     return "Payment past due" if hold and login_holds.payment(hold.get("error")) else ""
 
 
@@ -2143,12 +2173,24 @@ def plan_ready(c):
     )
 
 
-def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None, onboarding=None):
+def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None, onboarding=None, key_check=None):
     """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off). `onboarding` (the
     app's) builds a setup brief first; the routes pass it."""
     from . import onboarding as first_run
 
-    saved = _save(c, vault, settings, auth, who, body, sid, completing_login_id=completing_login_id)
+    if key_check == "refused":
+        raise Problem("api_key_refused", "The provider refused this API key. Enter a replacement key.", 422)
+    saved = _save(
+        c,
+        vault,
+        settings,
+        auth,
+        who,
+        body,
+        sid,
+        completing_login_id=completing_login_id,
+        status_detail=model_key_check.UNCHECKED if key_check == "unchecked" else "",
+    )
     if onboarding is not None:
         onboarding.hand_off(c)
     else:
@@ -2156,7 +2198,7 @@ def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=N
     return saved
 
 
-def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None):
+def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None, status_detail=""):
     """Add a subscription, or change a saved one: a new secret reconnects it (status `new`, so it counts again) and ends
     its usage-limit hold as Try now does, and a name renames it. Returns its view.
 
@@ -2239,6 +2281,7 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
             _follow(c, settings, who.actor, sub["owner_id"])
             return view(c, row(c, sid))
         if body.secret is not None:
+            runtime = KINDS[sub["kind"]]["runtime"]
             retired = ""
             keyed = []
             if converting:
@@ -2262,8 +2305,16 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
             # reconnected value moves it; a rename, an owner change or a same-account refresh (`refreshed`) does not.
             c.execute(
                 "UPDATE model_subscriptions SET credential_id=?,sealed='',preview=?,revision=revision+1,status='new',"
-                "status_detail='',status_at=?,updated_at=?,credential_at=? WHERE id=?",
-                (_keep_value(c, vault, sub, value, preview, who.actor, now), preview, now, now, now, sid),
+                "status_detail=?,status_at=?,updated_at=?,credential_at=? WHERE id=?",
+                (
+                    _keep_value(c, vault, sub, value, preview, who.actor, now),
+                    preview,
+                    status_detail,
+                    now,
+                    now,
+                    now,
+                    sid,
+                ),
             )
             if retired:
                 from .model_login import mark_key_cleared
@@ -2281,7 +2332,11 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
             # A replacement may be another account. Release its usage hold for a probe and restart its own runs.
             from . import login_holds
 
-            login_holds.try_now(c, "", login_holds.subscription_login(sid), KINDS[sub["kind"]]["runtime"])
+            login = login_holds.subscription_login(sid)
+            if api_key_refused(sub, subscription_hold(c, sid, runtime)):
+                login_holds.clear(c, "", login, runtime, how="superseded", note="The API key was replaced.")
+            else:
+                login_holds.try_now(c, "", login, runtime)
             stopped = sum(quarantine_stops.restart(c, a, f"{sub['name']} was reconnected") for a in paid_attempts)
             H.event(c, who.actor, "subscription.updated", sid, {"secret_changed": True, "stopped": stopped})
             if kind == "claude_login" or codex_upkeep:
@@ -2300,7 +2355,7 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
     cid = _keep_value(c, vault, {"id": sid, "credential_id": None}, value, preview, who.actor, now)
     c.execute(
         "INSERT INTO model_subscriptions(id,name,kind,sealed,preview,added_by,owner_id,created_at,updated_at,"
-        "credential_at,credential_id,max_live_turns) VALUES(?,?,?,'',?,?,?,?,?,?,?,?)",
+        "credential_at,credential_id,max_live_turns,status_detail) VALUES(?,?,?,'',?,?,?,?,?,?,?,?,?)",
         (
             sid,
             name,
@@ -2313,6 +2368,7 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
             now,
             cid,
             body.max_live_turns or DEFAULT_MAX_LIVE_TURNS,
+            status_detail,
         ),
     )
     if owned(body.kind):
@@ -3148,6 +3204,37 @@ def _status(c, sid, status, detail=""):
     )
 
 
+def key_rejection(
+    c: sqlite3.Connection,
+    attempt_id: str,
+    runtime: str,
+    body: Completion,
+    errors: Callable[[], list[str]],
+    *,
+    checkout: str | None = None,
+) -> AuthRejected | None:
+    """Attribute a terminal authentication failure to the API key handed to this attempt."""
+    from . import login_holds
+
+    if body.outcome != "failed" and checkout != "unpublished":
+        return None
+    runtime = body.auth_rejected.runtime if body.auth_rejected else body.fallback or runtime
+    if not (
+        body.auth_rejected
+        or login_holds.sign_in_refused(body.failure)
+        or (
+            (body.failure is None or body.failure.kind == "permission_error")
+            and any(login_holds.key_refused(error, known_api_key=True) for error in errors()[:1])
+        )
+    ):
+        return None
+    given = handed(c, attempt_id, runtime)
+    sub = row(c, given["subscription_id"]) if given else None
+    if sub and sub["kind"] in API_KINDS:
+        return AuthRejected(runtime=runtime, reason=wait_reasons.KEY_REFUSED)
+    return None
+
+
 def turn_rejected(c, settings, attempt_id, bot, runtime, reason, task_id):
     """The provider refused the turn's sign-in for `runtime`. When the turn ran on a subscription for it, that
     subscription needs reconnecting and is passed over from the next turn on (the computer's own login or the Gateway
@@ -3178,7 +3265,11 @@ def turn_worked(c, attempt_id, runtime):
     if not found:
         return
     sub = row(c, found["subscription_id"])
-    if sub and sub["revision"] == found["revision"]:
+    if (
+        sub
+        and sub["revision"] == found["revision"]
+        and not (sub["kind"] in API_KINDS and sub["status"] == "needs_reconnect")
+    ):
         _status(c, sub["id"], "working")
 
 
@@ -3543,6 +3634,28 @@ def _services(request: Request) -> Services:
     return request.app.state.model_subscriptions_services
 
 
+def _check_pasted_key(request, deps, who, body, authorize, sid=None):
+    """Authorize before using the key, then probe outside the database transaction."""
+    if body.secret is None or not sid and body.kind not in API_KINDS:
+        return None
+    key = request.headers.get("idempotency-key")
+    if not key or len(key) > 200:
+        return None  # Vault.change reports the missing request key.
+    with deps.store.read_transaction() as c:
+        validate_identity(c, who)
+        sub = authorize(c, who)
+        kind = sub["kind"] if sid else body.kind
+        if kind not in API_KINDS or (body.kind and kind != body.kind):
+            return None
+        if c.execute(
+            "SELECT 1 FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+            (who.actor, request.url.path, key),
+        ).fetchone():
+            return None  # Vault.change replays the receipt or rejects different content.
+    secret, _ = checked(kind, body.secret.get_secret_value())
+    return model_key_check.probe(kind, secret, getattr(request.app.state, "model_key_check_transport", None))
+
+
 router = api_routing.router()
 
 
@@ -3591,7 +3704,7 @@ def list_subscriptions(request: Request, deps: Injected):
                 sub["removal_agents"] = sum(access[bot]["read"] for bot in removal[sub["id"]])
             else:
                 sub["preview"] = ""
-                if sub["status_detail"]:
+                if sub["status_detail"] and sub["status_detail"] != model_key_check.UNCHECKED:
                     sub["status_detail"] = "The provider refused it"
             sub["agents"] = [agent for agent in sub["agents"] if access[agent["id"]]["read"]]
         return {
@@ -3615,6 +3728,7 @@ def list_subscriptions(request: Request, deps: Injected):
         "The value is required and never returned.",
         "ModelSubscription",
         responses={
+            "422": error("api_key_refused: the provider refused this API key"),
             "403": error(
                 "forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none, and "
                 "only an owner or admin saves one for the company"
@@ -3633,13 +3747,16 @@ def add(request: Request, body: SubscriptionWrite, deps: Injected):
         auth.sync_access(c)
         _default_owner(c, auth, actor, body)
 
+    key_check = _check_pasted_key(request, deps, who, body, authorize)
     return vault.change(
         who,
         request.url.path,
         request.headers.get("idempotency-key"),
         body,
         authorize,
-        lambda c: save(c, vault, settings, auth, who, body, onboarding=_services(request).onboarding),
+        lambda c: save(
+            c, vault, settings, auth, who, body, onboarding=_services(request).onboarding, key_check=key_check
+        ),
     )
 
 
@@ -3663,6 +3780,7 @@ def start_connect(request: Request, body: SubscriptionConnect, deps: Injected):
         "`confirm_restart` while runs would stop unless `confirm` is true",
         "ModelSubscription",
         responses={
+            "422": error("api_key_refused: the provider refused this API key"),
             "403": error("forbidden: only the provider's owner or an admin manages it"),
             "404": error("not_found: no such subscription"),
             "409": {
@@ -3683,13 +3801,19 @@ def change(request: Request, sid: str, body: SubscriptionWrite, deps: Injected):
     if body.secret is not None:
         _person_secret(who)
 
+    def authorize(c, actor):
+        return _manage_provider(c, auth, actor, sid)
+
+    key_check = _check_pasted_key(request, deps, who, body, authorize, sid)
     return vault.change(
         who,
         request.url.path,
         request.headers.get("idempotency-key"),
         body,
-        lambda c, actor: _manage_provider(c, auth, actor, sid),
-        lambda c: save(c, vault, settings, auth, who, body, sid, onboarding=_services(request).onboarding),
+        authorize,
+        lambda c: save(
+            c, vault, settings, auth, who, body, sid, onboarding=_services(request).onboarding, key_check=key_check
+        ),
     )
 
 

@@ -5,6 +5,7 @@ import shutil
 import uuid
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -86,10 +87,12 @@ def environment(tmp_path, booted):
         if not clients and seed_roster and not overrides:
             shutil.copytree(booted, tmp_path, dirs_exist_ok=True)
             client = TestClient(create_app(settings_for(tmp_path)))
+            client.app.state.model_key_check_transport = httpx.MockTransport(lambda request: httpx.Response(200))
             client.__enter__()
             clients.append(client)
             return client
         client = TestClient(create_app(settings_for(tmp_path, **overrides)))
+        client.app.state.model_key_check_transport = httpx.MockTransport(lambda request: httpx.Response(200))
         client.__enter__()
         clients.append(client)
         if seed_roster:

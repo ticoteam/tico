@@ -402,6 +402,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     skipped = body.outcome == "interrupted" and not row["stop_requested_at"] and E.held_before_start(c, row)
     # Read once, and only by a turn that did not complete: nothing below changes a failed turn's error events.
     limit_errors = functools.cache(lambda: E.limit_errors(c, aid))
+    key_rejection = E.model_subscriptions.key_rejection(
+        c, aid, row["handed_runtime"], body, limit_errors, checkout=checkout
+    )
+    if key_rejection:
+        body = body.model_copy(update={"auth_rejected": key_rejection, "limited": False})
     unstarted = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         row["state"] == "leased"
         and checkout
@@ -759,7 +764,8 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     notice_only = False
     credit_refused_before_work = False
     if body.outcome in ('failed', 'interrupted') and not row['stop_requested_at']:
-        failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.classify
+        if not key_rejection:
+            failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.classify
         errors = limit_errors()
         notice_only = E.only_a_notice(c, aid, row, body)
         if notice_only and body.continues and errors and all(E.login_holds.capacity(e) for e in errors):  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
@@ -919,6 +925,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # never held for a person, and recorded as a limit so the cooldown and the login's hold read it.
     hopped = (
         not limited
+        and not key_rejection
         and not stopped
         and not check
         and E.hop_failed(c, aid, body, row["started_at"] or row["created_at"], E.H.now())
@@ -979,13 +986,13 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # A request the harness said fails the same way again (an HTTP 413) is not retried for its silence.
             and not E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
         )
-    # New structured 401s take a timed login hold. An explicit account-verification step and legacy
-    # credential-repair reports still go through sign-in repair.
+    # A structured plan 401 takes a timed hold unless it asks to verify the account. A refused API key
+    # needs replacement even when an unpublished checkout keeps the run held for recovery.
     rejection = (
         body.auth_rejected
-        if body.outcome == "failed"
+        if (body.outcome == "failed" or key_rejection)
         and not stopped
-        and (not E.login_holds.shared_failure(body.failure) or E.verify_link(c, aid) is not None)
+        and (key_rejection or not E.login_holds.shared_failure(body.failure) or E.verify_link(c, aid) is not None)
         else None
     )
     rejected = rejection is not None
@@ -1438,7 +1445,18 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     elif payer and retry_config["runtime"] == refused_by and payer["id"] != subscription["id"]:
                         notice_state = "auth_spare_queued"
                         next_step = "Your message is queued to retry on another plan."
-        tell_start_failure(c, source, conv, actor, f"{provider} rejected its sign-in.", next_step, notice_state)
+        if key_rejection:
+            tell_start_failure(
+                c,
+                source,
+                conv,
+                actor,
+                "The provider refused this API key.",
+                f"[Replace it in Settings > Providers](/settings/providers). {next_step}",
+                "api_key_refused",
+            )
+        else:
+            tell_start_failure(c, source, conv, actor, f"{provider} rejected its sign-in.", next_step, notice_state)
     elif (
         not stopped
         and not limited
@@ -1735,6 +1753,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             claimed=row["created_at"],
             stop=aid,
         )
+    elif rejected and key_rejection:
+        E.settle_status(
+            c,
+            row["bot_id"],
+            "idle" if requeue else "crashed",
+            key_rejection.reason,
+            claimed=row["created_at"],
+            stop=aid if not requeue else None,
+        )
     elif rejected and any(E.gateway.key_refused(error) for error in limit_errors()):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.key_refused
         E.settle_status(
             c,
@@ -1861,7 +1888,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         aid,
         conv,
         failure,
-        counts=not (stopped or limited or busy or yielded or outage or voice_restart or recovery or plan_rejected),
+        counts=not (
+            stopped
+            or limited
+            or busy
+            or yielded
+            or outage
+            or voice_restart
+            or recovery
+            or plan_rejected
+            or key_rejection
+        ),
     )
     if not stopped and timeout_cut:
         self.auto_reconcile(c, attempt_id=aid)

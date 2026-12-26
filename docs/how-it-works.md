@@ -409,8 +409,10 @@ waits. If the primary hits its limit and the fallback fails before doing anythin
 It does not hold that safe run for review.
 The bot waits for the reset rather than retrying that failed fallback; a different configured fallback can take over when ready.
 The fallback's failed start does not hold its login, since it never ran.
-A structured 429 or 401 holds the login that returned it, including an intermediate fallback's login when
-a later one finishes the turn; a subscription profile that shares the computer's own sign-in counts as that one login; and only a run claimed
+A structured 429 holds the login that returned it. So does a 401 on a plan sign-in. A refusal of a saved Anthropic
+or OpenAI API key requires replacing the key in **Settings > Providers**.
+The hold can apply to an intermediate fallback's login when a later one finishes the turn. A subscription profile
+that shares the computer's own sign-in counts as that one login, and only a run claimed
 after a hold began can end it by working, so a run that started earlier and finishes later does not. When it ends, one queued run goes first; the others on the login wait for
 its result, so a login sees one try per window however many runs wait. **Settings → Status → Health → Details** says whose login it is
 and when it resumes. When the provider gave no known reset time, a person's message written after the limit
