@@ -163,7 +163,11 @@ free. This limit is separate from the 100 code worktrees a bot can hold ([Task w
 the limit the longest idle one makes room: its commits and unsaved files stay in the bot's repository on that computer,
 all but build output, and the next turn on its task puts them back. When none is idle, a task that gets no session
 worktree waits up to two minutes for one, then its turn runs in the bot's own checkout, one turn at a time, and the
-turn's log says why. A task that already has its worktree keeps using it at the limit or on a low disk. A task's
+turn's log says why. A computer writes one new session worktree at a time: a turn in line for that takes no start
+place, and its two minutes begin when its own copy does. A copy that runs out of time is removed and the turn goes back
+to the queue unstarted, to try again after a wait. It never runs in the bot's own checkout for that, and after three
+tries that end the same way the run stops and says so. A task that already has its worktree keeps using it at the limit
+or on a low disk. A task's
 worktree goes when the task is finished: at the end of that bot's turn, or within about 10 minutes for another bot's
 copy or one whose files were still uploading. A finished task's worktree with unsaved changes, or commits that are on no
 remote, stays until someone saves or discards them. On a low disk, the computer's own clean-up also takes away an open
