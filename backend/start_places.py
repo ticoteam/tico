@@ -274,6 +274,13 @@ def paused(runner):
     return turn_limit(runner) < 1
 
 
+def routine_limit(runner):
+    """How many places in use make this computer full to work placed on it or waiting for it: one under `turn_limit`, so
+    the last is left for a person's message, except on a computer that takes a single turn."""
+    limit = turn_limit(runner)
+    return limit - 1 if limit >= 2 else limit
+
+
 # One build at once per this many bytes of a computer's reported disk. A turn on a task with a worktree on the computer
 # adds its own checkout and the setup's node_modules or Cargo target, so a small disk fills after a few of them.
 BUILD_DISK_BYTES = 15 * 10**9

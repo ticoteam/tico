@@ -263,6 +263,7 @@ SIGNIN_KEY = "cloud-signin-want"  # {since, seen}: when that person first asked,
 SIGNIN_ASK = 45  # the page asks every few seconds: a want not asked for again this long is over
 SIGNIN_START = 5 * 60  # a machine not up this long after the first ask is not coming: the page stops waiting
 UPDATE_WANT = "update:"  # a stopped machine's want to update, keyed "update:" and this server's release
+SLOT_WANT = "slot:"  # + Base key: a Pool's Base with no computer yet, wanted because the Pool counts it
 UNSAVED_WANT = "unsaved:"  # a Base's want while a moved bot's checkout on it is due to be saved: + computer[@retry]
 COMPUTE_WANT = "compute:"  # a Base's want while a compute job waits for the room it has: + job
 DRAINED_WANT = "drained-job:"  # a drained bot's waiting turn (`bot_want`): wakes its machine, never runs there yet
@@ -408,6 +409,8 @@ def parse_size(value):
             if value.get("available") is False
             else {}
         ),
+        # Only HQ's own word that a machine of this size runs Docker counts: jobs that need it buy a Base on it.
+        **({"docker": True} if value.get("docker") is True else {}),
     }
 
 
@@ -771,18 +774,9 @@ def max_bases(c, caps=None):
     if type(most) is not int:
         return 1
     by = cpus_by_size(c)
-
-    def cpus(r):
-        return max(cpus_of(by, r, "size"), cpus_of(by, r, "machine_size")) if r else 0
-
-    own = sum(
-        cpus(r)
-        for r in c.execute(
-            "SELECT size,machine_size,provider FROM cloud_machines LEFT JOIN cloud_machine_providers USING(bot) "
-            "WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
-        )
-    )
-    per_base = max(BASE_CPU, cpus(row(c, SHARED)))
+    own = sum(cpus for key, _, cpus in cpu_rows(c, now()) if not shared_key(key) and not burst_key(key))
+    first = row(c, SHARED)
+    per_base = max(BASE_CPU, cpus_of(by, first, "size"), cpus_of(by, first, "machine_size")) if first else BASE_CPU
     return min(BASES_MOST, max(1, (most - own - BASE_CPU) // per_base))
 
 
@@ -1659,21 +1653,67 @@ def cloud_size_name(name):
     return (name or "")[:1].upper() + (name or "")[1:]
 
 
-def others_cpu(c, key):
-    """The CPUs of the company's other running and booting machines, including unanswered creates and starts.
-    Count a reserved start at its requested size, otherwise the larger of the reported and configured sizes."""
+def cpu_rows(c, at):
+    """(key, provider, CPUs) of every machine that uses CPU at its provider or may: on, stopping with no word that it
+    stopped, or asked for with no answer yet (a create, or a start for START_HOLD). A reserved start counts at its
+    requested size, any other at the larger of the reported and configured sizes. A machine another has replaced
+    counts too, until HQ confirms it is gone. A stopped or deleted one uses none."""
     by = cpus_by_size(c)
-    cutoff = now() - START_HOLD
-    return sum(
-        cpus_of(by, r, "reserved_size")
-        if r["reserved_size"]
-        else max(cpus_of(by, r, "machine_size"), cpus_of(by, r, "size"))
-        for r in c.execute(
-            "SELECT size,machine_size,provider,CASE WHEN start_asked_at>? THEN start_asked_size END AS reserved_size "
-            "FROM cloud_machines LEFT JOIN cloud_machine_providers USING(bot) WHERE bot<>? "
-            "AND (state IN ('starting','running') OR create_asked_at IS NOT NULL OR start_asked_at>?)",
-            (cutoff, key, cutoff),
+    cutoff = at - START_HOLD
+    rows = c.execute(
+        """SELECT m.bot,m.size,m.machine_size,p.provider,CASE WHEN m.start_asked_at>? THEN m.start_asked_size END
+            AS reserved_size
+        FROM cloud_machines m LEFT JOIN cloud_machine_providers p ON p.bot=m.bot
+        WHERE m.state IN ('starting','running','stopping') OR m.create_asked_at IS NOT NULL OR m.start_asked_at>?
+        UNION ALL
+        SELECT m.bot,m.size,m.machine_size,p.provider,NULL FROM cloud_machine_deletions d
+        JOIN cloud_machines m ON m.bot=d.bot LEFT JOIN cloud_machine_providers p ON p.bot=m.bot
+        WHERE m.machine_id IS NOT NULL AND m.machine_id<>d.machine_id""",
+        (cutoff, cutoff),
+    ).fetchall()
+    return [
+        (
+            r["bot"],
+            r["provider"] or cluster.BOAT,
+            cpus_of(by, r, "reserved_size")
+            if r["reserved_size"]
+            else max(cpus_of(by, r, "machine_size"), cpus_of(by, r, "size")),
         )
+        for r in rows
+    ]
+
+
+def others_cpu(c, key):
+    """The CPUs of the company's other machines (`cpu_rows`), on every provider."""
+    return sum(cpus for bot, _, cpus in cpu_rows(c, now()) if bot != key)
+
+
+def size_cpu(c, provider, size, unknown=0):
+    """The CPUs of `size` as `provider` offers it, or `unknown` for one HQ does not list."""
+    return cpus_by_size(c).get((provider, size)) or unknown
+
+
+def burst_cpu(c, at):
+    """The CPUs the overflow machines use now (`cpu_rows`)."""
+    return sum(cpus for key, _, cpus in cpu_rows(c, at) if burst_key(key))
+
+
+def cpu_over(c, key, provider, size, at, promised=None):
+    """Whether one more machine of `size` on `provider`, for `key` (None for a new one), breaks a CPU ceiling: the
+    company's over every provider (`listed_caps`), or the one HQ lists for `provider` alone. `promised` is what is set
+    aside besides the machines there are, as {provider: CPUs}. Asked in the write transaction that commits the create
+    or start, so two at once cannot both take the last room."""
+    held = dict(promised or {})
+    for bot, where, cpus in cpu_rows(c, at):
+        if bot != key:
+            held[where] = held.get(where, 0) + cpus
+    # A new Base of a size HQ does not list counts as a usual one. For a machine there is, HQ knows better: ask it.
+    more = size_cpu(c, provider, size, 0 if key else BASE_CPU)
+    if not more:
+        return False
+    most, own = listed_caps(c).get("max_cpu"), cluster.max_cpu(c, provider)
+    return bool(
+        type(most) is int and sum(held.values()) + more > most or own is not None and held.get(provider, 0) + more > own
     )
 
 
@@ -2159,6 +2199,17 @@ def facts(c, settings, current, at):
         if due is not None and due <= at:
             out["wants"].append(UNSAVED_WANT + runner_id + (f"@{int(due)}" if due else ""))
             out["active"], out["want_at"] = True, max(out["want_at"], at)
+    if shared_key(key) and (mode := slot_mode(c, key)):
+        if mode == "off":
+            # Its Pool rents nothing: it is never made or started but to save work only its disk holds, and one that is
+            # up with bots on it has its usual pause to publish theirs, so they can move.
+            out["wants"] = [w for w in out["wants"] if w.startswith(UNSAVED_WANT)]
+            last = max(activity, current["active_at"] or 0)
+            out["active"] = bool(out["wants"] or bots and current["state"] in ON and at - last < pause_after(current))
+        elif not current["runner_id"]:
+            # The slot itself is what has it made: queued work moves here once it is up, not before.
+            out["wants"].append(SLOT_WANT + key)
+            out["active"], out["want_at"] = True, max(out["want_at"], at)
     out["want"] = out["wants"][0] if out["wants"] else None
     if (
         out["active"]
@@ -2187,6 +2238,15 @@ def facts(c, settings, current, at):
         out["held_since"] = noted["since"] if noted else None
         out["holding"] = current["problem"] == WEDGED and start_held(c, runner_id)
     return out
+
+
+def slot_mode(c, key):
+    """How the Pool that shared Base `key` is a slot of rents machines (off, auto or fixed), or None outside a Pool."""
+    found = c.execute(
+        "SELECT p.tico_machines_mode FROM cloud_machine_pools s JOIN compute_pools p ON p.id=s.pool_id WHERE s.bot=?",
+        (key,),
+    ).fetchone()
+    return found[0] if found else None
 
 
 PARKED_SQL = (

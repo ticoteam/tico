@@ -752,6 +752,8 @@ class Manager:
                 # backoff, not the key's count, paces launches that keep failing.
                 CM.save(c, current["bot"], enroll_fails=0, problem="", problem_at=None)
         code = None
+        if CM.cpu_over(c, current["bot"] if current else None, CM.cluster.BOAT, CM.BURST_SIZE, at):
+            return None
         if current and current["state"] == "stopped":
             key, action = current["bot"], "start"
             CM.save(c, key, start_asked_at=at, start_asked_size=CM.BURST_SIZE, drain_started_at=None)
@@ -1593,13 +1595,30 @@ class Manager:
                 found = CM.facts(c, self.settings, current, at)
                 if CM.decide(current, found, at, CM.pause_after(current))[0] != action:
                     return
+                over = False
                 if action == "start":
-                    CM.save(c, key, start_asked_at=at, start_asked_size=current["size"])
+                    over = CM.cpu_over(c, key, current["provider"] or CM.cluster.BOAT, current["size"], at)
+                    if not over:
+                        CM.save(c, key, start_asked_at=at, start_asked_size=current["size"])
                 else:
+                    # Where and at what size it is made is settled only by `prepare`, so the reservation is undone when
+                    # that breaks a CPU ceiling.
+                    c.execute("SAVEPOINT cloud_create")
                     code = self.reserve_create(c, current, at)
                     if code is None:
+                        c.execute("RELEASE cloud_create")
                         return
-                    current, provider = CM.cluster.prepare(c, current)
+                    prepared, provider = CM.cluster.prepare(c, current)
+                    where = provider.get("provider") or CM.cluster.BOAT
+                    over = CM.cpu_over(c, key, where, prepared["size"], at)
+                    if over:
+                        c.execute("ROLLBACK TO cloud_create")
+                    else:
+                        current = prepared
+                    c.execute("RELEASE cloud_create")
+            if over:
+                # Refused here as HQ would refuse it: the same wait before the next try, and the same words for it.
+                return self.refused(current, action, CM.Refused("cpu_cap", 409), at)
         # The stop half of a restart, named by why (`reserve`), or the start that follows it.
         restart = current.get("restart") if action == "stop" else None
         restarting = action == "start" and current["problem"] == CM.OFFLINE_RESTARTING

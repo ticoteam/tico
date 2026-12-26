@@ -119,11 +119,11 @@ def test_a_busy_disk_takes_no_agent_back_from_a_running_machine_only_from_a_slee
 
 
 def worked(cloud, *bots):
-    """Two hours of turns for each, so there is turn time to even out."""
+    """Two hours of turns for each, over long enough ago that none is still warm where it ran."""
     with cloud.store.transaction() as c:
         c.executemany(
             "INSERT INTO attempts(id,bot_id,state,created_at,started_at,finished_at) VALUES(?1,?1,'completed',?2,?2,?3)",
-            [(b, CM.stamp(cloud.at[0] - 7200), CM.stamp(cloud.at[0] - 60)) for b in bots],
+            [(b, CM.stamp(cloud.at[0] - 9000), CM.stamp(cloud.at[0] - 1800)) for b in bots],
         )
 
 
@@ -464,7 +464,7 @@ def test_scale_from_byo_only_respects_global_cpu_and_isolates_pressure(cloud):
     api = cloud.api
     with cloud.store.transaction() as c:
         listed = CM._stored_json(c, CM.SIZES_KEY)
-        CM._put(c, CM.SIZES_KEY, {**listed, "caps": {"max_cpu": 16}})
+        CM._put(c, CM.SIZES_KEY, {**listed, "caps": {"max_cpu": 11}})
     pid = pool(api, tico_machines_mode="auto")
     dev = pool(api, "Dev", tico_machines_mode="auto")
     src = add(api, pid, 4)
@@ -686,7 +686,7 @@ def test_hybrid_placement_prefers_capacity_then_byo(cloud):
     assert post(api, "bots/ops/place", {"pool": pid})["computer"] == "BYO"
     assert where(api) == spare["runner_id"]
     with cloud.store.transaction() as c:
-        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
+        c.execute("UPDATE runners SET turns_at_once=3 WHERE id=?", (local["runner_id"],))
         assert scheduler.options(c, pid, "cpo")[0]["id"] == local["runner_id"]
 
 

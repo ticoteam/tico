@@ -27,6 +27,10 @@ def fleet(c, pid, at):
         (pid,),
     ).fetchall()
     disks = performance.latest_disks(c, [r["id"] for r in rows], at)
+    # A Pool set to rent nothing empties every paid machine it has, whatever its row says: an enrollment that comes
+    # late, or a wake, cannot bring one back into use.
+    pool = c.execute("SELECT tico_machines_mode FROM compute_pools WHERE id=?", (pid,)).fetchone()
+    off = bool(pool and pool[0] == "off")
     result = {}
     for row in rows:
         rid, key = row["id"], row["machine"] or row["id"]
@@ -37,6 +41,7 @@ def fleet(c, pid, at):
             disk = None
         result[key] = {
             **dict(row),
+            "draining": bool(row["draining"] or off and row["tier"]),
             "key": key,
             "pool_id": pid,
             "disk": disk,
@@ -59,7 +64,7 @@ def fleet(c, pid, at):
             cloud=CM.row(c, key),
             online=False,
             disk=None,
-            draining=False,
+            draining=off,
             gone=False,
             revoked_at=None,
             label=CM.base_label(key),
@@ -213,6 +218,9 @@ def movable(c, m, reason, at):
     from .execution_claims import queued_jobs_sql, source_idle
 
     evacuate = reason in ("offline", "disk_hold")
+    # A computer being emptied that is not running takes none of its queue: that work goes with its bot.
+    any_queue = reason == "drain" and not m["online"]
+    discretionary = reason in ("reclaim", "gentle")
     queued = f"""EXISTS (SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id
         WHERE j.bot_id=a.bot AND j.state='queued' AND j.held=0 AND {claim_message_sql()})"""
     rows = c.execute(
@@ -221,17 +229,16 @@ def movable(c, m, reason, at):
         AND NOT EXISTS (SELECT 1 FROM cloud_machines p WHERE p.bot=a.bot AND p.mode='cloud' AND
             (p.placement='own' OR coalesce(p.base,'_shared')<>?))
         AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)
-        AND {'' if evacuate else 'NOT'} {queued}
-        AND NOT EXISTS (SELECT 1 FROM bot_control d WHERE d.bot=a.bot AND d.draining=1)
-        ORDER BY a.bot""",
+        {"" if any_queue else f"AND {'' if evacuate else 'NOT'} {queued}"}
+        AND NOT EXISTS (SELECT 1 FROM bot_control d WHERE d.bot=a.bot AND d.draining=1)""",
         (m["id"], m["pool_id"], m["key"]),
     ).fetchall()
-    return [
-        r
+    found = {
+        r["bot"]: r
         for r in rows
         if bot_readiness(m["doc"], r["bot"]).get("published") is True
         and (reason != "disk_hold" or source_idle(c, m["id"], r["bot"]))
-        and (reason not in ("reclaim", "gentle") or not bases.settled(c, r["bot"], at))
+        and (not discretionary or not bases.settled(c, r["bot"], at) and not bases.warm(c, r["bot"], at))
         and (reason not in ("reclaim", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
         and (reason != "gentle" or elapsed(c, GUIDED_KEY + r["bot"], at, bases.SETTLED_FOR))
         and (reason != "guided" or elapsed(c, bases.SETTLED_KEY + r["bot"], at, GUIDED_REST))
@@ -242,7 +249,8 @@ def movable(c, m, reason, at):
                 for j in c.execute(queued_jobs_sql(), (r["bot"],))
             )
         )
-    ]
+    }
+    return [found[bot] for bot in bases.move_order(c, found, m.get("doc"), at)]
 
 
 def transfer(c, execution, source, targets, reason, at, only=None):
@@ -273,9 +281,11 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 c.execute("RELEASE pool_move")
             if reason == "guided":
                 # Not `settle`: a paid home that can pause gives the bot back once this rest is over and a computer has room.
-                c.execute("DELETE FROM registry_metadata WHERE key=?", (bases.SETTLED_KEY + bot,))
+                bases.unsettle(c, bot)
                 CM.put_meta(c, GUIDED_KEY + bot, str(at))
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
+            elif reason in ("offline", "disk_hold"):
+                bases.unsettle(c, bot)  # it goes home once its computer is well, not a week later
             else:
                 bases.settle(c, bot, at)
             detail = {"from": source["key"], "to": target["key"], "reason": reason}
@@ -305,7 +315,7 @@ def has_capacity(c, m, status=None, slow_disk=False):
         not start_places.computer_hold(c, rid, row=m, status=status)
         and (slow_disk or not start_places.disk_busy(m))
         and not start_places.ready_waiting(c, rid)
-        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
+        and sum(start_places.held(c, rid).values()) < start_places.routine_limit(m)
         and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
     )
 
@@ -351,11 +361,81 @@ def clear_replaced(c, execution, pid):
     return bool(done)
 
 
-def drain(c, execution, m, targets, at, cloud):
-    moved = False
+def relink(c, execution, m, targets, at, release=False):
+    """Settle the bots a paid machine still counts as its own though none of their work is there: one placed elsewhere
+    belongs to that computer, and one with no computer goes to another. `release` lets go of one nothing can take, for
+    a machine that will never be made. Whether anything changed."""
+    changed = False
+    for bot in CM.members(c, m["key"]):
+        at_home = c.execute(
+            """SELECT a.runner_id,a.generation,(SELECT m.bot FROM cloud_machines m WHERE m.runner_id=a.runner_id) AS key
+            FROM assignments a WHERE a.bot=?""",
+            (bot,),
+        ).fetchone()
+        if at_home:
+            back = c.execute("SELECT 1 FROM burst_guests WHERE bot=? AND base_runner IS ?", (bot, m["id"])).fetchone()
+            if at_home["runner_id"] == m["id"] or back or CM.burst_key(at_home["key"] or ""):
+                continue
+            if execution:
+                CM.placed(c, bot, at_home["runner_id"], H.TICO_ACTOR)
+            changed = True
+            continue
+        homes = ranked(c, bot, targets, at)
+        if not homes and not release:
+            continue
+        changed = True
+        if not execution:
+            continue
+        if homes and homes[0]["id"]:
+            asked = SimpleNamespace(runner_id=homes[0]["id"], expected_generation=0)
+            c.execute("SAVEPOINT pool_relink")
+            try:
+                execution.assign(c, execution.auth.owner_identity(c), bot, asked, automatic=True)
+            except Problem:
+                c.execute("ROLLBACK TO pool_relink")
+            finally:
+                c.execute("RELEASE pool_relink")
+        elif homes:
+            reserve(c, bot, homes[0]["key"], H.TICO_ACTOR)
+        else:
+            CM.save(c, bot, mode="computer", base=None)
+    return changed
+
+
+def blocked(c, m):
+    """What keeps a computer being emptied, in a person's words, or "": Tico deletes nothing that would be lost."""
+    rid = m["id"]
+    from .compute_jobs import busy
+
+    if (
+        rid
+        and c.execute(
+            "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') LIMIT 1", (rid,)
+        ).fetchone()
+    ):
+        return "A turn is still running here"
+    if rid and busy(c, rid):
+        return "A command is still running here"
+    if rid and bases.unsaved(c, rid):
+        return "Holds a task checkout that is not saved to GitHub yet"
+    here = hosted(c, m)
+    if here:
+        unpublished = [b for b in here if bot_readiness(m.get("doc") or {}, b).get("published") is not True]
+        if unpublished:
+            return f"{len(unpublished)} of its agents have work that is not on GitHub yet"
+        return f"No other computer can take {len(here)} of its agents now"
+    if m["tier"] and m["cloud"]["create_asked_at"] is not None:
+        return "Waiting to hear whether this machine was made"
+    return ""
+
+
+def drain(c, execution, m, targets, at, cloud, release=False):
+    moved = bool(m["tier"] and cloud and relink(c, execution, m, targets, at, release))
+    if moved and not execution:
+        return True
     if hosted(c, m):
         if not transfer(c, execution, m, targets, "drain", at):
-            return False
+            return moved
         moved = True
         if not execution or hosted(c, m):
             return True
@@ -367,7 +447,7 @@ def drain(c, execution, m, targets, at, cloud):
     if m["tier"]:
         machine = m["cloud"]
         if not cloud or machine["deleting"] or machine["create_asked_at"] is not None or CM.members(c, m["key"]):
-            return False
+            return moved
         if (
             rid
             and c.execute(
@@ -376,12 +456,13 @@ def drain(c, execution, m, targets, at, cloud):
                 (rid, rid),
             ).fetchone()
         ):
-            return False
+            return moved
         if execution:
             if machine["machine_id"] and machine["state"] != "deleted":
                 CM.intend_delete(c, machine, "base_removed")
                 return True
             c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (m["key"],))
+            c.execute("DELETE FROM registry_metadata WHERE key=?", (scale.SLOT_JOB_KEY + m["key"],))
             if m["key"] != CM.SHARED:
                 c.execute("DELETE FROM cloud_machines WHERE bot=?", (m["key"],))
     if execution:
@@ -416,7 +497,7 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
             if m["gone"]:
                 changed |= clear_gone(c, execution, m, others, at)
             elif m["draining"]:
-                changed |= drain(c, execution, m, others, at, cloud)
+                changed |= drain(c, execution, m, others, at, cloud, release=pool["tico_machines_mode"] == "off")
             elif drain_only or not m["id"] or m["revoked_at"]:
                 continue
             elif not m["online"] and (not m["tier"] or hybrid_cloud.stranded(c)):
@@ -454,12 +535,11 @@ def gentle(c, execution, members, targets, pid, at):
     from .cloud_machines_pressure import scoped
 
     change = CM._stored_json(c, scoped(CM.BASES_CHANGE_KEY, pid))
-    if (
-        isinstance(change, dict) and isinstance(change.get("at"), (float, int)) and at - change["at"] < bases.GENTLE_GAP
-    ) or any(m["draining"] or not m["id"] for m in members.values()):
+    if isinstance(change, dict) and isinstance(change.get("at"), (float, int)) and at - change["at"] < bases.GENTLE_GAP:
         return False
     for even in (True, False):
-        keys = [m["key"] for m in targets if steady(m, at) == even]
+        # One still being made has nothing on it to weigh: placement fills it once it is up.
+        keys = [m["key"] for m in targets if m["id"] and steady(m, at) == even]
         if len(keys) < 2:
             continue
         moves = bases.spread(

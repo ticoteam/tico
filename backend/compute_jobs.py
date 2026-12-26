@@ -289,8 +289,10 @@ def wants_machine(c, pool):
     name = pool["tico_machines_size"] if provider == cluster.BOAT else cluster.size_for(c, provider)
     size = size_of(CM.sizes(c, provider), name)
     memory, disk = memory_of(size) / 2, (size.get("disk_gb") or 0) * GB * FRESH_DISK
-    docker = any(j["docker"] for j in jobs) and any(
-        m["tier"] and pool_scheduler.docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
+    # HQ says which sizes run Docker, so a Pool with no Base yet can have its first. One already up shows it too.
+    docker = size.get("docker") is True or (
+        any(j["docker"] for j in jobs)
+        and any(m["tier"] and pool_scheduler.docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values())
     )
     fit = (
         j for j in jobs if j["memory_gb"] * GB <= memory and j["disk_gb"] * GB <= disk and (docker or not j["docker"])
@@ -298,8 +300,9 @@ def wants_machine(c, pool):
     return next((j["id"] for j in fit), None)
 
 
-def added(c, job_id):
-    c.execute("UPDATE compute_jobs SET added=1 WHERE id=?", (job_id,))
+def added(c, job_id, made=True):
+    """Whether a machine was added for this job: it asks for one once, and again if that one could not be made."""
+    c.execute("UPDATE compute_jobs SET added=? WHERE id=?", (int(made), job_id))
 
 
 def size_of(sizes, name):
