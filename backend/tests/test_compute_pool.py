@@ -20,7 +20,7 @@ from backend import (
 )
 from backend.scheduler import Scheduler
 from backend.store import H, digest, encode
-from backend.tests.helpers.api import assign, claim, expire, get, post, put, runner, settled
+from backend.tests.helpers.api import assign, claim, expire, get, headers, post, put, runner, settled
 from backend.tests.helpers.cloud_machines import SIZES, FakeHQ
 from backend.tests.helpers.login_holds import events
 from backend.tests.helpers.model_subscriptions import add, on, pick
@@ -1380,6 +1380,136 @@ def test_autoscale_deletes_an_empty_worker_after_its_cooldown(api, fleet, scaler
     with store.read() as c:
         assert not cloud_machines.row(c, "_burst:1")["deleting"]
     clock[0] += cloud_machines.STOP_HOLD
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"
+    confirm_deletes(manager, hq, clock)
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:1")["state"] == "deleted"
+        assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (burst["runner_id"],)).fetchone()[0]
+
+
+def fixed_pool(store, base):
+    """Base and `ops` in a Pool that runs a set number of Tico machines and may overflow."""
+    with store.transaction() as c:
+        pid = pools.create(c, "Default", None)["id"]
+        pools.update(c, pid, {"tico_machines_mode": "fixed", "burst_enabled": 1})
+        pools.add(c, pid, base["runner_id"], "human:ana")
+        pools.set_bot(c, "ops", pid, "human:ana")
+
+
+def switch_pool(api, on):
+    path = "/api/v2/pools/default"
+    assert api.patch(path, json={"burst_enabled": on}, headers=headers()).status_code == 200
+
+
+def borrow(api, burst):
+    """`ops` runs a borrowed turn on the overflow computer."""
+    queue(api)
+    (entry,) = get(api, PREP, burst["token"])
+    heartbeat(api, burst, entry, lease=True)
+    attempt = claim(api, burst, "ops")
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "burst"}, burst["token"])
+    return attempt
+
+
+def finish(api, burst, attempt):
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
+
+
+def test_burst_disabled_returns_guests_and_deletes_empty_workers(api, fleet, scaler):
+    """A fixed Pool turns overflow off while the company settings stay on, then takes it back."""
+    store, base, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    fixed_pool(store, base)
+    attempt = borrow(api, burst)
+    switch_pool(api, False)
+    assert placement(store)[0] == burst["runner_id"]  # its turn there ends first
+    finish(api, burst, attempt)
+    assert placement(store) == (base["runner_id"], attempt["generation"] + 1)
+
+    queue(api, "Stay at home")
+    assert get(api, PREP, burst["token"]) == [] and claim(api, burst, "ops") is None
+    home = claim(api, base, "ops")
+    assert home
+    post(api, f"attempts/{home['id']}/started", {"thread_id": "base"}, base["token"])
+    finish(api, base, home)
+
+    # Lent to nobody, the empty worker goes by the usual cooldown, and nothing rented is left at HQ.
+    clock[0] += cloud_machines.BURST_COOLDOWN_S + 60  # turns end on the real clock, a moment after this one began
+    with store.transaction() as c:
+        cloud_machines.save(c, "_burst:1", heartbeat_at=clock[0])
+    manager.scale_burst(hq, clock[0])
+    assert manager.step(hq, "_burst:1", clock[0]) == "delete"
+    confirm_deletes(manager, hq, clock)
+    with store.read() as c:
+        assert cloud_machines.row(c, "_burst:1")["state"] == "deleted"
+        assert not c.execute("SELECT 1 FROM cloud_machine_deletions UNION ALL SELECT 1 FROM burst_guests").fetchone()
+        assert compute_pool.bases(c) == []
+
+    switch_pool(api, True)
+    with store.read() as c:
+        assert [row["id"] for row in compute_pool.bases(c)] == [base["runner_id"]]
+        assert pools.find(c, "default")["tico_machines_mode"] == "fixed"
+    hq.calls.clear()
+    saturate_base(api, store, base)
+    queue(api, "Borrow again")
+    manager.sync(hq, clock[0])
+    manager.scale_burst(hq, clock[0])
+    clock[0] += cloud_machines.BURST_WAIT
+    manager.scale_burst(hq, clock[0])
+    assert hq.actions() == ["create"]
+
+
+def test_a_guest_of_a_pool_already_off_goes_home_on_the_next_look(api, fleet, scaler):
+    store, base, burst = fleet
+    manager, _, clock = scaler
+    enable_scaler(api, store)
+    fixed_pool(store, base)
+    finish(api, burst, borrow(api, burst))
+    assert placement(store)[0] == burst["runner_id"]
+    with store.transaction() as c:  # off without its switch
+        pools.update(c, "default", {"burst_enabled": 0})
+    manager.burst_guests(clock[0])
+    assert placement(store)[0] == base["runner_id"]
+
+
+@pytest.mark.parametrize("left", ["nothing", "guest", "recovery", "launch", "provider", "unpushed"])
+def test_a_stopped_worker_is_deleted_only_once_nothing_is_left_on_it(api, fleet, scaler, left):
+    store, base, burst = fleet
+    manager, hq, clock = scaler
+    enable_scaler(api, store)
+    attempt = borrow(api, burst)
+    put(api, AUTOSCALE, {"enabled": False})
+    finish(api, burst, attempt)
+    assert placement(store)[0] == base["runner_id"]
+    assert manager.step(hq, "_burst:1", clock[0]) == "stop"
+    worker = next(iter(hq.machines))
+    aid = attempt["id"]
+    with store.transaction() as c:
+        if left == "guest":
+            c.execute(
+                "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) VALUES(?,?,?,?,?)",
+                ("ops", burst["runner_id"], 2, base["runner_id"], "settled"),
+            )
+        elif left == "recovery":
+            row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
+            compute_pool.hold_for_recovery(c, row, checkout="unpublished")
+            c.execute("UPDATE jobs SET state='uncertain' WHERE id=?", (row["job_id"],))
+        elif left == "launch":
+            cloud_machines.save(c, "_burst:1", burst_launch_at=clock[0])
+        elif left == "unpushed":  # an ordinary turn there: its runner pushes only after reporting it complete
+            c.execute("UPDATE attempts SET wake='{}' WHERE id=?", (aid,))
+    if left == "provider":
+        hq._machine(worker, pending="start")
+    clock[0] += cloud_machines.SYNC
+    manager.sync(hq, clock[0])
+    if left == "launch":  # a sync settles a launch HQ lists as stopped: this one is asked for after it
+        with store.transaction() as c:
+            cloud_machines.save(c, "_burst:1", burst_launch_at=clock[0])
+    hq.calls.clear()
+    if left != "nothing":
+        assert manager.step(hq, "_burst:1", clock[0]) is None and hq.calls == []
+        return
     assert manager.step(hq, "_burst:1", clock[0]) == "delete"
     confirm_deletes(manager, hq, clock)
     with store.read() as c:

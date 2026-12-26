@@ -2,21 +2,25 @@
 
 import json
 import re
+import time
 
 import pytest
 
-from backend import health
+from backend import health, health_compute
+from backend import hubdb_pools as pools
 from backend import models_preset, releases, replication, runner_online
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.getting_started import SIGNED_IN, add_bot, enrolled, heartbeat  # noqa: F401
-from backend.tests.helpers.onboarding import as_person, environment, signed_in  # noqa: F401
+from backend.tests.helpers.onboarding import as_person, environment, machine, signed_in  # noqa: F401
 from backend.enqueue import enqueue_stored
 from backend.tests.usage_rows import segment
 from backend import bot_settings as BS
 from backend.tests.helpers.health import health_of
 from backend.tests.helpers.gateway_connection import KEY, delete, fake_gateway, save, setup
 from backend.tests.helpers.onboarding import TOKEN
+
+GB = 1024**3
 
 
 @pytest.fixture(autouse=True)
@@ -311,6 +315,141 @@ def test_a_low_disk_check_names_the_computers_own_clean_up(environment):
         c.execute("UPDATE runner_states SET readiness=? WHERE runner_id=?", (json.dumps(report), runner))
     _, checks = health_of(api)
     assert "The most it kept: 1 home cache (credential name, 3.0 GB)." in checks["disk:" + runner]["summary"]
+
+
+def disk_points(api, runner, *readings, total=157):
+    """One-minute readings of a computer's disk: (hours ago, free GB)."""
+    now = int(time.time()) // 60 * 60
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM perf_points WHERE runner_id=?", (runner,))
+        c.executemany(
+            "INSERT INTO perf_points(runner_id,span,created_at,n,cpu,cpu_max,disk_free,disk_total) VALUES(?,60,?,1,5,5,?,?)",
+            [(runner, now - int(ago * 3600), int(free * GB), int(total * GB)) for ago, free in readings],
+        )
+
+
+def test_a_disk_on_its_way_to_its_low_mark_is_named_hours_ahead(environment):
+    api = environment()
+    runner = enrolled(api)
+    heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
+    key = "disk_headroom_trajectory:" + runner
+
+    def falling(*readings):
+        disk_points(api, runner, *readings)
+        return health_of(api)[1].get(key)
+
+    steady = [(hours, 24.8 + 5.9 * hours / 5) for hours in (4.98, 4, 3, 2, 1, 0)]  # 30.7 to 24.8 GB
+    found = falling(*steady)
+    assert found["status"] == "warn"
+    assert "from 30.7 to 24.8 GB in 5 h" in found["summary"] and "23.5 GB low mark" in found["summary"]
+    with api.app.state.store.read() as c:
+        other = health_compute.disk_falls(c, [runner, "unknown"])
+    assert list(other) == [runner]
+    # The same fall far above the mark, one that already ended, a short record and a disk that grew are no trend.
+    assert falling(*[(hours, free + 60) for hours, free in steady]) is None
+    assert falling((4.9, 30.7), (4, 24.8), (2, 24.8), (1, 24.8), (0, 24.8)) is None
+    assert falling(*[(hours, free) for hours, free in steady if hours <= 2]) is None
+    disk_points(api, runner, *steady)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE perf_points SET disk_total=? WHERE disk_free>?", (100 * GB, 30 * GB))
+    assert key not in health_of(api)[1]
+    # Offline, its last trend says nothing about now.
+    disk_points(api, runner, *steady)
+    heartbeat(api, runner, seconds_ago=3600, runtimes=SIGNED_IN)
+    assert key not in health_of(api)[1]
+
+
+def test_two_low_disk_clean_ups_that_free_nothing_are_named(environment):
+    api = environment()
+    computer = machine(api)
+    runner = computer["runner_id"]
+    key = "disk_headroom_trajectory:" + runner
+
+    def beat(minute, *, freed=0, free=5, still_low=True):
+        readiness = {
+            "schema_version": 1,
+            "runtimes": {},
+            "bots": {},
+            "disk": {"total_bytes": 100 * GB, "free_bytes": free * GB},
+            "disk_cleanup": {
+                "at": f"2026-11-06T08:{minute:02d}:00+00:00",
+                "free_before_bytes": 5 * GB,
+                "free_after_bytes": free * GB,
+                "low_bytes": 15 * GB,
+                "freed_bytes": freed,
+                "still_low": still_low,
+                "blocked": [{"kind": "home_cache", "cause": "in_use", "count": 2, "bytes": 30 * GB}],
+            },
+        }
+        body = {"version": "test", "platform": "test", "capabilities": [], "readiness": readiness}
+        sent = api.post("/api/v2/runners/heartbeat", json=body, headers=signed_in(computer["token"]))
+        assert sent.status_code == 200, sent.text
+        return health_of(api)[1].get(key)
+
+    assert beat(0) is None
+    assert beat(0) is None  # the same clean-up reported again is not a second one
+    found = beat(30)
+    assert (
+        "last 2 low-disk clean-ups freed nothing and kept 30.0 GB, most of it home cache (in use)" in found["summary"]
+    )
+    assert beat(30, free=60) is None  # space came back since that clean-up
+    assert beat(31, freed=20 * GB) is None
+    assert beat(32) is None  # the count starts again
+
+
+def test_pool_rows_that_match_no_working_computer_are_named_with_their_bots(environment):
+    api = environment()
+    ids = {
+        label: machine(api, label)["runner_id"]
+        for label in ("Healthy", "Twin", "Removed", "Stayed", "Old base", "Overflow")
+    }
+    add_bot(api, "acme-qa")
+    add_bot(api, "acme-docs")
+    with api.app.state.store.transaction() as c:
+        pid = pools.create(c, "Production", None)["id"]
+        for label in ("Healthy", "Twin", "Removed", "Stayed", "Overflow"):
+            pools.add(c, pid, ids[label], "human:morgan")
+        c.execute(
+            "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,1,'now')",
+            (ids["Old base"], pid),
+        )
+    assert "Healthy" not in health_of(api)[1]["pool_membership_integrity"]["summary"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM compute_pool_members WHERE runner_id=?", (ids["Old base"],))
+    assert "pool_membership_integrity" not in health_of(api)[1]
+
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at) VALUES(?,?,1,'now')",
+            (ids["Old base"], pid),
+        )
+        c.execute("INSERT INTO cloud_machines(bot,runner_id) VALUES('_burst:1',?)", (ids["Overflow"],))
+        c.execute("UPDATE runners SET device_id=? WHERE id IN (?,?)", ("a" * 64, ids["Healthy"], ids["Twin"]))
+        c.execute("UPDATE runners SET revoked_at='now' WHERE id IN (?,?)", (ids["Removed"], ids["Stayed"]))
+        c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (ids["Stayed"],))
+        slugs = {r["slug"]: r["id"] for r in c.execute("SELECT id,slug FROM bots")}
+        for slug in ("acme-qa", "acme-docs"):
+            c.execute(
+                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,'now','test')",
+                (slugs[slug], ids["Stayed"]),
+            )
+        c.execute("INSERT INTO assignment_pins(bot) VALUES(?)", (slugs["acme-qa"],))
+    found = health_of(api)[1]["pool_membership_integrity"]
+    texts = [item["text"] for item in found["items"]]
+    assert found["status"] == "warn" and found["summary"].startswith("5 Pool entries need a look.")
+    # The computer whose bots are stuck comes first, each bot with why it cannot leave by itself.
+    assert texts[0].startswith("Stayed in Production was removed but still has ")
+    assert "acme-qa (pinned there)" in texts[0]
+    assert "acme-docs (its work there was never saved to GitHub)" in texts[0]
+    assert sorted(texts[1:]) == [
+        "Old base in Production is not linked to a computer the Pool can use",
+        "Overflow in Production is not linked to a computer the Pool can use",
+        "Removed in Production was removed from the company but is not leaving its Pool",
+        "Twin in Production is the same computer as Healthy",
+    ]
+    with api.app.state.store.transaction() as c:  # both bots moved: that row is only waiting to be deleted
+        c.execute("DELETE FROM assignments WHERE runner_id=?", (ids["Stayed"],))
+    assert "Stayed" not in health_of(api)[1]["pool_membership_integrity"]["summary"]
 
 
 def test_health_counts_each_bots_session_worktrees_and_their_size_per_computer(environment):

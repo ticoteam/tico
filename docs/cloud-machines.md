@@ -591,6 +591,9 @@ turns them on depends on the server:
 - **A company Tico hosts:** the Pool's switch does not change them. Run `tico settings burst-rehome on`, then
   `tico settings burst-autoscale on`.
 
+Either way, turning **Burst overflow** off for one Pool stops lending its bots at once and sends the ones already out home
+when their turns end. Turning it on again lends them again.
+
 Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
 
 - **When a bot moves.** Only when its Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
@@ -623,7 +626,13 @@ Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`
   stopped disk waits to expire or resume on an old release. One drained sooner (overflow turned off, out of credit,
   unhealthy, its lease running low) is stopped instead: its runner pushes a finished turn's checkout after reporting
   the turn, so its disk is kept and it is started again for the next bot that needs room.
+- **Deleting a stopped one.** With overflow off, for the company or for the Pool that borrowed it, a stopped computer is
+  deleted once all of these hold: no bot is out on it, no run on it waits for recovery, no launch is under way, HQ lists
+  it stopped with nothing pending, and its work is on GitHub. That last one is certain when every turn there was a bot's
+  first (it publishes before it ends), or when the computer stayed up an hour after its last turn. Otherwise its disk is
+  kept.
 
-`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped.
+`tico settings burst-autoscale off` drains the overflow computers: their bots go home and the computers are stopped, then
+deleted as above.
 `tico settings burst-rehome off` also sends every bot home once its turns end. To pin a bot, include `"pinned": true` when setting its assignment through
 `POST /api/v2/bots/{bot}/assignment`. Send `"pinned": false` to clear the pin.

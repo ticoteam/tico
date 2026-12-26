@@ -619,8 +619,8 @@ class Manager:
             self.failed(current["bot"], exc)
 
     def burst_guests(self, at: Any):
-        """Each look: sticky guests idle long enough go back to Base (`compute_pool.return_idle`), every guest on a
-        pool computer that is draining, offline, short of a confirmed lease or out of credit is recalled
+        """Each look: sticky guests idle long enough go back to Base (`compute_pool.return_idle`), so do those of a Pool
+        with overflow off (`compute_pool.recall_off_pools`), every guest on a pool computer that is draining, offline, short of a confirmed lease or out of credit is recalled
         (`compute_pool.recall`), and returns waiting on a turn that has since ended complete."""
         CM = _CM()
         with self.store.read() as c:
@@ -628,6 +628,7 @@ class Manager:
                 return
         with self.store.transaction(notify=True) as c:
             CM.compute_pool.return_idle(c)
+            CM.compute_pool.recall_off_pools(c)
             CM.compute_pool.send_home_base_only(c, self.settings)
             frozen = CM.cloud_access.frozen(c)
             for runner_id, pending in c.execute(
@@ -1255,6 +1256,29 @@ class Manager:
     def finish_burst_launch(self, c: Any, machine: Any, at: Any, *, failed: Any = False):
         finish_burst_launch(c, self.execution, machine, at, failed=failed)
 
+    def remove_stopped_burst(self, hq: Any, current: Any, at: Any):
+        """Delete a stopped pool computer nobody can borrow any more (`compute_pool.removable`), so turning overflow off
+        leaves no rented disk behind. Only HQ's current list says it is still stopped there."""
+        CM = _CM()
+        key = current["bot"]
+        if self.list_refused is not None or self.synced is None or at - self.synced >= CM.SYNC:
+            return None
+        if at < max(current["stop_until"] or 0, current["next_try_at"] or 0):
+            return None
+        listed = self.inventory.get(key)
+        with self.store.read() as c:
+            if not CM.compute_pool.removable(c, current, listed):
+                return None
+        with self.store.transaction(durable=True) as c:
+            # Overflow turned back on since, or a launch that reserved this disk, keeps it.
+            live = CM.row(c, key)
+            if not live or not CM.compute_pool.removable(c, live, listed):
+                return None
+            CM.save(c, key, stop_until=at + CM.STOP_HOLD)
+            CM.intend_delete(c, live, "burst_cooldown")
+        self.act(hq, live, "delete", {}, at, reserved=True)
+        return "delete"
+
     def step(self, hq: Any, key: Any, at: Any):
         """One machine's look. A bot's own row also binds that bot to its machine, own or shared, once it has one."""
         CM = _CM()
@@ -1276,6 +1300,8 @@ class Manager:
                 ready = launching and self.burst_ready(c, current, at)
             if not current["machine_id"]:
                 return None
+            if managed and current["state"] == "stopped":
+                return self.remove_stopped_burst(hq, current, at)
             if overdue or ready or timed_out:
                 with self.store.transaction(durable=True, notify=True) as c:
                     live = CM.row(c, key)
@@ -1323,12 +1349,14 @@ class Manager:
                     # would expire in 14 days or resume on an old release. One drained sooner (turned off, out of
                     # credit, unhealthy) is stopped, its disk and anything not yet pushed kept, and is started again
                     # for the next bot it takes.
-                    # A guest whose turn settled but has not gone back yet may still have work only this disk holds.
+                    # A guest whose turn settled but has not gone back yet may still have work only this disk holds, and
+                    # so may a turn held for recovery.
                     ran = c.execute("SELECT 1 FROM attempts WHERE runner_id=? LIMIT 1", (live["runner_id"],)).fetchone()
                     action = (
                         "delete"
                         if not CM.burst_work(c, live["runner_id"], include_settled=True)
                         and (not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at)
+                        and not CM.compute_pool.held_there(c, live["runner_id"])
                         else "stop"
                     )
                     CM.save(c, key, stop_until=at + CM.STOP_HOLD)

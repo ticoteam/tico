@@ -895,6 +895,88 @@ def recall(c: Connection, runner_id: str, reason: str = "drain") -> None:
         return_guests(c, runner_id)
 
 
+def recall_off_pools(c: Connection) -> None:
+    """Every guest whose Pool has Burst overflow off goes back to its home once its turns out there end. Its worker,
+    offered nobody new (`bases`), then empties and goes by the usual cooldown."""
+    for bot, runner_id in c.execute(
+        "SELECT g.bot,g.runner_id FROM burst_guests g JOIN bot_pools b ON b.bot=g.bot "
+        "JOIN compute_pools p ON p.id=b.pool_id WHERE p.burst_enabled=0 AND g.return_pending IN ('',?)",
+        (STICKY,),
+    ).fetchall():
+        send_home(c, runner_id, bot, "pool_off")
+
+
+def worker_off(c: Connection, key: str) -> bool:
+    """Whether overflow computer `key` has nobody left to lend it to: overflow is off for the company, or for the Pool
+    that borrowed it."""
+    return not autoscale(c) or bool(
+        c.execute(
+            "SELECT 1 FROM cloud_machine_pools b JOIN compute_pools p ON p.id=b.pool_id "
+            "WHERE b.bot=? AND p.burst_enabled=0",
+            (key,),
+        ).fetchone()
+    )
+
+
+def held_there(c: Connection, runner_id: str | None) -> bool:
+    """Whether a turn that ran on overflow computer `runner_id` still waits for a person to recover it: that disk may
+    hold the only copy of its changes."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id AND j.state='uncertain' "
+            "JOIN events e ON e.actor=? AND e.action='job.held' AND e.target=a.id "
+            "WHERE a.runner_id=? AND json_extract(e.detail,'$.burst') IS NOT NULL LIMIT 1",
+            (H.TICO_ACTOR, runner_id),
+        ).fetchone()
+    )
+
+
+def pushed(c: Connection, worker: Row) -> bool:
+    """Whether everything turns changed on stopped overflow computer `worker` is on GitHub. A borrowed turn publishes
+    its checkout before it reports complete. Any other turn is pushed after, so it counts only when the computer then
+    stayed up for the whole cooldown."""
+    from . import cloud_machines
+
+    machines: Any = cloud_machines
+    last = c.execute(
+        "SELECT max(coalesce(a.finished_at,a.created_at)) FROM attempts a WHERE a.runner_id=? "
+        "AND NOT (a.state='completed' AND coalesce(json_extract(a.wake,'$.burst'),0)=1) "
+        "AND (a.started_at IS NOT NULL OR a.writes>0 OR EXISTS "
+        "(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind='tool'))",
+        (worker["runner_id"],),
+    ).fetchone()[0]
+    if last is None:
+        return True
+    ended, stopped = machines.epoch(last), machines.epoch(worker["stopped_at"])
+    return ended is not None and stopped is not None and stopped - ended >= machines.BURST_COOLDOWN_S
+
+
+def removable(c: Connection, worker: Row, listed: Row | None) -> bool:
+    """Whether stopped overflow computer `worker` can be deleted for good: nobody left to lend it to, no guest or turn,
+    nothing waiting for recovery or not yet on GitHub, no launch under way, and HQ lists this same machine stopped with
+    nothing pending."""
+    from . import cloud_machines, cloud_machines_bases
+
+    machines: Any = cloud_machines
+    checkouts: Any = cloud_machines_bases
+    rid = worker["runner_id"]
+    return bool(
+        worker["burst_managed"]
+        and worker["state"] == "stopped"
+        and not worker["deleting"]
+        and not any(worker[at] is not None for at in ("burst_launch_at", "create_asked_at", "start_asked_at"))
+        and listed
+        and listed["id"] == worker["machine_id"]
+        and listed["state"] == "stopped"
+        and not listed.get("pending")
+        and worker_off(c, worker["bot"])
+        and not machines.burst_work(c, rid, include_settled=True)
+        and not held_there(c, rid)
+        and pushed(c, worker)
+        and not checkouts.unsaved(c, rid)
+    )
+
+
 def return_idle(c: Connection) -> None:
     """Sticky guests idle BURST_BOT_IDLE_S (no turn out, none queued, none finished there since) whose pool computer
     reports their checkout published go back to Base. One with commits only that computer has stays until they are
@@ -1063,9 +1145,12 @@ def _write_setting(c: Connection, store: "Store", actor: str, setting: str, enab
 def follow_pool(c: Connection, deps: "Deps", who: Identity, on: bool) -> None:
     """A Pool's Burst overflow was just turned `on` or off. On a self-hosted server linked to its company that switch is
     the whole choice: the company settings it needs go on with it, and off with the last Pool that had it, so no paid
-    machine outlives it. A hosted company keeps its settings apart from its Pools."""
+    machine outlives it. A hosted company keeps its settings apart from its Pools. Either way a Pool turned off gets its
+    own bots back."""
     from . import hybrid_cloud
 
+    if not on:
+        recall_off_pools(c)
     if not hybrid_cloud.linked(c, deps.settings):
         return
     if not on and c.execute("SELECT 1 FROM compute_pools WHERE burst_enabled=1").fetchone():
