@@ -29,10 +29,9 @@ def test_task_lanes_run_side_by_side_and_each_lane_stays_serial(api):
 
 
 def test_a_bot_uses_all_places_and_next_place_goes_to_the_bot_with_fewest(api):
-    machine = task_bot(api, lanes=True, capacity=2, others=("finance",))
+    machine = task_bot(api, lanes=True, capacity=5, others=("finance",))
     tasks = [new_task(api, title) for title in ("first", "second", "third", "fourth", "fifth")]
-    # No per-bot cap or permanently empty place: every short start may be used. Twice the two places is the claim
-    # bound, so four turns lease and the fifth task waits for a free place.
+    # No per-bot cap: one bot may use every place but the one kept for a person's message, and the fifth task waits.
     assert [claim(api, machine)["bot"] for _ in range(4)] == ["ops"] * 4
     assert claim(api, machine) is None
     assert get(api, "tasks/" + tasks[4]["id"])["waiting_for"] == "Waiting for a free turn on Test Mac"
@@ -43,7 +42,7 @@ def test_a_bot_uses_all_places_and_next_place_goes_to_the_bot_with_fewest(api):
         {
             "version": "test",
             "platform": "test",
-            "capacity": 8,
+            "capacity": 9,
             "readiness": {"ops": True, "finance": True},
             "capabilities": ["task_lanes_v2"],
         },
@@ -215,23 +214,23 @@ def _more_places(api, machine, capacity):
 def test_a_message_with_no_task_waiting_long_is_claimed_ahead_of_newer_task_work(api):
     """Nov 13: a bot at its limit left task-less messages queued 97+ minutes while newer task jobs took every freed
     turn, since a job with no task sorts last by rank. Past QUEUE_STARVE_S it goes first."""
-    machine = task_bot(api, lanes=True, capacity=1)
+    machine = task_bot(api, lanes=True, capacity=3)
     new_task(api, "first"), new_task(api, "second")
     assert [claim(api, machine)["bot"] for _ in range(2)] == ["ops"] * 2
     _bot_chat(api, "Did the export finish?", minutes_ago=97)
     third = new_task(api, "third")
     new_task(api, "fourth")
     assert claim(api, machine) is None  # at its limit
-    _more_places(api, machine, 2)  # a turn frees
+    _more_places(api, machine, 5)
     assert claim(api, machine)["lane"] == "main"
     assert claim(api, machine)["lane"] == "task:" + third["id"]
 
 
 def test_a_fresh_message_with_no_task_still_waits_behind_task_work(api):
-    machine = task_bot(api, lanes=True, capacity=1)
+    machine = task_bot(api, lanes=True, capacity=3)
     new_task(api, "first"), new_task(api, "second")
     assert [claim(api, machine)["bot"] for _ in range(2)] == ["ops"] * 2
     _bot_chat(api, "Did the export finish?")
     third = new_task(api, "third")
-    _more_places(api, machine, 2)
+    _more_places(api, machine, 5)
     assert claim(api, machine)["lane"] == "task:" + third["id"]
