@@ -60,6 +60,7 @@ const SHARED_GLOBALS = [
     message: 'Use decodePart or decodePartOrEmpty from @/lib/decode so malformed % escapes never throw URIError',
   },
 ];
+const FETCH_GLOBAL = { name: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' };
 const SHARED_SYNTAX = [
   {
     selector:
@@ -138,16 +139,9 @@ export default defineConfig(
   },
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: ['**/*.test.*', 'src/lib/decode.ts'],
+    ignores: ['**/*.test.*'],
     rules: {
       'no-restricted-globals': ['error', ...SHARED_GLOBALS],
-      'no-restricted-properties': ['error', ...SHARED_PROPS],
-      'no-restricted-syntax': ['error', ...SHARED_SYNTAX],
-    },
-  },
-  {
-    files: ['src/lib/decode.ts'],
-    rules: {
       'no-restricted-properties': ['error', ...SHARED_PROPS],
       'no-restricted-syntax': ['error', ...SHARED_SYNTAX],
     },
@@ -159,12 +153,12 @@ export default defineConfig(
   // No fetch and no inline query outside the server files.
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: [...SERVER_FILES, '**/*.test.*', 'src/lib/decode.ts'],
+    ignores: [...SERVER_FILES, '**/*.test.*'],
     rules: {
       'no-restricted-globals': [
         'error',
         ...SHARED_GLOBALS,
-        { name: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' },
+        FETCH_GLOBAL,
       ],
       'no-restricted-properties': [
         'error',
@@ -182,6 +176,12 @@ export default defineConfig(
         },
       ],
     },
+  },
+
+  // The decode helpers wrap decodeURIComponent, so only its ban is lifted here.
+  {
+    files: ['src/lib/decode.ts'],
+    rules: { 'no-restricted-globals': ['error', FETCH_GLOBAL] },
   },
 
   // The boundaries table.

@@ -63,7 +63,8 @@ def content_errors(added, contents, *, init_source=None, head_files=(), retired=
     2. A new SQL migration may not run `PRAGMA foreign_keys = OFF`: table rebuilds that disable foreign keys must use
        a Python migration with `FOREIGN_KEYS_OFF = True` and `FOREIGN_KEY_TABLES = (...)`.
     3. `CUTOVER_PREREQUISITES` and `FOREIGN_KEY_TABLES` in `backend/migrations/__init__.py` must reference real
-       migration versions/filenames so ordering prerequisites never silently miss.
+       migration versions/filenames so ordering prerequisites never silently miss. A prerequisite is the full name of
+       a file still in the directory: the loader opens it there.
     """
     found = []
     for path in sorted(migrations(added)):
@@ -88,7 +89,10 @@ def content_errors(added, contents, *, init_source=None, head_files=(), retired=
 
     if init_source is not None and head_files:
         bindings = _py_top_level_bindings(init_source)
-        known_files = {Path(p).name for p in head_files if NAME.fullmatch(p)} | set(retired)
+        disk_files = {Path(p).name for p in head_files if NAME.fullmatch(p)}
+        # retired.txt lists versions, which are file names without the extension.
+        present_files = {name for name in disk_files if Path(name).stem not in retired}
+        known_files = disk_files | set(retired)
         known_stems = {Path(name).stem for name in known_files}
         prereqs = bindings.get("CUTOVER_PREREQUISITES")
         if isinstance(prereqs, ast.Dict):
@@ -102,10 +106,10 @@ def content_errors(added, contents, *, init_source=None, head_files=(), retired=
                 if isinstance(val_node, (ast.Tuple, ast.List, ast.Set)):
                     for elt in val_node.elts:
                         if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                            if elt.value not in known_files and elt.value not in known_stems:
+                            if elt.value not in present_files:
                                 found.append(
                                     f"{DIRECTORY}/__init__.py: CUTOVER_PREREQUISITES prerequisite {elt.value!r} "
-                                    "does not match any migration file or retired.txt entry"
+                                    "is not the full name (with .sql or .py) of a migration file in the directory that is not retired"
                                 )
         fk_tables = bindings.get("FOREIGN_KEY_TABLES")
         if isinstance(fk_tables, ast.Dict):

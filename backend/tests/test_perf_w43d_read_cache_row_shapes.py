@@ -200,6 +200,12 @@ def test_prime_rejects_mismatched_row_shapes_and_scalars(api):
             read_cache.prime(c, "SELECT state FROM jobs WHERE id=?", {("k",): wide})
         with pytest.raises(ValueError, match="non-row value"):
             read_cache.prime(c, "SELECT state FROM jobs WHERE id=?", {("k",): "running"})
+        # A statement whose columns are not known still answers rows, never a bare value.
+        with pytest.raises(ValueError, match="non-row value"):
+            read_cache.prime(c, "SELECT * FROM jobs WHERE id=?", {("k",): "running"})
+        with pytest.raises(ValueError, match="non-row value"):
+            read_cache.prime_rows(c, "SELECT * FROM jobs WHERE id=?", {("k",): ["running"]})
+        read_cache.prime(c, "SELECT * FROM jobs WHERE id=?", {("k",): wide})
         with pytest.raises(ValueError, match="do not match SELECT columns"):
             read_cache.prime_rows(c, "SELECT value FROM registry_metadata WHERE key=?", {("k",): [wide]})
         # Projected rows, one_col, and same-width positional tuples are accepted.
