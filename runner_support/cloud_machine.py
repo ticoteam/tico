@@ -16,9 +16,11 @@ every machine made from the snapshot would be the same runner.
 
 `base` also installs the tools every bot's computer needs, so they are in the snapshot and no boot waits for them
 (`tools()`): Google Chrome stable (Chromium on any other architecture), the computer screen's Xvfb, x11vnc and matchbox
-(the runner starts them on :99 and up when the screen is on), fonts, and Node.js 22 or newer with npm. Anything else a
-bot needs it installs itself with sudo, and that stays on the machine's disk across stops (on the shared machine, for every
-member bot).
+(the runner starts them on :99 and up when the screen is on), fonts, Node.js 22 or newer with npm, and common CLI and
+build tools (`rg`, `fd`, `jq`, `gh`, `git-lfs`, `tmux`, `build-essential`, `sqlite3`, `ffmpeg`, `imagemagick`). It also
+writes `/etc/sysctl.d/90-tico-cloud.conf` to raise inotify/memory-map ceilings and unblock browser user-namespace
+sandboxes. Anything else a bot needs it installs itself with sudo, and that stays on the machine's disk across stops
+(on the shared machine, for every member bot).
 
 `boot` is that service, at every boot. Without the marker it does nothing, so it can never act on another computer.
 Not enrolled and both variables found: it moves the checkout to the server's release (`catch_up`: a saved image ships
@@ -74,13 +76,35 @@ UNIT_DIR = Path("/etc/systemd/system")
 # with a boot unit that still names `runner.cloud_machine` the machine cannot boot again, and Computers shows it as
 # starting through the old package until a runner's start moves the unit (move_at_start).
 ENTRY_FILE = Path("tico") / "boot-entry"
+SYSCTL_FILE = Path("sysctl.d") / "90-tico-cloud.conf"
+SYSCTL = Path("/etc") / SYSCTL_FILE
 APT = Path("/etc/apt")
 # The computer screen's programs (runner-rs/src/screen.rs, docs/install.md): the same packages, so one set of tools.
 DISPLAY_PACKAGES = ("xvfb", "x11vnc", "matchbox-window-manager")
-FONT_PACKAGES = ("fonts-liberation", "fonts-noto-color-emoji")
+FONT_PACKAGES = ("fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji", "fonts-dejavu-core")
+# Everyday CLI, archive, media and build tools baked into the base snapshot so fresh machines (especially overflow)
+# do not spend turns discovering missing tools or repeating apt-get installs.
+CLI_PACKAGES = (
+    "ripgrep",
+    "fd-find",
+    "jq",
+    "gh",
+    "git-lfs",
+    "tmux",
+    "build-essential",
+    "pkg-config",
+    "unzip",
+    "zip",
+    "sqlite3",
+    "ffmpeg",
+    "imagemagick",
+    "dnsutils",
+    "file",
+)
 NODE_MAJOR = 22
 CHROME_KEY_URL = "https://dl.google.com/linux/linux_signing_key.pub"
 NODE_KEY_URL = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+GH_KEY_URL = "https://cli.github.com/packages/githubcli-archive-keyring.gpg"
 JOBS = (
     "bot",
     "close-calls",
@@ -704,6 +728,25 @@ def sudoers_text(user: str) -> str:
     )
 
 
+def sysctl_path(etc: Path = Path("/etc")) -> Path:
+    return etc / SYSCTL_FILE
+
+
+def sysctl_text() -> str:
+    """Kernel limits for parallel coding agents and dev servers, plus unprivileged user namespaces for browser and
+    Electron sandboxes on Ubuntu AppArmor kernels. Applied with `sysctl -e -p` so kernels without the Ubuntu AppArmor
+    keys skip them cleanly."""
+    return (
+        "# Tico cloud machine (runner_support/cloud_machine.py base): raise watcher and memory-map limits for\n"
+        "# parallel coding agents and dev servers, and allow browser/Electron/Playwright user-namespace sandboxes.\n"
+        "fs.inotify.max_user_watches = 524288\n"
+        "fs.inotify.max_user_instances = 1024\n"
+        "vm.max_map_count = 1048576\n"
+        "kernel.apparmor_restrict_unprivileged_userns = 0\n"
+        "kernel.apparmor_restrict_unprivileged_unconfined = 0\n"
+    )
+
+
 def unit_text(m: Machine) -> str:
     return "\n".join(
         [
@@ -747,8 +790,9 @@ def browser_package(arch: str) -> str:
 
 
 def tool_files(arch: str, apt: Path = APT) -> dict[Path, str]:
-    """The apt sources for Node.js and (only where Google builds it) Chrome. Written only once their signing keys are on
-    disk: apt refuses a repository whose Signed-By key is missing, and the whole `apt-get update` with it."""
+    """The apt sources for Node.js, GitHub CLI and (only where Google builds it) Chrome. Written only once their
+    signing keys are on disk: apt refuses a repository whose Signed-By key is missing, and the whole `apt-get update`
+    with it."""
     sources, keyrings = apt / "sources.list.d", apt / "keyrings"
     files = {
         sources / "nodesource.sources": (
@@ -757,7 +801,14 @@ def tool_files(arch: str, apt: Path = APT) -> dict[Path, str]:
             "Suites: nodistro\n"
             "Components: main\n"
             f"Signed-By: {keyrings / 'nodesource.asc'}\n"
-        )
+        ),
+        sources / "github-cli.sources": (
+            "Types: deb\n"
+            "URIs: https://cli.github.com/packages\n"
+            "Suites: stable\n"
+            "Components: main\n"
+            f"Signed-By: {keyrings / 'githubcli-archive-keyring.gpg'}\n"
+        ),
     }
     if arch == "x86_64":
         files[sources / "google-chrome.sources"] = (
@@ -779,20 +830,36 @@ def tool_commands(arch: str, apt: Path = APT) -> list[tuple[str, list[str] | dic
     keyrings = apt / "keyrings"
     get = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get"]
     install = [*get, "install", "-y", "-q", "--no-install-recommends"]
-    keys = [("NodeSource's signing key", ["curl", "-fsSL", NODE_KEY_URL, "-o", str(keyrings / "nodesource.asc")])]
+    keys = [
+        ("NodeSource's signing key", ["curl", "-fsSL", NODE_KEY_URL, "-o", str(keyrings / "nodesource.asc")]),
+        (
+            "GitHub CLI's signing key",
+            ["curl", "-fsSL", GH_KEY_URL, "-o", str(keyrings / "githubcli-archive-keyring.gpg")],
+        ),
+    ]
     if arch == "x86_64":
         keys.insert(
             0, ("Google's signing key", ["curl", "-fsSL", CHROME_KEY_URL, "-o", str(keyrings / "google-chrome.asc")])
         )
-    packages = [browser_package(arch), *DISPLAY_PACKAGES, *FONT_PACKAGES, "nodejs"]
+    packages = [browser_package(arch), *DISPLAY_PACKAGES, *FONT_PACKAGES, *CLI_PACKAGES, "nodejs"]
+    sources_label = "the apt sources of NodeSource, GitHub CLI" + (" and Google" if arch == "x86_64" else "")
     return [
         ("the package lists", [*get, "update", "-qq"]),
         ("curl and ca-certificates", [*install, "ca-certificates", "curl"]),
         ("the apt keyring directory", ["install", "-d", "-m", "0755", str(keyrings)]),
         *keys,
-        ("the apt sources of NodeSource" + (" and Google" if arch == "x86_64" else ""), tool_files(arch, apt)),
+        (sources_label, tool_files(arch, apt)),
         ("the package lists with the new repositories", [*get, "update", "-qq"]),
         (" ".join(packages), [*install, *packages]),
+        # Debian/Ubuntu package fd-find installs `/usr/bin/fdfind`; expose `fd` when nothing already holds it.
+        (
+            "the fd symlink",
+            [
+                "sh",
+                "-c",
+                "test ! -x /usr/bin/fdfind || test -e /usr/local/bin/fd || ln -s /usr/bin/fdfind /usr/local/bin/fd",
+            ],
+        ),
         # boat's image ships Node 24 ahead of apt's 22 on PATH, so the check is a floor, not an exact match
         (
             f"Node.js {NODE_MAJOR} or newer",
@@ -805,9 +872,8 @@ def tool_commands(arch: str, apt: Path = APT) -> list[tuple[str, list[str] | dic
 def tools(m: Machine, *, arch: str, apt: Path = APT) -> None:
     """The tools every bot's computer needs, installed as root by `base` (see the module docstring). Node stays because
     the runner installs each harness its bots use (Claude Code, Codex, Pi, Gemini, Grok) with npm, even over a copy the
-    image left on PATH (runner-rs/src/harness_tools.rs, runner-rs/harnesses/*.toml). Nothing else is here: a bot that needs
-    ffmpeg or a toolchain installs it itself. A failed step refuses the base."""
-    m.say(f"installing the tools bots need: {browser_package(arch)}, Xvfb, Node.js {NODE_MAJOR} or newer")
+    image left on PATH (runner-rs/src/harness_tools.rs, runner-rs/harnesses/*.toml). A failed step refuses the base."""
+    m.say(f"installing the tools bots need: {browser_package(arch)}, Xvfb, Node.js {NODE_MAJOR} or newer, CLI tools")
     for what, argv in tool_commands(arch, apt):
         m.say(f"installing {what}")
         if isinstance(argv, dict):
@@ -892,6 +958,13 @@ def base(
         if m.as_user(*command).returncode:
             raise Refused(f"installing {what} failed (above)")
     tools(m, arch=arch or platform.machine(), apt=apt)
+    sysctl_file = sysctl_path(m.etc)
+    write_root_file(sysctl_file, sysctl_text(), 0o644)
+    done = m.system("sysctl", "-e", "-p", str(sysctl_file))
+    if done.returncode:
+        detail = (done.stderr or done.stdout or "").strip()
+        raise Refused(f"sysctl -e -p {sysctl_file} failed{f': {detail}' if detail else ''}")
+    m.say(f"applied cloud machine sysctl limits ({sysctl_file})")
     fd, tmp = tempfile.mkstemp(prefix="tico-sudoers.")
     with os.fdopen(fd, "w") as handle:
         handle.write(sudoers_text(m.user))

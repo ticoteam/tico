@@ -190,20 +190,24 @@ def test_tools_get_google_chrome_on_x86_64_and_chromium_elsewhere(tmp_path):
     install_arm = next(argv for _, argv in arm if "xvfb" in argv)
     assert "google-chrome-stable" in install_x86 and "chromium" not in install_x86
     assert "chromium" in install_arm and "google-chrome-stable" not in install_arm
-    shared = {*cm.DISPLAY_PACKAGES, *cm.FONT_PACKAGES, "nodejs"}
+    shared = {*cm.DISPLAY_PACKAGES, *cm.FONT_PACKAGES, *cm.CLI_PACKAGES, "nodejs"}
     assert shared <= set(install_x86) and shared <= set(install_arm)
-    assert "ffmpeg" not in install_x86 and "ffmpeg" not in install_arm
     assert any("google-chrome.asc" in " ".join(argv) for _, argv in x86)
     assert not any("google-chrome.asc" in " ".join(argv) for _, argv in arm)
+    assert any("githubcli-archive-keyring.gpg" in " ".join(argv) for _, argv in x86)
+    assert any("githubcli-archive-keyring.gpg" in " ".join(argv) for _, argv in arm)
+    assert any(what == "the fd symlink" for what, _ in x86)
 
 
 def test_tool_sources_add_google_only_on_x86_64(tmp_path):
     chrome = tmp_path / "sources.list.d" / "google-chrome.sources"
     node = tmp_path / "sources.list.d" / "nodesource.sources"
+    gh = tmp_path / "sources.list.d" / "github-cli.sources"
     x86, arm = cm.tool_files("x86_64", tmp_path), cm.tool_files("aarch64", tmp_path)
     assert "Architectures: amd64" in x86[chrome] and "https://dl.google.com/linux/chrome/deb/" in x86[chrome]
     assert chrome not in arm
     assert "node_22.x" in x86[node] and "node_22.x" in arm[node]
+    assert "https://cli.github.com/packages" in x86[gh] and "https://cli.github.com/packages" in arm[gh]
 
 
 @pytest.mark.parametrize("version, ok", [("24.21.0", True), ("22.0.0", True), ("21.7.3", False)])
@@ -255,14 +259,15 @@ def test_the_sources_are_written_only_once_their_keys_are_on_disk(machine, tmp_p
 
     m.run = run
     cm.tools(m, arch="x86_64", apt=apt)
-    both = ["google-chrome.sources", "nodesource.sources"]
-    assert seen == [("update", []), ("key", []), ("key", []), ("update", both)]
+    all_sources = ["github-cli.sources", "google-chrome.sources", "nodesource.sources"]
+    assert seen == [("update", []), ("key", []), ("key", []), ("key", []), ("update", all_sources)]
     steps = [what for what, _ in cm.tool_commands("x86_64", apt)]
     assert (
         steps.index("curl and ca-certificates")
         < steps.index("the apt keyring directory")
         < steps.index("NodeSource's signing key")
-        < steps.index("the apt sources of NodeSource and Google")
+        < steps.index("GitHub CLI's signing key")
+        < steps.index("the apt sources of NodeSource, GitHub CLI and Google")
         < steps.index("the package lists with the new repositories")
     )
 
@@ -273,9 +278,38 @@ def test_base_installs_the_tools_as_root_before_the_marker(machine, tmp_path):
     cm.base(m, release="0.5.7", sudoers=tmp_path / "sudoers", unit_dir=tmp_path / "units", apt=apt, arch="aarch64")
     installs = [i for i, c in enumerate(fake.calls) if "chromium" in c and "install" in c]
     assert installs and max(installs) < fake.calls.index(["loginctl", "enable-linger", "user"])
-    assert not fake.named("playwright") and not fake.named("ffmpeg") and not fake.named("google-chrome-stable")
+    assert not fake.named("playwright") and not fake.named("google-chrome-stable")
     assert (apt / "sources.list.d" / "nodesource.sources").exists()
+    assert (apt / "sources.list.d" / "github-cli.sources").exists()
     assert not (apt / "sources.list.d" / "google-chrome.sources").exists()
+    sysctl_file = cm.sysctl_path(machine.etc)
+    sysctl = sysctl_file.read_text()
+    assert oct(sysctl_file.stat().st_mode & 0o777) == "0o644"
+    assert "fs.inotify.max_user_watches = 524288" in sysctl
+    assert "vm.max_map_count = 1048576" in sysctl
+    assert "kernel.apparmor_restrict_unprivileged_userns = 0" in sysctl
+    assert ["sysctl", "-e", "-p", str(sysctl_file)] in fake.calls
+
+
+def test_a_failed_sysctl_refuses_the_base_and_writes_no_marker(machine, tmp_path):
+    m, fake = machine()
+
+    def run(command, **kw):
+        if command[:1] == ["sysctl"]:
+            return subprocess.CompletedProcess(command, 1, "", "sysctl: permission denied")
+        return fake(command, **kw)
+
+    m.run = run
+    with pytest.raises(cm.Refused, match="sysctl -e -p"):
+        cm.base(
+            m,
+            release="0.5.7",
+            sudoers=tmp_path / "sudoers",
+            unit_dir=tmp_path / "units",
+            apt=tmp_path / "apt",
+            arch="x86_64",
+        )
+    assert not cm.marker_path(machine.etc).exists() and not fake.named("loginctl")
 
 
 def test_a_failed_tool_step_refuses_the_base_and_writes_no_marker(machine, tmp_path):
