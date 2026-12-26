@@ -485,6 +485,7 @@ def _prime_health(c, tool_ids):
         return
     since, ids = _since(c), json.dumps(list(tool_ids))
     calls = {tid: [] for tid in tool_ids}
+    call_cols = ("credential_id", "status_code", "detail", "created_at")
     for row in c.execute(
         "SELECT x.credential_id, x.status_code, x.detail, x.created_at, x.tool_id FROM json_each(?) t "
         "JOIN tool_calls x ON x.rowid IN (SELECT y.rowid FROM tool_calls y WHERE y.tool_id=t.value "
@@ -492,7 +493,7 @@ def _prime_health(c, tool_ids):
         f"ORDER BY y.created_at DESC, y.id DESC LIMIT {CALLS_MAX}) ORDER BY x.created_at DESC, x.id DESC",
         (ids, since),
     ):
-        calls[row["tool_id"]].append(row)
+        calls[row["tool_id"]].append(read_cache.projected(row, call_cols))
     read_cache.prime_rows(c, CALLS_SQL, {(tid, since): found for tid, found in calls.items()})
     checks = {tid: [] for tid in tool_ids}
     for row in c.execute(

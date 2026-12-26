@@ -362,7 +362,7 @@ def prime_visible(c, rows):
             % ",".join("?" * len(part)),
             part,
         ):
-            versions[v["file_id"]].append(v)
+            versions[v["file_id"]].append(read_cache.projected(v, ("blob_id", "attempt_id")))
     read_cache.prime_rows(c, VERSIONS_SQL, {(fid,): found for fid, found in versions.items()})
     privacy.prime_blobs(c, {v["blob_id"] for found in versions.values() for v in found})
     privacy.prime_attempts(c, {v["attempt_id"] for found in versions.values() for v in found})

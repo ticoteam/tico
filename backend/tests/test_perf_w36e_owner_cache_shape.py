@@ -35,9 +35,16 @@ def _alerts(c, app_auth):
 
 
 def _health(c, _auth):
-    # Health's own prime (health_fleet._stuck): the statement with whole bot_config rows.
+    # Health's own prime (health_fleet._stuck): projects owner_id from whole bot_config rows.
     found = {row["bot"]: row for row in read_cache.configs(c)}
-    read_cache.prime(c, auth.OPERATOR_SQL, {(bot,): found.get(bot) for bot in (BOT, "ghost")})
+    read_cache.prime(
+        c,
+        auth.OPERATOR_SQL,
+        {
+            (bot,): read_cache.one_col("owner_id", found[bot]["owner_id"]) if bot in found else None
+            for bot in (BOT, "ghost")
+        },
+    )
 
 
 def _company(c, _auth):

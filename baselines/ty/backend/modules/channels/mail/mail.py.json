@@ -1,0 +1,73 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/mail/mail.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 50,
+        "endColumn": 55,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 16,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 39,
+        "endColumn": 46,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 8,
+        "endColumn": 15,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 51,
+        "endColumn": 56,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 13,
+        "endColumn": 20,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 46,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 20,
+        "endColumn": 25,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 33,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 48,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 28,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ]
+  }
+}

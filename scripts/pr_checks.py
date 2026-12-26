@@ -37,6 +37,38 @@ CHECK_ALSO = {
     "backend/views_machines.py": ("backend/tests/test_health.py",),
     # A replaced machine's stale enrollment code and its bot's reassignment reach enroll and assign through the API.
     "backend/execution_machines.py": ("backend/tests/test_cloud_machines_replace.py",),
+    # Guard tests whose inputs arrive through dynamic registration, policies, or cross-surface tables.
+    "backend/*routes*.py": (
+        "backend/tests/test_route_spellings.py",
+        "backend/tests/test_route_policy_completeness.py",
+        "backend/tests/test_openapi_v2.py",
+    ),
+    "backend/*_api.py": (
+        "backend/tests/test_route_spellings.py",
+        "backend/tests/test_route_policy_completeness.py",
+        "backend/tests/test_openapi_v2.py",
+    ),
+    "backend/api_routing.py": (
+        "backend/tests/test_route_spellings.py",
+        "backend/tests/test_route_policy_completeness.py",
+        "backend/tests/test_openapi_v2.py",
+    ),
+    "backend/api_answers/*.py": ("backend/tests/test_openapi_v2.py",),
+    "backend/app.py": (
+        "backend/tests/test_route_spellings.py",
+        "backend/tests/test_route_policy_completeness.py",
+    ),
+    "backend/outbound_http.py": ("backend/tests/test_gateway_user_agent.py",),
+    "backend/gateway*.py": ("backend/tests/test_gateway_user_agent.py",),
+    "clients/hubcli.py": ("backend/tests/test_hub_command_tree.py",),
+    "clients/commands/*.py": ("backend/tests/test_hub_command_tree.py",),
+    "runner-rs/src/hosts/*.rs": ("backend/tests/test_hub_command_tree.py",),
+    "templates/catalog/*": ("backend/tests/test_after_github_connect.py",),
+    "templates/catalog/*/*": ("backend/tests/test_after_github_connect.py",),
+    "backend/modules/demo/*": ("backend/tests/test_demo_coverage.py",),
+    "backend/modules/demo/*/*": ("backend/tests/test_demo_coverage.py",),
+    "backend/sql.py": ("backend/tests/test_sql_parity.py",),
+    "backend/task_delete.py": ("backend/tests/test_task_delete.py",),
 }
 
 
@@ -64,6 +96,7 @@ UPGRADE_TESTS = (
     "backend/tests/test_schema_baseline.py",  # the upgraded floor matches a new database
     "backend/tests/test_upgrade.py",  # foreign and empty files, and the journey's seeded rows
     "backend/tests/test_upgrade_boot.py",  # the floor through create_app and backend.boot
+    "backend/tests/test_task_delete.py",  # every foreign key to tasks is classified in task deletion (L51, #5689)
 )
 # Guard tests check a repository-wide invariant through a path the map cannot follow, so a change that can break one
 # names it directly, and it runs in a light plan too (level 0, like UPGRADE_TESTS). On Nov 13 main went red

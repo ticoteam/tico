@@ -7,12 +7,6 @@
         "startColumn": 107,
         "endColumn": 111,
         "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 47,
-        "endColumn": 85,
-        "lineCount": 1
       }
     ]
   }

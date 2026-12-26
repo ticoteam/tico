@@ -31,3 +31,10 @@ strip = true
 
 [build-dependencies]
 sha2 = "0.10"
+
+[lints.clippy]
+await_holding_lock = "deny"
+dbg_macro = "deny"
+let_underscore_future = "deny"
+todo = "deny"
+unimplemented = "deny"

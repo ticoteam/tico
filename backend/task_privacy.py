@@ -1955,12 +1955,14 @@ def _prime_blob_links(c, bids):
             f"WHERE poster_blob_id IN ({marks}) OR thumb_blob_id IN ({marks}) OR preview_html_blob_id IN ({marks})",
             part * 3,
         ):
+            parent_row = read_cache.one_col("blob_id", row["blob_id"])
             for bid in {row["poster_blob_id"], row["thumb_blob_id"], row["preview_html_blob_id"]} & wanted:
-                parents[bid].append(row)
+                parents[bid].append(parent_row)
             parent_ids.add(row["blob_id"])
         for row in c.execute(f"SELECT task_id,blob_id FROM task_assets WHERE blob_id IN ({marks})", part):
-            tasks[row["blob_id"]].append(row)
+            tasks[row["blob_id"]].append(read_cache.one_col("task_id", row["task_id"]))
             task_ids.add(row["task_id"])
+        file_cols = ("task_id", "scope", "attempt_id")
         for row in c.execute(
             "SELECT f.task_id,f.scope,v.attempt_id,v.blob_id,v.poster_blob_id,v.thumb_blob_id,v.preview_html_blob_id "
             "FROM bot_files f JOIN bot_file_versions v ON v.file_id=f.id "
@@ -1968,13 +1970,14 @@ def _prime_blob_links(c, bids):
             f"OR v.thumb_blob_id IN ({marks}) OR v.preview_html_blob_id IN ({marks})",
             part * 4,
         ):
+            file_row = read_cache.projected(row, file_cols)
             for bid in {
                 row["blob_id"],
                 row["poster_blob_id"],
                 row["thumb_blob_id"],
                 row["preview_html_blob_id"],
             } & wanted:
-                files[bid].append(row)
+                files[bid].append(file_row)
             if row["task_id"]:
                 task_ids.add(row["task_id"])
             if row["scope"].startswith("task:"):

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { ApiError } from '@/api/client';
 import { directoryQuery, useActorIdentity, useFace, useWorking } from '@/data';
 import { filtersOf, flowQuery, inOrder, isFiltered, loadListTools, loadMore, needsYouRows, pipelinesQuery, pipelineTasksQuery, sortOf, stageCount, stagePriorityQuery, taskHitsQuery, useNeedsYou, useNeedsYouDrawn, useStageSort, validateTasksSearch, waitsOnMe, yoursFirst, type FlowItem, type TaskItem } from '@/features/tasks/routing';
@@ -27,8 +28,8 @@ import { loadTask } from './routing';
    Each notes the rows it draws (lib noteList) for the row below once the open task is answered, and its title is a
    switcher to another list. Rows are the tasks' own links: a press on one opens it in place (router.tsx). */
 
-const ListToolItems = lazy(() => loadListTools().then((m) => ({ default: m.ListToolItems })));
-const ListFind = lazy(() => loadListTools().then((m) => ({ default: m.ListFind })));
+const ListToolItems = lazyRetry(() => loadListTools().then((m) => ({ default: m.ListToolItems })));
+const ListFind = lazyRetry(() => loadListTools().then((m) => ({ default: m.ListFind })));
 
 const SEARCH = 'search:';
 const ROWS = 'rows:';

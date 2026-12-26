@@ -44,9 +44,12 @@ os.environ.update(
 # A test process builds an app per test: every one after the first reuses the route analysis, field validators and
 # path regexes the first built (backend/tests/app_build.py). It is installed before anything imports a router, since
 # routes are built at import. Tests only: a server builds one app, and production never patches FastAPI.
+from backend import read_cache  # noqa: E402
 from backend.tests import app_build  # noqa: E402
 
 app_build.install()
+# Enforce read_cache.prime/prime_rows row shapes against SELECT projections in tests without adding production overhead.
+read_cache._CHECK_SHAPES = True
 
 import re  # noqa: E402
 import pytest  # noqa: E402

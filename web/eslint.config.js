@@ -18,13 +18,48 @@ const SHARED = [
   // first load carries only the routing files, so a page's code comes with its route.
   { regex: '^@/features/[^/]+/(?!exports$|routing$|pages$)', message: 'Use a feature only through its exports.ts, routing.ts or pages.ts' },
 ];
+const SHARED_PATHS = [
+  {
+    name: 'react',
+    importNames: ['lazy'],
+    message: 'Use lazyRetry from @/kit/lazyRetry so chunk-load errors after a deploy recover instead of breaking the page',
+  },
+];
+const banPatterns = (...rules) => ({
+  'no-restricted-imports': [
+    'error',
+    {
+      patterns: [...SHARED, ...rules.map(([regex, message]) => ({ regex, message }))],
+    },
+  ],
+});
 const ban = (...rules) => ({
-  'no-restricted-imports': ['error', { patterns: [...SHARED, ...rules.map(([regex, message]) => ({ regex, message }))] }],
+  'no-restricted-imports': [
+    'error',
+    {
+      paths: SHARED_PATHS,
+      patterns: [...SHARED, ...rules.map(([regex, message]) => ({ regex, message }))],
+    },
+  ],
 });
 
 const NO = (area, why) => [`^@/${area}(/|$)`, why];
+const KIT_BANS = [
+  ...['data', 'api', 'actions', 'features', 'live', 'shell', 'tico', 'routes'].map((a) => NO(a, 'The kit draws; it knows no data or app')),
+  ['^@tanstack/react-router(/|$)', 'The kit links through kit/Link; main.tsx gives it the router'],
+];
 
-// Shared UI/data guardrails spread into every block that sets no-restricted-syntax/properties (flat config replaces per block).
+// Shared globals/syntax/properties spread into every block that configures the same rule (flat config replaces per block).
+const SHARED_GLOBALS = [
+  {
+    name: 'decodeURIComponent',
+    message: 'Use decodePart or decodePartOrEmpty from @/lib/decode so malformed % escapes never throw URIError',
+  },
+  {
+    name: 'decodeURI',
+    message: 'Use decodePart or decodePartOrEmpty from @/lib/decode so malformed % escapes never throw URIError',
+  },
+];
 const SHARED_SYNTAX = [
   {
     selector:
@@ -41,6 +76,11 @@ const SHARED_PROPS = [
     object: 'navigator',
     property: 'clipboard',
     message: 'Use copyText from @/lib/clipboard so unavailable or refused clipboard writes never throw',
+  },
+  {
+    object: 'React',
+    property: 'lazy',
+    message: 'Use lazyRetry from @/kit/lazyRetry so chunk-load errors after a deploy recover instead of breaking the page',
   },
 ];
 
@@ -79,6 +119,7 @@ export default defineConfig(
       '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: { attributes: false } }],
       '@typescript-eslint/restrict-plus-operands': 'error',
       '@typescript-eslint/return-await': ['error', 'error-handling-correctness-only'],
+      '@typescript-eslint/switch-exhaustiveness-check': ['error', { considerDefaultExhaustiveForUnions: true }],
     },
   },
   // Type-aware async bug rules on TypeScript tests.
@@ -97,7 +138,15 @@ export default defineConfig(
   },
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: ['**/*.test.*'],
+    ignores: ['**/*.test.*', 'src/lib/decode.ts'],
+    rules: {
+      'no-restricted-globals': ['error', ...SHARED_GLOBALS],
+      'no-restricted-properties': ['error', ...SHARED_PROPS],
+      'no-restricted-syntax': ['error', ...SHARED_SYNTAX],
+    },
+  },
+  {
+    files: ['src/lib/decode.ts'],
     rules: {
       'no-restricted-properties': ['error', ...SHARED_PROPS],
       'no-restricted-syntax': ['error', ...SHARED_SYNTAX],
@@ -110,9 +159,13 @@ export default defineConfig(
   // No fetch and no inline query outside the server files.
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: [...SERVER_FILES, '**/*.test.*'],
+    ignores: [...SERVER_FILES, '**/*.test.*', 'src/lib/decode.ts'],
     rules: {
-      'no-restricted-globals': ['error', { name: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' }],
+      'no-restricted-globals': [
+        'error',
+        ...SHARED_GLOBALS,
+        { name: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' },
+      ],
       'no-restricted-properties': [
         'error',
         ...SHARED_PROPS,
@@ -149,10 +202,7 @@ export default defineConfig(
   },
   {
     files: ['src/kit/**'],
-    rules: ban(
-      ...['data', 'api', 'actions', 'features', 'live', 'shell', 'tico', 'routes'].map((a) => NO(a, 'The kit draws; it knows no data or app')),
-      ['^@tanstack/react-router(/|$)', 'The kit links through kit/Link; main.tsx gives it the router'],
-    ),
+    rules: ban(...KIT_BANS),
   },
   {
     // The screen parts every page shares: kit, data, live, actions and motion below them, never a route or a feature.
@@ -175,5 +225,9 @@ export default defineConfig(
   {
     files: ['src/lib/**'],
     rules: ban(['^@/(?!lib/)', 'lib/ imports only lib/'], ['^react(-dom)?(/|$)', 'lib/ is plain functions, no React']),
+  },
+  {
+    files: ['src/kit/lazyRetry.ts'],
+    rules: banPatterns(...KIT_BANS),
   },
 );

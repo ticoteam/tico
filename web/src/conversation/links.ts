@@ -1,5 +1,5 @@
 import type { IconName } from '@/kit/Icon';
-import { decodePart } from '@/lib/decode';
+import { decodePart, decodePartOrEmpty } from '@/lib/decode';
 import { newAddressFor } from '@/oldAddress/map';
 
 /* What an address in a message points at, read from the address alone (thread-content.html, "What is in a thread"):
@@ -139,15 +139,6 @@ export function withFileRefs(text: string): string {
 /** The words a chip shows for words that are only an address or a ref: nothing to keep. */
 export const isRawWords = (words: string, href: string) => words === href || /^(page:)?file-[0-9a-f]{12,40}(@\d+)?$/.test(words) || /^https?:\/\//.test(words);
 
-/** A path part decoded, or '' when its escape is malformed (it names nothing). */
-function decoded(part: string): string {
-  try {
-    return decodeURIComponent(part);
-  } catch {
-    return '';
-  }
-}
-
 /** The task one address links to (`/tasks/<pipeline>/<n>`, `/task/<id>`, `/flow/<n>`, an old `#/task/…`), by its
     number or id (the route's task reference); null for any other address. */
 export function taskRefOf(href: string, origin: string): string | null {
@@ -156,5 +147,5 @@ export function taskRefOf(href: string, origin: string): string | null {
   const [, kind, a = '', b = ''] = /^\/(tasks|task|flow)\/([^/]+)(?:\/([^/]+))?/.exec(new URL(p.to, 'http://app').pathname) ?? [];
   // the pipeline's editor (`/tasks/<pipeline>/edit`) is no task
   if (kind === 'tasks' && b === 'edit') return null;
-  return decoded(kind === 'tasks' ? b : a) || null;
+  return decodePartOrEmpty(kind === 'tasks' ? b : a) || null;
 }

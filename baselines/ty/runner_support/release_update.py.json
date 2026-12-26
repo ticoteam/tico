@@ -3,9 +3,9 @@
   "files": {
     "runner_support/release_update.py": [
       {
-        "rule": "no-matching-overload",
-        "startColumn": 19,
-        "endColumn": 41,
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 78,
+        "endColumn": 81,
         "lineCount": 1
       }
     ]

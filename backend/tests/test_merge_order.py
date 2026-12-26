@@ -396,7 +396,7 @@ def test_every_task_command_the_cli_parses_reaches_the_remote_api(monkeypatch, t
             except APIError as e:
                 if e.code == "unsupported":
                     unsupported.append(" ".join(argv[1:]))
-            except (SystemExit, Exception):  # a placeholder the command cannot use: not a routing gap
+            except (SystemExit, Exception):  # noqa: BLE001, S110 - a placeholder the command cannot use: not a routing gap
                 pass
     assert unsupported == []
 

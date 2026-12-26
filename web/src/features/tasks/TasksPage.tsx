@@ -1,6 +1,7 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
-import { lazy, Suspense, useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Suspense, useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { useAction } from '@/actions';
 import { meQuery } from '@/data';
 import { lineFor, TaskSend } from '@/features/task/exports';
@@ -27,7 +28,7 @@ import { FilterMenu } from './FilterMenu';
 import { SelectBar, StageMenu } from './many';
 import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
-const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
+const TasksEditorPanel = lazyRetry(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 
 /** The editor's place while its code loads, so the board beside it is drawn once, at the width it keeps. No Panel of its
     own: that would take the focus, and the editor could not give it back to what opened it. */

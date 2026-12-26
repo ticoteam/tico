@@ -50,3 +50,10 @@ strip = true
 opt-level = 3
 # Unwind, not abort: a bug in one turn ends that turn's task (saved as interrupted), not the runner and every turn.
 panic = "unwind"
+
+[lints.clippy]
+await_holding_lock = "deny"
+dbg_macro = "deny"
+let_underscore_future = "deny"
+todo = "deny"
+unimplemented = "deny"

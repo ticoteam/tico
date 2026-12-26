@@ -860,6 +860,7 @@ SLIM_TASK_COLUMNS = (
     "id,owner_id,requester_id,status,conversation_id,private,readers,"
     "pipeline_id,stage_id,assignee_id,version,created_at,live_meeting_id"
 )
+SLIM_TASK_COL_NAMES = tuple(SLIM_TASK_COLUMNS.split(","))
 SLIM_TASK_SQL = f"SELECT {SLIM_TASK_COLUMNS} FROM tasks WHERE id=?"
 
 # task_engine.task()'s reads, word for word, so `prime` can seed them.
@@ -882,7 +883,9 @@ _TASK_READS = (
 
 def prime_slim_tasks(conn: "sqlite3.Connection", rows: Iterable[Any]) -> None:
     """Seed SLIM_TASK_SQL in this snapshot without putting partial rows into SELECT * caches."""
-    read_cache.prime(conn, SLIM_TASK_SQL, {(str(row["id"]),): row for row in rows})
+    read_cache.prime(
+        conn, SLIM_TASK_SQL, {(str(row["id"]),): read_cache.projected(row, SLIM_TASK_COL_NAMES) for row in rows}
+    )
 
 
 def _engine_task(conn: "sqlite3.Connection", raw: Any) -> Row | None:

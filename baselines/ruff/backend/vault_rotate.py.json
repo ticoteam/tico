@@ -1,0 +1,5 @@
+{
+  "backend/vault_rotate.py": {
+    "S112": 2
+  }
+}

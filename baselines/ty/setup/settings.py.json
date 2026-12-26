@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "setup/settings.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 11,
+        "endColumn": 17,
+        "lineCount": 1
+      }
+    ]
+  }
+}

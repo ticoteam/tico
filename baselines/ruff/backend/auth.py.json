@@ -1,0 +1,5 @@
+{
+  "backend/auth.py": {
+    "RUF012": 1
+  }
+}

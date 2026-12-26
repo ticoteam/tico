@@ -166,7 +166,6 @@ def _assigned_rows(c: Any, slugs: Any) -> dict[tuple[Any], dict[str, Any] | None
                 "runner_id": row["runner_id"],
                 "generation": row["generation"],
                 **{k: computer[k] for k in V.RUNNER_FIELDS},
-                "bot": row["bot"],
             }
     return {(s,): found.get(s) for s in slugs}
 

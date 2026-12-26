@@ -506,9 +506,83 @@ def render(document):
     return json.dumps(document, indent=2, sort_keys=False) + "\n"
 
 
+# Route families whose every served route must be documented in OpenAPI v2 (no silent undocumented /api/v2 routes;
+# PR #6326 caught an undocumented threads dry-run endpoint only at release validation).
+DOCUMENTED_AREAS = (
+    "/api/v2/threads",
+    "/api/v2/calls",
+    "/api/v2/slack/links",
+    "/api/v2/uploads/threads",
+    "/api/v2/messages/{message_id}",
+    "/api/v2/rule-holds",
+)
+
+
+def contract_problems(app, document):
+    """Fast structural contract checks over the built app and OpenAPI v2 document. Runs in `--check` on every PR."""
+    problems = []
+    ids = [op["operationId"] for ops in document["paths"].values() for op in ops.values()]
+    seen_ids = set()
+    for op_id in ids:
+        if op_id in seen_ids:
+            problems.append(f"duplicate operationId: {op_id}")
+        seen_ids.add(op_id)
+        if not re.fullmatch(r"[a-z][A-Za-z0-9]+", op_id):
+            problems.append(f"operationId must be lowerCamelCase: {op_id}")
+    for path, ops in document["paths"].items():
+        for method, op in ops.items():
+            params = [(p["name"], p["in"]) for p in op.get("parameters", [])]
+            if len(params) != len(set(params)):
+                problems.append(f"duplicate parameter on {method.upper()} {path}")
+            if path.startswith("/api/v2/") and method in WRITE_METHODS:
+                if "Idempotency-Key" not in [p["name"] for p in op.get("parameters", [])]:
+                    problems.append(f"write operation missing Idempotency-Key header: {method.upper()} {path}")
+    rendered = render(document)
+    if "#/$defs/" in rendered:
+        problems.append("rendered OpenAPI document contains raw #/$defs/ reference")
+    tagged = {tag for ops in document["paths"].values() for op in ops.values() for tag in op["tags"]}
+    if tagged != set(TAGS):
+        extra = sorted(tagged - set(TAGS))
+        missing = sorted(set(TAGS) - tagged)
+        if extra:
+            problems.append(f"unknown OpenAPI tag(s): {', '.join(extra)}")
+        if missing:
+            problems.append(f"unused TAGS entry(s): {', '.join(missing)}")
+    schemas = document["components"]["schemas"]
+    dangling = sorted(
+        {ref_name for ref_name in re.findall(r"#/components/schemas/(\w+)", rendered) if ref_name not in schemas}
+    )
+    if dangling:
+        problems.append(f"dangling schema ref(s): {', '.join(dangling)}")
+    stable = {(m, p) for p, m, *_ in operations(app)}
+    served_routes = set()
+    for route in app.routes:
+        rpath = re.sub(r"\{(\w+):path\}", r"{\1}", getattr(route, "path", ""))
+        if rpath.startswith(DOCUMENTED_AREAS):
+            served_routes |= {
+                (m.lower(), rpath) for m in getattr(route, "methods", None) or () if m not in ("HEAD", "OPTIONS")
+            }
+    documented = {(m, p) for m, p in stable if p.startswith(DOCUMENTED_AREAS)}
+    undocumented = sorted(served_routes - documented)
+    if undocumented:
+        listed = ", ".join(f"{m.upper()} {p}" for m, p in undocumented)
+        problems.append(f"served route(s) missing api_v2(...) declaration: {listed}")
+    return problems
+
+
 def determinism_problem():
-    """None when two generations give the same bytes, else the reason they do not (the static PR job runs this)."""
-    first = render(generate())
+    """None when two generations give the same bytes and pass contract checks, else the reason they do not."""
+    import tempfile
+    from .app import create_app
+    from .config import Settings
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = create_app(Settings(db_path=Path(tmp) / "hub.db"))
+        first_doc = spec(app)
+        problems = contract_problems(app, first_doc)
+        if problems:
+            return "; ".join(problems)
+        first = render(first_doc)
     if render(generate()) != first:
         return "the API spec differs between two generations of the same code: something in it is not deterministic"
     return None
