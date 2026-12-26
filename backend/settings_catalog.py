@@ -87,6 +87,7 @@ class Setting:
     why: str = ""  # person-only: the one-line reason
     confirm_when: tuple = ()  # ((dotted body place, values), ...): a direct entry whose body holds one is `when_held`
     when_held: str = "confirm"
+    target_card: str = ""  # the control’s link when a target is named, with its id in braces
 
     @property
     def target(self):
@@ -167,8 +168,14 @@ def link_for(e, base="", target=None):
     the server's public URL `base` in front when there is one."""
     from urllib.parse import quote
 
-    bot = (target or {}).get("bot")
-    card = f"#/bot/{quote(str(bot), safe='')}/settings" if e.where == AGENT_PAGE and bot else e.card
+    target = target or {}
+    bot = target.get("bot")
+    if e.target_card and (value := target.get(e.target)):
+        card = e.target_card.format(**{e.target: quote(str(value), safe="")})
+    elif e.where == AGENT_PAGE and bot:
+        card = f"#/bot/{quote(str(bot), safe='')}/settings"
+    else:
+        card = e.card
     return (base.rstrip("/") + "/" + card) if base else card
 
 

@@ -179,6 +179,7 @@ export function PickLine({
   onPick,
   trail,
   face,
+  disabled,
 }: {
   label: string;
   options: readonly SelectOption[];
@@ -193,6 +194,7 @@ export function PickLine({
   trail?: ReactNode;
   /** Before the value: the face of who it names (Reports to, t-settings). */
   face?: ReactNode;
+  disabled?: boolean;
 }) {
   const save = useAction(action ?? '');
   const words = options.find((o) => o.value === value)?.label ?? shown;
@@ -222,6 +224,7 @@ export function PickLine({
           options={options}
           value={value || null}
           placeholder={shown}
+          disabled={disabled}
           onValueChange={(v) => v !== value && pick(v)}
         />
       </span>

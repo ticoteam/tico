@@ -123,7 +123,7 @@ function settingsAddress(tab: string, card: string, q: URLSearchParams): string 
   if (!section) return '/settings'; // the old app opened General for a name it did not know
   if (section === 'limits') return '/limits';
   const who = q.get('who');
-  if (section === 'providers') return at('/settings/providers', { open: q.get('open') });
+  if (section === 'providers' || section === 'computers') return at(`/settings/${section}`, { open: q.get('open') });
   return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who: who.startsWith('bot:') ? 'agents' : 'people' } : {});
 }
 
@@ -365,7 +365,7 @@ export const ROWS: readonly Row[] = [
   { page: 'Settings › storage', path: /^#\/settings\/storage$/, to: () => '/settings/general' },
   { page: 'Settings › System (Rules, Routines)', path: /^#\/settings\/(?:rules|routines)$/, to: () => SYSTEM_JOBS },
   { page: 'Settings › People', path: /^#\/settings\/people$/, to: () => '/settings/people' },
-  { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: () => '/settings/computers' },
+  { page: 'Settings › Computers', path: /^#\/settings\/computers$/, to: (_, q) => at('/settings/computers', { open: q.get('open') }) },
   { page: 'Subscriptions', path: /^#\/(?:settings\/)?subscriptions$/, to: (_, q) => at('/settings/providers', { open: q.get('open') }) },
   { page: "Strategy Owner's settings", path: /^#\/settings\/ceo$/, to: () => '/alignment' },
   // Every other Settings tab, and a card in it (backend/settings_entries.py writes these).

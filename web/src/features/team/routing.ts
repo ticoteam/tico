@@ -8,7 +8,7 @@ import { agentReposQuery, agentsQuery, computersQuery, dreamQuery, groupsQuery, 
 
 // What the routes, the shell and other features use before a teammate's page loads: the address check, the reads and
 // a teammate's address. No components here: the first load imports this file, and a page comes through exports.ts.
-export { agentsQuery, groupsQuery, computerStarts, machineLabel, computersQuery, openTasksQuery, ownerListQuery, pauseQuery, teammateAccessQuery, type AgentRow, type Computer, type OwnTask } from './queries';
+export { agentsQuery, groupsQuery, computerStarts, machineLabel, computersQuery, setComputerTurnLimit, openTasksQuery, ownerListQuery, pauseQuery, teammateAccessQuery, type AgentRow, type Computer, type OwnTask } from './queries';
 export { moveAgentWithFeedback } from './actions';
 export { teamSlug, whoHref, modelName, effortLabel, pickable, routeTo, startEffort } from './model';
 

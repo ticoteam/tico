@@ -1026,6 +1026,96 @@ describe('Settings › Agents › a computer', () => {
 });
 
 describe('Settings › Computers', () => {
+  it('keeps the saved turn limit when a pause is cancelled or refused', async () => {
+    serve((url) => {
+      if (url === '/api/v2/operations') return ok({ computers: [{ ...MACHINES[0], turns_at_once: 12, turn_limit: 12 }] });
+      if (url.endsWith('/turns-at-once')) return { status: 403, body: { error: { code: 'forbidden', detail: 'Only admins may pause it' } } };
+      return undefined;
+    });
+    show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
+    const limit = await screen.findByRole('combobox', { name: 'Turns at once' });
+    const pause = async () => {
+      fireEvent.click(limit);
+      const option = await screen.findByRole('option', { name: 'Pause' });
+      fireEvent.pointerDown(option, { pointerType: 'mouse' });
+      fireEvent.click(option);
+      return within(await screen.findByRole('alertdialog', { name: 'Pause this computer?' }));
+    };
+    fireEvent.click((await pause()).getByRole('button', { name: 'Cancel' }));
+    expect(sent.filter((r) => r.url.endsWith('/turns-at-once'))).toHaveLength(0);
+    fireEvent.click((await pause()).getByRole('button', { name: 'Pause' }));
+    expect(await screen.findByText('Only admins may pause it')).toBeTruthy();
+    expect(limit.textContent).toBe('12');
+  });
+
+  it('validates a custom limit, confirms pausing, and restores Automatic with its effective limit', async () => {
+    let saved: number | null = null;
+    const state = () => ({ turns_at_once: saved, turn_limit: saved ?? 8 });
+    serve((url, method) => {
+      if (url === '/api/v2/operations') return ok({ computers: [{ ...MACHINES[0], ...state() }] });
+      if (method === 'POST' && url.endsWith('/turns-at-once')) {
+        saved = (sent.at(-1)?.body as { turns_at_once: number | null }).turns_at_once;
+        return ok(state());
+      }
+      return undefined;
+    });
+    show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
+    const limit = await screen.findByRole('combobox', { name: 'Turns at once' });
+    const choose = async (label: string) => {
+      fireEvent.click(limit);
+      const option = await screen.findByRole('option', { name: label });
+      fireEvent.pointerDown(option, { pointerType: 'mouse' });
+      fireEvent.click(option);
+    };
+    const custom = async () => {
+      await choose('Set a limit');
+      return within(await screen.findByRole('dialog', { name: 'Turns at once' }));
+    };
+    const writeLimit = (dialog: ReturnType<typeof within>, value: string) => {
+      fireEvent.change(dialog.getByRole('spinbutton', { name: 'Limit' }), { target: { value } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    };
+    const dialog = await custom();
+    for (const invalid of ['0', '', '1.5', '257']) {
+      writeLimit(dialog, invalid);
+      expect(dialog.getByText('Enter 1 to 256')).toBeTruthy();
+      expect(sent.filter((r) => r.url.endsWith('/turns-at-once'))).toEqual([]);
+    }
+    writeLimit(dialog, '1');
+    await waitFor(() => expect(limit.textContent).toBe('1'));
+    writeLimit(await custom(), '256');
+    await waitFor(() => expect(limit.textContent).toBe('256'));
+
+    await choose('Pause');
+    const pause = within(await screen.findByRole('alertdialog', { name: 'Pause this computer?' }));
+    expect(pause.getByText(/Running turns finish.*including turns started by a person’s message/)).toBeTruthy();
+    fireEvent.click(pause.getByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(limit.textContent).toBe('Paused'));
+    const row = await screen.findByRole('link', { name: /^Shared One/ });
+    expect(within(row).getByText('Paused')).toBeTruthy();
+
+    await choose('Automatic');
+    await waitFor(() => expect(limit.textContent).toBe('Automatic (8)'));
+    expect(sent.filter((r) => r.url.endsWith('/turns-at-once')).map((r) => r.body)).toEqual([
+      { turns_at_once: 1 }, { turns_at_once: 256 }, { turns_at_once: 0 }, { turns_at_once: null },
+    ]);
+  });
+
+  it('reads a paused computer for a member without offering its turn limit editor', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:p1', role: 'member' });
+    serve((url) => {
+      if (url === '/api/v2/access') return { status: 403, body: {} };
+      if (url === '/api/v2/operations') return ok({ computers: [{ ...MACHINES[0], turns_at_once: 0, turn_limit: 0 }] });
+      return undefined;
+    });
+    show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
+    const row = await screen.findByRole('link', { name: /^Shared One/ });
+    expect(within(row).getByText('Paused')).toBeTruthy();
+    const panel = within(await screen.findByRole('complementary', { name: 'Shared One' }));
+    expect(panel.getAllByText('Paused')).toHaveLength(2);
+    expect(panel.queryByRole('combobox', { name: 'Turns at once' })).toBeNull();
+  });
+
   it('lists each active computer once with its reported kind, state, version and agent count @s1075', async () => {
     const computers = [
       { id: 'r1', label: 'Shared One', cloud_machine: { shared: true }, online: true, version: '0.0.9', bots: ['a1', 'b2'] },

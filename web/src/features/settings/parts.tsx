@@ -5,7 +5,6 @@ import { meQuery, useDirectory, useFace, type Actor, type Directory } from '@/da
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon, type IconName } from '@/kit/Icon';
-import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { accessQuery } from './queries';
 
@@ -103,29 +102,7 @@ export function Line({ label, target, children }: { label: string; target?: stri
   );
 }
 
-/** A label and a switch at the line's right edge; the whole line presses it. */
-export function SwitchLine({
-  label,
-  detail,
-  checked,
-  onChange,
-  target,
-  disabled,
-}: {
-  label: string;
-  detail?: string;
-  checked: boolean;
-  onChange: (on: boolean) => void;
-  target?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="fact set-sw" data-target={target}>
-      <Switch label={<span>{label}</span>} checked={checked} onCheckedChange={onChange} disabled={disabled} />
-      {detail && <span className="set-sw-detail">{detail}</span>}
-    </div>
-  );
-}
+export { SwitchLine } from '@/kit/Switch';
 
 /** A switch line's place while its answer is read: the same words, unseen, so it is exactly as tall. */
 export function PendingSwitch({ label, detail }: { label: string; detail?: string }) {

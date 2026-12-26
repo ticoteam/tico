@@ -678,6 +678,84 @@ test('settings: change the model a new agent uses; add a Cloud agent', async ({ 
   clean(page);
 });
 
+test('settings: change member permissions, computer turns and an agent fallback from a phone', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/settings/general', PHONE);
+  const search = async (q: string, name: string | RegExp) => {
+    if (!page.url().endsWith('/settings/general')) await page.goto(`${hub.url}/settings/general`);
+    await page.getByRole('textbox', { name: 'Search settings' }).fill(q);
+    await page.getByRole('link', { name, exact: true }).first().click();
+  };
+  const fits = async (element: Locator) => {
+    await expect(element).toBeVisible();
+    expect(await element.evaluate((el) => {
+      const { left, right } = el.getBoundingClientRect();
+      return left >= 0 && right <= window.innerWidth && el.scrollWidth <= el.clientWidth;
+    })).toBe(true);
+  };
+  const choose = async (label: string, option: string) => {
+    await page.getByRole('combobox', { name: label, exact: true }).click();
+    await page.getByRole('option', { name: option, exact: true }).click();
+  };
+
+  await search('add people', /^Can add people · Priya$/);
+  for (const setting of ['member-create-agents', 'member-add-people']) {
+    const line = target(page, `setting:${setting}`);
+    const control = line.getByRole('switch');
+    await fits(line);
+    const before = await control.getAttribute('aria-checked');
+    await control.click();
+    await expect(control).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true');
+    await page.reload();
+    await expect(control).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true');
+  }
+
+  await search('turns at once', /^Turns at once ·/);
+  const limit = page.getByRole('combobox', { name: 'Turns at once', exact: true });
+  await fits(target(page, 'setting:computer-turn-limit'));
+  const turnLimitWrites: unknown[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/turns-at-once')) turnLimitWrites.push(request.postDataJSON());
+  });
+  await choose('Turns at once', 'Set a limit');
+  const dialog = page.getByRole('dialog', { name: 'Turns at once' });
+  await dialog.getByRole('spinbutton', { name: 'Limit' }).fill('257');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog.getByText('Enter 1 to 256')).toBeVisible();
+  expect(turnLimitWrites).toEqual([]);
+  await dialog.getByRole('spinbutton', { name: 'Limit' }).fill('256');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(limit).toHaveText('256');
+  await choose('Turns at once', 'Pause');
+  const confirm = page.getByRole('alertdialog', { name: 'Pause this computer?' });
+  await expect(confirm.getByText(/Running turns finish.*including turns started by a person’s message/)).toBeVisible();
+  await confirm.getByRole('button', { name: 'Pause' }).click();
+  await expect(limit).toHaveText('Paused');
+  await page.reload();
+  await expect(limit).toHaveText('Paused');
+  await choose('Turns at once', 'Automatic');
+  await expect(limit).toHaveText(/Automatic \(\d+\)/);
+  expect(turnLimitWrites).toEqual([{ turns_at_once: 256 }, { turns_at_once: 0 }, { turns_at_once: null }]);
+
+  const agent = await api<{ display_name: string }>(hub, 'bots/engineering-manager');
+  await search('fallback', `Fallback model · ${agent.display_name}`);
+  const fallback = page.getByRole('combobox', { name: 'Fallback model', exact: true });
+  await fits(target(page, 'setting:fallback-model'));
+  await choose('Fallback model', 'Choose a model');
+  const picker = page.getByRole('dialog', { name: 'Fallback model' });
+  await fits(picker);
+  const firstModel = picker.getByRole('radio').first();
+  await expect(firstModel).toBeVisible();
+  await firstModel.click();
+  await picker.getByRole('button', { name: 'Apply' }).click();
+  await expect.poll(async () => (await api<{ fallback: { model: string } | null }>(hub, 'bots/engineering-manager')).fallback?.model).toBeTruthy();
+  await page.reload();
+  await expect(fallback).not.toHaveText('Automatic');
+  await choose('Fallback model', 'Automatic');
+  await expect(fallback).toHaveText('Automatic');
+  await expect(page.getByText('Tico picks another provider that is signed in.')).toBeVisible();
+  clean(page);
+});
+
 test('settings: Remove lists the plan, its bot and the report that move; Restore moves the report back and names the bot', async ({ browser, hub }) => {
   // Priya connects a Claude plan the Engineering Lead runs on, and Omar reports to her.
   const plan = await fetch(`${hub.url}/api/v2/model-subscriptions`, {

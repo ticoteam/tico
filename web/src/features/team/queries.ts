@@ -2,6 +2,8 @@ import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { api, ApiError, operation, saved, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
+  BotDetail,
+  BotFallbackSetting,
   BotToolGuideList,
   BotToolGuideRow,
   BotDreamView,
@@ -15,6 +17,7 @@ import type {
   CloudAgentAdd,
   CloudAgentAdded,
   CloudAgentRequest,
+  ComputerTurnLimit,
   Problem,
   ScreenSession,
   Seat as ChartSeat,
@@ -37,7 +40,7 @@ const q = (params: Record<string, string | number>) =>
 const at = (s: string) => encodeURIComponent(s);
 /* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: the roster
    (/api/employees, /api/humans, /api/runs), an agent's memory, settings history, status line, own tool guides, task
-   tab lists, branches and copies, its definition, transitions, compact-at, control, archive, owners and credential;
+   tab lists, branches and copies, its definition, transitions, compact-at, fallback, control, archive, owners and credential;
    the add-agent and access-humans writes, the computers list, performance, restarts and logins; templates, Access and
    a person's Slack threads (no api_v2 mark on their routes). A browser frame is an image, read by fetch. */
 
@@ -465,11 +468,15 @@ export interface AccessPerson {
   role: 'owner' | 'admin' | 'member';
   removable?: boolean;
   left?: boolean;
+  create_bots?: boolean;
+  add_people?: boolean;
+  add_people_default?: boolean;
 }
 export interface Access {
   you: 'owner' | 'admin' | 'member';
   /** Whether this server makes Tico accounts, so a password can be made for a person. */
   account_password?: boolean;
+  rules?: { members_add_bots_and_keys?: boolean };
   people: AccessPerson[];
 }
 
@@ -508,6 +515,8 @@ export interface Computer {
   /** Whether this computer is an auto-managed overflow pool runner. */
   overflow?: boolean;
   restarting?: unknown;
+  turns_at_once?: number | null;
+  turn_limit?: number;
   screen_available?: boolean;
   /** Who may open its screen from the app: 'off', 'view' or 'control' (backend/screen.py listing). */
   screen?: string;
@@ -552,6 +561,18 @@ export const computersQuery = queryOptions({
   queryFn: async ({ signal }) =>
     ((await api.get<{ computers?: Computer[] }>('/api/v2/operations', { signal })).computers ?? []).filter((c) => !c.revoked_at),
 });
+
+export function setComputerTurnLimit(rid: string, limit: number | null) {
+  return write<ComputerTurnLimit>({
+    key: computersQuery.queryKey,
+    wait: true,
+    optimistic: (rows: Computer[] | undefined) => rows,
+    settle: (rows: Computer[] | undefined, updated) => rows?.map((row) => row.id === rid ? { ...row, ...updated } : row),
+    send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/turns-at-once', {
+      path: { rid }, body: { turns_at_once: limit },
+    }, { idempotencyKey }),
+  });
+}
 
 /** [t, cpu, cpuPeak, mem, memPeak, load, swap, diskFree, activeTurns] every 30 s while performance is on. */
 export type PerfPoint = [number, number, number, number, number, number, number, number, number];
@@ -884,12 +905,17 @@ export interface ModelPick {
 }
 
 /** A new model: a transition, applied at once, against the agent's computer generation and revision. */
-export function setAgentModel(slug: string, pick: ModelPick) {
+export async function setAgentModel(slug: string, pick: ModelPick) {
   const row = queryClient.getQueryData(agentsQuery.queryKey)?.find((r) => r.slug === slug);
   const effort = pick.effort ?? '';
-  return write({
-    key: agentsQuery.queryKey,
-    optimistic: patchRows(slug, { model: pick.model, resolved_model: pick.model, reasoning_effort: effort, model_source: 'bot', ...(pick.harness ? { harness: pick.harness } : {}) }),
+  const patch: Partial<AgentRow> = {
+    model: pick.model, resolved_model: pick.model, reasoning_effort: effort, model_source: 'bot',
+    ...(pick.harness ? { harness: pick.harness } : {}),
+  };
+  const detail = agentQuery(slug).queryKey;
+  const result = await write({
+    key: [agentsQuery.queryKey, detail],
+    optimistic: (cur: AgentRow[] | AgentDetail | undefined) => Array.isArray(cur) ? patchRows(slug, patch)(cur) : cur,
     send: (idempotencyKey) =>
       api.post<{ id: string }>(
         `/api/v2/bots/${at(slug)}/transitions`,
@@ -903,6 +929,31 @@ export function setAgentModel(slug: string, pick: ModelPick) {
         },
         { idempotencyKey },
       ),
+  });
+  // The next setting can use the revision from this read as soon as the model picker closes.
+  await queryClient.refetchQueries({ queryKey: detail, exact: true, type: 'active' }, { cancelRefetch: false });
+  return result;
+}
+
+type FallbackSaved = { fallback: BotFallbackSetting | null; revision: number };
+
+export type FallbackPick = Pick<BotFallbackSetting, 'harness' | 'model' | 'compact_at'> & { effort?: string };
+
+export function setAgentFallback(slug: string, fallback: FallbackPick | null, revision: number) {
+  return write<FallbackSaved>({
+    key: [agentQuery(slug).queryKey, agentsQuery.queryKey],
+    wait: true,
+    optimistic: (current: BotDetail | AgentRow[] | undefined) => current,
+    settle: (current: BotDetail | AgentRow[] | undefined, updated) => {
+      if (Array.isArray(current)) {
+        return current.map((row) => row.slug === slug && (row.revision ?? 0) < updated.revision
+          ? { ...row, revision: updated.revision } : row);
+      }
+      return current && (current.revision ?? 0) <= updated.revision ? { ...current, ...updated } : current;
+    },
+    send: (idempotencyKey) => api.post<FallbackSaved>(
+      `/api/v2/bots/${at(slug)}/fallback`, { fallback, expected_revision: revision }, { idempotencyKey },
+    ),
   });
 }
 
@@ -1020,6 +1071,21 @@ export function setPersonRole(person: string, role: 'member' | 'admin') {
     optimistic: (a: Access | null | undefined) => (a ? { ...a, people: a.people.map((p) => (p.id === person ? { ...p, role } : p)) } : a),
     send: (idempotencyKey) => api.post(`/api/v2/access/humans/${at(person)}`, { role }, { idempotencyKey }),
   });
+}
+
+export async function setMemberPermission(person: string, field: 'create_bots' | 'add_people', enabled: boolean) {
+  await write({
+    key: accessQuery.queryKey,
+    wait: true,
+    optimistic: (a: Access | null | undefined) => a && {
+      ...a,
+      people: a.people.map((p) => p.id === person ? {
+        ...p, [field]: enabled, ...(field === 'add_people' && { add_people_default: false }),
+      } : p),
+    },
+    send: (idempotencyKey) => api.post(`/api/v2/access/humans/${at(person)}`, { [field]: enabled }, { idempotencyKey }),
+  });
+  void queryClient.invalidateQueries({ queryKey: ['settings', 'access'] });
 }
 
 export async function setPersonTitle(person: string, title: string) {

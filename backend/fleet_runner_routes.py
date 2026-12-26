@@ -615,6 +615,7 @@ after_go_live_router = api_routing.router()
         "Computers",
         "setComputerTurnsAtOnce",
         "Set the most turns a computer runs at once: null is automatic (its own capacity), 0 pauses it",
+        "ComputerTurnLimit",
     ),
 )
 def runner_turns_at_once(request: Request, rid: str, body: M.RunnerTurnsAtOnce, deps: Injected):

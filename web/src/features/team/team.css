@@ -397,7 +397,7 @@ html:not([data-layout="cards"]) .rec.is-col .widgets{padding-left:calc(var(--s-6
 html:not([data-layout="cards"]) .rec.is-col :is(.stage-head,.read){padding-left:calc(var(--s-6) + var(--s-1))}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec>div:not(.pcard){padding-left:var(--s-3)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts{padding-left:var(--s-2)}
-html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts .fact{grid-template-columns:132px minmax(0,1fr)}
+html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts .fact:not(.set-sw){grid-template-columns:132px minmax(0,1fr)}
 /* a task on its owner's column: no face; a long title wraps, its pills and age stay (mates.css .task.is-own) */
 html:not([data-layout="cards"]) .rec.is-col .task{height:auto;min-height:var(--row);grid-template-columns:16px minmax(0,1fr) auto 0 auto;grid-template-areas:none;padding:var(--s-1) var(--s-2) var(--s-1) 0;row-gap:0}
 html:not([data-layout="cards"]) .rec.is-col .task>*{grid-area:auto}
@@ -461,3 +461,14 @@ html:not([data-layout="cards"]) .rec.is-col :is(.wake-calm,.wake-none,.trigger-r
 .trigger-row{display:flex;align-items:center;gap:var(--s-2);padding-block:var(--s-1h);font-size:var(--t-sm);color:var(--muted)}
 .trigger-row .ico{width:var(--ico-sm);height:var(--ico-sm);flex:none;color:var(--faint)}
 .trigger-row b{font-weight:var(--w-strong);color:var(--ink-2)}
+
+.fallback-model :is(.fact-t,.dd>span){white-space:normal;overflow-wrap:anywhere}
+.fallback-model .dd{height:auto;min-height:var(--ctl-sm);padding-block:var(--s-1)}
+.fallback-model-note{display:grid;min-width:0;overflow-wrap:anywhere;gap:var(--s-1);padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+html[data-layout="cards"] .fallback-model .dd{min-height:var(--tap)}
+html[data-layout="cards"] .mp-fallback .seg.is-fill{flex-wrap:wrap}
+
+.facts .member-permissions .fact{grid-template-columns:minmax(0,1fr)}
+.member-permissions .set-sw .opt{display:grid;align-items:center;gap:var(--s-2);grid-template-columns:minmax(0,1fr) auto;justify-content:stretch;min-height:var(--ctl-sm)}
+html[data-layout="cards"] .member-permissions .set-sw .opt{min-height:var(--tap)}
+.member-permissions .set-sw-detail{margin-bottom:var(--s-1);color:var(--muted);font-size:var(--t-sm)}

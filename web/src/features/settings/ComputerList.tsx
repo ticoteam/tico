@@ -41,6 +41,7 @@ export function ComputerList({ open }: { open?: string }) {
           </div>
           {shown.map((c) => {
             const selected = opened?.id === c.id;
+            const state = computerState(c);
             const assignedCount = roster ? agentsOnComputer(c, roster).length : 0;
             const agentsLabel = !roster ? '—' : c.overflow ? `${assignedCount} visiting` : agentsWord(assignedCount);
             return (
@@ -57,7 +58,7 @@ export function ComputerList({ open }: { open?: string }) {
                 <span className="row-cell" title={computerKind(c)}>
                   {computerKind(c)}
                 </span>
-                <span className="row-cell computer-state">{computerState(c)}</span>
+                <span className="row-cell computer-state" title={state}>{state}</span>
                 <span className="row-cell" title={c.version || undefined}>{c.version || '—'}</span>
                 <span className="row-fig">{agentsLabel}</span>
                 <Icon name="panel" />

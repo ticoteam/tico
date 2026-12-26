@@ -5,6 +5,7 @@ import { configQuery, meQuery, selfHosted } from '@/data';
 import { ModulesSettings } from '@/features/modules/exports';
 import { IssueSyncSettings } from '@/features/sync/exports';
 import { AddAgentButton } from '@/features/team/exports';
+import { agentsQuery, computersQuery, machineLabel } from '@/features/team/routing';
 import { Empty } from '@/kit/Empty';
 import { Search } from '@/kit/Field';
 import { Link as To } from '@/kit/Link';
@@ -140,13 +141,42 @@ function useLanding(part: string | undefined, ready: boolean) {
   }, [part, ready, navigate]);
 }
 
+function useSettingPlaces(q: string, admin: boolean, billing: boolean) {
+  const matches = findPlaces(q, admin, billing);
+  const wants = (kind: Place['forEach']) => matches.some((h) => h.forEach === kind);
+  const people = useQuery({ ...accessQuery, enabled: wants('person') });
+  const agents = useQuery({ ...agentsQuery, enabled: wants('agent') });
+  const computers = useQuery({ ...computersQuery, enabled: wants('computer') });
+  const reads = { person: people, agent: agents, computer: computers };
+  const names = { person: 'people', agent: 'agents', computer: 'computers' };
+  const needed = (['person', 'agent', 'computer'] as const).filter(wants);
+  const failures = needed.filter((kind) => reads[kind].isError).map((kind) => names[kind]);
+  const loading = needed.some((kind) => reads[kind].isPending);
+  const targets = {
+    person: (people.data?.people ?? []).filter((p) => p.role === 'member' && !p.left).map((p) => ({ id: p.id, name: p.name })),
+    agent: (agents.data ?? []).filter((a) => a.my_access?.read !== false && !a.agent).map((a) => ({ id: a.slug, name: a.display_name ?? a.slug })),
+    computer: (computers.data ?? []).map((c) => ({ id: c.id, name: machineLabel(c.label || c.id) })),
+  };
+  const hits = matches.flatMap((hit) => {
+    const kind = hit.forEach;
+    if (!kind) return [hit];
+    if (!reads[kind].isSuccess) return [];
+    return targets[kind].map(({ id, name }) => ({
+      name: `${hit.name} · ${name}`,
+      to: kind === 'computer' ? `${hit.to}?open=computer:${encodeURIComponent(id)}` : `/team/${encodeURIComponent(id)}?tab=settings`,
+    }));
+  });
+  return { hits, failures, loading };
+}
+
+const resultKey = (hit: Place) => `${hit.to}:${hit.name}`;
+
 function Results({ hits, at, onPick }: { hits: Place[]; at: number; onPick: () => void }) {
-  if (hits.length === 0) return <Empty icon="search" title="No settings found" />;
   return (
     <Section name="Results" count={hits.length}>
       {hits.map((h, i) => (
         <To
-          key={h.to}
+          key={resultKey(h)}
           href={h.to}
           className={i === at ? 'row set-link is-selected' : 'row set-link'}
           aria-current={i === at ? 'true' : undefined}
@@ -208,10 +238,10 @@ export function SettingsPage({
   const bodyKey = section === 'status' ? `status:${statusView}` : section;
   const part = open && PART.test(open) ? open : undefined;
   const [q, setQ] = useState('');
-  const [at, setAt] = useState(-1);
+  const [selected, setSelected] = useState<string>();
   const clear = () => {
     setQ('');
-    setAt(-1);
+    setSelected(undefined);
   };
   const [landed, setLanded] = useState(part);
   if (landed !== part) {
@@ -221,7 +251,8 @@ export function SettingsPage({
   const searching = !!q.trim();
   const admin = useAdminAccess();
   const billing = useBilling();
-  const hits = findPlaces(q, admin === true, billing);
+  const { hits, failures, loading: finding } = useSettingPlaces(q, admin === true, billing);
+  const at = hits.findIndex((hit) => resultKey(hit) === selected);
   // The result the arrow keys are on; Enter opens it (the first when none is).
   const results = useRef<HTMLDivElement>(null);
   const keys = (e: KeyboardEvent) => {
@@ -229,10 +260,11 @@ export function SettingsPage({
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const step = e.key === 'ArrowDown' ? 1 : -1;
-      setAt((i) => (i < 0 ? (step > 0 ? 0 : hits.length - 1) : (i + step + hits.length) % hits.length));
+      const next = at < 0 ? (step > 0 ? 0 : hits.length - 1) : (at + step + hits.length) % hits.length;
+      setSelected(resultKey(hits[next]!));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      results.current?.querySelector<HTMLElement>(`[data-hit="${Math.max(0, Math.min(at, hits.length - 1))}"]`)?.click();
+      if (at >= 0 || !selected) results.current?.querySelector<HTMLElement>(`[data-hit="${Math.max(0, at)}"]`)?.click();
     }
   };
   useLanding(part, !searching && !loading);
@@ -259,7 +291,7 @@ export function SettingsPage({
             value={q}
             onValueChange={(v) => {
               setQ(v);
-              setAt(-1);
+              setSelected(undefined);
             }}
           />
         </div>
@@ -267,11 +299,14 @@ export function SettingsPage({
       body={
         searching ? (
           // until it is known whether this reader is an admin, nothing found may still be found
-          hits.length > 0 || admin !== undefined ? (
-            <div ref={results}>
-              <Results hits={hits} at={at} onPick={clear} />
-            </div>
-          ) : null
+          <div ref={results}>
+            {hits.length > 0 && <Results hits={hits} at={at} onPick={clear} />}
+            {failures.length > 0 && <p role="status">Couldn’t load {failures.join(', ')} for Settings search.</p>}
+            {finding && <p role="status">Finding matching settings…</p>}
+            {hits.length === 0 && failures.length === 0 && !finding && admin !== undefined && (
+              <Empty icon="search" title="No settings found" />
+            )}
+          </div>
         ) : (
           <>
             {statusBar}

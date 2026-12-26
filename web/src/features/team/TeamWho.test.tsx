@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { run } from '@/actions';
+import { Toasts } from '@/kit/Toast';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import type { GoalTree } from '@/api/schema';
@@ -82,6 +83,7 @@ function show(node: ReactNode, at: string) {
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
+      <Toasts />
     </QueryClientProvider>,
   );
   return router;
@@ -844,6 +846,38 @@ describe("A person's page", () => {
     await waitFor(() => expect(posted('/api/v2/tasks')?.body).toEqual({ title: 'Draft the brief', owner: 'human:p2' }));
   });
 
+  it('uses the effective invite permission and keeps it when an admin’s edit is refused', async () => {
+    const access = {
+      you: 'admin',
+      rules: { members_add_bots_and_keys: false },
+      people: [{ id: 'p2', role: 'member', create_bots: false, add_people: true, add_people_default: true }],
+    };
+    serve((url, method) => url === '/api/v2/access' ? ok(access)
+      : method === 'POST' && url.endsWith('/access/humans/p2')
+        ? { status: 403, body: { error: { code: 'forbidden', detail: 'Your role changed' } } }
+        : undefined);
+    show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
+    const create = await screen.findByRole('switch', { name: 'Can create agents', checked: false });
+    expect(create.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Company defaults' }).getAttribute('href')).toBe('/rules?panel=defaults');
+    const add = screen.getByRole('switch', { name: 'Can add people', checked: true });
+    fireEvent.click(add);
+    await waitFor(() => expect(posted('/access/humans/p2')?.body).toEqual({ add_people: false }));
+    expect(await screen.findByText('Your role changed')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Can add people', checked: true })).toBeTruthy();
+  });
+
+  it.each([
+    { you: 'admin', target: 'owner' },
+    { you: 'owner', target: 'admin' },
+    { you: 'member', target: 'member' },
+  ])('hides the member permission switches for $you viewing $target', async ({ you, target }) => {
+    serve((url) => url === '/api/v2/access' ? ok({ you, people: [{ id: 'p2', role: target }] }) : undefined);
+    show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
+    await waitFor(() => expect(queryClient.getQueryData(accessQuery.queryKey)).toMatchObject({ you }));
+    expect(screen.queryByRole('switch', { name: /Can create agents|Can add people/ })).toBeNull();
+  });
+
   it('changes who they report to on pick and their GitHub, for whoever manages them; Tico never moves them @s625', async () => {
     serve(manages('p2'));
     show(<TeamWho who="p2" tab="settings" />, '/team/p2?tab=settings');
@@ -1265,6 +1299,101 @@ describe('Copies of an agent', () => {
       { profile: 'doer', expected_revision: 4 },
       { profile: 'doer', expected_revision: 4, confirm_drop_rules: true },
     ]));
+  });
+});
+
+describe('Fallback model', () => {
+  const saved = { model: 'm-one', harness: 'h1', runtime: 'h1', reasoning_effort: 'low', compact_at: 300000 };
+  const bot = { id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3, fallback: saved };
+  const choices = {
+    models: [
+      { id: 'm-one', label: 'Model One', harnesses: ['h1'], efforts: ['low', 'high'], default_effort: 'low' },
+      { id: 'm-retired', label: 'Retired model', harnesses: ['h1'], deprecated: true },
+      { id: 'm-old', label: 'Old model', harnesses: ['old'] },
+    ],
+    harnesses: [{ id: 'h1', name: 'Harness One' }, { id: 'old', name: 'Old harness', offered: false }],
+  };
+  beforeEach(() => {
+    const agent: AgentRow = { ...anaRow, revision: 3, can_manage: true };
+    seed({ roster: [agent], models: choices });
+  });
+
+  it('preserves the fallback window when changing effort, then refreshes on a stale revision', async () => {
+    let current = bot;
+    serve((url, method, body) => {
+      if (url === '/api/v2/bots/ana') return ok(current);
+      if (url === '/api/v2/bots/ana/fallback' && method === 'POST') {
+        const input = body as { expected_revision: number };
+        if (input.expected_revision !== current.revision) {
+          return { status: 409, body: { error: { code: 'version_conflict', detail: 'Agent configuration changed' } } };
+        }
+        current = { ...current, revision: 4, fallback: { ...saved, reasoning_effort: 'high' } };
+        return ok({ fallback: current.fallback, revision: current.revision });
+      }
+      return undefined;
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    const line = await screen.findByRole('combobox', { name: 'Fallback model' });
+    await pick(line, 'Choose a model');
+    const dialog = within(await screen.findByRole('dialog', { name: 'Fallback model' }));
+    expect(dialog.queryByRole('radio', { name: /Retired model|Old model/ })).toBeNull();
+    fireEvent.click(dialog.getByText('High', { exact: true }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(posted('/bots/ana/fallback')?.body).toEqual({
+      expected_revision: 3,
+      fallback: { model: 'm-one', harness: 'h1', effort: 'high', compact_at: 300000 },
+    }));
+    await waitFor(() => expect(line.textContent).toContain('High'));
+    current = { ...current, revision: 5, fallback: { ...saved, reasoning_effort: 'low' } };
+    await pick(line, 'Automatic');
+    expect(await screen.findByText(/Someone changed this agent/)).toBeTruthy();
+    await waitFor(() => expect(line.textContent).toContain('Low'));
+  });
+
+  it('changes the primary model and then clears the fallback using the new revision', async () => {
+    const next = { id: 'm-two', label: 'Model Two', harnesses: ['h1'], efforts: ['low'], default_effort: 'low' };
+    let current = { ...bot, fallback: saved as typeof saved | null };
+    let model = 'm-one';
+    const row = () => ({ ...anaRow, revision: current.revision, can_manage: true, model, harness: 'h1' });
+    seed({ roster: [row()], models: { ...choices, models: [...choices.models, next] } });
+    serve((url, method, body) => {
+      if (url === '/api/employees') return ok([row()]);
+      if (url === '/api/v2/bots/ana') return ok(current);
+      if (method === 'POST' && url.endsWith('/transitions')) {
+        model = 'm-two';
+        current = { ...current, revision: 4 };
+        return ok({ id: 'tr1', state: 'applied', expected_revision: 3 });
+      }
+      if (method === 'POST' && url.endsWith('/fallback')) {
+        const input = body as { expected_revision: number; fallback: null };
+        if (input.expected_revision !== current.revision) {
+          return { status: 409, body: { error: { code: 'version_conflict', detail: 'Agent configuration changed' } } };
+        }
+        current = { ...current, revision: 5, fallback: input.fallback };
+        return ok({ fallback: current.fallback, revision: current.revision });
+      }
+      return undefined;
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    const line = await screen.findByRole('combobox', { name: 'Fallback model' });
+    fireEvent.click(await screen.findByRole('button', { name: /^Model/ }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Model' }));
+    fireEvent.click(dialog.getByRole('radio', { name: 'Model Two' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull());
+    await pick(line, 'Automatic');
+    await waitFor(() => expect(line.textContent).toBe('Automatic'));
+    expect(posted('/bots/ana/fallback')?.body).toEqual({ expected_revision: 4, fallback: null });
+    expect(screen.getByText('Tico picks another provider that is signed in.')).toBeTruthy();
+  });
+
+  it('shows the inherited choice with a link to the original and no editor', async () => {
+    serve((url) => url === '/api/v2/bots/ana' ? ok({ ...bot, shared_from: '0191-bo' }) : undefined);
+    seed({ actors: [ana, bo], roster: [{ ...anaRow, can_manage: true }], models: choices });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    expect((await screen.findByRole('link', { name: 'Open Bo' })).getAttribute('href')).toBe('/team/bo?tab=settings');
+    expect(screen.getByText(/Model One · Harness One · Low/)).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Fallback model' })).toBeNull();
   });
 });
 
