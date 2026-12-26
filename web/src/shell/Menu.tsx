@@ -527,8 +527,8 @@ export function Menu(p: MenuProps) {
   );
   /* On the phone the menu is ≡'s sheet, as the desk's rail: Inbox (with what waits in it), Tasks and the sections (a
      section's pages are its strip over each of them), then Team, opening in place with Org | Recent, Message and Call, then Help, and
-     at the foot the pick: the companies, this one's settings, you. Search and the page owner's chat sit over it
-     (PhoneCards). */
+     at the foot the pick: the companies, this one's settings, you. PhoneCards puts Search over it, and Back
+     to page while a card is up. */
   if (phone) {
     const talkOpen = (id: string) => shownSections[`talk:${id}`] === true;
     const talk = (id: string, label: string, icon: IconName, body: ReactNode, shut?: ReactNode) => {

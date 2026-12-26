@@ -54,7 +54,7 @@ const cards = (more: Partial<PhoneCardsProps> = {}) => (
       </>
     } tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} {...more} />
 );
-/** The page's own chat: the key the frame gives only to it. */
+/** An agent's own page: the key the frame gives only to that page's chat, which waits tucked. */
 const OWNER = '/company/finance';
 const SPLIT = { name: 'Legal Owner', settings: false, onDetails: () => {}, onSettings: () => {} };
 const bar = () => screen.getByRole('navigation', { name: 'Bar' });
@@ -135,7 +135,7 @@ describe('the phone’s bar', () => {
     render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     fireEvent.click(icon('Menu'));
     expect(within(menuCard()).queryByRole('button', { name: 'Back to page' })).toBeNull();
-    // the page owner's chat has no row of its own among ≡'s top rows
+    // the page's own chat has no row of its own among ≡'s top rows
     expect(within(menuCard()).queryByRole('button', { name: 'Agent' })).toBeNull();
     fireEvent.click(icon('Menu'));
     fireEvent.click(icon('Message Tico'));
@@ -165,7 +165,7 @@ describe('the phone’s bar', () => {
       </button>
     );
   }
-  /** Tico's card with two faces; the page owner's chat behind its row in ≡, or the chat the address names. */
+  /** Tico's card with two faces; the page's own chat, tucked, or the chat the address names. */
   function faceShell(close?: () => void) {
     window.history.replaceState(null, '', '/tasks/eng');
     function Shell() {
@@ -191,10 +191,10 @@ describe('the phone’s bar', () => {
     expect(phone().getAttribute('data-under')).toBe('tico');
   };
 
-  it('a face’s chat lies on Tico as a sheet, though the page owner’s chat or another named one was there', async () => {
+  it('a face’s chat lies on Tico as a sheet, though the page’s own chat or another named one was there', async () => {
     faceShell(() => undefined);
     await screen.findByRole('navigation', { name: 'Bar' });
-    // over the page owner's chat
+    // over the page's own chat
     fireEvent.click(icon('Message Tico'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'agent:builder' })));
     isSheetOverTico('agent:builder');
@@ -436,7 +436,7 @@ describe('the phone’s chat card', () => {
     expect(icons()).toEqual(BAR);
   });
 
-  it('is set again when its key (the page owner’s address) changes; a raise holds until then', () => {
+  it('is set again when its key (the agent’s page address) changes; a raise holds until then', () => {
     const at = (key: string) => cards({ chat: <p>Owner's chat</p>, tucked: true, chatKey: key });
     const { rerender } = render(at('/company'));
     expect(up()).toBe('none');

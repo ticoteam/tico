@@ -10,9 +10,9 @@ One owner per page, changeable on the agent's page, in Settings > General > Page
 registry_metadata under `page_owners` ({page: bot id, or null for "no owner"}); a page with no choice kept has its
 default ("default" in a save drops the choice). Every page has an owner (style guide "Where chat lives"): a chosen
 owner or default that is missing, planned or archived gives way to the next in line (the page's default, then the
-General Manager, which every company has), so a page has no owner only when a person chose "No owner". That page has
-no chat at all. The General Manager stands in only to chat: what a page's owner may do beyond that (the Tools owner's
-key guard and key-grant cards, secret_drop.py and key_grants.py) asks for the page's own owner (`fallback=False`).
+General Manager, which every company has), so a page has no owner only when a person chose "No owner". The General
+Manager stands in only to chat: what a page's owner may do beyond that (the Tools owner's key guard and key-grant cards,
+secret_drop.py and key_grants.py) asks for the page's own owner (`fallback=False`).
 
   PAGES                    the pages that have an owner, with their name and default bot
   read(c)                  {page: {"bot": the owner now ("bot:<id>" or None), "name": the page's name,

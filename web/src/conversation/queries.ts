@@ -320,8 +320,8 @@ type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } 
 /** `/threads/dm/messages`: the sender's DM with `to_dm`, found or made by the server as it writes (thread_api DM_ADDRESS). */
 const DM_ADDRESS = 'dm';
 
-/** A thread message as every sender here writes it: its words, the page it was written on, and, sent to an agent's DM
-    by owner (`toDm`), that agent. */
+/** A thread message as every sender here writes it: its words, the page it was written on, and, for the sender's DM with
+    an agent (`sendToDm`), that agent (`toDm`). */
 const messageBody = (text: string, from: FromPage | null | undefined, toDm?: string) => ({
   text,
   refs: from ? { from_page: from } : {},

@@ -145,7 +145,7 @@ def test_a_request_goes_to_the_bots_own_owner_alone_when_they_can_see_it_through
     assert [p.actor for p in people] == ["human:ben"] and len(seen) < 40, len(seen)
 
 
-def test_a_card_is_read_by_its_recipient_alone_in_their_agent_bar_chat_even_when_the_tools_owner_is_shared(api):
+def test_a_card_is_read_by_its_recipient_alone_in_their_private_dm_even_when_the_tools_owner_is_shared(api):
     world(api)
     owned_by_ben(api)
     with api.app.state.store.transaction() as c:  # one shared room for Ben, Cara (and Ana, the company's owner)

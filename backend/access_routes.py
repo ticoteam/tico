@@ -203,8 +203,8 @@ def access_rules_clear_retired(request: Request, key: str, deps: Injected):
 
 @router.get("/api/v2/page-owners")
 def page_owners_read(request: Request, deps: Injected):
-    """Each page's owner, the bot its Chat opens (backend/page_owners.py). Anyone on the team reads it; `can_change`
-    says whether the reader may change one (the owner or an admin, as PUT checks)."""
+    """Each page's owner: the bot chosen for it, else the next in line (backend/page_owners.py). Anyone on the team
+    reads it; `can_change` says whether the reader may change one (the owner or an admin, as PUT checks)."""
     store = deps.store
     auth = deps.auth
     with store.read() as c:
