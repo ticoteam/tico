@@ -48,6 +48,8 @@ const RENEW_INTERVAL: Duration = Duration::from_secs(10);
 const VOICE_CONTEXT_TOKENS: i64 = 24_000;
 const VOICE_INTERRUPT_WAIT: Duration = Duration::from_secs(2);
 const CONTINUE_LOST: &str = "This turn continues one the model's capacity stopped after it acted, but its thread could not be resumed on this computer; a fresh thread could repeat what it did, so the run is held for review";
+/// `Fail::kind` of a turn whose checkout ran out of time.
+const CHECKOUT_TIMEOUT: &str = "CheckoutTimeout";
 const OWN_INTERRUPT: &[&str] = &[
     "Lease expired",
     "Execution interrupted after stop",
@@ -81,6 +83,20 @@ impl Fail {
             text: text.into(),
             api: None,
             subscription: None,
+        }
+    }
+
+    /// Why a turn got no place to run. One whose checkout ran out of time goes back to the server unstarted; no other
+    /// harness is asked to run it.
+    fn placement(text: String) -> Fail {
+        let kind = if text.starts_with(crate::sessions::CHECKOUT_TIMED_OUT) {
+            CHECKOUT_TIMEOUT
+        } else {
+            "RuntimeError"
+        };
+        Fail {
+            kind,
+            ..Fail::runtime(text)
         }
     }
 

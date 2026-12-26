@@ -16,6 +16,7 @@ __all__ = [
     "pick",
     "held_answer",
     "claim_runner_status",
+    "plan_claim",
     "held_starts",
     "company_waiter",
     "empty_claim",
@@ -366,14 +367,22 @@ def claim_runner_status(c: Any, runner_id: Any):
 
 
 def held_starts(self: Any, c: Any, runner_id: Any):
-    """(people_only, answer) for a computer that holds new starts: overloaded, not reporting, memory high, or with turns already waiting
-    to start there. A person's own message passes CPU overload and stale reports; only Linux memory holds it;
-    with none eligible, `answer` is the claim's answer at once. Capacity still applies to that message."""
+    """(people_only, answer) for a computer that holds new starts: overloaded, not reporting, memory high, with turns
+    already waiting to start there, or with only the place kept for people left (start_places.routine_full). A person's
+    own message passes CPU overload and stale reports; only Linux memory holds it; with none eligible, `answer` is the
+    claim's answer at once. Capacity still applies to that message."""
+    from .read_cache import one
+
     E = _E()
-    hold = E.start_places.computer_hold(c, runner_id)
-    if hold and (person_hold := E.start_places.computer_hold(c, runner_id, person=True)):
+    row = one(c, E.RUNNER_SQL, (runner_id,))
+    hold = E.start_places.computer_hold(c, runner_id, row=row)
+    if hold and (person_hold := E.start_places.computer_hold(c, runner_id, row=row, person=True)):
         return False, {"attempt": None, "waiting": person_hold[1]}
-    if not hold and not E.start_places.ready_waiting(c, runner_id):
+    if (
+        not hold
+        and not E.start_places.ready_waiting(c, runner_id)
+        and not (row and E.start_places.routine_full(c, row))
+    ):
         return False, None
     return True, (None if E.start_places.person_queued(c, runner_id) else self.held_answer(c, runner_id))
 
@@ -421,6 +430,7 @@ def company_waiter(self: Any, c: Any, who: Any, body: Any, runner: Any, failed: 
                 and not E.start_places.computer_hold(c, rid, row=target, person=bool(queued['person']))
                 and not E.start_places.ready_waiting(c, rid)
                 and sum(E.start_places.live(c, rid).values()) < E.start_places.claim_limit(target, gate)
+                and (queued['person'] or not E.start_places.routine_full(c, target))
                 else None
             )
         target = gates[key]
@@ -452,6 +462,25 @@ def empty_claim(self: Any, c: Any, runner: Any, bot: Any):
             for _, payment in E.waiting_payers(c, self.store.settings, runner, bot, config):
                 return {"attempt": None, "waiting": payment.reason}
     return {"attempt": None}
+
+
+def plan_claim(self: Any, c: Any, who: Any, body: Any, failed: Any = None, skip: Any = ()):
+    """The job a claim should hand out, chosen in a read snapshot by the rules its write rechecks (which computer this
+    is, and whether it takes only a person's message now), or None. `skip`: jobs an earlier write found stale."""
+    opened = _E().privacy.snapshot(c)
+    try:
+        runner = self.runner(c, who)
+        people_only, machine = False, ""
+        if runner:
+            why, machine = self.claim_runner_status(c, runner["id"])
+            people_only, held = self.held_starts(c, runner["id"])
+            if why or held:
+                return None  # the write reads the same hold and says why
+        return self.candidate(c, who, body, runner, people_only=people_only, failed=failed, skip=skip, machine=machine)
+    finally:
+        # Ended before the caller asks for the write lock, which rechecks the job against current policy.
+        if opened and c.in_transaction:
+            c.rollback()
 
 
 def idle_claim(self: Any, c: Any, who: Any, body: Any, key: Any = None, selected: Any = None, failed: Any = None):

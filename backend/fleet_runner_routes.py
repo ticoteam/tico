@@ -18,7 +18,7 @@ from .screen import listing as screen_listing
 from .performance import listing as performance_listing
 
 from . import bot_settings as BS
-from .execution import ClaimFaults
+from .execution import CLAIM_PICKS, ClaimFaults
 from .store import H
 from . import models as M
 from .store import P
@@ -1139,22 +1139,16 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
         # claim's write then rechecks one job instead of choosing again under the lock (TK-INSRN53V).
         deps.store.write(request.state.identity, request.app.state.execution.maintain)
         selected.clear()
+    stale: list[str] = []
+
+    def plan():
+        """Choose in one read snapshot, which ends before the write takes the lock and rechecks the choice."""
+        with deps.store.read() as c:
+            return request.app.state.execution.plan_claim(c, request.state.identity, body, failed=failed, skip=stale)
+
     # A job whose checks raised on this snapshot is held by the write below, which takes the next candidate.
     if not selected and not failed:
-        with deps.store.read() as c:
-            selected.append(
-                request.app.state.execution.candidate(
-                    c,
-                    request.state.identity,
-                    body,
-                    request.app.state.execution.runner(c, request.state.identity),
-                    failed=failed,
-                )
-            )
-            # End any transaction opened during selection before taking the writer lock. The selected
-            # job is checked against current policy in that transaction.
-            if c.in_transaction:
-                c.rollback()
+        selected.append(plan())
 
     fresh_claim = False
     finance_for: list[str] = []
@@ -1175,10 +1169,18 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
             failed=failed,
             finance_for=finance_for,
             prompt_ctx=prompt_ctx,
+            replan=stale,
         )
 
     # Read-only prompt assembly and privacy check run in a pooled read snapshot right below, outside WriterGate.
     answer = deps.mutate(request, body, work, checked=True)
+    # A choice that went stale between its read and the write is chosen again in a new snapshot, never by scanning the
+    # queue under the write lock. A pass that hands out nothing keeps no receipt, so the same key asks again.
+    for passes in range(1, CLAIM_PICKS):
+        if len(stale) < passes:
+            break
+        selected[:] = [plan()]
+        answer = deps.mutate(request, body, work, checked=True)
     # Read after the claim's write, outside it: prompt assembly, privacy check, card, credentials and Finance brief.
     if isinstance(answer, dict) and isinstance(attempt := answer.get("attempt"), dict):
         runner_id = request.state.identity.runner_id

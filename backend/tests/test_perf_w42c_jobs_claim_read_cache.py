@@ -8,6 +8,7 @@ from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.claim_statements import seed, traced
+from backend.tests.helpers.start_places import overload
 
 
 def _runner_who(machine):
@@ -185,3 +186,77 @@ def test_cooling_off_claim_refusal_batches_continuation_reads(api, monkeypatch):
         assert why2 is None and cfg2 is not None
         cont_queries2 = [s for s in seen2 if "FROM attempts" in s and "source" in s]
         assert len(cont_queries2) == 1, cont_queries2
+
+
+def test_fallback_snapshot_preserves_machine_and_people_only(api, monkeypatch):
+    """The claim's own read snapshot plans by the rules its write rechecks, so on 127 bots the write lock never covers
+    a scan of the queue: neither for the job planned, a person's pick on a held computer included, nor for one that
+    went stale in between, which is planned again outside the lock."""
+    machine = seed(api, "plan", 127)
+    store, ex = api.app.state.store, api.app.state.execution
+    # Expiry runs in its own write first, so every claim here takes the fallback snapshot.
+    monkeypatch.setattr(ex, "idle_claim", lambda *args, **kwargs: None)
+    calls = []
+    real = ex.candidate
+    real_plan, planning, after_plan = ex.plan_claim, [], []
+
+    def spy(c, who, body, runner, **kwargs):
+        calls.append((bool(planning), bool(kwargs.get("job_id")), kwargs.get("people_only"), kwargs.get("machine")))
+        return real(c, who, body, runner, **kwargs)
+
+    def plan(*args, **kwargs):
+        planning.append(True)
+        try:
+            found = real_plan(*args, **kwargs)
+        finally:
+            planning.pop()
+        if after_plan:
+            after_plan.pop()(found)
+        return found
+
+    monkeypatch.setattr(ex, "candidate", spy)
+    monkeypatch.setattr(ex, "plan_claim", plan)
+
+    def claimed():
+        calls.clear()
+        answer = api.post(
+            "/api/v2/jobs/claim", json={"bot": None, "start_places": True}, headers=headers(machine["token"])
+        )
+        assert answer.status_code == 200, answer.text
+        return answer.json()["attempt"]
+
+    with store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=20 WHERE id=?", (machine["runner_id"],))
+        c.execute("UPDATE messages SET sender_id='bot:plan-00' WHERE recipient_id<>'bot:plan-00'")
+        c.execute("UPDATE jobs SET state='canceled' WHERE bot_id='plan-00'")
+
+    # A routine winner that stays put: one scan in the snapshot, one recheck by ID under the lock.
+    assert claimed()
+    assert [(planned, by_id) for planned, by_id, *_ in calls] == [(True, False), (False, True)]
+    assert calls[0][2:] == calls[1][2:]
+
+    # An overloaded computer takes only a person's message: planned as one, and kept through the recheck.
+    with store.transaction() as c:
+        for n in (90, 91, 92):
+            c.execute("UPDATE messages SET sender_id='human:ana' WHERE recipient_id=?", (f"bot:plan-{n}",))
+    overload(api, machine)
+    assert claimed()["bot"] in ("plan-90", "plan-91", "plan-92")
+    assert [call[:3] for call in calls] == [(True, False, True), (False, True, True)]
+
+    # The planned job is canceled before the write: the next one is planned in a new snapshot.
+    gone = []
+
+    def cancel(found):
+        gone.append(found["id"])
+        with store.transaction() as c:
+            c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (found["id"],))
+
+    after_plan.append(cancel)
+    again = claimed()
+    assert again["bot"] in ("plan-90", "plan-91", "plan-92") and again["job_id"] not in gone
+    assert [call[:3] for call in calls] == [
+        (True, False, True),
+        (False, True, True),
+        (True, False, True),
+        (False, True, True),
+    ]

@@ -248,8 +248,14 @@ impl Runner {
             return Ok(true); // an older server still owns its original capacity gate
         }
         let local_free = {
+            let limit = self.turn_limit.load(Ordering::SeqCst);
+            let limit = if crate::drive::in_person_name(&attempt["message"]) {
+                limit
+            } else {
+                crate::config::routine_limit(limit)
+            };
             let mut places = self.places.lock().unwrap();
-            if places.contains(&aid) || places.len() < self.turn_limit.load(Ordering::SeqCst) {
+            if places.contains(&aid) || places.len() < limit {
                 places.insert(aid.clone());
                 true
             } else {

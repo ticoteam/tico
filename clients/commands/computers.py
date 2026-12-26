@@ -18,15 +18,16 @@ from clients.tico import APIError
 @tool(
     "tico_computer_turns_at_once",
     "Set how many turns a computer you administer runs at once. Null is automatic "
-    "(its own capacity); N is 0 to 256, and 0 pauses it: running turns finish and no new one starts. A computer that cannot take a raised number runs at most the capacity it "
-    "reports.",
+    "(its own capacity); N is 0 to 256, and 0 pauses it: running turns finish and no new one starts. At 2 or more, one "
+    "is kept for people's messages, so routine work runs one fewer. A computer that cannot take a raised number runs at "
+    "most the capacity it reports.",
     {
         "computer": _s("Computer id"),
         "limit": {
             "type": ["integer", "null"],
             "minimum": 0,
             "maximum": 256,
-            "description": "0-256 turns at once (0 pauses the computer), or null (`automatic` on a command line) for its own capacity",
+            "description": "0-256 turns at once (0 pauses the computer; 2 or more keeps 1 for people's messages, so routine work gets 1 fewer), or null (`automatic` on a command line) for its own capacity",
         },
     },
     ("computer", "limit"),
