@@ -488,7 +488,7 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
             if (
                 drained
                 and execution
-                and not c.execute("SELECT 1 FROM cloud_machine_pools WHERE key=?", (key,)).fetchone()
+                and not c.execute("SELECT 1 FROM cloud_machine_pools WHERE bot=?", (key,)).fetchone()
             ):
                 counted(count, count - 1, "create_failed")
             if drained or changed:
