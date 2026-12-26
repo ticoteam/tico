@@ -2104,8 +2104,14 @@ def facts(c, settings, current, at):
         out["last_seen"] = epoch(heard["last_seen_at"]) if heard else None
         restarted = c.execute(
             "SELECT created_at FROM events WHERE actor=? AND action IN ('cloud_machine.stopped','cloud_machine.started') "
-            "AND target=? AND (detail LIKE ? OR detail LIKE ? OR detail LIKE ?) ORDER BY created_at DESC LIMIT 1",
-            (H.TICO_ACTOR, key, *(f'%"{reason}"%' for reason in (OFFLINE_REASON, WEDGED_REASON, RESTARTED_REASON))),
+            "AND target=? AND (detail LIKE ? OR detail LIKE ? OR detail LIKE ?) "
+            "AND json_extract(detail,'$.machine')=? ORDER BY created_at DESC LIMIT 1",
+            (
+                H.TICO_ACTOR,
+                key,
+                *(f'%"{reason}"%' for reason in (OFFLINE_REASON, WEDGED_REASON, RESTARTED_REASON)),
+                current["machine_id"],  # a replacement under the same key has had no restart of its own
+            ),
         ).fetchone()
         if restarted:
             since = restarted["created_at"]
@@ -2187,13 +2193,15 @@ PARKED_SQL = (
     "SELECT id FROM attempts INDEXED BY attempts_runner_state WHERE runner_id=? AND state='leased' "
     "AND started_at IS NULL AND NOT coalesce(writes,0)>0 "
     "AND NOT EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt_id=attempts.id AND e.kind='tool') "
-    "AND NOT EXISTS (SELECT 1 FROM start_places p WHERE p.attempt_id=attempts.id AND p.start_until>?) ORDER BY id"
+    "AND EXISTS (SELECT 1 FROM start_places p WHERE p.attempt_id=attempts.id AND p.managed=1 "
+    "AND (p.start_until IS NULL OR p.start_until<=?)) ORDER BY id"
 )
 
 
 def parked(c, runner_id):
     """The turns computer `runner_id` was given and never started, nor has a place to start now: nothing of them has run,
-    so they can go back."""
+    so they can go back. One claimed by a runner that asks for no start place (no managed row) starts as it is claimed,
+    before the server hears of it, so it counts as running."""
     return [r["id"] for r in c.execute(PARKED_SQL, (runner_id, stamp(now())))]
 
 

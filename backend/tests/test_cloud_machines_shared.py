@@ -1981,6 +1981,34 @@ def test_online_wedged_shared_base_restarts_once_keeping_disk(cloud, monkeypatch
     assert not {"create", "delete"} & set(cloud.hq.actions()) and placed(cloud) == homes
 
 
+def test_a_turn_claimed_without_a_start_place_keeps_a_wedged_base_from_a_restart(cloud, monkeypatch):
+    """An older runner starts a turn as it claims it: leased is all the server knows of it, and it may be running."""
+    base = base_computer(cloud, CM.SHARED, 60, hq=True)
+    on_base(cloud, base, "ops")
+    ready(cloud.api, base, ["ops"])
+    work(cloud, "ops")
+    aid = post(cloud.api, "jobs/claim", {"bot": "ops"}, token=base["token"])["attempt"]["id"]
+    cloud.at[0] = time.time()
+    monkeypatch.setattr(H, "now", lambda: CM.stamp(cloud.at[0]))
+    cloud.hq.calls.clear()
+
+    def past_the_hold():
+        for _ in range(8 + CM.OFFLINE_RESTART_DELAY // 60):
+            with cloud.store.transaction() as c:
+                c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (H.shift(H.now(), hours=9), aid))
+            overloaded(cloud, base)
+
+    past_the_hold()
+    with cloud.store.read() as c:
+        assert CM.start_held(c, base["runner_id"]) and CM.parked(c, base["runner_id"]) == []
+    assert "stop" not in cloud.hq.actions() and leased(cloud, base["runner_id"]) == ["ops"]
+    with cloud.store.transaction() as c:  # the same turn, had its runner asked for a place: it goes back
+        c.execute("INSERT INTO start_places(attempt_id,managed) VALUES(?,1)", (aid,))
+        assert CM.parked(c, base["runner_id"]) == [aid]
+    past_the_hold()
+    assert "stop" in cloud.hq.actions() and leased(cloud, base["runner_id"]) == []
+
+
 def test_claim_budget_uses_fresh_disk_points_and_ignores_the_previous_boot(cloud):
     computer = base_computer(cloud, CM.SHARED, 60)
     rid = computer["runner_id"]

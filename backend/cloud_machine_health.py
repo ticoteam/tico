@@ -18,8 +18,8 @@ log = logging.getLogger(__name__)
 def file_card(c: sqlite3.Connection, key: str, tried: str | None, at: float) -> str | None:
     """One open Agent Ops task per machine, by its key (the held-runs review's way, execution._hand_to_maintainer): the
     new task's id, or None when one is still open, or the company has no Agent Ops. `tried` is HQ's refusal of the
-    start, `cloud_machines.WEDGED` when the machine came back and still starts nothing, or None when it started but its
-    runner never checked in."""
+    start, why the machine still starts nothing though it came back (`cloud_machines.restart_reason`), or None when it
+    started but its runner never checked in."""
     maintainer = cast(str, H.FLEET_MAINTAINER)
     if key == maintainer or not H.bot(c, maintainer):
         log.warning("No Agent Ops to tell that %s's cloud machine restart failed (%s)", key, tried or "no check-in")
@@ -33,12 +33,16 @@ def file_card(c: sqlite3.Connection, key: str, tried: str | None, at: float) -> 
         return None
     when = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     machine = CM.base_label(key) if shared else f"{name}'s own cloud machine"
-    if tried == CM.WEDGED:
+    if tried in (CM.WEDGED_REASON, CM.OFFLINE_REASON):
+        again, check = (
+            ("its memory or load held every start again", "what uses its memory or CPU")
+            if tried == CM.WEDGED_REASON
+            else ("its runner had stopped checking in again", "why its runner stops")
+        )
         body = (
-            f"{machine} was restarted and came back, but at {when} its memory or load held every start again, with "
-            "work waiting and no turn started since the restart. Tico will not restart it again until a turn starts "
-            "there, and will not replace the machine.\n"
-            "Check what uses its memory or CPU, move its bots to another computer, or replace the machine.\n\n"
+            f"{machine} was restarted and came back, but at {when} {again}, with work waiting and no turn started since "
+            "the restart. Tico will not restart it again until a turn starts there, and will not replace the machine.\n"
+            f"Check {check}, move its bots to another computer, or replace the machine.\n\n"
         )
     else:
         outcome = (

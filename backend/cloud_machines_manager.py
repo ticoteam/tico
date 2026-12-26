@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
+from .store import StoreClosed
+
 if TYPE_CHECKING:
     from .loops import Periodic
 
@@ -104,7 +106,7 @@ class HqCalls:
 
     def start(self, names: "set[str]", work: Callable[[], object], *, keeps: bool = False) -> threading.Event | None:
         """Run `work` on a thread: the event set when it ends, or None, with nothing run, when one of `names` is out or
-        there is no room."""
+        there is no room. A thread that cannot start raises, and leaves its place free."""
         CM = _CM()
         done, call = threading.Event(), object()
 
@@ -114,18 +116,25 @@ class HqCalls:
             except Exception:  # each look records its own failure: this one is what it could not
                 CM.log.exception("A cloud machine look failed")
             finally:
-                with self.turn:
-                    del self.out[call]
-                    self.ended += 1
-                    self.turn.notify_all()
+                self._over(call)
                 done.set()
 
         with self.turn:
             if self.busy(names) or not self.room(keeps):
                 return None
             self.out[call] = (frozenset(names), keeps)
-        threading.Thread(target=run, name="cloud-machine-hq", daemon=True).start()
+        try:
+            threading.Thread(target=run, name="cloud-machine-hq", daemon=True).start()
+        except BaseException:
+            self._over(call)
+            raise
         return done
+
+    def _over(self, call: object) -> None:
+        with self.turn:
+            del self.out[call]
+            self.ended += 1
+            self.turn.notify_all()
 
     def wait_past(self, ended: int, timeout: float) -> bool:
         """Wait up to `timeout` for a call to end after `ended` had: whether one did."""
@@ -276,8 +285,22 @@ class Manager:
 
     def call(self, names: "set[str]", work: Callable[[], object], *, keeps: bool = False) -> bool:
         """Start a look that may call HQ (`HqCalls.start`), and give it HQ_PATIENCE before going on: while HQ is quick the
-        looks run one after another, and only a slow one overlaps the next. False when it did not start."""
-        done = self.calls.start(names, work, keeps=keeps)
+        looks run one after another, and only a slow one overlaps the next. False when it did not start.
+
+        The call belongs to this run of the store (`Store.fenced`), its caller's when a call starts another: one HQ
+        answers after `finish` stopped waiting opens no connection once the store has closed, and ends there."""
+        epoch = self.store.thread_fence()
+        if epoch is None:
+            epoch = self.store.fence()
+
+        def fenced() -> None:
+            try:
+                with self.store.fenced(epoch):
+                    work()
+            except StoreClosed:
+                pass  # the server went down meanwhile: the next start's look reads HQ again
+
+        done = self.calls.start(names, fenced, keeps=keeps)
         if done is None:
             return False
         done.wait(_CM().HQ_PATIENCE)
@@ -308,6 +331,8 @@ class Manager:
         CM = _CM()
         try:
             self.step(hq, key, max(at, CM.now()))
+        except StoreClosed:
+            raise  # not the machine's failure: `call` ends the look
         except Exception as exc:  # one machine's failure never holds the others
             CM.log.exception("Cloud machine step failed for %s", key)
             self.failed(key, exc)
@@ -316,6 +341,8 @@ class Manager:
         CM = _CM()
         try:
             self.sync(hq, at)
+        except StoreClosed:
+            raise  # not HQ's failure: `call` ends the look
         except Exception as exc:  # the looks still run; a create waiting on the list says why
             CM.log.exception("Reading HQ's cloud machine list failed")
             self.list_refused = type(exc).__name__[:60]
@@ -585,6 +612,8 @@ class Manager:
         CM = _CM()
         try:
             self.act(hq, current, action, {}, at, reserved=True, code=code)
+        except StoreClosed:
+            raise  # not the machine's failure: `call` ends the look
         except Exception as exc:  # the next look asks again; the row says why
             CM.log.exception("Starting overflow computer %s failed", current["bot"])
             self.failed(current["bot"], exc)
@@ -772,6 +801,8 @@ class Manager:
                     and current["problem"] != "error:" + code
                 ):
                     CM.save(c, key, problem="error:" + code, problem_at=CM.H.now())
+        except StoreClosed:
+            raise
         except Exception:  # recording the failure never breaks the loop
             CM.log.exception("Naming a cloud machine's failure failed for %s", key)
 
@@ -1054,6 +1085,8 @@ class Manager:
         try:
             with self.calls.changing(machine_id):
                 self.reconcile_delete(hq, machine_id)
+        except StoreClosed:
+            raise  # not the deletion's failure: `call` ends the look
         except Exception:  # one old id cannot prevent recovery or cleanup of the others
             CM.log.exception("Reconciling cloud machine deletion failed for %s", machine_id)
             with self.store.transaction() as c:
@@ -1435,7 +1468,7 @@ class Manager:
                 not live
                 or live["machine_id"] != current["machine_id"]
                 or live["problem"] not in CM.WEDGED_OVER
-                or not CM.restart_spent(live, CM.facts(c, self.settings, live, at), at)
+                or not CM.restart_spent(live, found := CM.facts(c, self.settings, live, at), at)
             ):
                 return  # a turn started, or something else happened, meanwhile
             CM.give_back(c, self.execution, live["runner_id"])
@@ -1443,7 +1476,7 @@ class Manager:
                 return
             CM.save(c, key, problem=CM.WEDGED, problem_at=CM.stamp(at))
             CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.wedged", key, {"machine": live["machine_id"]})
-            file_health_card(c, key, CM.WEDGED, at)
+            file_health_card(c, key, CM.restart_reason(live, found, at), at)
 
     def restart_failed(self, key: Any, current: Any, at: Any):
         """A restart its runner has not checked in healthy from OFFLINE_RESTART_DELAY after the stop has failed: the
@@ -1546,7 +1579,8 @@ class Manager:
         burst = CM.burst_key(key)
         managed = bool(burst and current["burst_managed"])
         if not reserved and action in ("stop", "delete"):
-            with self.store.transaction() as c:
+            # A restart may hand turns back (`reserve`): other computers waiting for work hear of it.
+            with self.store.transaction(notify=action == "stop") as c:
                 current = CM.reserve(c, self.settings, key, action, current["machine_id"], self.execution)
             if current is None:
                 return  # a claim came first, or the facts changed: not now

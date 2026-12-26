@@ -32,6 +32,7 @@ from backend.tests.helpers.cloud_machines import (
     cloud,
     cloud_store,
     employee,
+    enroll_made,
     enrolled,
     events,
     facts,
@@ -417,6 +418,34 @@ def test_slow_calls_leave_places_for_renewals_and_stops_and_no_machine_has_two()
     go.set()
     assert calls.settle(30) and calls.start({"on0"}, lambda: go.wait(30), keeps=True)
     assert calls.settle(30)
+
+
+def test_a_call_whose_thread_cannot_start_keeps_no_place(monkeypatch):
+    calls = HqCalls()
+
+    def refuse(thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            calls.start({"list"}, lambda: None)
+    assert not calls.busy({"list"}) and calls.start({"list"}, lambda: None)
+    assert calls.settle(30)
+
+
+def test_an_hq_answer_after_the_store_closed_writes_nothing_and_ends_quietly(cloud, monkeypatch, caplog):
+    slow, _ = two_machines(cloud)
+    cloud.hq.machines[slow]["cost_month_usd"] = 41.0
+    hq = SlowHQ(cloud, monkeypatch, ("list",), ("heartbeat", slow))
+    cloud.tick(CM.SYNC)
+    assert sorted(hq.asked) == [("heartbeat", slow), ("list",)]
+    before = cloud.row("ops")
+    cloud.store.close()
+    caplog.clear()
+    hq.release()
+    assert cloud.row("ops") == before and before["cost_month_usd"] != 41.0  # read by a later run of the store
+    assert [r.getMessage() for r in caplog.records if r.name == CM.log.name] == []
 
 
 def test_a_custom_pause_is_the_idle_time_the_machine_stops_after(cloud):
@@ -1008,6 +1037,34 @@ def machine_cards(cloud):
             {**dict(r), "body": H.task_words(c, r["id"])}  # what Tico gave Agent Ops: its instructions
             for r in c.execute("SELECT id,title,owner_id,status FROM tasks WHERE title LIKE 'Check %cloud machine'")
         ]
+
+
+def test_a_replacement_machine_has_a_restart_of_its_own(cloud, monkeypatch):
+    with_agent_ops(cloud)
+    monkeypatch.setattr(H, "now", lambda: CM.stamp(cloud.at[0]))
+    computer = silent_with_waiting_work(cloud)
+    with cloud.store.transaction() as c:
+        CM.save(c, "ops", pause_minutes=1440)  # neither machine pauses for being idle
+    assert cloud.tick(CM.OFFLINE_RESTART_DELAY + 1) == ["stop"]
+    cloud.tick(1)
+    cloud.at[0] += 1
+    reported(cloud, computer)
+    cloud.hq.machines["m1"]["state"] = "running"
+    for _ in range(3):  # silent again with no turn started: m1's one restart is spent
+        cloud.tick(CM.OFFLINE_RESTART_DELAY)
+        cloud.tick()  # the look before renewed it, and this one has nothing to send
+    assert cloud.row()["problem"] == CM.WEDGED and cloud.hq.actions().count("stop") == 1
+    (card,) = machine_cards(cloud)
+    assert "stopped checking in again" in card["body"] and "memory or load" not in card["body"]
+
+    replaced = cloud.api.post("/api/v2/bots/ops/cloud-machine/replace", headers=headers())
+    assert replaced.status_code == 200, replaced.text
+    reported(cloud, enroll_made(cloud, "ops"))
+    cloud.hq.machines["m2"]["state"] = "running"
+    cloud.hq.calls.clear()
+    for _ in range(3):  # m2 goes silent too, with the work still waiting
+        cloud.tick(CM.OFFLINE_RESTART_DELAY)
+    assert cloud.row()["machine_id"] == "m2" and ("stop", "m2") in cloud.hq.calls
 
 
 @pytest.mark.parametrize(("code", "status"), [("starts_full", 429), ("cpu_cap", 409)])
