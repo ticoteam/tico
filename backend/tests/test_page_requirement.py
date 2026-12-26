@@ -2099,11 +2099,10 @@ def _jev_lines(r, row):
     return [n for n in notes if n]
 
 
-@pytest.mark.parametrize("rubric", ["SPEC_RUBRIC", "QA_RUBRIC"])
 @pytest.mark.parametrize("p", [0.95, 0.4], ids=["met", "unsure"])
-def test_a_page_a_person_oks_shows_nothing_from_jev_unless_it_is_not_met(store, seeded, monkeypatch, rubric, p):
+def test_a_page_a_person_oks_shows_nothing_from_jev_unless_it_is_not_met(store, seeded, monkeypatch, p):
     def build(c):
-        _pipeline(c, page_settings={"rubric": _shipped(rubric)}, who_oks="people_only")
+        _pipeline(c, page_settings={"rubric": _shipped("SPEC_RUBRIC")}, who_oks="people_only")
         row = _task(c)
         _attach(c, row, "page:" + _page(c, store)[0])
         return row

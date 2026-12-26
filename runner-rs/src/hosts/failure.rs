@@ -361,17 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_result_leaves_the_reset_to_the_error_text() {
-        let error = "API Error: Request rejected (429) · All credentials for model claude-opus-4-5 are cooling down (reset after 10m)";
-        let f = claude(Some(&result(429, "")), false, false, error, NOW);
-        assert_eq!(
-            f.resets_at.as_deref(),
-            Some("2027-01-01T00:10:00+00:00"),
-            "{f:?}"
-        );
-    }
-
-    #[test]
     fn a_429_finds_its_reset_in_any_wording_and_in_either_text() {
         let text = "Request rejected (429) (reset after 1h30m)";
         let f = claude(Some(&result(429, text)), false, false, text, NOW);

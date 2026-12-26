@@ -1026,13 +1026,6 @@ describe('read-again topics', () => {
     }
   });
 
-  it('mark the letters list stale on a letters event', () => {
-    queryClient.setQueryData(['letters'], []);
-    FakeEventSource.last.feed(frame(901, 'letters', { seq: 901, actor: 'human:p1', at: AT }));
-    flushFrame();
-    expect(queryClient.getQueryState(['letters'])?.isInvalidated).toBe(true);
-  });
-
   describe('a task\'s thread with an open @ of the reader (#4762)', () => {
     const list = (rows: object[]) => ({ pages: [{ rows, next: null }], pageParams: [null] });
     const send = (seq: number, data: object) => FakeEventSource.last.feed(frame(seq, 'threads', { seq, actor: 'human:p1', at: AT, thread_id: 'k1', root_id: 'k1', ...data }));

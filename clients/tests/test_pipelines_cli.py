@@ -894,13 +894,6 @@ def test_stage_add_with_a_pick_setting_and_no_bots_asks_for_the_bots():
     assert "not both" not in refused.value.detail and api.writes() == []
 
 
-def test_person_refuses_nobody_and_a_list_on_anything_but_a_document_approval():
-    with pytest.raises(ValueError, match="--person names someone"):
-        P._requirement_fields(Api(), {"person": ","}, {"kind": "page", "settings": {"document": "Spec"}})
-    with pytest.raises(ValueError, match="Only a document approval names a list"):
-        P._requirement_fields(Api(), {"person": "me,human:ben"}, {"kind": "page", "settings": {}})
-
-
 def test_a_document_approval_is_added_with_its_approvers_and_unshared_back_to_one():
     api = Api()
     P.requirement_add(

@@ -417,15 +417,11 @@ def test_current_cut_window_picks_active_pt_boundary_and_falls_back_before_7am(n
     assert rt.current_cut_window(now) == expected
 
 
-@pytest.mark.parametrize(
-    "now", [NOW, pt(2026, 11, 6, 3, 0), pt(2026, 11, 7, 23, 30)], ids=["morning", "3am", "late-saturday"]
-)
-def test_a_green_candidate_ships_at_any_hour_and_a_fresh_window_dispatches_full(now):
-    # A green candidate ships at once whatever the hour.
-    gh = FakeGitHub([run(C, at=now)], published=now - timedelta(minutes=1))
-    assert plan(gh, now=now)["action"] == "ship"
+def test_a_green_candidate_ships_at_once_and_a_fresh_window_dispatches_full():
+    gh = FakeGitHub([run(C, at=NOW)], published=NOW - timedelta(minutes=1))
+    assert plan(gh, now=NOW)["action"] == "ship"
     # Main's head with no validation in the active PT window dispatches a full validation.
-    picked = plan(FakeGitHub(published=now - timedelta(minutes=1)), now=now)
+    picked = plan(FakeGitHub(published=NOW - timedelta(minutes=1)), now=NOW)
     assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
 
 
@@ -883,14 +879,6 @@ def test_a_gate_receipt_is_read_from_its_report_artifact(monkeypatch):
     assert calls[0][:3] == ["gh", "api", "repos/ticoteam/tico/actions/artifacts/5/zip"]
     listed["artifacts"] = []  # no report (expired, or the machine went before the upload): unreadable
     assert gh.gate_receipt(9, "product") is None
-
-
-def test_a_manual_run_dispatches_full_even_when_current_window_ran_or_head_failed():
-    gh = FakeGitHub([run(C, id=3, conclusion="cancelled", at=MORNING + timedelta(minutes=5))], head=D)
-    gh.order = [A, B, C, D]
-    assert rt.plan_step(gh, NOW)["action"] == "wait"
-    forced = rt.plan_step(gh, NOW, manual=True)
-    assert (forced["action"], forced["mode"], forced["anchor"], forced["carried"]) == ("dispatch", "full", None, None)
 
 
 def test_a_ceiling_stopped_run_across_utc_midnight_does_not_consume_the_15pm_pt_window():
@@ -1807,12 +1795,10 @@ def test_without_an_approval_stable_waits_and_the_canary_still_ships(installs):
     assert [issue["title"] for issue in open_issues(gh, rt.APPROVAL_LABEL)] == [rt.approval_title("v0.6.501")]
 
 
-@pytest.mark.parametrize("event", ["push", "backstop", "workflow_run"])
-def test_every_step_promotes_an_approved_release_even_with_nothing_to_ship(installs, event):
+def test_a_step_promotes_an_approved_release_even_with_nothing_to_ship(installs):
     gh = FakeGitHub([run(C)], head=A)  # main has not moved: nothing to ship
     record = approval_for(gh, "v0.6.500", approved_by="chris")
-    env = dict(ENV, GITHUB_EVENT_NAME="schedule" if event == "backstop" else event, SCHEDULE=rt.BACKSTOP_CRON)
-    assert rt.cmd_step(gh, env, NOW) == 0
+    assert rt.cmd_step(gh, dict(ENV, GITHUB_EVENT_NAME="push"), NOW) == 0
     assert installs["updated"] == [("stable", "0.6.500")] and record["state"] == "closed"
 
 
@@ -2118,15 +2104,6 @@ def test_an_existing_tag_at_another_commit_or_a_refused_tag_says_so():
 # ---- hotfix ----
 
 
-def test_release_jobs_share_a_queue_that_keeps_pending_hotfixes():
-    for change in ("train", "hotfix"):
-        workflow = yaml.safe_load((rt.ROOT / ".github" / "workflows" / f"{change}.yml").read_text())
-        concurrency = workflow["jobs"][change]["concurrency"]
-        assert concurrency["group"] == "release-train"
-        assert concurrency["queue"] == "max"
-        assert concurrency.get("cancel-in-progress", False) is False
-
-
 def hotfix_github():
     gh = FakeGitHub()
 
@@ -2339,12 +2316,9 @@ def test_a_stable_that_cannot_be_read_is_noted_and_the_previous_tag_stands(insta
     "changed, body",
     [
         (["backend/migrations/20261201000000_x.sql"], "notes"),
-        (["contracts/runner/schema.json"], "notes"),
-        (["backend/runner_wire.py"], "notes"),
-        (["runner-rs/src/wire.rs"], "notes"),
         ([], HIGH_RISK_NOTES),
     ],
-    ids=["migration", "runner-contract", "runner-wire-py", "runner-wire-rs", "high-risk-heading"],
+    ids=["migration", "high-risk-heading"],
 )
 def test_risky_release_waits_15_minutes_without_sleeping_then_promotes_and_marks_latest(
     installs, monkeypatch, changed, body

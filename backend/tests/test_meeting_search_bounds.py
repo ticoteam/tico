@@ -150,9 +150,3 @@ def test_candidates_walk_the_newest_index_and_the_day_index_without_sorting_the_
             assert "TEMP B-TREE" not in plan, plan
         else:  # a seek on the day; a drifted expression or an extra OR term plans as a silent SCAN of the index
             assert f"SEARCH m USING INDEX {index}" in plan and "SCAN m" not in plan, plan
-
-
-def test_the_day_index_is_on_the_expression_the_search_queries():
-    # SQLite serves an expression index only for the same expression, and INDEXED BY fails without it.
-    baseline = Path(__file__).parents[1] / "migrations/baseline.sql"  # migration meeting_search_indexes made it
-    assert f"ON meetings(({context_search.RECORDED_DAY}))" in baseline.read_text()

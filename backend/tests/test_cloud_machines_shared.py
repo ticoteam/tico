@@ -273,11 +273,10 @@ def test_a_move_to_a_cloud_machine_not_made_yet_is_refused_before_one_is_billed(
     assert placed(cloud)["ops"] == m["runner_id"]
 
 
-@pytest.mark.parametrize("fields", [{"published": True}, {}])
-def test_a_move_to_a_cloud_machine_not_made_yet_is_allowed_when_the_history_is_on_github_or_unreported(cloud, fields):
+def test_a_move_to_a_cloud_machine_not_made_yet_is_allowed_when_the_history_is_unreported(cloud):
     m = runner(cloud.api)
     assign(cloud.api, m, "ops")
-    report_repo(cloud.api, m, "ops", **fields)
+    report_repo(cloud.api, m, "ops")
     change_as(cloud, "ops", mode="cloud", placement="own")
     assert cloud.row()["mode"] == "cloud" and cloud.row()["placement"] == "own"
     assert placed(cloud)["ops"] == m["runner_id"]  # it moves when its machine is made

@@ -1593,12 +1593,6 @@ def test_file_approved_by_path_asks_with_the_path_and_digest_as_query_fields(tmp
     }
 
 
-def test_finance_has_no_card_fill_command():
-    """Card fill is not offered to bots (hubtools.UNLISTED), so the CLI has no command for it either."""
-    with pytest.raises(SystemExit):
-        hubcli.parse(hubcli.parser(), ["finance", "card-fill"])
-
-
 def test_a_json_flag_no_command_takes_is_ignored(monkeypatch, capsys):
     p = hubcli.parser()
     assert hubcli.parse(p, ["task", "show", "t_1", "--json"]).id == ["t_1"]

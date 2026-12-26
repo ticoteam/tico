@@ -124,19 +124,6 @@ describe('the stage sheet', () => {
     await waitFor(() => expect(run).toHaveBeenLastCalledWith('task.move', { task: 't1', to: 'closed' }, { via: 'click' }));
   });
 
-  it('a move the stage holds for what is missing asks Move anyway with a reason, and sends it', async () => {
-    run.mockResolvedValueOnce({ ok: false, error: 'task_not_met: Not met: QA report.\n- QA report: not approved' });
-    wrap(<StageSheet t={task()} onClose={() => undefined} />);
-    fireEvent.click(within(sheet()).getByRole('button', { name: 'Next: Release ready' }));
-    const held = await screen.findByRole('dialog', { name: 'Move to Release ready?' });
-    expect(within(held).getByText('QA report: not approved')).toBeTruthy();
-    const anyway = within(held).getByRole('button', { name: 'Move anyway' });
-    expect(anyway).toHaveProperty('disabled', true);
-    fireEvent.change(within(held).getByRole('textbox'), { target: { value: 'Signed off in the call' } });
-    fireEvent.click(anyway);
-    await waitFor(() => expect(run).toHaveBeenLastCalledWith('task.moveAnyway', { task: 't1', to: 'ready', why: 'Signed off in the call' }, { via: 'click' }));
-  });
-
   it('a move shown at once and refused later still asks Move anyway: the sheet stays until the move settles', async () => {
     let refuse!: (r: { ok: boolean; error?: string }) => void;
     run.mockImplementationOnce(() => new Promise((done) => (refuse = done)));

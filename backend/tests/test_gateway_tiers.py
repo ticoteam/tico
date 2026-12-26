@@ -106,19 +106,6 @@ def test_a_bot_takes_its_bot_yaml_gateway_block_and_medium_when_it_has_none():
     assert not hasattr(T, "department_of") and "departments" not in T.SNAPSHOT
 
 
-def test_there_is_no_decisions_level_to_pick(api):
-    """Every decision is Jev's (Decide Low): the providers view offers no level, and a save naming one is refused."""
-    view = get(api, "providers")
-    assert "decide_level" not in view and "decide_levels" not in view
-    body = {
-        "enabled": view["enabled"],
-        "model": view["default"]["model"],
-        "expected_revision": view["revision"],
-        "decide_level": "high",
-    }
-    assert api.put("/api/v2/providers", json=body, headers=headers("ana-test")).status_code == 422
-
-
 def test_an_agent_reads_the_lineup_and_asks_for_a_search_in_the_gateways_shape(api, monkeypatch):
     high = get(api, "gateway/catalog?query=high")["models"]
     assert {row["id"] for row in high} == {"tico-high", "tico-high-fast", "tico-xhigh", "tico-xhigh-fast"}

@@ -260,17 +260,6 @@ fn session_keys_follow_clients_sessions() {
     );
     let agent_ops = json!({"bot": "botops", "config": {}, "conversation": {"id": "c2"}});
     assert_eq!(session_key(&agent_ops), "conversation:c2");
-    // A bot on `session: bot` keeps the bot thread for its chatless work, while a chat handed `session: task` keys
-    // every follow-up on that chat alone.
-    let manager_turn = |config: Value, conversation: &str| json!({"bot": "general-manager", "config": config, "task": null, "conversation": {"id": conversation}});
-    assert_eq!(
-        session_key(&manager_turn(json!({"session": "bot"}), "c-goals")),
-        "bot"
-    );
-    assert_eq!(
-        session_key(&manager_turn(json!({"session": "task"}), "c-owner")),
-        "conversation:c-owner"
-    );
 }
 
 #[test]

@@ -44,10 +44,6 @@ def register(name: str, start: Start) -> None:
     _STARTS[name] = start
 
 
-def names() -> list[str]:
-    return list(_STARTS)
-
-
 def start(run: Run) -> None:
     """Each registered module's start, in the order they registered, except a module the run's store boots off
     (`store.module_boot`, backend/module_state.py): its workers and upkeep never start there. A start that raises fails

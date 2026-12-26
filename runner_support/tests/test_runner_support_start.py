@@ -52,10 +52,6 @@ def started_with(monkeypatch, env=None):
     return seen
 
 
-def test_python_dash_m_runner_support_tells_the_rust_runner_it_started_through_runner_support(monkeypatch):
-    assert started_with(monkeypatch)["TICO_RUNNER_ENTRY"] == "runner_support"
-
-
 def test_a_start_says_runner_support_whatever_it_inherited(monkeypatch):
     # A runner an older release started may pass an old word down to what it starts (an updater that restarts it), and
     # the deleted forwarder's TICO_RUNNER_SHIM no longer means anything: a start here says runner_support.

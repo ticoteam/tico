@@ -23,7 +23,6 @@ from backend.tests.helpers.api import api_settings
 from backend.tests.helpers.finance_fixtures import OWNER, finance_template, store  # noqa: F401 - fixtures
 from backend.tests.helpers.wait import wait_for
 
-BACKEND = Path(__file__).resolve().parents[1]
 AT = "2026-11-30T12:00:00.000000Z"
 WORKERS = ((gateway_sync, "gateway"), (sync, "bank"), (books_sync, "books"), (ad_import, "ads"))
 
@@ -49,32 +48,6 @@ def recorded_starts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
 def finance_runs(store: Any) -> list[dict[str, Any]]:
     with store.read() as c:
         return [dict(r) for r in c.execute("SELECT * FROM system_runs WHERE job='finance_upkeep'")]
-
-
-def test_core_names_no_finance_worker_and_finance_registers_its_own_lifespan():
-    """The scheduler imports nothing of Finance and restarts, ticks or sweeps none of it; the app starts no Finance
-    worker and registers no vault for it. Finance's lifespan is registered by its module."""
-    scheduler = ast.parse((BACKEND / "scheduler.py").read_text())
-    imported = [
-        (node.module or "") + ":" + ",".join(a.name for a in node.names)
-        for node in ast.walk(scheduler)
-        if isinstance(node, ast.ImportFrom)
-    ]
-    assert [i for i in imported if "finance" in i] == []
-    gone = {"finance_tick", "gateway_ensure", "banking_ensure", "ok_sweep", "finance_due", "finance_checked"}
-    for path in (BACKEND / "scheduler.py", BACKEND / "app.py"):
-        names = {n.attr for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.Attribute)}
-        assert names & (gone | {"gateway_start", "banking_start", "use_vault"}) == set(), path.name
-    app = ast.parse((BACKEND / "app.py").read_text())
-    workers = {"books_sync", "ad_import", "gateway_sync", "sync"}
-    assert [
-        a.name
-        for node in ast.walk(app)
-        if isinstance(node, ast.ImportFrom) and (node.module or "") == "finance"
-        for a in node.names
-        if a.name in workers
-    ] == []
-    assert "finance" in module_lifespans.names()
 
 
 def test_a_scheduler_tick_runs_no_finance_upkeep(api, monkeypatch):

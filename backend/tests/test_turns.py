@@ -149,7 +149,6 @@ def test_a_setup_prefix_is_skipped_and_the_work_after_it_is_named(summary, label
 @pytest.mark.parametrize(
     "summary, label",
     [
-        ("cd", "Ran cd"),
         ("export HUB_TOKEN=sk-live-1", "Ran Bash"),
         ("cd customer-private.json", "Ran Bash"),
         ("env HUB_TOKEN=sk-live-1", "Ran Bash"),

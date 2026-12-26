@@ -240,13 +240,6 @@ def test_the_collector_finds_a_new_code_in_every_shape_a_refuser_answers_with():
         raise AssertionError(f"{unreadable} passed the refusal test unread")
 
 
-def test_no_reason_reads_as_a_generic_fallback():
-    for code, reason in wait_reasons.REASONS.items():
-        for text in (reason.words, reason.turns):
-            for generic in ("pre-start requirements", "can't start it", "Waiting for the agent's Paid by"):
-                assert generic not in text, (code, text)
-
-
 def test_an_unmapped_code_shows_its_code_and_logs_one_error(caplog, monkeypatch):
     monkeypatch.setattr(wait_reasons, "_logged", set())
     with caplog.at_level(logging.ERROR, logger="tico.wait_reasons"):

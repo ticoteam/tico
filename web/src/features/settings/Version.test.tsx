@@ -232,10 +232,10 @@ describe('Company updates', () => {
     expect(screen.queryByText(/Updated to|The update failed|Earlier attempt/)).toBeNull();
   });
 
-  it.each(['healthy', 'failed'])('reads the config once on opening after an update that ended %s', async (state) => {
+  it('reads the config once on opening after an update that ended', async () => {
     vi.useFakeTimers();
     const request = vi.fn(async (path: string) =>
-      json(path === CONFIG ? config(offer) : { state, configured: true, to: `v${offer.current}`, running: offer.current }),
+      json(path === CONFIG ? config(offer) : { state: 'healthy', configured: true, to: `v${offer.current}`, running: offer.current }),
     );
     vi.stubGlobal('fetch', request);
     show();

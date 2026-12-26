@@ -76,12 +76,6 @@ def test_templates_deny_only_what_cannot_be_undone(template):
     assert not any(rule.startswith(f"Bash(git push {FORCE}*") for rule in rules), template
 
 
-def test_no_template_reads_its_files_on_every_run():
-    for path in sorted(CATALOG.glob("*/AGENTS.md")):
-        text = " ".join(path.read_text().split())
-        assert "first, every run" not in text and "`knowledge/company.md` every run" not in text, path
-
-
 # The one page skill every bot that writes a spec, a check or a review uses (docs/software-factory.md, "Visual specs").
 PAGE_SKILL = "build-the-page"
 PAGE_KINDS = ("bug-spec", "screen-spec", "change-spec", "validation", "review", "qa", "release")

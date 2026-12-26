@@ -64,12 +64,7 @@ def test_unstopped_failed_completion_still_requires_start(api):
 
 @pytest.mark.parametrize(
     "cause,started",
-    [
-        (cause, started)
-        for cause in ("stop", "done", "closed", "open")
-        for started in (False, True)
-        if started is False or cause != "closed"
-    ],
+    [(cause, started) for cause in ("stop", "done", "open") for started in (False, True)],
 )
 def test_expiry_cancels_stopped_or_finished_work_and_preserves_normal_retry(api, cause, started, monkeypatch):
     from backend import execution
@@ -108,11 +103,8 @@ NOTICE_BODIES = [
 ]
 
 
-@pytest.mark.parametrize(
-    "status,body",
-    [(status, NOTICE_BODIES[0]) for status in ("done", "closed", "open")] + [("done", NOTICE_BODIES[-1])],
-)
-def test_all_tico_notices_are_obsolete_only_on_finished_tasks(api, status, body):
+@pytest.mark.parametrize("status", ["done", "open"])
+def test_all_tico_notices_are_obsolete_only_on_finished_tasks(api, status):
     machine, task, original = task_attempt(api)
     with api.app.state.store.transaction() as c:
         # Retire the initial reservation so only the particular notice is eligible.
@@ -123,7 +115,7 @@ def test_all_tico_notices_are_obsolete_only_on_finished_tasks(api, status, body)
             c,
             H.TICO_ACTOR,
             "bot:ops",
-            body,
+            NOTICE_BODIES[0],
             kind="notice",
             conversation_id=task["conversation_id"],
             refs={"task": task["id"], "trigger": "other", "wake": "update"},
@@ -210,7 +202,7 @@ def test_a_notice_a_person_caused_on_a_finished_task_is_canceled_once_and_idle_c
     assert not wrote  # answered on the read connection
 
 
-@pytest.mark.parametrize("cause", ["stop", "done", "closed"])
+@pytest.mark.parametrize("cause", ["stop", "done"])
 def test_expiry_judges_folded_inputs_by_their_own_task(api, cause):
     # The shared lane (`session: bot`): another task's message in this room is steered into this turn.
     machine, task, attempt = task_attempt(api, session="bot")

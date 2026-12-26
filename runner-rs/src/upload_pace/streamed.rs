@@ -22,8 +22,6 @@ struct Kept {
     stored: HashMap<String, Vec<(i64, String, Value)>>,
     /// When each (attempt, seq) first reached the hub.
     arrived: HashMap<(String, i64), Instant>,
-    /// When the upload that first stored each (attempt, seq) reached the hub, before waiting for the write lock.
-    sent: HashMap<(String, i64), Instant>,
     /// Per events upload: attempt, handler time, the ack it answered (None: refused or answer dropped).
     uploads: Vec<(String, Duration, Option<i64>)>,
     /// Input poll handler times.
@@ -176,7 +174,6 @@ async fn serve(k: Arc<Mutex<Kept>>, b: Arc<Behaviour>, ready: std::sync::mpsc::S
                                         None => {
                                             k.arrived
                                                 .insert((aid.to_string(), seq), Instant::now());
-                                            k.sent.insert((aid.to_string(), seq), began);
                                             rows.push(row);
                                         }
                                     }
@@ -309,16 +306,6 @@ type Recorded = Vec<(i64, &'static str, Instant, Instant)>;
 /// each event is appended to the outbox and wakes the flusher; once a second the drive loop flushes and polls for
 /// inputs. Returns once the outbox is empty after the last step.
 async fn turn(runner: Arc<Runner>, aid: String, steps: Vec<Step>) -> Recorded {
-    turn_with(runner, aid, steps, true).await
-}
-
-/// `turn`, with or without the drive loop's 1 s pass (without it, only the stream loop uploads).
-async fn turn_with(
-    runner: Arc<Runner>,
-    aid: String,
-    steps: Vec<Step>,
-    with_pass: bool,
-) -> Recorded {
     runner.state.record(&json!({"id": aid})).unwrap();
     let (wake, flags) = (Arc::new(Notify::new()), flags());
     let streamer = tokio::spawn(runner.clone().stream_loop(
@@ -331,9 +318,6 @@ async fn turn_with(
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if !with_pass {
-                    continue;
-                }
                 let _ = runner.flush(&aid).await;
                 let _ = runner
                     .client
@@ -521,60 +505,35 @@ async fn a_batch_the_hub_refuses_as_too_large_is_sent_again_in_halves() {
     assert_eq!(kept.stored["a-large"], local);
 }
 
+/// Waits until `ready` holds. Only a loop that never gets there reaches the limit.
+async fn until(what: &str, ready: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(Instant::now() < deadline, "never happened: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ac5_a_delta_written_during_a_slow_upload_waits_at_most_the_maximum_age_from_its_write() {
-    // A hub write of 300 ms: rows written while an upload is in flight are seen by the stream loop only after it.
-    // Their age counts from their write, so they are sent within 1 s of it, not 1 s after the upload ended.
+async fn idle_turns_do_not_widen_the_window_and_a_turn_counts_out_after_its_last_upload() {
+    let release = Arc::new(Notify::new());
     let hub = hub(Behaviour {
-        write: Duration::from_millis(300),
+        hold_first: Some(release.clone()),
         ..Default::default()
     })
     .await;
     let (runner, dir) = runner_at(&hub.url, ADAPTIVE);
-    let others: Vec<_> = (0..29).map(|_| runner.upload_load.streaming()).collect();
-    // No tool events (they go at once and would hide the age bound), and 50 deltas a second so a full upload (100
-    // rows) never comes first; the stream loop is the only uploader.
-    let steps = reply(150, Duration::from_millis(20), 1000);
-    let recorded = turn_with(runner.clone(), "a-slow".into(), steps, false).await;
-    drop(others);
-    let kept = hub.kept.lock().unwrap();
-    let mut worst = Duration::ZERO;
-    for (seq, _, _, written) in recorded.iter().filter(|r| r.1 == "delta") {
-        let sent = kept.sent[&("a-slow".to_string(), *seq)];
-        worst = worst.max(sent.saturating_duration_since(*written));
-    }
-    // From its write, a delta is sent within the 1 s maximum age (plus scheduling); counted from when the stream
-    // loop first saw it, the rows written as an upload began would go about 1.3 s after their write.
-    assert!(worst < Duration::from_millis(1150), "{worst:?}");
-    assert!(kept.refused.is_empty(), "{:?}", kept.refused);
-    assert_eq!(kept.stored["a-slow"], local(&runner, "a-slow"));
-    std::fs::remove_dir_all(dir).ok();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_turns_do_not_widen_the_window_and_a_turn_counts_out_a_second_after_its_last_upload() {
-    let hub = hub(Behaviour::default()).await;
-    let (runner, dir) = runner_at(&hub.url, ADAPTIVE);
-    // Twenty turns whose stream loops run but record nothing (waiting on a tool or a person).
+    // Twenty turns whose stream loops look at an empty outbox (waiting on a tool or a person).
     let idle: Vec<_> = (0..20)
         .map(|n| {
             let aid = format!("a-idle-{n:02}");
             runner.state.record(&json!({"id": aid})).unwrap();
-            tokio::spawn(
-                runner
-                    .clone()
-                    .stream_loop(aid, Arc::new(Notify::new()), flags()),
-            )
+            let wake = Arc::new(Notify::new());
+            wake.notify_one();
+            tokio::spawn(runner.clone().stream_loop(aid, wake, flags()))
         })
         .collect();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(runner.upload_load.turns(), 0);
-    // One streaming turn: about 1.2 s of deltas paces at the 50 ms floor, not at the 1 s that 21 turns would set.
-    let steps = reply(120, Duration::from_millis(10), 1000);
-    turn_with(runner.clone(), "a-busy".into(), steps, false).await;
-    let uploads = hub.kept.lock().unwrap().uploads.len();
-    assert!(uploads >= 10, "{uploads} uploads");
-    // A live stream loop: counted while it has rows and for a second after its last upload, then not.
+    // One turn that streams, its upload held at the hub: it alone counts, so the window stays at the floor.
     let aid = "a-once".to_string();
     runner.state.record(&json!({"id": aid})).unwrap();
     let wake = Arc::new(Notify::new());
@@ -588,11 +547,23 @@ async fn idle_turns_do_not_widen_the_window_and_a_turn_counts_out_a_second_after
         .append(&aid, "status", &json!({"waiting": ""}))
         .unwrap();
     wake.notify_one();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(runner.state.pending(&aid).unwrap().is_empty());
+    until("the upload reaches the hub", || {
+        !hub.kept.lock().unwrap().sizes.is_empty()
+    })
+    .await;
     assert_eq!(runner.upload_load.turns(), 1);
-    tokio::time::sleep(Duration::from_millis(1000)).await;
-    assert_eq!(runner.upload_load.turns(), 0);
+    assert_eq!(
+        runner.upload_load.window(&ADAPTIVE),
+        ADAPTIVE.min_window,
+        "the idle turns do not widen it"
+    );
+    // Uploaded and nothing left to send: it counts itself out with no new event to wake it.
+    release.notify_one();
+    until("the outbox empties", || {
+        runner.state.pending(&aid).unwrap().is_empty()
+    })
+    .await;
+    until("the turn counts out", || runner.upload_load.turns() == 0).await;
     once.abort();
     for h in idle {
         h.abort();

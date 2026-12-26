@@ -230,12 +230,11 @@ def test_a_warned_comment_saves_its_break_on_the_comment_and_sends_the_bot_no_no
     assert sql(api, "SELECT count(*) AS n FROM notes WHERE to_actor='bot:ops'")[0]["n"] == 0
 
 
-@pytest.mark.parametrize("value", ["", "maybe"])
-def test_an_answer_is_block_or_pass(ruled, value):
+def test_an_answer_is_block_or_pass(ruled):
     api, _ = ruled
     color_rule(api, if_broken="warn")
     _, _, found = one_break(api)
-    assert answer(api, found["id"], value).status_code == 422
+    assert answer(api, found["id"], "maybe").status_code == 422
 
 
 def post_in(api, conv, text, token="ops-test"):

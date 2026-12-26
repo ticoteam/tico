@@ -405,12 +405,9 @@ def test_rust_crates_run_cargo_test_when_their_inputs_change_and_a_red_crate_fai
     )
     target = tmp_path / "plan.json"
     jobs = checks.prepare("pull_request", "base", target)["matrix"]["include"]
-    assert {
-        "suite": "conformance",
-        "files": [checks.CONFORMANCE],
-        "crates": ["relay-rs", "runner-rs"],
-        "history": True,
-    } in jobs
+    # Two VMs side by side: conformance builds the runner and drives it, the crates' own tests run apart.
+    assert {"suite": "conformance", "files": [checks.CONFORMANCE]} in jobs
+    assert {"suite": "rust-tests", "files": [], "crates": ["relay-rs", "runner-rs"], "history": True} in jobs
 
     monkeypatch.setattr(checks, "ROOT", tmp_path)
     (tmp_path / "runner_support/tests").mkdir(parents=True)
@@ -425,17 +422,28 @@ def test_rust_crates_run_cargo_test_when_their_inputs_change_and_a_red_crate_fai
 
     monkeypatch.setattr(checks.subprocess, "run", fake)
     monkeypatch.setattr(checks.shutil, "which", lambda name: "/usr/bin/cargo")
-    # relay-rs is red: runner-rs and the conformance tests still run, and the job fails.
-    assert checks.run(target, "conformance") == 1
-    assert [c[:2] for c in calls[:2]] == [
+    # relay-rs is red: runner-rs still runs, no pytest does, and the job fails.
+    assert checks.run(target, "rust-tests") == 1
+    assert [c[:2] for c in calls] == [
         (["cargo", "test", "--locked"], tmp_path / "relay-rs"),
         (["cargo", "test", "--locked"], tmp_path / "runner-rs"),
     ]
-    assert [c[2] for c in calls[:2]] == [
+    assert [c[2] for c in calls] == [
         str(tmp_path / "runner-rs/target/relay-rs"),
         str(tmp_path / "runner-rs/target"),
     ]
-    assert calls[2][0][-1] == checks.CONFORMANCE and len(calls) == 3
+    calls.clear()
+    assert checks.run(target, "conformance") == 0
+    assert calls[0][0][-1] == checks.CONFORMANCE and len(calls) == 1
+    # An incremental release plan keeps both on one VM: a red crate fails it after conformance has run.
+    target.write_text(
+        json.dumps(
+            {"jobs": [{"name": "conformance", "files": [checks.CONFORMANCE], "crates": ["relay-rs", "runner-rs"]}]}
+        )
+    )
+    calls.clear()
+    assert checks.run(target, "conformance") == 1
+    assert [c[0][0] for c in calls[:2]] == ["cargo", "cargo"] and calls[2][0][-1] == checks.CONFORMANCE
     monkeypatch.setattr(checks.shutil, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="cargo is not installed"):
         checks.run(target, "conformance")
@@ -475,7 +483,7 @@ def test_install_retry_is_bounded_and_warm_browser_or_python_never_downloads_apt
     cache = tmp_path / "playwright-system"
     cache.mkdir()
     (cache / "installed.tar").touch()
-    for suite in ("python", "browser", "types", "python-3", "contracts-2", "conformance"):
+    for suite in ("python", "browser", "types", "python-3", "contracts-2", "conformance", "rust-tests"):
         log.write_text("")
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/ci_install.sh"), "--once", suite], env=env, capture_output=True
@@ -483,7 +491,7 @@ def test_install_retry_is_bounded_and_warm_browser_or_python_never_downloads_apt
         assert result.returncode == 0, result.stderr.decode()
         calls = log.read_text()
         assert "apt-get" not in calls and "--with-deps" not in calls  # a restored snapshot never contacts apt
-        if suite in ("types", "python-3", "contracts-2", "conformance"):
+        if suite in ("types", "python-3", "contracts-2", "conformance", "rust-tests"):
             # The venv alone: no npm (a test leg's Python tests never read the root packages), no system packages.
             assert calls == "", suite
         elif suite == "python":
@@ -1044,18 +1052,18 @@ def test_groups_are_sized_to_the_job_target():
     assert checks.job_count(2 * per_python, "python") == 2
     assert checks.job_count(10**9, "python") == checks.MAX_JOBS
     # The recorded suite (Nov 9: about 25,800 one-worker seconds in 1,050 files) splits into VMs of about
-    # TICO_CI_JOB_SECONDS each, setup included: 72 of them, under MAX_JOBS.
+    # TICO_CI_JOB_SECONDS each, setup included: 108 of them, under MAX_JOBS.
     suite = Counter({f"backend/tests/test_{i}.py": 1 for i in range(936)})
     split, loads = checks.groups(suite, {name: 25800 / 936 for name in suite})
     # Files are whole, so a VM can run one file past its target (a file's worth of about 30 s on each worker).
-    assert len(split) == checks.job_count(25800, "python") == math.ceil(25800 / per_python) == 72
+    assert len(split) == checks.job_count(25800, "python") == math.ceil(25800 / per_python) == 108
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + 30
     # A small selection still takes one VM.
     assert len(checks.groups(Counter({"a.py": 3}), {"a.py": 200})[0]) == 1
-    # Files about the suite's average size (30 one-worker seconds) pack exactly: 30 of them fill three VMs.
+    # Files about the suite's average size (30 one-worker seconds) pack exactly: 30 of them take four VMs.
     counts = Counter({f"t{i}.py": 1 for i in range(30)})
     split, loads = checks.groups(counts, {name: 30 for name in counts})
-    assert len(split) == checks.job_count(900, "python") == 3
+    assert len(split) == checks.job_count(900, "python") == 4
     assert max(loads) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS
     assert sorted(sum(split, [])) == sorted(counts)
 
@@ -1226,15 +1234,6 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
     assert "converted_to_draft" not in pr[True]["pull_request"]["types"]
 
 
-def test_the_receipt_step_is_cosmetic_and_nothing_waits_on_the_timings_job():
-    job = workflow_jobs()["jobs"]["timings"]
-    steps = {step.get("name"): step for step in job["steps"]}
-    receipt_step = steps["Per-job timings linked from the PR check"]
-    assert receipt_step["continue-on-error"] is True
-    assert receipt_step["timeout-minutes"] * 2 <= job["timeout-minutes"]
-    assert "timings" not in workflow_jobs()["jobs"]["checks"]["needs"]
-
-
 def workflow_jobs():
     import yaml
 
@@ -1367,21 +1366,27 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
     gated = ("web-build", "web-lint", "web-tests", "formal", "rust-lint", "caddy-linux", "advisories", "desktop")
     for name in ("tests", *gated):
         assert ready in jobs[name]["if"], name
-    # Every job but the tests starts a VM only when the plan sees a change it reads.
-    for name, output in (
-        ("web-build", "web"),
-        ("web-lint", "web"),
-        ("formal", "formal"),
-        ("rust-lint", "rust_lint"),
-        ("advisories", "advisories"),
-        ("desktop", "desktop"),
-        ("caddy-linux", "caddy"),
+    # Every job but the tests starts a VM only for a change it reads. Those the diff alone decides wait for scope, which
+    # installs nothing; the rest need the plan's test map.
+    for name, decides, output in (
+        ("web-build", "scope", "web"),
+        ("web-lint", "scope", "web"),
+        ("formal", "plan", "formal"),
+        ("rust-lint", "scope", "rust_lint"),
+        ("advisories", "scope", "advisories"),
+        ("desktop", "scope", "desktop"),
+        ("caddy-linux", "plan", "caddy"),
     ):
-        assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
-    assert "needs.plan.outputs.web_tests != 'none'" in jobs["web-tests"]["if"]
-    assert all(jobs[name]["needs"] == "plan" for name in gated)
-    for output in ("web", "web_tests", "web_shards", "formal"):
-        assert jobs["plan"]["outputs"][output] == f"${{{{ steps.plan.outputs.{output} }}}}"
+        assert f"needs.{decides}.outputs.{output} == 'true'" in jobs[name]["if"], name
+        assert jobs[name]["needs"] == decides, name
+    assert (
+        "needs.scope.outputs.web_tests != 'none'" in jobs["web-tests"]["if"] and jobs["web-tests"]["needs"] == "scope"
+    )
+    assert "needs" not in jobs["scope"] and not any("install" in str(s.get("run", "")) for s in jobs["scope"]["steps"])
+    # A job reads another's output by name, and Actions gives a missing one as "": each name must exist.
+    text = (ROOT / checks.PR_WORKFLOW).read_text()
+    for decides, output in set(re.findall(r"needs\.(plan|scope)\.outputs\.(\w+)", text)):
+        assert jobs[decides]["outputs"][output] == f"${{{{ steps.{decides}.outputs.{output} }}}}", output
     # Only the cosmetic timing receipt (nothing waits on it) and the merge commit checks (a pull request's own static
     # checks job runs the same list on its head) run in the merge queue alone.
     for name in ("timings", "merge-checks", "release-owner"):
@@ -1389,24 +1394,6 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         assert "github.event_name == 'pull_request'" not in jobs[name]["if"], name
     queue_only = {name for name, job in jobs.items() if "pull_request" not in str(job.get("if", "pull_request"))}
     assert queue_only == {"timings", "merge-checks", "release-owner"}
-    assert set(jobs) == {
-        "plan",
-        "collection",
-        "static",
-        "web-build",
-        "web-lint",
-        "web-tests",
-        "formal",
-        "merge-checks",
-        "tests",
-        "checks",
-        "rust-lint",
-        "caddy-linux",
-        "advisories",
-        "desktop",
-        "timings",
-        "release-owner",
-    }
 
 
 def test_a_draft_starts_no_job_and_marking_it_ready_or_pushing_to_a_ready_pull_request_runs_the_checks():
@@ -1539,11 +1526,11 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     assert exit_code({**passing, "plan": "skipped"}) == 0
     # When the plan selected a job, its skip fails checks on same-repo runs (cannot skip green), while a fork PR still
     # skips it. A plan that selected none skips it green.
-    assert env["NEED_DESKTOP"] == "${{ needs.plan.outputs.desktop }}"
+    assert env["NEED_DESKTOP"] == "${{ needs.scope.outputs.desktop }}"
     assert env["NEED_FORMAL"] == "${{ needs.plan.outputs.formal }}"
-    assert env["NEED_WEB"] == "${{ needs.plan.outputs.web }}"
+    assert env["NEED_WEB"] == "${{ needs.scope.outputs.web }}"
     assert (
-        env["NEED_WEB_TESTS"] == "${{ needs.plan.outputs.web_tests != '' && needs.plan.outputs.web_tests != 'none' }}"
+        env["NEED_WEB_TESTS"] == "${{ needs.scope.outputs.web_tests != '' && needs.scope.outputs.web_tests != 'none' }}"
     )
     for job, need in (
         ("desktop", "NEED_DESKTOP"),
@@ -1838,8 +1825,8 @@ TOP_BASELINES = re.compile(r"(?<![\w./-])baselines/")
 
 @pytest.mark.parametrize("seconds", [1, 959, 5000])
 def test_no_planned_python_vm_runs_past_the_target_however_small_the_selection(seconds):
-    # A VM holds WORKERS x (target - setup) one-worker seconds (360 at 150 s with 60 s of setup), so 959 seconds take
-    # three VMs, and a selection under one VM's work takes one.
+    # A VM holds WORKERS x (target - setup) one-worker seconds (240 at 120 s with 60 s of setup), so 959 seconds take
+    # four VMs, and a selection under one VM's work takes one.
     per_vm = checks.WORKERS * (checks.JOB_SECONDS - checks.SETUP_SECONDS["python"])
     counts = Counter({f"t{i}.py": 1 for i in range(seconds)})  # one-second files: the packing is exact
     split, loads = checks.groups(counts, {name: 1.0 for name in counts})
@@ -1875,9 +1862,9 @@ def test_size_groups_plans_at_the_target_and_only_stretches_toward_an_explicit_c
 
 
 def test_a_full_queue_group_packs_at_the_target_and_a_narrowed_one_stays_under_the_ceiling():
-    """Every VM is planned at the target (150 s, setup included), queue groups too. The recorded full suite (about 25,800
-    one-worker seconds) takes about 72 Python VMs; a narrowed queue group (NARROW) takes at most its shard cap."""
-    assert checks.CEILING["merge_group"] == 40 and checks.QUEUE_MAX_JOB_SECONDS == checks.JOB_SECONDS
+    """Every VM is planned at the target (120 s, setup included), queue groups too. The recorded full suite (about 25,800
+    one-worker seconds) takes about 108 Python VMs; a narrowed queue group (NARROW) takes at most its shard cap."""
+    assert checks.CEILING["merge_group"] == 60 and checks.QUEUE_MAX_JOB_SECONDS == checks.JOB_SECONDS
     counts = Counter({f"backend/tests/test_{i}.py": 1 for i in range(930)})
     timings = {name: 25800 / 930 for name in counts}
     queue = checks.size_groups(
@@ -1887,11 +1874,11 @@ def test_a_full_queue_group_packs_at_the_target_and_a_narrowed_one_stays_under_t
         ceiling=checks.CEILING["merge_group"],
         cap=checks.QUEUE_MAX_JOB_SECONDS,
     )
-    assert queue["target"] == checks.JOB_SECONDS and len(queue["split"]) == 72
+    assert queue["target"] == checks.JOB_SECONDS and len(queue["split"]) == 108
     assert max(queue["loads"]) / checks.WORKERS + checks.SETUP_SECONDS["python"] <= checks.JOB_SECONDS + 30
-    assert queue["tests"] == 72 + 1
-    # A small group stays at the usual target in one VM: 10 files of 30 s is one VM.
-    small = Counter({f"t{i}.py": 1 for i in range(10)})
+    assert queue["tests"] == 108 + 1
+    # A small group stays at the usual target in one VM: 8 files of 30 s is one VM.
+    small = Counter({f"t{i}.py": 1 for i in range(8)})
     sized = checks.size_groups(
         small, {n: 30 for n in small}, ceiling=checks.CEILING["merge_group"], cap=checks.QUEUE_MAX_JOB_SECONDS
     )
@@ -1929,8 +1916,8 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
 
     def web(changed, event="pull_request"):
         plan = checks.web_plan(changed, event, root=tmp_path)
-        # A related run here starts from at most two files: one VM. The whole suite takes every shard.
-        assert plan["shards"] == (["1/1"] if plan["tests"] == "related" else checks.web_shards())
+        # However few files a run starts from, any number of tests may import them: it takes every shard.
+        assert plan["shards"] == ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
         return plan["build"], plan["tests"], plan["related"]
 
     # Backend code the API document is not made from, its tests and docs start no web VM.
@@ -1981,26 +1968,6 @@ def test_the_web_jobs_start_for_a_change_they_read_and_a_pull_request_runs_only_
     ):
         assert web(changed) == (True, "full", []), changed
     assert web(["web/src/kit/Button.tsx"], "merge_group") == (True, "full", [])
-
-
-def test_a_related_web_run_starts_only_the_vms_its_files_need_and_the_whole_suite_takes_every_shard(tmp_path):
-    """Each web-tests VM installs the web packages; a related run of a few files on six VMs left five of them with no
-    test (--passWithNoTests). No matrix is empty, and no related run takes more VMs than the whole suite."""
-    assert checks.web_shards() == ["1/4", "2/4", "3/4", "4/4"]
-    for count, vms in ((1, 1), (12, 1), (13, 2), (30, 2), (31, 3), (60, 3), (61, 4), (400, 4)):
-        related = [f"src/m{i}.ts" for i in range(count)]
-        assert checks.web_shards(related) == [f"{k}/{vms}" for k in range(1, vms + 1)], count
-    for count in range(1, 12):
-        source(tmp_path, f"web/src/kit/M{count}.tsx", "export const M = 1;\n")
-    one = checks.web_plan(["web/src/kit/M1.tsx"], "pull_request", root=tmp_path)
-    assert one["tests"] == "related" and one["shards"] == ["1/1"]
-    medium = [f"web/src/kit/M{i}.tsx" for i in range(1, 12)] + [f"web/src/kit/N{i}.tsx" for i in range(1, 9)]
-    for name in medium[11:]:
-        source(tmp_path, name, "export const N = 1;\n")
-    two = checks.web_plan(medium, "pull_request", root=tmp_path)
-    assert two["tests"] == "related" and two["shards"] == ["1/2", "2/2"]
-    full = checks.web_plan(["web/src/kit/M1.tsx"], "merge_group", root=tmp_path)
-    assert full["tests"] == "full" and full["shards"] == checks.web_shards()
 
 
 def test_a_change_that_removes_a_files_last_api_declaration_still_builds_the_web(tmp_path):
@@ -2075,12 +2042,12 @@ def test_every_suite_with_results_uploads_them_split_contracts_lanes_included():
     assert not any("selection".startswith(prefix) for prefix in prefixes)
 
 
-def test_the_web_tests_job_runs_the_related_files_from_the_plan_or_its_shard_of_the_whole_suite(tmp_path):
+def test_the_web_tests_job_runs_the_related_files_from_scope_or_its_shard_of_the_whole_suite(tmp_path):
     job = workflow_jobs()["jobs"]["web-tests"]
-    assert job["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.plan.outputs.web_shards) }}"
+    assert job["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.scope.outputs.web_shards) }}"
     step = next(step for step in job["steps"] if step.get("name") == "Web tests (vitest)")
     (tmp_path / "web").mkdir()
-    (tmp_path / "ci-plan.json").write_text(json.dumps({"web": {"related": ["src/a b.tsx", "src/c.ts"]}}))
+    assert step["env"]["RELATED"] == "${{ needs.scope.outputs.web_related }}"
     (tmp_path / "npx").write_text('#!/bin/sh\nprintf "%s|" "$@" > ../npx-args\n')
     (tmp_path / "npx").chmod(0o755)
     for mode, expected in (
@@ -2088,6 +2055,7 @@ def test_the_web_tests_job_runs_the_related_files_from_the_plan_or_its_shard_of_
         ("full", "--no-install|vitest|run|--shard=2/6|"),
     ):
         env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "MODE": mode, "SHARD": "2/6"}
+        env["RELATED"] = json.dumps(["src/a b.tsx", "src/c.ts"])
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, check=True, capture_output=True)
         assert (tmp_path / "npx-args").read_text() == expected, mode
 
@@ -2142,7 +2110,7 @@ def test_the_formal_gate_leaves_out_the_runner_traces_only_for_a_change_they_do_
                 assert checks.formal_rust([name]), f"{source.name} compiles in {name}: add it to FORMAL_RUST"
 
 
-def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkeypatch, mapped):
+def test_scope_writes_the_web_outputs_and_the_plan_the_formal_ones(tmp_path, monkeypatch, mapped):
     fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
     monkeypatch.setattr(checks, "image_checks", lambda changed: None)
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
@@ -2153,7 +2121,9 @@ def test_a_plan_writes_the_web_and_formal_outputs_its_jobs_read(tmp_path, monkey
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     changed = ["web/src/data/held.ts"]
     plan = checks.prepare("pull_request", "base", tmp_path / "plan.json", head="HEAD", light=True)
+    checks.scope("pull_request", "base")
     written = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert json.loads(written["web_related"]) == ["src/data/held.ts"]
     assert plan["web"]["related"] == ["src/data/held.ts"] and plan["formal"] is True
     assert written["web"] == "true" and written["web_tests"] == "related" and written["formal"] == "true"
     assert written["formal_rust"] == "false"  # held.ts is no input of the runner's traces
@@ -2196,7 +2166,7 @@ def test_queue_jobs_start_only_for_a_change_to_their_folders_and_all_start_for_a
     assert checks.queue_jobs([]) == dict.fromkeys(checks.QUEUE_JOB_PATHS, True)
 
 
-def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_merge_commit_without_a_static_vm(
+def test_scope_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_merge_commit_without_a_static_vm(
     tmp_path, monkeypatch, mapped
 ):
     fake_collection(monkeypatch, lambda: Counter({"backend/tests/test_task_engine.py": 2}))
@@ -2210,23 +2180,23 @@ def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_me
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     plan = checks.prepare("merge_group", "queue-base", tmp_path / "plan.json", head="queue-head")
     assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
+    checks.scope("merge_group", "queue-base", "queue-head")
     lines = output.read_text().splitlines()
     assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(lines)
-    # A ready pull request runs the same jobs under the same conditions (PR checks == queue checks), so its plan writes
+    # A ready pull request runs the same jobs under the same conditions (PR checks == queue checks), so scope writes
     # the same outputs from its own diff.
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     output.write_text("")
-    plan = checks.prepare("pull_request", "pr-base", tmp_path / "plan.json")
-    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
+    checks.scope("pull_request", "pr-base")
     assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(output.read_text().splitlines())
 
     jobs = workflow_jobs()["jobs"]
-    outputs = jobs["plan"]["outputs"]
+    outputs = jobs["scope"]["outputs"]
     assert "desktop-app" not in jobs
     for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories"), ("desktop", "desktop")):
-        assert outputs[output_name] == f"${{{{ steps.plan.outputs.{output_name} }}}}", job
-        assert jobs[job]["needs"] == "plan", job
-        assert f"needs.plan.outputs.{output_name} == 'true'" in jobs[job]["if"], job
+        assert outputs[output_name] == f"${{{{ steps.scope.outputs.{output_name} }}}}", job
+        assert jobs[job]["needs"] == "scope", job
+        assert f"needs.scope.outputs.{output_name} == 'true'" in jobs[job]["if"], job
         # The plan decided: no step inside the job diffs the branch again.
         assert not any("git diff" in str(step.get("run", "")) for step in jobs[job]["steps"]), job
     assert jobs["desktop"]["env"]["ELECTRON_SKIP_BINARY_DOWNLOAD"] == "1"
@@ -2635,7 +2605,7 @@ def test_what_ci_alone_runs_is_named_and_the_receipt_still_passes(branch, monkey
     assert branch.run() == 0
     assert len(branch.commands) == 1  # the Python leg only: conformance is left to CI
     line = receipt_line(capsys.readouterr().out)
-    assert "conformance" in line
+    assert "conformance, rust-tests" in line
     assert gate(line, branch.head) == "passed"
 
 
@@ -3032,7 +3002,7 @@ def test_release_contracts_and_conformance_keep_the_first_failure_without_a_retr
 
 @pytest.mark.parametrize(
     "report",
-    [None, "<testsuite", '<testsuite><testcase name="backend/tests/test_x.py"><error/></testcase></testsuite>'],
+    ["<testsuite", '<testsuite><testcase name="backend/tests/test_x.py"><error/></testcase></testsuite>'],
 )
 def test_a_python_leg_without_a_report_of_failed_test_ids_does_not_retry(python_retry_leg, report):
     status, calls = python_retry_leg(report)
@@ -3587,7 +3557,7 @@ def test_a_light_plan_adds_the_smoke_set_only_when_it_drops_a_test_and_packs_wit
 
     def fake_narrow(picked, changed, event, added=None, graph=None):
         tier = dict.fromkeys(picked["python"], 2) | dict.fromkeys(smoke_tests, 1)
-        record = {"event": event, "depth": 1, "shards": 4, "budget_seconds": checks.narrow_budget(4), "smoke": False}
+        record = {"event": event, "depth": 1, "shards": 6, "budget_seconds": checks.narrow_budget(6), "smoke": False}
         record |= {"left_transitive": [], "tier": tier, "smoke_unless_capped": sorted(smoke_tests)}
         return {**picked, "python": sorted({*picked["python"], *smoke_tests}), "narrow": record}
 
@@ -3605,9 +3575,9 @@ def test_a_light_plan_adds_the_smoke_set_only_when_it_drops_a_test_and_packs_wit
     python = [job for job in plan["matrix"]["include"] if job["suite"].startswith("python-")]
     loads = plan["estimated_seconds"][: len(python)]
     assert (
-        len(python) == 4
-        and max(loads) <= sum(loads) / 4 + 600
-        and sum(loads) <= checks.narrow_budget(4) + 600 * len(smoke_tests)
+        len(python) == 6
+        and max(loads) <= sum(loads) / 6 + 600
+        and sum(loads) <= checks.narrow_budget(6) + 600 * len(smoke_tests)
     )
     # Two files fit: nothing is dropped, so the smoke set does not run.
     size["n"] = 2
@@ -3809,10 +3779,10 @@ def test_every_test_that_reads_this_checkouts_history_gets_a_full_checkout(tmp_p
     marked = {job["suite"]: job.get("history", False) for job in jobs}
     assert marked == {"python-1": True, "python-2": False}
 
-    # The conformance VM always keeps full history: the Rust updater test reads main's parser from origin/main.
+    # The Rust tests VM always keeps full history: the Rust updater test reads main's parser from origin/main.
     picked |= {"conformance": True, "rust": ["runner-rs"]}
     jobs = checks.prepare("pull_request", "base", tmp_path / "plan.json")["matrix"]["include"]
-    assert {job["suite"]: job.get("history", False) for job in jobs}["conformance"] is True
+    assert {job["suite"]: job.get("history", False) for job in jobs}["rust-tests"] is True
 
 
 def _two_groups(counts):

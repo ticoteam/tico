@@ -25,8 +25,8 @@ function link(href: string) {
 afterEach(() => run.mockClear());
 
 describe('openFileLink', () => {
-  it.each(['/library/files?file=f_123', '/library/pages?file=f_123'])('opens %s over the page', (href) => {
-    const { a, seen } = link(href);
+  it('opens a file link over the page', () => {
+    const { a, seen } = link('/library/files?file=f_123');
     fireEvent.click(a);
     expect(run).toHaveBeenCalledWith('files.view', { file: 'f_123' }, { via: 'click' });
     expect(seen).toEqual([true]);

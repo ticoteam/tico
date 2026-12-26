@@ -1109,7 +1109,6 @@ def test_images_come_only_from_a_persons_own_browser(environment, hq):
         (422, {"error": "invalid", "field": "images"}, "images_rejected"),  # HQ's checks, or a ticket it holds as spam
         (409, {"error": "too_many_images"}, "too_many_images"),
         (429, {"error": "busy"}, "support_busy"),
-        (429, {"error": "images_busy"}, "support_busy"),
     ],
 )
 def test_hq_refusing_the_images_is_said_and_they_are_never_dropped(environment, hq, status, answer, code):

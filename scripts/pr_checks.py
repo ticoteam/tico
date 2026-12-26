@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 if __package__:
@@ -51,6 +53,7 @@ def additional_checks(names, root):
 
 
 CONFORMANCE = "runner_support/tests/test_conformance.py"
+RUST_TESTS = "rust-tests"  # the job that runs cargo test alone, no pytest
 # Test files that read this checkout's git history (a commit count, origin/main, HEAD~1). The plan marks a test VM
 # holding one "history" so the tests job of pr-checks.yml can check out only the commit under test on every other VM
 # (fetch-depth from matrix.history), which saves the full-history fetch. scripts/tests/test_pr_checks.py fails when a test file runs such
@@ -191,7 +194,7 @@ def sweep_env(files, sweeps):
     return env
 
 
-# Each crate's `cargo test --locked` runs in the conformance job when any of its test inputs change:
+# Each crate's `cargo test --locked` runs in the rust-tests job when any of its test inputs change:
 # runner-rs tests read runner_support/ and runner/ (the Python helpers they compare against: source_id, the redactor)
 # and the backend's gateway enroll contract fixture, which gateway_relay's tests check the runner against, and the runner wire
 # contract's recorded answers (runner-rs/src/wire.rs), and the SQLite pin its bundled SQLite must match (state.rs).
@@ -207,23 +210,23 @@ RUST_INPUTS = {
     ),
 }
 # Each check VM has 4 vCPUs (the largest size these checks use) and runs 4 test workers. Groups are sized so a VM
-# finishes in about TICO_CI_JOB_SECONDS (150 s), setup included, so a pull request's or queue group's tests end about
-# three minutes after its plan. Measured on Dec 6 (pull request run 47683579592, GitHub-hosted): a Python VM reaches its
+# finishes in about TICO_CI_JOB_SECONDS (120 s), setup included, so a pull request's or queue group's tests end about
+# two and a half minutes after its plan (hosted runners are free for this public repository). Measured on Dec 6 (pull request run 47683579592, GitHub-hosted): a Python VM reaches its
 # tests 38 s after it starts, and pytest's four workers start in about 15 s more (SETUP_SECONDS); its tests ran about
 # 1.1x the recorded seconds the plan packs by. (Queue run 42558912296 measured 150 s of setup on Nov 9.)
 # GitHub Enterprise allows 500 concurrent hosted jobs for the organisation (it was about 60), so a run spreads its tests
 # over more, shorter VMs rather than packing them into a few long ones. MAX_JOBS is a runaway guard, not a capacity limit.
 WORKERS = 4
-JOB_SECONDS = float(os.environ.get("TICO_CI_JOB_SECONDS", 150))
+JOB_SECONDS = float(os.environ.get("TICO_CI_JOB_SECONDS", 120))
 SETUP_SECONDS = {"python": 60}  # measured boot, checkout, warm install and pytest's start
-MAX_JOBS = int(os.environ.get("TICO_CI_MAX_JOBS", 80))
+MAX_JOBS = int(os.environ.get("TICO_CI_MAX_JOBS", 120))
 # The planner never stretches a plan past its target: MAX_JOB_SECONDS equals JOB_SECONDS, so every VM is planned at the
 # target and CEILING only reports the job count. An unnarrowed plan of the whole recorded suite (about 25,800 one-worker
-# seconds) needs about 72 Python VMs at this target; MAX_JOBS leaves room for that.
+# seconds) needs about 108 Python VMs at this target; MAX_JOBS leaves room for that.
 MAX_JOB_SECONDS = JOB_SECONDS
 QUEUE_MAX_JOB_SECONDS = JOB_SECONDS
 TARGET_STEP_SECONDS = 30
-CEILING = {"pull_request": 30, "merge_group": 40}
+CEILING = {"pull_request": 45, "merge_group": 60}
 # Python jobs pass the release gate's own flags: restore a worker-local schema snapshot instead of migrating a fresh
 # database for every API test (about half of each file's time), and hand out at most two tests at a time so expensive
 # tests spread across the workers.
@@ -389,6 +392,11 @@ def map_pool(workers, files):
 
     if "fork" not in multiprocessing.get_all_start_methods():
         return None
+    # The map forks a second pool right after the first one ends. Its joined threads can outlive the join by a moment
+    # in the kernel, where Python counts them, and it warns about a fork beside them.
+    tasks, deadline = Path("/proc/self/task"), time.monotonic() + 1
+    while tasks.is_dir() and len(os.listdir(tasks)) > threading.active_count() and time.monotonic() < deadline:
+        time.sleep(0.001)
     return multiprocessing.get_context("fork").Pool(workers)
 
 
@@ -1712,8 +1720,8 @@ def groups(counts, timings, total=None, kind="python", fallback=1.0, target=JOB_
 
 def size_groups(counts, timings, fixed=0, ceiling=CEILING["pull_request"], cap=MAX_JOB_SECONDS):
     """The Python VM groups of a plan at the smallest target that keeps its test jobs within `ceiling`. `fixed` is the
-    jobs that always run (conformance and contracts). The target starts at JOB_SECONDS and rises by TARGET_STEP_SECONDS
-    up to `cap`; past that the plan keeps the cap's VMs, and its count may exceed the ceiling."""
+    jobs that always run (conformance, the Rust tests and contracts). The target starts at JOB_SECONDS and rises by
+    TARGET_STEP_SECONDS up to `cap`; past that the plan keeps the cap's VMs, and its count may exceed the ceiling."""
     target = JOB_SECONDS
     while True:
         split, loads = groups(counts, timings, target=target)
@@ -1782,9 +1790,9 @@ def queue_jobs(changed):
 # (schema.d.ts is types; routeTree.gen.ts is generated in the job). A pull request runs the tests related to the files it
 # changed (`vitest related`, which follows imports only) when each is a script under web/src/ outside its test setup,
 # plus the tests that read a changed outside file; anything else (a stylesheet or other file a test reads by path, a
-# config, a package, the setup, a gone file) and every queue group run the whole suite across WEB_TEST_SHARDS VMs. A
-# related run takes fewer, by how many files it starts from (WEB_RELATED_SHARDS): each of its VMs installs the web
-# packages for the few tests the run selects. A diff that could not be read runs everything.
+# config, a package, the setup, a gone file) and every queue group run the whole suite. Either way the tests split across
+# WEB_TEST_SHARDS VMs: how many files a related run starts from says nothing about how many tests import them (one shared
+# component took a single VM over seven minutes). A diff that could not be read runs everything.
 WEB_API_INPUTS = (
     "backend/api_contract.py",
     "backend/api_routing.py",
@@ -1798,8 +1806,7 @@ WEB_API_INPUTS = (
 )
 API_SHAPES = re.compile(r"\*\*api_v2\(|\bBaseModel\b|\bpydantic\b|\bresponse_model\b|\bTypedDict\b")
 CHECKS_THEMSELVES = (PR_WORKFLOW, "scripts/pr_checks.py")
-WEB_TEST_SHARDS = 4
-WEB_RELATED_SHARDS = ((12, 1), (30, 2), (60, 3))  # (at most this many files a related run starts from, its VMs)
+WEB_TEST_SHARDS = 6
 WEB_SETUP = "web/src/test/"  # vitest's setupFiles: every test runs it
 WEB_SCRIPTS = (".ts", ".tsx", ".js", ".jsx")  # what `vitest related` follows; a file a test reads by path is not
 # A relative path literal in a web test: every test that reads a file resolves one against its own module
@@ -1857,13 +1864,9 @@ def builds_the_web(name, root=ROOT, before=None):
     return old is None or bool(API_SHAPES.search(old))
 
 
-def web_shards(related=None):
-    """web-tests' matrix: WEB_TEST_SHARDS VMs for the whole suite, and for a related run the fewest that
-    WEB_RELATED_SHARDS gives the number of files it starts from."""
-    count = WEB_TEST_SHARDS
-    if related:
-        count = next((vms for most, vms in WEB_RELATED_SHARDS if len(related) <= most), WEB_TEST_SHARDS)
-    return [f"{k}/{count}" for k in range(1, count + 1)]
+def web_shards():
+    """web-tests' matrix, for the whole suite and a related run alike."""
+    return [f"{k}/{WEB_TEST_SHARDS}" for k in range(1, WEB_TEST_SHARDS + 1)]
 
 
 def web_plan(changed, event, base=None, head="HEAD", root=ROOT):
@@ -1903,7 +1906,7 @@ def web_plan(changed, event, base=None, head="HEAD", root=ROOT):
     if event != "pull_request" or themselves or len(scripts) != len(web):
         return {"build": build(), "tests": "full", "related": [], "shards": shards}
     related = [n.removeprefix("web/") for n in sorted({*web, *readers})]
-    return {"build": build(), "tests": "related", "related": related, "shards": web_shards(related)}
+    return {"build": build(), "tests": "related", "related": related, "shards": shards}
 
 
 # The formal gate (pr-checks.yml formal, scripts/check_formal.py) runs for what the local gate runs it for
@@ -1956,8 +1959,8 @@ def formal_rust(changed):
 
 # Light runs (`plan --light`). Pull request runs spent about 70% of the CI job-minutes (Nov 8: 418 pull request and 168
 # queue job-minutes per merged pull request; superseded pull request runs were 57% of theirs); throughput (20+ merged
-# pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, twenty VMs); a merge
-# queue group goes one level further (depth 2, thirty-eight VMs). At the 150 s target those caps hold the one-worker
+# pull requests an hour) needs both tiers smaller. A pull request run is an early signal (depth 1, thirty VMs); a merge
+# queue group goes one level further (depth 2, fifty-seven VMs). At the 120 s target those caps hold the one-worker
 # test seconds the ten and nineteen 330 s VMs held before (7,200 and 13,680): each VM carries less, so the run ends
 # sooner.
 # For an event in NARROW, the plan keeps the Python tests of the selection above (unchanged, so release validation's
@@ -1981,7 +1984,7 @@ def formal_rust(changed):
 # What a queue group leaves out still runs before a release: release validation's incremental runs select with the full
 # rules above (the whole transitive closure) over every change since the last full validation, which runs once every 24
 # hours (scripts/release_increment.py), and a red one holds the release until a fix selects its failure.
-NARROW = {"pull_request": {"depth": 1, "shards": 20}, "merge_group": {"depth": 2, "shards": 38}}
+NARROW = {"pull_request": {"depth": 1, "shards": 30}, "merge_group": {"depth": 2, "shards": 57}}
 NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
 # The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The
@@ -2281,18 +2284,39 @@ def narrow_summary(record):
     return "\n".join(lines) + "\n"
 
 
+def changed_paths(event, base, head):
+    """(the base to check against, the paths a change counts as changing): what scope() and prepare() both start from."""
+    if event == "pull_request":
+        base = merge_parent(base)
+    changed = changed_files(base, head) if base else []
+    if base:
+        changed = sorted(set(changed) | set(script_changes(base, head, changed)))
+    return base, changed
+
+
+def scope(event, base, head="HEAD"):
+    """The jobs the diff alone decides: the web app's, and QUEUE_JOB_PATHS'. The plan maps and collects the Python tests
+    first, over a minute that these jobs need not wait for (pr-checks.yml `scope`)."""
+    base, changed = changed_paths(event, base, head)
+    web = web_plan(changed, event, base=base, head=head)
+    outputs = {job: str(on).lower() for job, on in queue_jobs(changed).items()}
+    outputs |= {"web": str(web["build"]).lower(), "web_tests": web["tests"]}
+    outputs |= {"web_shards": json.dumps(web["shards"]), "web_related": json.dumps(web["related"])}
+    print(json.dumps(outputs, indent=2))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
+    return outputs
+
+
 def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
     """`head` is the commit under test: the checkout for a pull request, the queue group's merge commit for a
     merge_group. A group's base is its own base sha, so it needs no merge_parent. `light` narrows the
     plan for an event in NARROW; any other event ignores it. A pull request or queue group collects only the files it
     selected (collect_files): the whole suite's collection, which held every plan back by about a minute, is the
     test collection job's (pr-checks.yml `collection`), beside the tests."""
-    if event == "pull_request":
-        base = merge_parent(base)
-    changed = changed_files(base, head) if base else []
+    base, changed = changed_paths(event, base, head)
     added = changed_files(base, head, only="A") if base else None
-    if base:
-        changed = sorted(set(changed) | set(script_changes(base, head, changed)))
     light = light and event in NARROW
     # One map for the selection and the narrowing; selection builds none for a change it answers without one.
     mapped = light and any(not unread(n) for n in changed)
@@ -2330,7 +2354,7 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
     if record is not None:
         counts, timings = cap_light(record, counts, timings)
         picked["python"] = sorted(counts)
-    fixed = int(bool(picked["conformance"])) + int(bool(picked["contracts"]))
+    fixed = sum(1 for lane in ("conformance", "rust", "contracts") if picked[lane])
     ceiling = CEILING["merge_group" if event == "merge_group" else "pull_request"]
     sized = size_groups(
         counts,
@@ -2347,9 +2371,12 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
         print(line)
     jobs = [{"suite": f"python-{i + 1}", "files": files} for i, files in enumerate(split) if files]
     if picked["conformance"]:
+        jobs.append({"suite": "conformance", "files": [CONFORMANCE]})
+    if picked["rust"]:
+        # Its own VM beside conformance: one after the other they took about eight minutes and held the whole run.
         # Always full history: runner-rs's updater test (follow.rs) reads main's parser from origin/main and falls back
         # to the checkout's own copy without it, so a one-commit checkout would quietly stop checking compatibility.
-        jobs.append({"suite": "conformance", "files": [CONFORMANCE], "crates": picked["rust"], "history": True})
+        jobs.append({"suite": RUST_TESTS, "files": [], "crates": picked["rust"], "history": True})
     if picked["contracts"]:
         # The release contracts, and the content sweeps the change turned on, run their slow tests (-m slow); packed by
         # measured seconds like the python VMs. A job holding a sweep names the environment it runs with (sweep_env).
@@ -2407,11 +2434,6 @@ def prepare(event, base, output, timings_path=None, head="HEAD", light=False):
         with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
             stream.write("matrix=" + json.dumps(plan["matrix"]) + "\n")
             stream.write("caddy=" + str(plan["caddy"]).lower() + "\n")
-            for job, on in plan["queue_jobs"].items():
-                stream.write(f"{job}={str(on).lower()}\n")
-            web = plan["web"]
-            stream.write(f"web={str(web['build']).lower()}\nweb_tests={web['tests']}\n")
-            stream.write("web_shards=" + json.dumps(web["shards"]) + "\n")
             stream.write(f"formal={str(plan['formal']).lower()}\n")
             stream.write(f"formal_rust={str(plan['formal_rust']).lower()}\n")
     if record is not None and os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -2516,6 +2538,10 @@ def run(plan_path, suite, root=None, retry=False):
             raise RuntimeError("Selection-only job requires an explicitly unaffected plan")
         print("Documentation-only change: no affected tests")
         return 0
+    if suite == RUST_TESTS:
+        if not job.get("crates"):
+            raise RuntimeError("The Rust tests job requires at least one crate")
+        return cargo_tests(job["crates"])
     results = root / "ci-results"
     results.mkdir(exist_ok=True)
     report = results / f"{suite}.xml"
@@ -2548,6 +2574,7 @@ def run(plan_path, suite, root=None, retry=False):
         env = {**(env or os.environ), "COVERAGE_FILE": str(data), "COVERAGE_CORE": "sysmon"}
     command += files
     print("Test files: " + " ".join(files), flush=True)  # flake_detect.test_files: what a rerun ran again
+    # An incremental release plan (release_increment.build_jobs) still gives its conformance VM the crates.
     rust = cargo_tests(job.get("crates", [])) if suite == "conformance" else 0
     if retry:
         for path in (
@@ -2613,7 +2640,7 @@ def cargo_tests(crates):
     for crate in crates:
         if crate not in RUST_INPUTS:
             raise RuntimeError(f"Unknown Rust crate selected: {crate}")
-        # runner-rs/target is the directory the conformance job caches; relay-rs builds in a nested target there.
+        # runner-rs/target is the directory both Rust jobs cache; relay-rs builds in a nested target there.
         target = ROOT / "runner-rs" / "target" / ("" if crate == "runner-rs" else crate)
         print(f"cargo test --locked: {crate}", flush=True)
         if subprocess.run(
@@ -2801,7 +2828,7 @@ def local(base=LOCAL_BASE, jobs=LOCAL_JOBS, ready=False, root=ROOT, execute=subp
     A draft pull request runs no CI, so a builder pushes freely, runs this once at the head it wants reviewed and marks
     the pull request ready (`--ready` does that after a pass). The selection is the plan's: the branch's own change
     against `base`, as a pull_request event. The Python files and the contract tests run through scripts/heavy.sh (the computer's shared slots, or a RunsOn VM with TICO_HEAVY_REMOTE=1). What only CI runs (the
-    Rust conformance job) is named, not run. The last line is a receipt naming the full head
+    Rust tests and conformance jobs) is named, not run. The last line is a receipt naming the full head
     sha and the result, which the review gate accepts on the ticket (backend/test_receipts.py).
 
     Exit codes: 0 passed, 1 failed (or the pull request could not be marked ready), 2 nothing to check here.
@@ -2877,7 +2904,7 @@ def local(base=LOCAL_BASE, jobs=LOCAL_JOBS, ready=False, root=ROOT, execute=subp
         files = contract_files(sweeps)
         legs.append(("the contract tests", pytest_leg(interpreter, jobs, "contracts", ["-m", "slow", *files])))
         leg_env["the contract tests"] = sweep_env(files, sweeps)
-    ci_only = ["conformance"] if picked["conformance"] else []
+    ci_only = [name for name, on in (("conformance", picked["conformance"]), (RUST_TESTS, picked["rust"])) if on]
     scope = "the whole pull request selection" if full else "the light pull request plan"
     print(f"Selected for {head[:12]} against {base} ({scope}): {picked.get('reason', '')}", flush=True)
     # CI sets no PYTEST_ADDOPTS; one inherited here (a -k, a -m) could deselect the selection.
@@ -2925,6 +2952,10 @@ def main():
     plan.add_argument(
         "--light", action="store_true", help="narrow the plan for an event in NARROW (a pull request); others ignore it"
     )
+    lanes = sub.add_parser("scope", allow_abbrev=False, help="the jobs the diff alone decides, as step outputs")
+    lanes.add_argument("--event", required=True)
+    lanes.add_argument("--base", default="")
+    lanes.add_argument("--head", default="HEAD")
     execute = sub.add_parser("run", allow_abbrev=False)
     execute.add_argument("suite")
     execute.add_argument("--plan", default="ci-plan.json")
@@ -2976,6 +3007,9 @@ def main():
             file=sys.stderr,
         )
         return 2
+    if args.action == "scope":
+        scope(args.event, args.base, args.head)
+        return 0
     if args.action == "plan":
         prepare(args.event, args.base, args.output, args.timings, args.head, light=args.light)
     elif args.action == "collection":

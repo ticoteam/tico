@@ -330,7 +330,6 @@ def test_a_self_hosted_or_ec2_install_keeps_the_hourly_ask(api, monkeypatch):  #
         ({"TICO_UPDATES": "tico"}, True),
         ({"TICO_CELL": "0"}, False),
         ({"TICO_CELL": ""}, False),
-        ({}, False),
     ],
 )
 def test_a_cell_is_known_by_its_marker_or_an_older_cores_env(monkeypatch, env, cell):

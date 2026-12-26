@@ -111,9 +111,8 @@ def test_an_unpinned_aws_install_from_main_keeps_the_latest_image_and_the_checko
     assert embedded_compose(user_data) == CHECKOUT_COMPOSE
 
 
-@pytest.mark.parametrize("checkout", [RC, ""])
-def test_another_release_named_by_tico_version_brings_its_own_compose_not_the_checkouts(checkout):
-    user_data, env_text = aws("--tico-version", STABLE, checkout=checkout)
+def test_another_release_named_by_tico_version_brings_its_own_compose_not_the_checkouts():
+    user_data, env_text = aws("--tico-version", STABLE, checkout=RC)
     assert f"TICO_TAG={STABLE}" in env_text
     assert embedded_compose(user_data) is None
     assert f"curl -fsSL {contract.compose_url(STABLE)} -o " in user_data

@@ -544,11 +544,15 @@ mod tests {
     fn the_outbox_sums_unacknowledged_rows_and_drops_them_as_acks_arrive() {
         let outbox = Outbox::default();
         assert_eq!(outbox.waiting("a1"), Waiting::default());
+        let before = Instant::now();
         outbox.wrote("a1", 1, [("status", 10)]);
+        let after = Instant::now();
         outbox.wrote("a1", 2, [("delta", 40), ("delta", 40), ("tokens", 20)]);
         let w = outbox.waiting("a1");
         assert_eq!((w.count, w.bytes, w.urgent, w.text), (4, 110, true, true));
         let first_written = w.oldest_at.unwrap();
+        // Its age counts from its write, however late the pacer looks (Pacer::due).
+        assert!(before <= first_written && first_written <= after);
         outbox.acked("a1", 1);
         let w = outbox.waiting("a1");
         assert_eq!((w.count, w.bytes, w.urgent, w.text), (3, 100, false, true));

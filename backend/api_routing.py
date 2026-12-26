@@ -36,6 +36,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.datastructures import DefaultPlaceholder
 from fastapi.routing import APIRoute, request_response
 from starlette.responses import Response
+from starlette.types import Receive, Scope, Send
 
 from . import fast_json as _fast_json
 from .api_contract import MARK
@@ -211,7 +212,9 @@ def _can_clone(app: FastAPI, made: APIRouter) -> bool:
 
 def _clone_route(route: TicoRoute, app: FastAPI) -> TicoRoute:
     """A fresh TicoRoute for `app` reusing `route`'s stateless compiled Dependant, TypeAdapters and path regex.
-    Top-level mutable containers are copied and `app` is bound as `dependency_overrides_provider`."""
+    Top-level mutable containers are copied and `app` is bound as `dependency_overrides_provider`. The route's handler
+    is built by its first request: an app has about 1,500 routes, and a test's app answers a few of them. A handler
+    that cannot be built was already refused when `route` itself was made."""
     cloned = copy.copy(route)
     cloned.tags = list(route.tags)
     cloned.dependencies = list(route.dependencies)
@@ -222,7 +225,12 @@ def _clone_route(route: TicoRoute, app: FastAPI) -> TicoRoute:
     cloned.declared = dict(route.declared)
     cloned.param_convertors = dict(route.param_convertors)
     cloned.dependency_overrides_provider = app.router.dependency_overrides_provider
-    cloned.app = request_response(cloned.get_route_handler())
+
+    async def first_request(scope: Scope, receive: Receive, send: Send) -> None:
+        cloned.app = request_response(cloned.get_route_handler())
+        await cloned.app(scope, receive, send)
+
+    cloned.app = first_request
     return cloned
 
 

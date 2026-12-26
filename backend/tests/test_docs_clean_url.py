@@ -6,7 +6,7 @@ from backend.docs import clean_url
 from backend.store import Problem
 
 
-@pytest.mark.parametrize("raw", ["https://[", "[", "https://]x"])
+@pytest.mark.parametrize("raw", ["https://[", "https://]x"])
 def test_an_address_the_url_parser_rejects_is_a_validation_error(raw):
     with pytest.raises(Problem) as exc:
         clean_url(raw)

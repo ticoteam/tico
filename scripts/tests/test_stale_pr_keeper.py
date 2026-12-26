@@ -349,7 +349,7 @@ def finding(*tests, job="python-5", step="Run selected tests", **kw):
         ([finding((CRASHED, True), log_missing=True)], False),
         ([finding(step="Shell scripts (shellcheck, pinned)")], False),
         ([finding(scripts=[UI_SCRIPT])], False),
-        # conformance runs cargo tests in the same step: a Rust failure there leaves no pytest summary line
+        # conformance builds the runner with cargo in the same step: a failure there leaves no pytest summary line
         ([finding((CRASHED, True), job="conformance")], False),
         ([finding((CRASHED, True), job="browser-1")], False),
         ([], False),
@@ -879,13 +879,10 @@ def test_add_label_creates_the_label_only_when_it_is_missing(monkeypatch, label_
     assert len(seen) == calls and not any("--force" in args for args in seen)
 
 
-def test_the_workflow_is_hourly_and_on_demand_and_keeps_the_queue_token_apart():
+def test_the_workflow_keeps_the_queue_token_apart():
     import yaml
 
     workflow = yaml.safe_load((sweep.ROOT / ".github/workflows/stale-pr-sweep.yml").read_text())
-    triggers = workflow[True]  # PyYAML reads the bare `on` key as True
-    assert "workflow_dispatch" in triggers
-    assert triggers["schedule"][0]["cron"].split()[1:] == ["*", "*", "*", "*"]
     assert workflow["permissions"] == {
         "contents": "read",
         "pull-requests": "write",

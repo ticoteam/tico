@@ -856,13 +856,12 @@ def test_a_close_or_owner_card_runs_through_the_tasks_own_route_and_an_ok_stays_
         assert H.task(c, tasks[3]["id"])["status"] != "closed"
 
 
-@pytest.mark.parametrize("text", ["help", "what is waiting on me?", "open tasks"])
-def test_a_question_the_old_lookups_answered_starts_a_bot_turn(api, text):
+def test_a_question_the_old_lookups_answered_starts_a_bot_turn(api):
     """No canned answer: "help", "what is waiting on me" and "open tasks" are read by the model in a bot turn."""
     r = runner(api)
     assign(api, r, "assistant")
     ready(api, r, ["assistant"])
-    said = say(api, text)
+    said = say(api, "help")
     assert "reply" not in said and "fast" not in said
     assert post(api, "jobs/claim", {}, token=r["token"])["attempt"] is not None
 

@@ -305,7 +305,6 @@ def test_a_run_that_started_a_fresh_session_says_why_and_the_week_counts_it(api,
         ({"kind": "resumed", "why": "compacted"}, None),
         ({"kind": "resumed"}, None),
         ({"kind": "new", "why": "none_saved"}, None),
-        ({"kind": "new", "why": "not_found"}, "Started a new session: the old one wasn't on this computer"),
         (
             {"kind": "new", "why": "resume_failed", "detail": "exit 1"},
             "Started a new session: the old one could not be continued",

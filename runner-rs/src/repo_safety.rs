@@ -2,6 +2,18 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+/// How long the repository probe may take. A test that waits it out shortens it in its own child process.
+#[cfg(not(test))]
+fn probe_limit() -> std::time::Duration {
+    std::time::Duration::from_secs(10)
+}
+#[cfg(test)]
+static PROBE_LIMIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10_000);
+#[cfg(test)]
+fn probe_limit() -> std::time::Duration {
+    std::time::Duration::from_millis(PROBE_LIMIT_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
     // Still a refusal whatever went wrong, but one that says what: the step, and the OS error or Git's exit and
     // first line, so a refusal seen once (release validation, #4911) can be explained from its message alone.
@@ -118,7 +130,7 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
+            Ok(None) if start.elapsed() < probe_limit() => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             _ => {
@@ -565,6 +577,8 @@ mod tests {
 
     fn refuse_timed_out_probe(install_side: bool) {
         use std::os::unix::fs::PermissionsExt;
+        // The healthy side's probe is a shell script that answers in milliseconds; the broken side's never does.
+        PROBE_LIMIT_MS.store(3_000, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("tico-repo-timeout-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();

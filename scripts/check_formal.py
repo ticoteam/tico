@@ -50,7 +50,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +152,8 @@ RUST_TEST = ["cargo", "test", "--locked", "fv_trace", "--", "--test-threads=1"]
 TIMEOUT_S = 300
 # A first `cargo test` builds the whole runner-rs test binary.
 RUST_TIMEOUT_S = 1800
+# Checks run at once: each is its own process and shares nothing. One at a time on a computer people and bots share.
+WORKERS = 4 if os.environ.get("GITHUB_ACTIONS") == "true" else 1
 
 
 class Missing(Exception):
@@ -538,55 +543,77 @@ def rust_results(everystate, dest, formal=FORMAL):
     return results
 
 
-def check(everystate, trace=True, formal=FORMAL, root=ROOT, rust=False, require_rust=False):
-    results = [Result("layout", False, p) for p in lint(formal)]
-    for spec in sorted(formal.glob("*.tla")):
-        results.append(check_spec(everystate, spec.stem, f"{spec.stem}.cfg", True, formal))
-        broken = formal / f"{spec.stem}.broken.cfg"
-        if broken.is_file():
-            text = broken.read_text(encoding="utf-8")
-            kept = set(MAIN_KEEPS.findall(text))
-            for promise in promises(text) or [None]:
-                results.append(check_spec(everystate, spec.stem, broken.name, promise in kept, formal, only=promise))
-    for path, name, cfg, want, breaks in FIXTURES:
-        if (formal / path).is_file():
-            results.append(conform(everystate, formal / path, name, cfg, want, formal, breaks))
-    if trace:
-        for harness in HARNESSES:
-            with tempfile.TemporaryDirectory(prefix="web-trace-") as tmp:
-                try:
-                    record_trace(harness, Path(tmp), root)
-                except Missing as exc:
-                    results.append(not_checked(harness.label, exc))
-                except RuntimeError as exc:
-                    results.append(Result(harness.label, False, str(exc)))
-                else:
-                    results.extend(harness_results(everystate, harness, Path(tmp), formal))
-        with tempfile.TemporaryDirectory(prefix="backend-trace-") as tmp:
-            try:
-                python_trace(Path(tmp), find_pytest(root), root)
-            except Missing as exc:
-                results.append(not_checked("backend traces", exc))
-            except RuntimeError as exc:
-                results.append(Result("backend traces", False, str(exc)))
-            else:
-                results.extend(python_results(everystate, Path(tmp), formal))
-    if rust:
-        with tempfile.TemporaryDirectory(prefix="rust-trace-") as tmp:
-            try:
-                rust_trace(Path(tmp), root)
-            except TimedOut as exc:
-                results.append(not_checked("runner-rs runs", exc))
-            except Missing as exc:
-                why = "" if require_rust else " (skipped: without --require-rust a computer with no cargo passes)"
-                results.append(
-                    Result("runner-rs runs", None, f"not checked: {exc}{why}", missing=True, optional=not require_rust)
-                )
-            except RuntimeError as exc:
-                results.append(Result("runner-rs runs", False, str(exc)))
-            else:
-                results.extend(rust_results(everystate, Path(tmp), formal))
+def spec_results(everystate, spec, formal=FORMAL):
+    """One spec: its config must pass, and its broken config must break each promise alone."""
+    results = [check_spec(everystate, spec.stem, f"{spec.stem}.cfg", True, formal)]
+    broken = formal / f"{spec.stem}.broken.cfg"
+    if broken.is_file():
+        text = broken.read_text(encoding="utf-8")
+        kept = set(MAIN_KEEPS.findall(text))
+        for promise in promises(text) or [None]:
+            results.append(check_spec(everystate, spec.stem, broken.name, promise in kept, formal, only=promise))
     return results
+
+
+def fixture_results(everystate, fixture, formal=FORMAL):
+    path, name, cfg, want, breaks = fixture
+    if not (formal / path).is_file():
+        return []
+    return [conform(everystate, formal / path, name, cfg, want, formal, breaks)]
+
+
+def web_trace_results(everystate, harness, formal=FORMAL, root=ROOT):
+    with tempfile.TemporaryDirectory(prefix="web-trace-") as tmp:
+        try:
+            record_trace(harness, Path(tmp), root)
+        except Missing as exc:
+            return [not_checked(harness.label, exc)]
+        except RuntimeError as exc:
+            return [Result(harness.label, False, str(exc))]
+        return harness_results(everystate, harness, Path(tmp), formal)
+
+
+def backend_trace_results(everystate, formal=FORMAL, root=ROOT):
+    with tempfile.TemporaryDirectory(prefix="backend-trace-") as tmp:
+        try:
+            python_trace(Path(tmp), find_pytest(root), root)
+        except Missing as exc:
+            return [not_checked("backend traces", exc)]
+        except RuntimeError as exc:
+            return [Result("backend traces", False, str(exc))]
+        return python_results(everystate, Path(tmp), formal)
+
+
+def rust_trace_results(everystate, formal=FORMAL, root=ROOT, require_rust=False):
+    with tempfile.TemporaryDirectory(prefix="rust-trace-") as tmp:
+        try:
+            rust_trace(Path(tmp), root)
+        except TimedOut as exc:
+            return [not_checked("runner-rs runs", exc)]
+        except Missing as exc:
+            why = "" if require_rust else " (skipped: without --require-rust a computer with no cargo passes)"
+            return [Result("runner-rs runs", None, f"not checked: {exc}{why}", missing=True, optional=not require_rust)]
+        except RuntimeError as exc:
+            return [Result("runner-rs runs", False, str(exc))]
+        return rust_results(everystate, Path(tmp), formal)
+
+
+def check(everystate, trace=True, formal=FORMAL, root=ROOT, rust=False, require_rust=False, workers=WORKERS):
+    """Every check, `workers` at a time. The results come back in one fixed order whatever finishes first."""
+    # The runner's compile is the longest: it starts first, and its results still come last.
+    jobs: list[Callable[[], list[Result]]] = []
+    if rust:
+        jobs.append(partial(rust_trace_results, everystate, formal, root, require_rust))
+    jobs += [partial(spec_results, everystate, spec, formal) for spec in sorted(formal.glob("*.tla"))]
+    jobs += [partial(fixture_results, everystate, fixture, formal) for fixture in FIXTURES]
+    if trace:
+        jobs += [partial(web_trace_results, everystate, harness, formal, root) for harness in HARNESSES]
+        jobs.append(partial(backend_trace_results, everystate, formal, root))
+    with ThreadPoolExecutor(workers) as pool:
+        done = [future.result() for future in [pool.submit(job) for job in jobs]]
+    if rust:
+        done.append(done.pop(0))
+    return [Result("layout", False, p) for p in lint(formal)] + [result for results in done for result in results]
 
 
 def exit_status(results, skip_missing=False):

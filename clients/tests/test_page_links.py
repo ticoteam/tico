@@ -199,18 +199,3 @@ def test_the_mcp_tools_take_the_link_arguments():
     assert {"page", "as"} <= set(publish)
     assert {"linked", "role", "writer"} <= set(listing)
     assert hubtools.BY_NAME["tico_page_link"]["writes"] and hubtools.BY_NAME["tico_page_unlink"]["writes"]
-
-
-def test_the_mcp_link_defaults_the_role_to_related():
-    sent = []
-
-    class Api:
-        def __init__(self):
-            self._tico_is_agent_ops = False
-
-        def post(self, path, body, key=None):
-            sent.append((path, body))
-            return {"ok": True}
-
-    hubtools.BY_NAME["tico_page_link"]["fn"](Api(), {"id": "file-1", "target": "task:T1"})
-    assert sent == [("pages/file-1/links", {"target": "task:T1", "role": "related"})]

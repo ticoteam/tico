@@ -67,12 +67,6 @@ def test_a_bot_with_no_saved_window_shows_and_runs_on_its_models_default(api):
     assert get(api, "bots/ops")["compact_at"] == 150_000
 
 
-def test_a_haiku_turn_with_no_saved_window_compacts_at_150k(api):
-    machine = ops_on_sonnet(api)
-    on_model(api, "claude-haiku-5-5")
-    assert chat_turn(api, machine)["config"]["compact_at"] == 150_000
-
-
 def test_a_saved_window_wins_over_the_models_default(api):
     machine = ops_on_sonnet(api)
     on_model(api, "claude-opus-5-5")

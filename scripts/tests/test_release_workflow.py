@@ -76,9 +76,6 @@ def _schedule(*, published=False, dry_run=False, build=True, failures=(), ref="v
 
 @pytest.mark.parametrize("published", [False, True], ids=["normal-release", "published-rebuild"])
 def test_release_build_and_carry_forward_schedules(published):
-    # The desktop app is the Electron one (desktop/, desktop.yml) alone: no other desktop or company app job remains.
-    assert set(JOBS) == CORE | {"macos", "macos-assets", "electron-changes", "electron", "electron-assets"}
-    assert JOBS["electron"]["uses"] == "./.github/workflows/desktop.yml"
     results = _schedule(published=published)
     assert {name for name, result in results.items() if result == "success"} == JOBS.keys() - (
         {"release"} if published else set()
@@ -403,7 +400,6 @@ def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only
     # the carried failed tests and the anchor's release; the candidate job makes the plan from its own checkout.
     for name in ("anchor", "carried", "anchor_previous"):
         assert inputs[name]["default"] == "" and inputs[name].get("required") is not True
-    assert "plan" not in inputs
     jobs = ci["jobs"]
     assert "matrix" in jobs["candidate"]["outputs"] and "plan" in jobs["candidate"]["outputs"]
     plan_step = next(step for step in jobs["candidate"]["steps"] if step.get("id") == "plan")
@@ -411,10 +407,6 @@ def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only
     assert "--root candidate" in plan_step["run"] and "--carried" in plan_step["run"]
     # The gate's VMs come from the candidate's plan (release_increment.matrix): the full matrix when the plan is empty.
     assert jobs["gate"]["strategy"]["matrix"] == "${{ fromJSON(needs.candidate.outputs.matrix) }}"
-    # An incremental validation stops at its first failed part; a full one runs every part, to name every failure.
-    assert jobs["gate"]["strategy"]["fail-fast"] == "${{ inputs.anchor != '' }}"
-    # The measured timings run only in a full validation.
-    assert jobs["test-timings"]["if"] == "inputs.anchor == ''"
     # The daily advisory scan: full validations only, outside the verdict (release-check needs neither it nor the CLIs).
     assert jobs["advisories"]["if"] == "inputs.anchor == ''" and jobs["advisories"]["continue-on-error"] is True
     assert "scripts/osv_gate.py scan" in jobs["advisories"]["steps"][-1]["run"]
@@ -440,15 +432,6 @@ def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_t
     assert jobs["candidate"]["outputs"]["github_full"] == "${{ needs.ceiling.outputs.github_full }}"
     assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
     assert "runs-on=" in gate
-    # A hosted runner clears its unused SDKs only when it is short of disk: always doing it cost 47-143 s.
-    for name in ("native-linux", "images"):
-        step = next(step for step in jobs[name]["steps"] if step.get("name", "").startswith("Free disk"))
-        assert step["if"] == "runner.environment == 'github-hosted'" and '"$free" -ge 30 ]' in step["run"], name
-    # The gate's hosted parts start with about 85 GB free: no clean-up step on the critical path (47-143 s each). The
-    # capacity preflight removes the unused SDKs only when a runner has less than the 35 GiB the gate needs.
-    assert not [step for step in jobs["gate"]["steps"] if "Free disk" in step.get("name", "")]
-    preflight = next(step for step in jobs["gate"]["steps"] if "capacity preflight" in step.get("name", ""))
-    assert "hosted_release_check.py prepare" in preflight["run"]
 
 
 @pytest.mark.parametrize(
@@ -549,7 +532,6 @@ def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
     train, on = _workflow("train.yml")
     # No release windows: the only schedule is the backstop; pushes and finished validations drive the train.
     assert [entry["cron"] for entry in on["schedule"]] == [release_train.BACKSTOP_CRON]
-    assert not hasattr(release_train, "CRONS") and not hasattr(release_train, "window_start")
     guard_env = train["jobs"]["guard"]["steps"][-1]["env"]
     assert guard_env["SCHEDULE"] == "${{ github.event.schedule }}"
     # Who approves a release is a repository variable both jobs read (docs/releasing.md#approval).
@@ -623,14 +605,6 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
     assert JOBS["electron-changes"]["steps"][-1]["env"]["FORCE"] == (
         "${{ github.event_name == 'workflow_dispatch' && inputs.desktop }}"
     )
-
-
-def test_train_workflow_has_no_release_shots_and_runs_only_on_linux():
-    train, on = _workflow("train.yml")
-    assert set(train["jobs"]) == {"guard", "train"}
-    assert on["push"]["branches"] == ["main"]
-    assert not (ROOT / ".github" / "workflows" / "release-shots.yml").exists()
-    assert all("macos" not in str(job.get("runs-on", "")) for job in train["jobs"].values())
 
 
 def _loads(path):

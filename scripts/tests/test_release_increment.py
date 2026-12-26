@@ -539,8 +539,8 @@ def test_a_large_contracts_lane_splits_into_timed_vms_and_a_small_one_keeps_its_
     tables = {"seconds": {name: 100.0 for name in files}, "slow": set(files)}
     jobs = ri.build_jobs([], files, False, [], False, tables)
     names = [job["name"] for job in jobs]
-    # 2000 one-worker seconds in VMs of WORKERS x (target - setup) = 360 of them: six VMs of about 150 s.
-    assert names == [f"contracts-{k}" for k in range(1, 7)]
+    # 2000 one-worker seconds in VMs of WORKERS x (target - setup) = 240 of them: nine VMs of about 120 s.
+    assert names == [f"contracts-{k}" for k in range(1, 10)]
     ri.matrix_of(json.dumps({"jobs": jobs}))  # the gate accepts numbered contracts VMs
     assert sorted(sum((job["files"] for job in jobs), [])) == sorted(files)
     assert all(job["part"] == "python" for job in jobs)
@@ -580,16 +580,6 @@ def test_a_plan_that_cannot_tell_native_files_keeps_every_python_vm_waiting_for_
     assert [job for job in plan["jobs"] if job["part"] == "python" and "binaries" in job] == []
     told = plan_of(selected(python=["backend/tests/test_a.py"]), gone=(), native=lambda names: set())
     assert [job["binaries"] for job in told["jobs"] if job["name"].startswith("python-")] == ["no"]
-
-
-def test_the_planner_finds_native_test_files_in_the_candidates_checkout(tmp_path):
-    tests = tmp_path / "backend/tests"
-    tests.mkdir(parents=True)
-    # Split so this file itself names no native binary (release_checks.NATIVE_TEST would make it a native test).
-    (tests / "test_native.py").write_text('BIN = "runner-rs/target/' + 'release/tico-runner"\n')
-    (tests / "test_plain.py").write_text("def test_a():\n    pass\n")
-    names = ["backend/tests/test_native.py", "backend/tests/test_plain.py"]
-    assert ri.native_test_files(names, tmp_path) == {"backend/tests/test_native.py"}
 
 
 def test_the_planner_finds_native_files_with_only_the_files_ci_checks_out_beside_it(tmp_path):

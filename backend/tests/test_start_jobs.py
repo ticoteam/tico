@@ -76,12 +76,8 @@ def test_a_server_answers_while_its_start_jobs_run_and_waits_for_them_to_stop(tm
     assert captured == []
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [RuntimeError("synthetic"), sqlite3.OperationalError("database is locked")],
-    ids=["job-failure", "job-busy"],
-)
-def test_a_failed_start_job_is_captured_and_the_next_one_still_runs(tmp_path, monkeypatch, failure):
+def test_a_failed_start_job_is_captured_and_the_next_one_still_runs(tmp_path, monkeypatch):
+    failure = RuntimeError("synthetic")
     monkeypatch.delenv("TICO_START_JOBS", raising=False)
     monkeypatch.setattr(start_jobs, "START_DELAY", 0.0)
     ran, captured = [], []

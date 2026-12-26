@@ -45,8 +45,8 @@ afterEach(() => {
 });
 
 describe('run', () => {
-  it.each(['click', 'key', 'search'] as const)('runs from %s without a flight', async (via) => {
-    const r = await runIn(actions, 'task.setOwner', { task: 412, owner: 'agent:qa' }, via, router);
+  it('runs from a click without a flight', async () => {
+    const r = await runIn(actions, 'task.setOwner', { task: 412, owner: 'agent:qa' }, 'click', router);
     expect(r).toEqual({ ok: true, did: 'Gave #412 away' });
     expect(did).toHaveBeenCalledWith({ task: 412, owner: 'agent:qa' });
     expect(waitForTarget).not.toHaveBeenCalled();

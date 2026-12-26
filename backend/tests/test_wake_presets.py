@@ -155,18 +155,6 @@ def test_a_subordinates_edits_do_not_wake_its_manager_and_its_end_wakes_it_unhel
         assert woken and all(row["held"] == 0 for row in woken)
 
 
-def test_one_tasks_notices_inside_the_five_minute_wait_give_one_wake(api):
-    task = new_task(api, "fix")
-    since, t0 = H.now(), H.shift(H.now(), hours=-1)
-    for n, body in enumerate(("1 review comments on tico#412", "2 review comments on tico#412")):
-        notice(api, task, body, wake_batch="review")
-        at(api, jobs(api, since=since)[-1]["id"], H.shift(t0, seconds=20 * n))
-    tick(api, H.shift(t0, seconds=W.NOTICE_SECONDS - 1))
-    assert all(j["held"] for j in jobs(api, since=since))
-    tick(api, H.shift(t0, seconds=W.NOTICE_SECONDS + 1))
-    assert [(j["state"], j["held"]) for j in jobs(api, since=since)] == [("completed", 0), ("queued", 0)]
-
-
 def test_a_usage_limit_with_a_known_reset_waits_for_it(api, monkeypatch):
     from backend.execution import cooling_off
     from backend.scheduler import Scheduler

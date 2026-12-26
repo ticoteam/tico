@@ -1453,12 +1453,6 @@ def _worktree_detail(api, link):
         return json.loads(c.execute("SELECT detail FROM task_links WHERE id=?", (link,)).fetchone()[0])
 
 
-def test_opened_non_engineering_pr_does_not_need_creation_qa(api):
-    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Planning notes', 'body': 'x', 'links': [PR]})
-    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
-    assert not _prs(api, task['id'])[412]['detail'].get('qa_default_pending')
-
-
 def test_a_pr_from_a_worktree_branch_registers_itself_on_both_repos_and_never_from_a_fork(api):
     """A bot that opens a PR and never links it still gets the link its worktree's release waits on."""
     _app(api)

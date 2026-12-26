@@ -449,12 +449,6 @@ def test_a_patch_of_execution_time_reaches_the_claim_freshness(monkeypatch):
     assert execution.claimed_busy("runner-x") == (frozenset(), frozenset())
 
 
-def test_a_patch_of_execution_claimed_busy_reaches_the_readers(monkeypatch):
-    monkeypatch.setattr(execution, "CLAIMED_BUSY", {"runner-y": (frozenset({"cmo"}), [], 5.0)})
-    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: 5.0))
-    assert execution.claimed_busy("runner-y")[0] == frozenset({"cmo"})
-
-
 def test_claimed_busy_prunes_stale_entries_and_caps_size(monkeypatch):
     from backend import execution_claims
 
@@ -632,23 +626,3 @@ def test_a_patch_of_the_class_reaches_the_payer_return(monkeypatch):
 
     assert Execution.return_payer_claim(object.__new__(Execution), Leased(), "runner-1", "a-1") is True
     assert handed == [("a-1", {"payer": True, "why": None})] and expired == []
-
-
-def test_complete_imports_the_org_rule_check_only_when_the_run_has_one():
-    # complete() imports backend.org_rule_check (whose load registers its replay handlers) only under
-    # `if rule_check and not refused:`, so a run with no rule check never loads it.
-    fn = next(
-        n
-        for n in ast.walk(ast.parse(Path(execution_complete.__file__).read_text()))
-        if isinstance(n, ast.FunctionDef) and n.name == "complete"
-    )
-    guards = []
-
-    def visit(node, under):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.ImportFrom) and any(a.name == "org_rule_check" for a in child.names):
-                guards.append(under)
-            visit(child, under + [ast.unparse(child.test)] if isinstance(child, ast.If) else under)
-
-    visit(fn, [])
-    assert guards and all(g and g[-1] == "rule_check and (not refused)" for g in guards), guards

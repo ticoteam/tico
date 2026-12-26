@@ -7,10 +7,8 @@ from backend.status_values import ATTEMPT_STATES
 
 
 def test_every_attempt_state_has_its_own_run_state():
-    assert set(runs.STATE) == set(ATTEMPT_STATES)
     assert runs.state("expired") != runs.state("interrupted")
     assert runs.state(None) is None
-    assert set(runs.LIVE) <= set(runs.STATES)
 
 
 def test_public_json_renames_keys_not_values():

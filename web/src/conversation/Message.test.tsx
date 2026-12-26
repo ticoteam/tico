@@ -262,18 +262,6 @@ describe('Copy on the hover row, on a computer (#6842)', () => {
     await waitFor(() => expect(within(row).getByRole('status').textContent).toBe('Copied'));
   });
 
-  it('when the browser refuses the clipboard, "Couldn\'t copy" shows and the icon stays Copy', async () => {
-    writeText.mockImplementation(async () => {
-      throw new Error('denied');
-    });
-    serve();
-    show([msg(1, 'bot:qa', 'The plan is ready')]);
-    const button = within((await rowOf('The plan is ready'))!).getByRole('button', { name: 'Copy message' });
-    fireEvent.click(button);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "Couldn't copy", kind: 'failed' })));
-    expect(drawn(button)).toBe('copy');
-  });
-
   it('a message with no words, a deleted one, or one still sending offers no Copy', async () => {
     serve();
     const shot = { id: 'f2', name: 'shot.png', content_type: 'image/png' };

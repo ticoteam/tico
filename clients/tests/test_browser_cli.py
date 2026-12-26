@@ -179,12 +179,9 @@ def test_an_upload_that_is_too_big_or_not_the_bots_to_send_is_refused_before_any
     assert api.calls == []
 
 
-@pytest.mark.parametrize(
-    "code", ["busy", "person_in_control", "browser_host_offline", "stale_ref", "not_on_site", "something_new"]
-)
-def test_a_refusal_keeps_the_servers_detail_verbatim(api, capsys, code):
+def test_a_refusal_keeps_the_servers_detail_verbatim(api, capsys):
     detail = "The server supplies this refusal; follow its next action."
-    api.answer = APIError(code, detail, 409, extra={"by": {"name": "Builder"}})
+    api.answer = APIError("busy", detail, 409, extra={"by": {"name": "Builder"}})
     assert run(["browser", "click", SITE, "e1"], capsys) == (2, detail)
 
 

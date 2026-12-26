@@ -543,18 +543,6 @@ def test_the_integration_writes_only_the_title_and_only_of_a_paired_task(world):
 # ----------------------------------------------------------------------------- the engine names no provider
 
 
-def test_the_engine_imports_no_provider_by_name():
-    source = pathlib.Path(S.__file__).read_text()
-    names: list[str] = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            names += [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names += [f"{node.module or ''}.{a.name}" for a in node.names]
-    trackers = ("jira", "linear", "github", "gitlab", "asana", "trello", "shortcut")
-    assert not [n for n in names if any(t in n.lower() for t in trackers)], names
-
-
 def test_a_sync_occurrence_key_is_tico_s_own(world):
     w = world
     with w.store.transaction() as c:

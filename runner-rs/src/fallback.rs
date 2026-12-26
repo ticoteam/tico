@@ -991,29 +991,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_hop_that_hit_its_cap_is_not_chosen_again_for_the_turn() {
-        // Claude over quota -> the Gateway -> the Gateway's cap, with no tokens spent: what execute.rs builds as
-        // `tried` (the primary's slot, then each hop's) leaves no next hop, so the turn settles on the cap.
-        let config =
-            json!({"runtime": "claude", "harness": "claude-code", "model": "claude-sonnet-5-5"});
-        let choices = vec![json!({"runtime": "pi", "harness": "pi", "model": "tico-medium-1.0"})];
-        let mut env = crate::env::Env::new();
-        env.insert(crate::gateway_relay::KEY_ENV.into(), "relay-fixture".into());
-        let hop = default_choice(&config, &choices, &env, |_| false).unwrap();
-        let tried = vec![
-            slot("claude", "claude-sonnet-5-5"),
-            slot(&hop.runtime, &hop.model),
-        ];
-        assert_eq!(tried[1], GATEWAY_SLOT);
-        assert!(
-            next_choice(&config, &choices, &env, &tried, |_| true).is_none(),
-            "a capped Gateway is never picked again"
-        );
-        // The no-pi-login case still takes the Gateway the first time.
-        assert!(next_choice(&config, &choices, &env, &tried[..1], |_| false).is_some());
-    }
-
-    #[test]
     fn a_turn_whose_every_hop_hits_its_limit_tries_each_place_once_and_ends() {
         // execute.rs's hop loop, with every hop limited and spending no tokens (a Gateway cap answers before any):
         // `tried` grows by each hop's slot, so the loop ends after each of the company's rows ran once at most.

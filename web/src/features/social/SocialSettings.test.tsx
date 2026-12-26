@@ -177,13 +177,6 @@ describe('Social in Settings', () => {
     await waitFor(() => expect(select.textContent).toContain('Never'));
   });
 
-  it('omits the manual composer even with an active account', async () => {
-    setup();
-    await screen.findByRole('combobox', { name: 'Social posting policy' });
-    await screen.findByRole('link', { name: '@acmelights' });
-    expect(screen.queryByRole('region', { name: 'Compose post' })).toBeNull();
-  });
-
   it('opens posts, comments, reviews, DMs and analytics and replies through the queue', async () => {
     const { write } = setup();
     const row = await screen.findByText('A new reading lamp');

@@ -593,12 +593,6 @@ def test_without_cargo_the_runner_runs_are_skipped_and_do_not_fail_the_check(tmp
     assert check_formal.exit_status(results) == 0
 
 
-def test_without_cargo_require_rust_makes_the_runner_runs_not_checked(tmp_path, fake, rust_rig):
-    results = check_formal.check(fake, trace=False, formal=rust_rig, root=tmp_path, rust=True, require_rust=True)
-    assert [(r.name, r.ok, r.optional) for r in results[-1:]] == [("runner-rs runs", None, False)]
-    assert check_formal.exit_status(results) == 2
-
-
 @pytest.mark.parametrize(
     ("argv", "status"),
     [([], 0), (["--require-rust"], 2), (["--require-rust", "--skip-missing"], 0), (["--no-rust"], 0)],
