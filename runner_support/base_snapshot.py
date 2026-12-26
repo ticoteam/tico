@@ -35,7 +35,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 
-from runner_support.cloud_machine import DEFAULT_USER, MARKER, UNIT
+from runner_support.cloud_machine import DEFAULT_USER, MARKER, SYSCTL, UNIT
 
 RELEASE_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 SUFFIX_HEX = 8  # 4 random bytes, `-` + 8 hex characters on the name
@@ -107,6 +107,7 @@ def check_script(
     that none of its token lines is one the build sandbox had (compared by hash, never by value)."""
     r, u, bare = shlex.quote(release), shlex.quote(user), shlex.quote(release.removeprefix("v"))
     marker, stamp_file = shlex.quote(str(MARKER)), shlex.quote(str(IMAGE_STAMP))
+    sysctl_file = shlex.quote(str(SYSCTL))
     if build_token_hashes is None:
         token_check = """! grep -qs '^export ASCII_TOKEN=' "$home/.bashrc" || fail "boat's ASCII_TOKEN line is still in ~/.bashrc"\n"""
     else:
@@ -131,6 +132,8 @@ root=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root"])'
 tag=$(git -C "$root" describe --tags --exact-match 2>/dev/null) || fail "the checkout is not on a release tag"
 [ "$tag" = {r} ] || fail "the checkout is on $tag, not {release}"
 test -x "$root/runtime/runner-venv/bin/python" || fail "the runner's Python is missing"
+test -f {sysctl_file} || fail "no sysctl config {SYSCTL}"
+for cmd in rg jq gh tmux sqlite3 ffmpeg; do command -v "$cmd" >/dev/null || fail "missing base tool $cmd"; done
 test ! -e "$home/.config/tico/runner.json" || fail "this runner is enrolled"
 systemctl is-enabled --quiet {UNIT} || fail "{UNIT} is not enabled"
 loginctl show-user {u} -p Linger | grep -qx Linger=yes || fail "lingering is off for {user}"

@@ -444,9 +444,16 @@ The base step (below) installs these, so every machine made from the snapshot ha
   `scripts/tico-computer screen off` takes the display down.
   A bot whose browser should come from a home connection sets **Browse through** to a computer that shares its internet
   ([Share internet with bots](computers.md#share-internet-with-bots)).
-- **Fonts** (`fonts-liberation`, `fonts-noto-color-emoji`).
+- **Fonts** (`fonts-liberation`, `fonts-noto-core`, `fonts-noto-color-emoji`, `fonts-dejavu-core`).
 - **Node.js 22 or newer** and npm, from NodeSource's apt repository (a newer Node already on the image is kept). The
   runner installs each harness its bots use (Claude Code, Codex, Pi) with npm, as below.
+- **Common CLI and build tools**: `ripgrep` (`rg`), `fd-find` (`fd`), `jq`, `gh` (from GitHub CLI's apt repository),
+  `git-lfs`, `tmux`, `build-essential`, `pkg-config`, `unzip`, `zip`, `sqlite3`, `ffmpeg`, `imagemagick`, `dnsutils`,
+  and `file`.
+- **Kernel tuning** (`/etc/sysctl.d/90-tico-cloud.conf`): raises `fs.inotify.max_user_watches` (524,288),
+  `fs.inotify.max_user_instances` (1,024), and `vm.max_map_count` (1,048,576) for parallel agents and dev servers, and
+  disables Ubuntu's AppArmor unprivileged user-namespace restriction so browser and Electron sandboxes run without
+  `--no-sandbox`.
 
 `base` installs no harness, but a machine can still start with one on `PATH`, as old as the snapshot. Tico owns this
 disk and nobody else updates such a copy, so the runner treats it as missing when a bot here wants that harness: it
@@ -460,9 +467,8 @@ wants stays as it is, and reports `source: path`.
 Every runner start on a machine checks for new releases at once, so a machine that wakes does not wait out a saved
 24 hours; a check that fails is asked again after 30 minutes.
 
-Nothing else is in the base. A bot that needs ffmpeg, a toolchain or anything else installs it itself with `sudo`; it
-stays on the machine's disk across stops and resumes. On the shared machine, tools a bot installs are there for every
-bot on it.
+Anything else a bot needs (for example a specific language toolchain) it installs itself with `sudo`; it stays on the
+machine's disk across stops and resumes. On the shared machine, tools a bot installs are there for every bot on it.
 
 Re-running the step is safe. A failed install stops `base` with the step's output, and no marker is written.
 
@@ -491,9 +497,9 @@ at most 54 characters. The script:
    installed, not enrolled. `base` also removes boat's box-scoped `export ASCII_TOKEN=` line from `~/.bashrc`. The
    script writes a random stamp of this run to `/etc/tico/base-snapshot.stamp`.
 3. Checks the sandbox: the marker names the release, the stamp is this run's, the checkout is on its tag, the
-   runner's Python is there, no `runner.json` (not enrolled), `tico-cloud-machine.service` enabled, lingering on, no
-   `/.dockerenv`, and no `ASCII_TOKEN` or `TICO_ENROLL_TOKEN` line on the disk. Any failure stops it before anything
-   is saved.
+   runner's Python, `/etc/sysctl.d/90-tico-cloud.conf`, and pre-baked CLI tools are there, no `runner.json` (not
+   enrolled), `tico-cloud-machine.service` enabled, lingering on, no `/.dockerenv`, and no `ASCII_TOKEN` or
+   `TICO_ENROLL_TOKEN` line on the disk. Any failure stops it before anything is saved.
 4. Looks at the name again, saves the snapshot under it, and makes a second sandbox from the saved snapshot, again
    with no secrets and no enroll code, so its boot service does nothing. It runs the same check there, stamp
    included: what HQ will boot is the image this run built. boat gives that sandbox a box token of its own, so there
