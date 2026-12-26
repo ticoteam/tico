@@ -70,6 +70,15 @@ pub fn from_person(message: &Value) -> bool {
     text_of(&message["from_actor"]).starts_with("human:")
 }
 
+/// Whether the turn may use the start place kept for people, by the server's own rule (backend/hubdb_message_refs.py
+/// in_person_name_sql): a person's message, or Tico's carrier of one.
+pub fn in_person_name(message: &Value) -> bool {
+    from_person(message)
+        || (message["sender_id"] == "keeper"
+            && !message["refs"]["carries"].is_null()
+            && text_of(&message["refs"]["from"]).starts_with("human:"))
+}
+
 /// How long a turn whose lease is lost keeps reading what its harness already said. A model that finished while this
 /// computer was asleep has its whole answer waiting in the pipe; one still working is not waited for.
 const SALVAGE: Duration = if cfg!(test) {

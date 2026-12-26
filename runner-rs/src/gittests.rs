@@ -57,7 +57,7 @@ pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
 
 /// A turn's environment as the runner gives git: helper-style config (so no machine config is read) that
 /// carries the bot's identity, plus the identity variables a turn sets.
-fn turn_env(home: &Path, extra: &[(&str, &str)]) -> Env {
+pub(crate) fn turn_env(home: &Path, extra: &[(&str, &str)]) -> Env {
     let mut env = Env::new();
     env.insert(
         "PATH".into(),
@@ -997,7 +997,7 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
     let mut place = runner.enter_lanes(&attempt, &lost).await.unwrap();
     let extra = path("extra");
     let (_, problem) = runner
-        .task_worktree(&place, &extra, &mut attempt, &env, &lost)
+        .task_worktree(&place, &extra, &mut attempt, &env, &lost, None)
         .await
         .unwrap();
     assert!(problem.contains("no idle session worktree"), "{problem}");
@@ -5594,7 +5594,7 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
         .unwrap()
         .1;
     sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
-    assert_eq!(problem, "TimeoutExpired");
+    assert_eq!(problem, sessions::CHECKOUT_TIMED_OUT);
     assert!(!session.exists(), "the half-written checkout went");
     assert_eq!(
         sh(&main, &["worktree", "list", "--porcelain"])
@@ -5623,7 +5623,7 @@ async fn a_worktree_add_that_runs_out_of_time_leaves_no_locked_checkout_behind()
         .unwrap()
         .1;
     sessions::ADD_TIMEOUT_S.with(|v| v.set(None));
-    assert_eq!(problem, "TimeoutExpired");
+    assert_eq!(problem, sessions::CHECKOUT_TIMED_OUT);
     assert!(!session.exists());
     assert_eq!(sh(&main, &["rev-parse", "tico-session/t2"]), tip);
 }
