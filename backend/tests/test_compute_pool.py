@@ -1499,6 +1499,7 @@ STOPPED_WITH = [
     "placed bot",
     "recovery",
     "ordinary recovery",
+    "steered recovery",
     "launch",
     "provider",
     "unpushed",
@@ -1513,6 +1514,8 @@ def test_a_stopped_worker_is_deleted_only_once_nothing_is_left_on_it(api, fleet,
     enable_scaler(api, store)
     worker, aid = stop_worker(api, scaler, burst)
     assert placement(store)[0] == base["runner_id"]
+    if left == "steered recovery":
+        queue(api, "And check the docs")
     with store.transaction() as c:
         if left == "guest":
             c.execute(
@@ -1529,10 +1532,14 @@ def test_a_stopped_worker_is_deleted_only_once_nothing_is_left_on_it(api, fleet,
             cloud_machines.save(c, "_burst:1", burst_launch_at=clock[0])
         elif left == "unpushed":  # an ordinary turn there: its runner pushes only after reporting it complete
             c.execute("UPDATE attempts SET wake='{}' WHERE id=?", (aid,))
-        elif left in ("up an hour since", "resumed", "ordinary recovery"):
+        elif left in ("up an hour since", "resumed", "ordinary recovery", "steered recovery"):
             ended = H.shift(H.now(), seconds=-2 * cloud_machines.BURST_COOLDOWN_S)
             ordinary_turn(c, aid, ended, uncertain=left == "ordinary recovery")
             hq._machine(worker, started_at=H.shift(ended, seconds=-3600))
+            if left == "steered recovery":  # its own message was canceled: only the one steered into it is uncertain
+                c.execute("UPDATE jobs SET state='canceled' WHERE id=(SELECT job_id FROM attempts WHERE id=?)", (aid,))
+                steered = c.execute("UPDATE jobs SET state='uncertain',attempt_id=? WHERE state='queued'", (aid,))
+                assert steered.rowcount == 1
             if left == "resumed":  # stopped right after that turn and started again just now
                 cloud_machines.save(c, "_burst:1", woke_at=clock[0] - 60)
     if left == "provider":

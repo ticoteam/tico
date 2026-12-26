@@ -922,11 +922,11 @@ def worker_off(c: Connection, key: str) -> bool:
 
 def held_there(c: Connection, runner_id: str | None) -> bool:
     """Whether overflow computer `runner_id` still has a bot placed on it, or a turn, borrowed or not, whose end is still
-    uncertain: that disk may hold the only copy of its changes."""
+    uncertain for its own message or one steered into it: that disk may hold the only copy of its changes."""
     return bool(
         c.execute(
             "SELECT 1 FROM assignments WHERE runner_id=? UNION ALL "
-            "SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id AND j.attempt_id=a.id AND j.state='uncertain' "
+            "SELECT 1 FROM attempts a JOIN jobs j ON j.attempt_id=a.id AND j.state='uncertain' "
             "WHERE a.runner_id=? LIMIT 1",
             (runner_id, runner_id),
         ).fetchone()
