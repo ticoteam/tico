@@ -1979,6 +1979,16 @@ def test_each_regression_guard_rule_finds_its_bad_case_and_not_its_good_one(rule
     assert rule not in hits(path, good)
 
 
+@pytest.mark.parametrize("report", ("print(s)", "log(s)", "print('bound', str(s))", "logger.info('bound %s', s)"))
+def test_printing_or_logging_a_port_probe_does_not_count_as_serving_on_it(report):
+    probe = (
+        "import socket\ndef free_port():\n    with socket.socket() as s:\n        s.bind(('127.0.0.1', 0))\n"
+        f"        {report}\n        return s.getsockname()[1]\n"
+    )
+    assert hits(PY, probe).get("no-ephemeral-port-race") == 1
+    assert "no-ephemeral-port-race" not in hits(PY, probe.replace(report, f"{report}; print(serve(s))"))
+
+
 def test_deleted_test_reasons_uses_merge_base_not_diverged_tip(tmp_path):
     """A test added on main after the branch point must not be reported as deleted on a behind-main branch."""
     git = lambda *args: subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True)

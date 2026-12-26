@@ -219,3 +219,17 @@ def test_cutover_prerequisites_and_fk_tables_must_reference_existing_migrations(
         "FOREIGN_KEY_TABLES = {'20261226000002_b': ('tasks',)}\n"
     )
     assert guard.content_errors([], {}, init_source=good_init, head_files=head) == []
+
+
+@pytest.mark.parametrize("prerequisite", ("20261226000001_a", "20261117023225_floor.sql"))
+def test_a_cutover_prerequisite_must_name_a_file_the_loader_can_open(prerequisite):
+    """The loader opens each value beside the migration, so a name without its extension or a retired file is a miss."""
+    found = guard.content_errors(
+        [],
+        {},
+        init_source=f"CUTOVER_PREREQUISITES = {{'20261226000002_b': ({prerequisite!r},)}}\n",
+        head_files=paths("20261226000001_a.sql", "20261226000002_b.py"),
+        retired=["20261117023225_floor.sql"],
+    )
+    assert len(found) == 1
+    assert repr(prerequisite) in found[0]
