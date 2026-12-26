@@ -68,3 +68,51 @@ def test_a_computer_from_before_the_default_keeps_its_screen_off_through_restart
     heartbeat(api, r, True)
     restart(api, r)
     assert mode(api, rid) == "off"
+
+
+def test_active_turn_displays_list_on_the_computer_and_pass_through_open_screen(api):
+    r = runner(api)
+    rid = r["runner_id"]
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "test",
+            "capabilities": ["screen_v1"],
+            "readiness": {
+                "schema_version": 1,
+                "screen": {
+                    "available": True,
+                    "width": 1440,
+                    "height": 900,
+                    "displays": [{"display": ":121", "bot": "ops"}],
+                },
+            },
+        },
+        token=r["token"],
+    )
+    row = next(m for m in get(api, "operations")["computers"] if m["id"] == rid)
+    assert row["screen_displays"] == [{"display": ":121", "bot": "ops"}]
+
+    post(api, f"computers/{rid}/screen/sessions", {"control": False, "display": "bad"}, expected=422)
+
+    commands = []
+    sessions = api.app.state.screen_services.sessions
+    sessions.lease = "lease-test"
+
+    def fake_command(op, **kwargs):
+        commands.append((op, kwargs))
+        return {"ticket": "tk-turn-1"} if op == "grant" else {}
+
+    sessions._command = fake_command
+    opened = post(api, f"computers/{rid}/screen/sessions", {"control": False, "display": ":121"})
+    assert opened["display"] == ":121"
+    grant = next(kw for op, kw in commands if op == "grant")
+    assert grant["display"] == ":121"
+    with api.app.state.store.read() as c:
+        event = c.execute(
+            "SELECT detail FROM events WHERE action='runner.screen_open' AND target=? ORDER BY rowid DESC LIMIT 1",
+            (rid,),
+        ).fetchone()
+    assert json.loads(event["detail"])["display"] == ":121"
