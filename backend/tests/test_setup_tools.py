@@ -90,6 +90,18 @@ def test_a_key_typed_as_a_name_is_refused_and_nothing_is_saved(environment):
     assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"]["named"] == [SLACK]
 
 
+def test_a_key_longer_than_a_name_or_among_too_many_names_is_still_refused_as_a_key(environment):
+    api = environment()
+    long_key = "sk-ant-api03-" + "Zx9Qw7Er5T" * 9  # made up
+    typed = lambda text: {"id": "", "name": text, "row": "other"}  # noqa: E731
+    for named in ([typed(long_key)], [typed(f"Tool {n}") for n in range(12)] + [typed(long_key)]):
+        done = api.put("/api/v2/setup/tools", json={"named": named, "skip": False}, headers=signed_in())
+        assert done.status_code == 422, done.text
+        assert done.json()["error"]["code"] == "looks_like_key"
+        assert "Zx9Qw7" not in done.text
+    assert api.get("/api/v2/setup", headers=signed_in()).json()["tools"] == {"named": [], "answered": ""}
+
+
 def test_finishing_gives_one_connect_task_each_a_named_row_each_and_the_tasks_tool_rule(environment):
     api = environment()
     machine(api)
