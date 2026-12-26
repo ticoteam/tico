@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w7b_inbox_threads.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

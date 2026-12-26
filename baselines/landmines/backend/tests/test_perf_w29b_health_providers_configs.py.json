@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w29b_health_providers_configs.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

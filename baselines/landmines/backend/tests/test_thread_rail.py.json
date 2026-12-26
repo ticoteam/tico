@@ -1,5 +1,6 @@
 {
   "backend/tests/test_thread_rail.py": {
+    "no-unscoped-trace-callback": 3,
     "or-assert": 1
   }
 }

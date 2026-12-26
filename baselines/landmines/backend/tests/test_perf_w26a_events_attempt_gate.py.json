@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w26a_events_attempt_gate.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

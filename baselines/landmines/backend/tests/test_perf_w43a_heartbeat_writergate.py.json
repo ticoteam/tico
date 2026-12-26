@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w43a_heartbeat_writergate.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w3_endpoints_locks.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

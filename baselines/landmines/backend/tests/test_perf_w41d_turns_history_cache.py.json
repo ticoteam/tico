@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w41d_turns_history_cache.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

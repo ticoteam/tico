@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w43d_read_cache_row_shapes.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

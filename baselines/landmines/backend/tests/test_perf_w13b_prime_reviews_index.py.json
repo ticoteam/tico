@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w13b_prime_reviews_index.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

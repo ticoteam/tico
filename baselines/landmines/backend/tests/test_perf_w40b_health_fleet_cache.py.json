@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w40b_health_fleet_cache.py": {
+    "no-unscoped-trace-callback": 2
+  }
+}

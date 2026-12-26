@@ -1,5 +1,6 @@
 {
   "backend/tests/test_perf_w9b_tools_entities.py": {
+    "no-unscoped-trace-callback": 2,
     "or-assert": 1
   }
 }

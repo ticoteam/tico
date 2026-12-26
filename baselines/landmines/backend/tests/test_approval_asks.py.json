@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_approval_asks.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

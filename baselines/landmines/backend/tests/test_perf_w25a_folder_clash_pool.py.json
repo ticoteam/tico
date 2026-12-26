@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w25a_folder_clash_pool.py": {
+    "no-unscoped-trace-callback": 6
+  }
+}

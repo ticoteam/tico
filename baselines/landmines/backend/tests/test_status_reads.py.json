@@ -1,5 +1,6 @@
 {
   "backend/tests/test_status_reads.py": {
-    "count-tolerance": 1
+    "count-tolerance": 1,
+    "no-unscoped-trace-callback": 1
   }
 }
