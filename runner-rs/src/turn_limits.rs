@@ -15,6 +15,12 @@
 //! was the limit (`oom_failure`) and say so. A process kept between attempts (pi, Antigravity) stays in the scope of
 //! the attempt that started it, so a later attempt also asks by that process's launch scope (`launch_unit`).
 //!
+//! Turns and the Pool's jobs (crate::jobs) share one parent, `tico-work.slice`: MemoryMax is what the computer can spare
+//! once `tico-docker.slice` has its own limit, there is no swap, and TasksMax is finite. So all of them together end
+//! before the computer does, whatever each may use alone. A computer whose manager cannot make the slice keeps its turns
+//! in the runner's own slice, as before. A turn goes on without its limits when its scope cannot be made; a job that was
+//! placed here for its limits does not start (`JOB_FLAG`, `must`).
+//!
 //! Anywhere else (a Mac, a Docker runner, a Linux computer that is not a cloud machine, or one whose scope probe
 //! fails) turns run exactly as before. `TICO_TURN_LIMITS=0` turns this off, `=1` turns it on for a non-cloud Linux
 //! runner under systemd; `TICO_TURN_MEMORY_MAX` (bytes, K/M/G suffix, or a percentage of RAM) and
@@ -29,6 +35,18 @@ pub const FLAG: &str = "--turn-scope";
 /// The scope name stem a turn's harness gets, set in its environment by the runner and removed before the exec.
 pub const SCOPE_ENV: &str = "TICO_TURN_SCOPE";
 const STEM: &str = "tico-turn";
+/// `tico-runner --job-scope <must|may> <busctl> <memory max> <runner unit> <bus address> <slice> <scope stem> -- <argv>`.
+pub const JOB_FLAG: &str = "--job-scope";
+const JOB_STEM: &str = "tico-job";
+/// What the wrapper exits with instead of starting a job it could not put under its limits.
+pub const NOT_KEPT: i32 = 125;
+/// The parent of every turn's and job's scope, in the user's manager.
+pub const WORK_SLICE: &str = "tico-work.slice";
+/// Where Docker keeps a job's containers, on a computer set up so. Made with the computer, never by the runner.
+pub const DOCKER_SLICE: &str = "/tico.slice/tico-docker.slice";
+const CGROUPS: &str = "/sys/fs/cgroup";
+/// Far above what turns and jobs start, and far below what a fork bomb needs to take the computer.
+const WORK_TASKS: u64 = 16_384;
 /// Above the 200 a user manager's services start with: the kernel's OOM killer takes a turn before the runner.
 const OOM_SCORE_ADJ: i32 = 500;
 const GIB: u64 = 1 << 30;
@@ -125,13 +143,14 @@ fn scope_name(stem: Option<&str>, pid: u32) -> String {
     format!("{stem}-{pid}.scope")
 }
 
-/// The busctl arguments that start `unit` with `pid` in it, bound to the runner's `runner_unit`.
+/// The busctl arguments that start `unit` with `pid` in it, bound to the runner's `runner_unit`; `slice`: its parent.
 fn start_args(
     address: &str,
     unit: &str,
     pid: u32,
     limits: &Limits,
     runner_unit: &str,
+    slice: Option<&str>,
 ) -> Vec<String> {
     let mut props: Vec<Vec<String>> = vec![
         vec!["PIDs".into(), "au".into(), "1".into(), pid.to_string()],
@@ -155,6 +174,9 @@ fn start_args(
             "t".into(),
             cpu.to_string(),
         ]);
+    }
+    if let Some(slice) = slice {
+        props.push(vec!["Slice".into(), "s".into(), slice.into()]);
     }
     let mut args: Vec<String> = [
         &format!("--address={address}"),
@@ -185,6 +207,51 @@ fn in_unit(cgroup: &str, unit: &str) -> bool {
     })
 }
 
+/// The path of a process's cgroup v2, from its `/proc/<pid>/cgroup` text.
+fn cgroup_path(cgroup: &str) -> Option<&str> {
+    cgroup
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .map(str::trim)
+}
+
+/// The memory a slice's processes may hold together, or why it is no ceiling: memory and processes finite, no swap.
+pub fn ceiling(dir: &Path) -> Result<u64, String> {
+    let read = |file: &str| {
+        std::fs::read_to_string(dir.join(file))
+            .map(|t| t.trim().to_string())
+            .map_err(|e| format!("{}: {e}", dir.join(file).display()))
+    };
+    let finite = |file: &str| {
+        let text = read(file)?;
+        text.parse::<u64>()
+            .map_err(|_| format!("{} is {text}", dir.join(file).display()))
+    };
+    if finite("memory.swap.max")? != 0 {
+        return Err(format!("{} may use swap", dir.display()));
+    }
+    finite("pids.max")?;
+    finite("memory.max").and_then(|bytes| match bytes {
+        0 => Err(format!("{} may use no memory", dir.display())),
+        _ => Ok(bytes),
+    })
+}
+
+/// Whether the process whose `/proc/<pid>/cgroup` text this is runs in `unit`, right under the work slice, and that
+/// slice is a ceiling. `root`: where the cgroups are mounted.
+fn contained(cgroup: &str, unit: &str, root: &Path) -> Result<(), String> {
+    let path = Path::new(
+        cgroup_path(cgroup)
+            .ok_or("it has no cgroup (v2)")?
+            .trim_start_matches('/'),
+    );
+    let parent = path
+        .parent()
+        .filter(|p| path.ends_with(unit) && p.ends_with(WORK_SLICE))
+        .ok_or_else(|| format!("it is in {}, not in {WORK_SLICE}", path.display()))?;
+    ceiling(&root.join(parent)).map(|_| ())
+}
+
 /// The `oom_kill` count of a cgroup's memory.events.
 fn oom_kills(events: &str) -> u64 {
     events
@@ -206,14 +273,27 @@ pub fn oom_message(memory_max: u64) -> String {
 /// The harness side (`FLAG`): enter the scope, then exec the harness. A scope that cannot be made leaves the turn
 /// running without limits, never failed.
 pub fn main(args: &[String]) -> i32 {
-    let (busctl, memory, cpu, runner_unit, address, argv) = match args {
+    let (busctl, memory, cpu, runner_unit, address, slice, argv) = match args {
         [busctl, memory, cpu, unit, address, dashes, argv @ ..]
             if dashes == "--" && !argv.is_empty() =>
         {
-            (busctl, memory, cpu, unit, address, argv)
+            (busctl, memory, cpu, unit, address, None, argv)
+        }
+        [busctl, memory, cpu, unit, address, slice, dashes, argv @ ..]
+            if dashes == "--" && !argv.is_empty() =>
+        {
+            (
+                busctl,
+                memory,
+                cpu,
+                unit,
+                address,
+                Some(slice.as_str()),
+                argv,
+            )
         }
         _ => {
-            eprintln!("usage: tico-runner {FLAG} <busctl> <memory max> <cpu usec> <runner unit> <bus> -- <command> [args...]");
+            eprintln!("usage: tico-runner {FLAG} <busctl> <memory max> <cpu usec> <runner unit> <bus> [slice] -- <command> [args...]");
             return 2;
         }
     };
@@ -226,27 +306,62 @@ pub fn main(args: &[String]) -> i32 {
         cpu_usec: cpu.parse().ok().filter(|&c: &u64| c > 0),
     };
     if limits.memory_max > 0 {
-        if let Err(why) = enter(Path::new(busctl), address, &unit, pid, &limits, runner_unit) {
+        if let Err(why) = enter(
+            Path::new(busctl),
+            start_args(address, &unit, pid, &limits, runner_unit, slice),
+            &unit,
+        ) {
             eprintln!("tico-runner: {CATEGORY}: this turn runs without its limits ({unit}): {why}");
         }
     }
     let _ = std::fs::write("/proc/self/oom_score_adj", OOM_SCORE_ADJ.to_string());
+    exec(FLAG, argv)
+}
+
+fn exec(flag: &str, argv: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
     let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-    eprintln!("tico-runner {FLAG}: {}: {err}", argv[0]);
+    eprintln!("tico-runner {flag}: {}: {err}", argv[0]);
     127
 }
 
-fn enter(
-    busctl: &Path,
-    address: &str,
-    unit: &str,
-    pid: u32,
-    limits: &Limits,
-    runner_unit: &str,
-) -> Result<(), String> {
+/// A job's side (`JOB_FLAG`): enter its scope in the work slice, check that it is there and that the slice is a
+/// ceiling, then exec the command. With `must`, one that is not kept is never started (`NOT_KEPT`).
+pub fn job_main(args: &[String]) -> i32 {
+    let [how, busctl, memory, runner_unit, address, slice, stem, dashes, argv @ ..] = args else {
+        eprintln!("usage: tico-runner {JOB_FLAG} <must|may> <busctl> <memory max> <runner unit> <bus> <slice> <scope stem> -- <command> [args...]");
+        return 2;
+    };
+    let limits = Limits {
+        memory_max: memory.parse().unwrap_or(0),
+        cpu_usec: None,
+    };
+    let named =
+        stem.starts_with(JOB_STEM) && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if dashes != "--" || argv.is_empty() || !named || limits.memory_max == 0 {
+        eprintln!("tico-runner {JOB_FLAG}: a job needs a scope name, a memory limit and a command");
+        return 2;
+    }
+    let pid = std::process::id();
+    let unit = format!("{stem}-{pid}.scope");
+    let started = start_args(address, &unit, pid, &limits, runner_unit, Some(slice));
+    let kept = enter(Path::new(busctl), started, &unit).and_then(|()| {
+        let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        contained(&own, &unit, Path::new(CGROUPS))
+    });
+    if let Err(why) = kept {
+        eprintln!("tico-runner {JOB_FLAG}: this job is not under its limits ({unit}): {why}");
+        if how != "may" {
+            return NOT_KEPT;
+        }
+    }
+    exec(JOB_FLAG, argv)
+}
+
+/// Ask for the scope (`start_args`) and wait until this process is in it.
+fn enter(busctl: &Path, args: Vec<String>, unit: &str) -> Result<(), String> {
     let out = std::process::Command::new(busctl)
-        .args(start_args(address, unit, pid, limits, runner_unit))
+        .args(args)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("busctl: {e}"))?;
@@ -275,8 +390,16 @@ pub struct Setup {
     runner_unit: String,
     busctl: PathBuf,
     bus: crate::env::Env,
-    /// The cgroup directory the turn scopes are made in (the runner's own slice).
+    /// The cgroup directory the turn scopes are made in: the work slice's, or the runner's own slice without one.
     slice: PathBuf,
+    /// The memory turns and jobs may use together, or why they have no slice of their own.
+    work: Result<u64, String>,
+}
+
+impl Setup {
+    fn parent(&self) -> Option<&'static str> {
+        self.work.is_ok().then_some(WORK_SLICE)
+    }
 }
 
 fn setup() -> Option<&'static Setup> {
@@ -309,6 +432,90 @@ pub fn active() -> bool {
     setup().is_some()
 }
 
+/// The memory turns and jobs may use together on this computer, or why nothing keeps them to one limit.
+pub fn work_bytes() -> Result<u64, String> {
+    let s =
+        setup().ok_or("its turns have no memory limit (Linux cloud computers with systemd do)")?;
+    let bytes = s.work.clone()?;
+    // Read again: whoever runs as this user can change the slice while the runner goes on.
+    ceiling(&s.slice).map(|now| now.min(bytes))
+}
+
+/// The memory Docker's containers may use together, where that and the work slice leave the computer its share.
+pub fn docker_bytes() -> Result<u64, String> {
+    let work = work_bytes()?;
+    let docker = ceiling(&Path::new(CGROUPS).join(DOCKER_SLICE.trim_start_matches('/')))?;
+    let ram = ram().ok_or("cannot read MemTotal")?;
+    if work + docker > spendable(ram) {
+        return Err(
+            "its Docker slice and its work slice together are over 90% of its memory".into(),
+        );
+    }
+    Ok(docker)
+}
+
+/// What turns, jobs and Docker may use together: the runner and the system keep the rest.
+fn spendable(ram: u64) -> u64 {
+    ram / 10 * 9
+}
+
+fn ram() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let row = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    Some(row.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
+}
+
+/// The scope name stem of job `id`.
+fn job_stem(id: &str) -> String {
+    scope_key(id).replacen(STEM, JOB_STEM, 1)
+}
+
+/// The command and arguments a job runs under, or None where there is no work slice. `must`: it was placed here for its
+/// limits, so it does not start without them.
+pub fn job_prefix(id: &str, memory_max: u64, must: bool) -> Option<Vec<OsString>> {
+    let s = setup()?;
+    s.work.as_ref().ok()?;
+    let exe = std::env::current_exe().ok()?;
+    Some(job_argv(exe.into_os_string(), s, id, memory_max, must))
+}
+
+fn job_argv(exe: OsString, s: &Setup, id: &str, memory_max: u64, must: bool) -> Vec<OsString> {
+    vec![
+        exe,
+        JOB_FLAG.into(),
+        if must { "must" } else { "may" }.into(),
+        s.busctl.clone().into_os_string(),
+        memory_max.to_string().into(),
+        s.runner_unit.clone().into(),
+        s.address(),
+        WORK_SLICE.into(),
+        job_stem(id).into(),
+        "--".into(),
+    ]
+}
+
+/// The cgroups job `id` still has, those of its earlier starts included.
+pub fn job_scopes(id: &str) -> Vec<PathBuf> {
+    let (Some(s), stem) = (setup(), format!("{}-", job_stem(id))) else {
+        return vec![];
+    };
+    std::fs::read_dir(&s.slice)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&stem))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Whether the kernel stopped job `id` at its memory limit.
+pub async fn job_oom(id: &str) -> bool {
+    match setup() {
+        Some(s) => oom_killed(s, vec![format!("{}-*.scope", job_stem(id))]).await,
+        None => false,
+    }
+}
+
 /// The scope unit harness process `pid` was started in, from the environment it was started with (its `SCOPE_ENV`),
 /// or None when that names no scope. A process kept between attempts (crate::warm, hosts/pi.rs Pool) stays in the
 /// scope of the attempt that started it: this names it for a later attempt's `oom_failure`.
@@ -329,21 +536,26 @@ pub fn prefix() -> Option<Vec<OsString>> {
     Some(wrapper_argv(exe.into_os_string(), s))
 }
 
+impl Setup {
+    fn address(&self) -> OsString {
+        let address = self.bus.get("DBUS_SESSION_BUS_ADDRESS");
+        address.cloned().unwrap_or_default().into()
+    }
+}
+
 fn wrapper_argv(exe: OsString, s: &Setup) -> Vec<OsString> {
-    vec![
+    let mut argv = vec![
         exe,
         FLAG.into(),
         s.busctl.clone().into_os_string(),
         s.limits.memory_max.to_string().into(),
         s.limits.cpu_usec.unwrap_or(0).to_string().into(),
         s.runner_unit.clone().into(),
-        s.bus
-            .get("DBUS_SESSION_BUS_ADDRESS")
-            .cloned()
-            .unwrap_or_default()
-            .into(),
-        "--".into(),
-    ]
+        s.address(),
+    ];
+    argv.extend(s.parent().map(OsString::from));
+    argv.push("--".into());
+    argv
 }
 
 /// Err(None): limits do not apply here, nothing to say. Err(Some(why)): they should, and cannot.
@@ -400,30 +612,77 @@ fn detect() -> Result<Setup, Option<String>> {
         .map(PathBuf::from)
         .find(|p| p.is_file())
         .ok_or_else(|| Some("busctl is not installed".to_string()))?;
-    let ram = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|t| {
-            t.lines()
-                .find_map(|l| l.strip_prefix("MemTotal:"))
-                .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
-        })
-        .map(|kb| kb * 1024)
-        .ok_or_else(|| Some("cannot read MemTotal".to_string()))?;
+    let ram = ram().ok_or_else(|| Some("cannot read MemTotal".to_string()))?;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
     let limits = limits_from(|k| std::env::var(k).ok(), ram, cores).map_err(Some)?;
     // SAFETY: geteuid has no preconditions.
     let bus = crate::follow::user_bus_env(&std::env::vars().collect(), unsafe { libc::geteuid() });
-    let s = Setup {
+    let mut s = Setup {
         limits,
         runner_unit,
         busctl,
         bus,
         slice,
+        work: Err("its work slice was not made".into()),
     };
-    probe(&s).map_err(Some)?;
-    // Turn scopes a runner before this one left failed.
-    let _ = systemctl(&s, &["reset-failed", &format!("{STEM}-*.scope")]);
+    match work_slice(&s, ram) {
+        Ok((dir, bytes)) => {
+            let own = std::mem::replace(&mut s.slice, dir);
+            s.work = Ok(bytes);
+            if let Err(why) = probe(&s) {
+                s.slice = own;
+                s.work = Err(why);
+            }
+        }
+        Err(why) => s.work = Err(why),
+    }
+    if let Err(why) = &s.work {
+        crate::util::log(&format!(
+            "Tico runner: turns and jobs have no memory limit together: {why}"
+        ));
+        probe(&s).map_err(Some)?;
+    }
+    // Scopes a runner before this one left failed.
+    for stem in [STEM, JOB_STEM] {
+        let _ = systemctl(&s, &["reset-failed", &format!("{stem}-*.scope")]);
+    }
     Ok(s)
+}
+
+/// Make the work slice, or set it again as this computer is now, and read back from the kernel what it is.
+fn work_slice(s: &Setup, ram: u64) -> Result<(PathBuf, u64), String> {
+    let docker = Path::new(CGROUPS).join(DOCKER_SLICE.trim_start_matches('/'));
+    let bytes = spendable(ram).saturating_sub(ceiling(&docker).unwrap_or(0));
+    if bytes < GIB {
+        return Err("Docker's slice leaves under 1 GB for turns and jobs".into());
+    }
+    let (memory, tasks) = (
+        format!("MemoryMax={bytes}"),
+        format!("TasksMax={WORK_TASKS}"),
+    );
+    systemctl(s, &["start", WORK_SLICE]).ok_or(format!("{WORK_SLICE} did not start"))?;
+    let set = [
+        "set-property",
+        "--runtime",
+        WORK_SLICE,
+        &memory,
+        "MemorySwapMax=0",
+        &tasks,
+    ];
+    systemctl(s, &set).ok_or(format!("{WORK_SLICE} did not take its limits"))?;
+    let path = systemctl(
+        s,
+        &["show", "--property=ControlGroup", "--value", WORK_SLICE],
+    )
+    .map(|p| p.trim().trim_start_matches('/').to_string())
+    .filter(|p| p.ends_with(WORK_SLICE))
+    .ok_or(format!("{WORK_SLICE} has no cgroup"))?;
+    let dir = Path::new(CGROUPS).join(path);
+    let kept = ceiling(&dir)?;
+    if kept > bytes {
+        return Err(format!("{WORK_SLICE} did not take its memory limit"));
+    }
+    Ok((dir, kept))
 }
 
 /// One real wrap of a command that prints its cgroup: the whole path works, or turns run as before.
@@ -497,7 +756,12 @@ pub async fn oom_failure(aid: &str, kept: &[String]) -> Option<String> {
                     .is_ok_and(|t| oom_kills(&t) > 0)
         })
     });
-    let failed = tokio::task::spawn_blocking(move || {
+    (live || oom_killed(s, patterns).await).then(|| oom_message(s.limits.memory_max))
+}
+
+/// Whether systemd keeps one of these scopes as failed at its memory limit; the failed ones are cleared.
+async fn oom_killed(s: &'static Setup, patterns: Vec<String>) -> bool {
+    tokio::task::spawn_blocking(move || {
         let mut args = vec![
             "list-units",
             "--all",
@@ -510,7 +774,7 @@ pub async fn oom_failure(aid: &str, kept: &[String]) -> Option<String> {
         let units: Vec<String> = listed
             .lines()
             .filter_map(|l| l.split_whitespace().next())
-            .filter(|u| u.starts_with(STEM) && is_turn_unit(&patterns, u))
+            .filter(|u| is_turn_unit(&patterns, u))
             .map(String::from)
             .collect();
         let oom = units.iter().any(|u| {
@@ -525,8 +789,7 @@ pub async fn oom_failure(aid: &str, kept: &[String]) -> Option<String> {
     .await
     .ok()
     .flatten()
-    .unwrap_or(false);
-    (live || failed).then(|| oom_message(s.limits.memory_max))
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -642,6 +905,7 @@ mod tests {
             9,
             &limits,
             "tico-bot.service",
+            None,
         );
         let line = args.join(" ");
         assert!(line.starts_with(
@@ -669,6 +933,7 @@ mod tests {
                 cpu_usec: None,
             },
             "r.service",
+            None,
         );
         assert!(
             none.join(" ").contains("u.scope fail 5 PIDs")
@@ -678,7 +943,7 @@ mod tests {
 
     #[test]
     fn the_wrapper_runs_the_harness_after_its_own_arguments() {
-        let s = Setup {
+        let mut s = Setup {
             limits: Limits {
                 memory_max: 5,
                 cpu_usec: None,
@@ -691,6 +956,7 @@ mod tests {
             )]
             .into(),
             slice: PathBuf::new(),
+            work: Err("no slice".into()),
         };
         let argv: Vec<String> = wrapper_argv("/x/tico-runner".into(), &s)
             .into_iter()
@@ -709,8 +975,98 @@ mod tests {
                 "--"
             ]
         );
+        s.work = Ok(GIB);
+        let argv = wrapper_argv("/x/tico-runner".into(), &s);
+        assert_eq!(argv[7..], [WORK_SLICE, "--"], "and in the shared slice");
         // `main` reads the same shape back; a malformed call is refused before anything runs.
         assert_eq!(main(&["a".into(), "b".into()]), 2);
+    }
+
+    #[test]
+    fn v2_job_verifies_parent_slice_and_fails_closed() {
+        let root = std::env::temp_dir().join(format!("slice-{}", uuid::Uuid::new_v4().simple()));
+        let parent = "user.slice/user-1000.slice/user@1000.service/tico.slice/tico-work.slice";
+        let slice = root.join(parent);
+        std::fs::create_dir_all(&slice).unwrap();
+        let set = |file: &str, value: &str| std::fs::write(slice.join(file), value).unwrap();
+        let limits = [
+            ("memory.max", "8589934592\n"),
+            ("memory.swap.max", "0\n"),
+            ("pids.max", "16384\n"),
+        ];
+        for (file, value) in limits {
+            set(file, value);
+        }
+        let unit = "tico-job-a1-7.scope";
+        let there = format!("0::/{parent}/{unit}\n");
+        assert_eq!(contained(&there, unit, &root), Ok(()));
+        assert_eq!(ceiling(&slice), Ok(8 * GIB));
+        // Where a process that stayed with the runner, or went to another scope or slice, says it is.
+        for elsewhere in [
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tico-bot.service\n"
+                .to_string(),
+            format!("0::/{parent}/tico-job-a1-8.scope\n"),
+            format!("0::/user.slice/x/tico-work.slice.d/{unit}\n"),
+            "1:memory:/x\n".into(),
+        ] {
+            assert!(contained(&elsewhere, unit, &root).is_err(), "{elsewhere}");
+        }
+        // The right place is not enough: each limit has to be there.
+        for (file, value) in limits {
+            for open in [
+                "max\n",
+                if file == "memory.swap.max" {
+                    "4096\n"
+                } else {
+                    ""
+                },
+            ] {
+                set(file, open);
+                assert!(contained(&there, unit, &root).is_err(), "{file} {open:?}");
+            }
+            std::fs::remove_file(slice.join(file)).unwrap();
+            assert!(contained(&there, unit, &root).is_err(), "no {file}");
+            set(file, value);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // A manager that refuses, one that is not there, and one that says yes and moves nothing: the job, which would
+        // replace this process, never starts.
+        for busctl in ["/usr/bin/false", "/no/busctl", "/usr/bin/true"] {
+            let args = [
+                "must",
+                busctl,
+                "1073741824",
+                "tico-bot.service",
+                "unix:path=/none",
+                WORK_SLICE,
+                "tico-job-a1",
+                "--",
+                "/bin/sh",
+                "-c",
+                "exit 9",
+            ];
+            assert_eq!(job_main(&args.map(String::from)), NOT_KEPT, "{busctl}");
+        }
+        // Nor one with no limit to keep, or under a name that is not a job's.
+        for (memory, stem) in [("0", "tico-job-a1"), ("1073741824", "tico-turn-a1")] {
+            let args = [
+                "must",
+                "/usr/bin/true",
+                memory,
+                "u.service",
+                "a",
+                WORK_SLICE,
+                stem,
+                "--",
+                "/bin/sh",
+            ];
+            assert_eq!(job_main(&args.map(String::from)), 2);
+        }
+        assert_eq!(
+            job_stem("11111111-1111-4111-8111-111111111111").len(),
+            JOB_STEM.len() + 33
+        );
     }
 
     #[test]

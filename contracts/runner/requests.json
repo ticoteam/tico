@@ -643,6 +643,92 @@
    "title": "Completion",
    "type": "object"
   },
+  "ComputeReadiness": {
+   "additionalProperties": false,
+   "description": "What the computer proved about the Pool jobs it runs (runner-rs/src/job_probes.rs).",
+   "properties": {
+    "closing": {
+     "default": false,
+     "title": "Closing",
+     "type": "boolean"
+    },
+    "docker": {
+     "default": false,
+     "title": "Docker",
+     "type": "boolean"
+    },
+    "docker_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Docker Bytes"
+    },
+    "plain": {
+     "title": "Plain",
+     "type": "boolean"
+    },
+    "residue": {
+     "default": 0,
+     "maximum": 100000,
+     "minimum": 0,
+     "title": "Residue",
+     "type": "integer"
+    },
+    "why": {
+     "default": "",
+     "maxLength": 200,
+     "title": "Why",
+     "type": "string"
+    },
+    "work_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Work Bytes"
+    }
+   },
+   "required": [
+    "plain"
+   ],
+   "title": "ComputeReadiness",
+   "type": "object"
+  },
+  "ComputeRunning": {
+   "additionalProperties": false,
+   "properties": {
+    "assigned_at": {
+     "maxLength": 40,
+     "title": "Assigned At",
+     "type": "string"
+    },
+    "id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "assigned_at"
+   ],
+   "title": "ComputeRunning",
+   "type": "object"
+  },
   "ContainerExecReadiness": {
    "additionalProperties": false,
    "description": "A throwaway container start on the computer (runner-rs/src/readiness_extra.rs).",
@@ -1111,6 +1197,7 @@
        "burst_preparation_v1",
        "burst_lease_v1",
        "compute_jobs_v1",
+       "compute_jobs_v2",
        "plan_usage_v1",
        "browser_exit_v1",
        "model_exit_v1",
@@ -1136,7 +1223,7 @@
       ],
       "type": "string"
      },
-     "maxItems": 40,
+     "maxItems": 48,
      "title": "Capabilities",
      "type": "array"
     },
@@ -1170,6 +1257,22 @@
      ],
      "default": null,
      "title": "Commit"
+    },
+    "compute_running": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/$defs/ComputeRunning"
+       },
+       "maxItems": 64,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Compute Running"
     },
     "device_id": {
      "anyOf": [
@@ -2928,6 +3031,17 @@
      "anyOf": [
       {
        "$ref": "#/$defs/ContainerExecReadiness"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "compute": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ComputeReadiness"
       },
       {
        "type": "null"

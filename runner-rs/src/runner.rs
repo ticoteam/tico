@@ -869,6 +869,7 @@ impl Runner {
             .map(|e| text_of(&e["bot"]))
             .collect();
         let mut readiness_doc = readiness::document(&runtimes, &checks, &self.state.directory);
+        let compute = self.jobs.report(&self.state.directory).await;
         // Every advertised capability, less what an older server refused in the last ten minutes (lanes.rs).
         let mut capabilities = crate::lanes::capabilities(computer_logins);
         if self.drain.burst_managed() {
@@ -970,6 +971,10 @@ impl Runner {
             "agent_instructions": {},
         });
         crate::device_id::report(&mut body);
+        if let Some((proved, running)) = compute {
+            body["readiness"]["compute"] = proved;
+            body["compute_running"] = running;
+        }
         crate::readiness_extra::extend(
             &mut body["readiness"],
             &runtimes,
@@ -1000,7 +1005,10 @@ impl Runner {
             let events = self.events.clone();
             follower.follow_main_soon(restarting, move || events.ask(&["heartbeat"]));
             follower.fields(&mut body);
-            if crate::follow::feature("runner_drain") && (restarting || follower.draining()) {
+            if crate::follow::feature("runner_drain")
+                && (restarting || follower.draining())
+                && !self.jobs.holds_restart()
+            {
                 self.drain.begin(Instant::now());
                 if let Some(progress) = self.drain.progress().filter(|_| body["update"].is_object())
                 {
@@ -1138,7 +1146,7 @@ impl Runner {
                 if supervised() {
                     // Claims close first: the turns an interrupting restart requeued would be claimed again here.
                     *self.restart.lock().unwrap() = Some(Instant::now());
-                    if crate::follow::feature("runner_drain") {
+                    if crate::follow::feature("runner_drain") && !self.jobs.close(true) {
                         self.drain.begin(Instant::now());
                     }
                     if let Some(follower) = crate::follow::shared() {
@@ -1641,8 +1649,13 @@ impl Runner {
     ) -> LoopExit {
         let shutdown = *self.shutdown.lock().unwrap();
         let idle = self.is_idle(workers_empty);
-        // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end.
-        let may_restart = idle && !crate::follow::shared().is_some_and(|f| f.main_busy());
+        let restart = self.restart.lock().unwrap().is_some()
+            || crate::follow::shared().is_some_and(|f| f.restart_due());
+        // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end, as it
+        // does for a job whose command may not run twice.
+        let may_restart = idle
+            && !crate::follow::shared().is_some_and(|f| f.main_busy())
+            && !(restart && self.jobs.close(true));
         if shutdown.is_some() && idle {
             return LoopExit::Stop("Tico runner: no turn running; stopping");
         }
@@ -1807,7 +1820,11 @@ impl Runner {
     ) -> Result<(), ApiError> {
         // A stop runs its own timer (Drain::stop); it never starts an update's drain.
         let restarting = self.restart.lock().unwrap().is_some();
-        if restarting || crate::follow::shared().is_some_and(|f| f.draining()) {
+        let updating = || crate::follow::shared().is_some_and(|f| f.draining());
+        // Claims stay open for as long as a job holds the restart back, up to the hours it asked for: turns would
+        // otherwise wait as long.
+        let held = self.jobs.close(restarting || updating());
+        if (restarting || updating()) && !held {
             if crate::follow::feature("runner_drain") {
                 self.drain.begin(Instant::now());
             }
@@ -1896,15 +1913,18 @@ impl Runner {
         crate::relays::poll(self);
         let mut blocked = self.shutdown.lock().unwrap().is_some()
             || restart_blocks_claims(
-                *self.restart.lock().unwrap(),
+                self.restart.lock().unwrap().filter(|_| !held),
                 Instant::now(),
                 crate::follow::feature("runner_drain"),
             );
         if !blocked {
             if let Some(follower) = crate::follow::shared() {
-                blocked = follower
-                    .blocks_claims(!self.is_idle(workers.is_empty()))
-                    .await;
+                // Closed while this decides: an update starts the moment nothing runs, and no job may begin under it.
+                blocked = !self.jobs.close(true)
+                    && follower
+                        .blocks_claims(!self.is_idle(workers.is_empty()))
+                        .await;
+                self.jobs.close(restarting || follower.draining());
                 if !follower.draining() {
                     self.drain.end();
                 } // a timed-out drain can release claims in this tick

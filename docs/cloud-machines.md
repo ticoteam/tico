@@ -427,6 +427,8 @@ the user's manager, bound to the runner's unit) with a memory and CPU ceiling: a
 over 90% of RAM, no swap, and 75% of the cores. A turn that goes past its memory is killed with everything it started,
 and fails with "This turn used more than N GB of memory and was stopped" (category `turn_memory_limit`); the runner
 and the other turns go on, and the kernel picks a turn before the runner when the machine as a whole runs short.
+Those scopes, and the ones of Pool jobs, are in `tico-work.slice`, which holds all of them together to 90% of RAM less
+what `tico-docker.slice` has. A machine that cannot make that slice keeps the turns' own scopes without it.
 `TICO_TURN_MEMORY_MAX` (`12G`, `70%`) and `TICO_TURN_CPU_QUOTA` (`400%`, `0` for none) in the runner's environment
 change the ceiling, and `TICO_TURN_LIMITS=0` turns it off. When the scope cannot be made, the runner logs
 `turn_limits_unavailable` once and turns run without limits, as they do on every other computer

@@ -71,6 +71,8 @@ mod idle_load;
 mod inbox_rewrites;
 mod instructions;
 mod isolation;
+mod job_probes;
+mod job_repo;
 mod jobs;
 mod keeper;
 mod lanes;
@@ -411,6 +413,9 @@ fn main() {
     }
     if argv.get(1).is_some_and(|a| a == turn_limits::FLAG) {
         std::process::exit(turn_limits::main(&argv[2..]));
+    }
+    if argv.get(1).is_some_and(|a| a == turn_limits::JOB_FLAG) {
+        std::process::exit(turn_limits::job_main(&argv[2..]));
     }
     if argv.get(1).is_some_and(|a| a == "--release") {
         // The release this binary was built for (build.rs; "dev" for a source build). `--version` stays the protocol version.
