@@ -74,6 +74,32 @@ const ANSWER_STEP: i64 = 15;
 /// What agy is told, once, when the edge lost the model's answer with a 404: go on in the same conversation.
 const CONTINUE: &str = "continue";
 const ERROR_PAYLOAD: i64 = 16_384;
+/// What goes after a slash that would read as an agy command (Unicode WORD JOINER): the model reads the word the same.
+const WORD_JOINER: char = '\u{2060}';
+
+/// `text` with each word that reads as an agy command made inert. agy runs a command it knows wherever it is in the
+/// prompt, not only one that opens it, so a `/clear` quoted in a task, a comment or restored history would run (T3 Code
+/// a42329e46c, its quoteSlashCommands): a word joiner after the slash keeps it plain text. A word is a slash after a
+/// space or the start, then no space or second slash before the next space or the end: a path stays as written.
+fn quote_slash_commands(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut after_space = true;
+    for (at, c) in text.char_indices() {
+        out.push(c);
+        if c == '/' && after_space {
+            let word = text[at + 1..]
+                .split(char::is_whitespace)
+                .next()
+                .unwrap_or("");
+            if !word.is_empty() && !word.starts_with(WORD_JOINER) && !word.contains('/') {
+                out.push(WORD_JOINER);
+            }
+        }
+        after_space = c.is_whitespace();
+    }
+    out
+}
+
 /// The furthest reset an error step's delay is taken for (backend/login_holds.py LIMIT_RESET_MAX, a weekly window).
 const RESET_MAX_S: f64 = 8.0 * 86_400.0;
 /// What agy prints in place of a protocol line when it would have a person open a sign-in link.
@@ -2416,7 +2442,7 @@ impl AntigravityHost {
     pub fn full_prompt(&self, thread_id: &str, text: Option<String>) {
         let mut inner = self.inner();
         if inner.thread.as_deref() == Some(thread_id) {
-            inner.full_prompt = text;
+            inner.full_prompt = text.map(|t| quote_slash_commands(&t));
         }
     }
 
@@ -2686,7 +2712,28 @@ impl AntigravityHost {
         Ok((agent, false))
     }
 
+    /// A turn whose prompt is what Tico wrote: no slash word in it runs as an agy command (`quote_slash_commands`).
     pub async fn start_turn(
+        &self,
+        thread_id: &str,
+        text: &str,
+        effort: Option<&str>,
+    ) -> Result<String, HostError> {
+        self.begin(thread_id, &quote_slash_commands(text), effort)
+            .await
+    }
+
+    /// A command a person sent (`/compact`, `/clear`, ...) as its own turn: agy is given it as they wrote it.
+    pub async fn start_command(
+        &self,
+        thread_id: &str,
+        text: &str,
+        effort: Option<&str>,
+    ) -> Result<String, HostError> {
+        self.begin(thread_id, text, effort).await
+    }
+
+    async fn begin(
         &self,
         thread_id: &str,
         text: &str,
@@ -3836,7 +3883,11 @@ impl AntigravityHost {
             };
             let id = s.next.fetch_add(1, Ordering::SeqCst) + 1;
             s.open.push(id);
-            (s.stdin.clone(), id, acp::prompt(&s.session, text))
+            (
+                s.stdin.clone(),
+                id,
+                acp::prompt(&s.session, &quote_slash_commands(text)),
+            )
         };
         // Reserved before it is written, as agy may answer it at once; given up unless the write ends whole, this
         // future dropped mid-write included, so the turn never waits on an answer to a prompt agy never read.
@@ -7490,6 +7541,68 @@ for line in sys.stdin:
         );
         assert!(started.elapsed() < SETTLE, "{:?}", started.elapsed());
         host.stop().await;
+    }
+
+    #[test]
+    fn slash_words_tico_quotes_cannot_run_as_agy_commands() {
+        // T3 Code's regression (#48992): agy ran `/teamwork` and `/goal` quoted in handed-over history.
+        let quoted = quote_slash_commands(
+            "Reply with exactly: Goals /goal Swarms /swarm\n/teamwork now (/clear) /compact.",
+        );
+        assert_eq!(
+            quoted,
+            "Reply with exactly: Goals /\u{2060}goal Swarms /\u{2060}swarm\n/\u{2060}teamwork now (/clear) /\u{2060}compact."
+        );
+        // A word with a second slash is a path, and a slash inside a word is not a command: both stay as written.
+        let plain = "Run /home/user/x.sh or ./go and a/b, see https://x.test/clear or / alone, and /tmp/ too.";
+        assert_eq!(quote_slash_commands(plain), plain);
+        // Quoting twice adds nothing.
+        assert_eq!(quote_slash_commands(&quoted), quoted);
+    }
+
+    #[tokio::test]
+    async fn text_tico_puts_in_the_prompt_runs_no_agy_command_but_a_persons_command_does() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LOSE", "1".into()), ("NEW", OTHER.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        // The history a restored conversation is told.
+        host.full_prompt(&thread, Some("history: /clear".into()));
+        host.start_turn(&thread, "task: /compact", None)
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        host.stop().await;
+        assert_eq!(rig.read(".prompts"), "history: /\u{2060}clear\n");
+
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let turn = host.start_turn(&thread, "steerable", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".prompts").contains("steerable") {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.steer(&thread, &turn, "also /clear").await.unwrap();
+        turn_events(&mut rx).await;
+        host.release(true, None).await;
+        // Through the runner's own entry points (super::Host): a turn's own prompt is quoted too, and what a person
+        // sent as a command goes as they wrote it.
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        let next = super::super::Host::Antigravity(next);
+        next.start_turn(&thread, "task: /goal", None).await.unwrap();
+        turn_events(&mut rx).await;
+        next.start_command(&thread, "/compact", None).await.unwrap();
+        turn_events(&mut rx).await;
+        next.stop().await;
+        assert_eq!(
+            rig.read(".prompts"),
+            "steerable\nalso /\u{2060}clear\ntask: /\u{2060}goal\n/compact\n"
+        );
     }
 
     #[tokio::test]

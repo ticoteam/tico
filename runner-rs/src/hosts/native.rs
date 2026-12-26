@@ -55,6 +55,7 @@ impl Host {
         match self {
             Host::Codex(h) => h.start_command(thread, text, effort).await,
             Host::Pi(h) if text.trim() == "/compact" => h.compact(thread, effort).await,
+            Host::Antigravity(h) => h.start_command(thread, text, effort).await,
             #[allow(unreachable_patterns)]
             _ => self.start_turn(thread, text, effort).await,
         }
