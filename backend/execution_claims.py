@@ -1168,9 +1168,7 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
             )
         }
         found = {
-            s: {"bot": s, "config": all_configs[s]["config"], "draining": draining.get(s, 0)}
-            for s in part
-            if s in all_configs
+            s: {"config": all_configs[s]["config"], "draining": draining.get(s, 0)} for s in part if s in all_configs
         }
         cast(Any, prime)(c, E.CLAIM_CONFIG_SQL, {(s,): found.get(s) for s in part})
         cast(Any, prime)(
@@ -1196,11 +1194,12 @@ def prime_claimables(c: Any, bots: Any, first: int | None = 3, *, loads: Any = N
 def prime_job_continuations(c: Any, jobs: Any, loads: Any):
     """Read exact continuations together, including whether their computer is still registered."""
     E = _E()
-    from .read_cache import prime
+    from .read_cache import prime, projected
 
     if not jobs:
         return
     ids = [job["id"] for job in jobs]
+    cols = ("runner_id", "thread_id", "source", "retired")
     found = dict.fromkeys(ids)
     for row in c.execute(
         f"SELECT {E.CONTINUATION_FIELDS},job_id {E.CONTINUATION_FROM} "
@@ -1208,7 +1207,7 @@ def prime_job_continuations(c: Any, jobs: Any, loads: Any):
         (json.dumps(ids),),
     ):
         if found[row["job_id"]] is None:
-            found[row["job_id"]] = row
+            found[row["job_id"]] = projected(row, cols)
     if loads is not None:
         loads.continuations.update(found)
     cast(Any, prime)(c, E.CONTINUATION_SQL, {(job_id,): row for job_id, row in found.items()})

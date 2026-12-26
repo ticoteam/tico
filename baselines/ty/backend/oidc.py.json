@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/oidc.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 75,
+        "endColumn": 79,
+        "lineCount": 1
+      }
+    ]
+  }
+}

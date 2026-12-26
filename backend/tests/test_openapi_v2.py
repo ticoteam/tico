@@ -907,3 +907,66 @@ def test_a_sends_warnings_are_declared_as_both_shapes_it_has(api):
     message = document["components"]["schemas"]["Message"]["properties"]["warnings"]
     assert conforms(warnings, message, document) is None
     assert conforms([{"rule": "made_up", "actor": "x"}], message, document) is not None
+
+
+def test_contract_problems_catches_each_openapi_defect(api):
+    """contract_problems catches duplicate/bad operationIds, duplicate params, missing Idempotency-Key, raw $defs,
+    unknown/unused tags, dangling refs, and undocumented routes under DOCUMENTED_AREAS."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from backend import openapi_v2
+
+    document = openapi_v2.spec(api.app)
+    assert openapi_v2.contract_problems(api.app, document) == []
+
+    bad = deepcopy(document)
+    first_path, first_ops = next(iter(bad["paths"].items()))
+    first_method, first_op = next(iter(first_ops.items()))
+    dup_id = first_op["operationId"]
+    bad["paths"]["/api/v2/synthetic/broken"] = {
+        "post": {
+            "operationId": dup_id,
+            "tags": ["MadeUpTag"],
+            "parameters": [
+                {"name": "x", "in": "query", "schema": {"type": "string"}},
+                {"name": "x", "in": "query", "schema": {"type": "string"}},
+            ],
+            "responses": {
+                "200": {
+                    "description": "ok",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NoSuchSchema"}}},
+                }
+            },
+        },
+        "get": {
+            "operationId": "Bad_Case",
+            "tags": [first_op["tags"][0]],
+            "responses": {
+                "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/$defs/RawDef"}}}}
+            },
+        },
+    }
+    # Drop one tag from every op so unused TAGS entry is also detected.
+    dropped_tag = next(iter(openapi_v2.TAGS))
+    for ops in bad["paths"].values():
+        for op in ops.values():
+            op["tags"] = [t for t in op["tags"] if t != dropped_tag] or ["MadeUpTag"]
+
+    fake_app = SimpleNamespace(
+        routes=[*api.app.routes, SimpleNamespace(path="/api/v2/rule-holds/undocumented", methods={"GET"})]
+    )
+    problems = "\n".join(openapi_v2.contract_problems(fake_app, bad))
+    for expected in (
+        f"duplicate operationId: {dup_id}",
+        "operationId must be lowerCamelCase: Bad_Case",
+        "duplicate parameter on POST /api/v2/synthetic/broken",
+        "write operation missing Idempotency-Key header: POST /api/v2/synthetic/broken",
+        "raw #/$defs/ reference",
+        "unknown OpenAPI tag(s): MadeUpTag",
+        f"unused TAGS entry(s): {dropped_tag}",
+        "dangling schema ref(s): NoSuchSchema",
+        "served route(s) missing api_v2(...) declaration: GET /api/v2/rule-holds/undocumented",
+    ):
+        assert expected in problems, problems
+    assert first_path and first_method

@@ -15,9 +15,21 @@
         "lineCount": 1
       },
       {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 13,
+        "endColumn": 19,
+        "lineCount": 1
+      },
+      {
         "rule": "not-subscriptable",
         "startColumn": 13,
         "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 24,
+        "endColumn": 30,
         "lineCount": 1
       }
     ]

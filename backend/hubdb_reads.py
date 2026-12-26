@@ -835,15 +835,19 @@ def _kept_task_rows(conn: Any, found: Any, partial: bool = False):
     rows just read, 0.7-1.3 s of a busy server's /api/v2/tasks (Nov 19). A `partial` row (read without some columns)
     answers only the slim read, never a `SELECT *` one, whose callers may read any column."""
     H = _H()
-    from .read_cache import cache, prime
+    from .read_cache import cache, prime, projected
 
     if cast(Any, cache)(conn) is not None:
         # A row with no id answers no one-task read (`id=?` never matches NULL).
         kept = {(row["id"],): row for row in found if row["id"] is not None}
         if partial:
-            from .waiting_on import SLIM_TASK_SQL
+            from .waiting_on import SLIM_TASK_COL_NAMES, SLIM_TASK_SQL
 
-            cast(Any, prime)(conn, SLIM_TASK_SQL, kept)
+            cast(Any, prime)(
+                conn,
+                SLIM_TASK_SQL,
+                {key: projected(row, SLIM_TASK_COL_NAMES) for key, row in kept.items()},
+            )
         else:
             for statement in H._TASK_ROW_READS:
                 cast(Any, prime)(conn, statement, kept)

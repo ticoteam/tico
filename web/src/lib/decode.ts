@@ -7,3 +7,12 @@ export function decodePart(s: string): string {
     return s;
   }
 }
+
+/** A URI part decoded, or '' when its escapes are malformed (so a broken escape names nothing). */
+export function decodePartOrEmpty(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return '';
+  }
+}

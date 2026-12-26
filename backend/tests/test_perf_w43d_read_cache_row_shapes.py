@@ -189,3 +189,29 @@ def test_metadata_rows(api):
         snap.same_rows(read_cache.METADATA, ("w43d-absent",), 0)
         assert snap.cached(lambda: read_cache.metadata(c, "w43d-key"))["value"] == '"kept"'
         assert snap.cached(lambda: read_cache.metadata(c, "w43d-absent")) is None
+
+
+def test_prime_rejects_mismatched_row_shapes_and_scalars(api):
+    store = api.app.state.store
+    with _snapshot(store) as snap:
+        c = snap.c
+        wide = c.execute("SELECT 'k' AS id, 'running' AS state").fetchone()
+        with pytest.raises(ValueError, match="do not match SELECT columns"):
+            read_cache.prime(c, "SELECT state FROM jobs WHERE id=?", {("k",): wide})
+        with pytest.raises(ValueError, match="non-row value"):
+            read_cache.prime(c, "SELECT state FROM jobs WHERE id=?", {("k",): "running"})
+        with pytest.raises(ValueError, match="do not match SELECT columns"):
+            read_cache.prime_rows(c, "SELECT value FROM registry_metadata WHERE key=?", {("k",): [wide]})
+        # Projected rows, one_col, and same-width positional tuples are accepted.
+        read_cache.prime(c, "SELECT state FROM jobs WHERE id=?", {("k",): read_cache.one_col("state", "running")})
+        # Warm cache entries still fail fast when re-primed with a mismatched shape.
+        with pytest.raises(ValueError, match="do not match SELECT columns"):
+            read_cache.prime(c, "SELECT state FROM jobs WHERE id=?", {("k",): wide})
+        read_cache.prime(c, "SELECT 1 FROM jobs WHERE id=?", {("k",): (1,)})
+        with pytest.raises(ValueError, match="expected 1"):
+            read_cache.prime(c, "SELECT 1 FROM jobs WHERE id=?", {("k",): (1, 2)})
+        with pytest.raises(ValueError, match="expected 1"):
+            read_cache.prime(c, "SELECT count(*) FROM jobs WHERE id=?", {("k",): {"a": 1, "b": 2}})
+        # Quoted identifiers, escaped quotes in literals, FROM-less SELECTs, and non-SELECTs parse cleanly.
+        read_cache.prime(c, 'SELECT "state", \'a\'\'b\' AS label', {("k",): {"state": "ok", "label": "x"}})
+        read_cache.prime(c, "PRAGMA user_version", {("k",): (1,)})

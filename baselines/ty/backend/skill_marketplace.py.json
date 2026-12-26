@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/skill_marketplace.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 21,
+        "endColumn": 26,
+        "lineCount": 1
+      }
+    ]
+  }
+}

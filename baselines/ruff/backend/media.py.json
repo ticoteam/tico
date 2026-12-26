@@ -1,5 +1,6 @@
 {
   "backend/media.py": {
-    "BLE001": 1
+    "BLE001": 1,
+    "RUF012": 1
   }
 }

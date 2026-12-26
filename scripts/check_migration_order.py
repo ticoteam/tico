@@ -9,6 +9,7 @@ Fetch the base branch tip with full history before running this check; --head is
 """
 
 import argparse
+import ast
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,10 +20,107 @@ ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = "backend/migrations"
 # Match the loader's numbered SQL and Python files without importing the server.
 NAME = re.compile(r"backend/migrations/(\d{4}|\d{14})_[a-z0-9_]+\.(sql|py)")
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+SQL_PRAGMA_FK_OFF = re.compile(r"\bPRAGMA\s+foreign_keys\s*=\s*(?:OFF|0|FALSE)\b", re.I)
 
 
 def migrations(paths):
     return {path: match.group(1) for path in paths if (match := NAME.fullmatch(path))}
+
+
+def _const_bool_true(node):
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def _nonempty_str_collection(node):
+    if not isinstance(node, (ast.Tuple, ast.List, ast.Set)) or not node.elts:
+        return False
+    return all(isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.strip() for elt in node.elts)
+
+
+def _py_top_level_bindings(source):
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    bindings = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    bindings[target.id] = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            bindings[stmt.target.id] = stmt.value
+    return bindings
+
+
+def content_errors(added, contents, *, init_source=None, head_files=(), retired=()):
+    """Safety checks on newly added migration files and migration dependency maps (stdlib only).
+
+    1. A new Python migration setting `FOREIGN_KEYS_OFF = True` must declare a non-empty `FOREIGN_KEY_TABLES = (...)`
+       so startup checks only the affected tables instead of running a 5-minute full-database `PRAGMA foreign_key_check`
+       (PR #6657, v0.6.544 startup timeout).
+    2. A new SQL migration may not run `PRAGMA foreign_keys = OFF`: table rebuilds that disable foreign keys must use
+       a Python migration with `FOREIGN_KEYS_OFF = True` and `FOREIGN_KEY_TABLES = (...)`.
+    3. `CUTOVER_PREREQUISITES` and `FOREIGN_KEY_TABLES` in `backend/migrations/__init__.py` must reference real
+       migration versions/filenames so ordering prerequisites never silently miss.
+    """
+    found = []
+    for path in sorted(migrations(added)):
+        source = contents.get(path)
+        if source is None:
+            continue
+        if path.endswith(".py"):
+            bindings = _py_top_level_bindings(source)
+            if _const_bool_true(bindings.get("FOREIGN_KEYS_OFF")):
+                if not _nonempty_str_collection(bindings.get("FOREIGN_KEY_TABLES")):
+                    found.append(
+                        f"{path}: sets FOREIGN_KEYS_OFF = True without a non-empty FOREIGN_KEY_TABLES = ('table', ...). "
+                        "A whole-database PRAGMA foreign_key_check can stall production startup; name the rewritten tables."
+                    )
+        elif path.endswith(".sql"):
+            stripped = SQL_COMMENT.sub(" ", source)
+            if SQL_PRAGMA_FK_OFF.search(stripped):
+                found.append(
+                    f"{path}: uses PRAGMA foreign_keys = OFF in a .sql migration. Use a .py migration with "
+                    "FOREIGN_KEYS_OFF = True and FOREIGN_KEY_TABLES = (...) so foreign keys are verified before commit."
+                )
+
+    if init_source is not None and head_files:
+        bindings = _py_top_level_bindings(init_source)
+        known_files = {Path(p).name for p in head_files if NAME.fullmatch(p)} | set(retired)
+        known_stems = {Path(name).stem for name in known_files}
+        prereqs = bindings.get("CUTOVER_PREREQUISITES")
+        if isinstance(prereqs, ast.Dict):
+            for key_node, val_node in zip(prereqs.keys, prereqs.values, strict=True):
+                if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                    if key_node.value not in known_stems and key_node.value not in known_files:
+                        found.append(
+                            f"{DIRECTORY}/__init__.py: CUTOVER_PREREQUISITES key {key_node.value!r} does not match "
+                            "any migration file or retired.txt entry"
+                        )
+                if isinstance(val_node, (ast.Tuple, ast.List, ast.Set)):
+                    for elt in val_node.elts:
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                            if elt.value not in known_files and elt.value not in known_stems:
+                                found.append(
+                                    f"{DIRECTORY}/__init__.py: CUTOVER_PREREQUISITES prerequisite {elt.value!r} "
+                                    "does not match any migration file or retired.txt entry"
+                                )
+        fk_tables = bindings.get("FOREIGN_KEY_TABLES")
+        if isinstance(fk_tables, ast.Dict):
+            for key_node, val_node in zip(fk_tables.keys, fk_tables.values, strict=True):
+                if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
+                    if key_node.value not in known_stems and key_node.value not in known_files:
+                        found.append(
+                            f"{DIRECTORY}/__init__.py: FOREIGN_KEY_TABLES key {key_node.value!r} does not match "
+                            "any migration file or retired.txt entry"
+                        )
+                if not _nonempty_str_collection(val_node):
+                    found.append(
+                        f"{DIRECTORY}/__init__.py: FOREIGN_KEY_TABLES entry must be a non-empty tuple of table names"
+                    )
+    return found
 
 
 def errors(added, head, base, base_name, *, now=None, edited=()):
@@ -94,7 +192,27 @@ def check(base, head="HEAD", base_name="main", root=ROOT):
     edited = [path for path in edited if path and not _as_released(git, head, path)]
     head_files = git("ls-tree", "-r", "--name-only", "-z", head, "--", DIRECTORY).split("\0")
     base_files = git("ls-tree", "-r", "--name-only", "-z", base, "--", DIRECTORY).split("\0")
-    return errors(added, head_files, base_files, base_name, edited=edited)
+    contents = {}
+    for path in migrations(added):
+        try:
+            contents[path] = git("show", f"{head}:{path}")
+        except subprocess.CalledProcessError:
+            file_path = Path(root) / path
+            if file_path.is_file():
+                contents[path] = file_path.read_text(encoding="utf-8")
+    init_source = None
+    try:
+        init_source = git("show", f"{head}:{DIRECTORY}/__init__.py")
+    except subprocess.CalledProcessError:
+        pass
+    retired = []
+    try:
+        retired = [line.strip() for line in git("show", f"{head}:{DIRECTORY}/retired.txt").splitlines() if line.strip()]
+    except subprocess.CalledProcessError:
+        pass
+    return errors(added, head_files, base_files, base_name, edited=edited) + content_errors(
+        added, contents, init_source=init_source, head_files=head_files, retired=retired
+    )
 
 
 def main(argv=None):

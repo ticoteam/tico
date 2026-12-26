@@ -159,12 +159,6 @@
         "lineCount": 1
       },
       {
-        "rule": "not-iterable",
-        "startColumn": 24,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
         "rule": "unsupported-operator",
         "startColumn": 28,
         "endColumn": 53,
@@ -174,54 +168,6 @@
         "rule": "unsupported-operator",
         "startColumn": 22,
         "endColumn": 51,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 36,
-        "endColumn": 40,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 41,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 42,
-        "endColumn": 46,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 45,
-        "endColumn": 49,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 65,
-        "endColumn": 69,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 32,
-        "endColumn": 48,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 25,
-        "endColumn": 38,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 45,
-        "endColumn": 58,
         "lineCount": 1
       },
       {

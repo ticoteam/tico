@@ -141,7 +141,9 @@ def prime(c: Any, rows: Iterable[Any]) -> None:
     _prime_approvals(c, (r for found in links.values() for r in found))
     actors = targets | {str(v["actor"]) for found in writers.values() for v in found}
     known: dict[str, str] = cast(Callable[..., dict[str, str]], names.lookup)(c, actors)
-    read_cache.prime(c, "SELECT page_link_name FROM names WHERE actor=?", {(a,): known.get(a) for a in actors})
+    cached_names = read_cache.value(c, ("page_link_names",), dict, shared=True)
+    for actor in actors:
+        cached_names.setdefault(actor, known.get(actor))
 
 
 def _prime_targets(c: Any, targets: set[str]) -> None:
@@ -164,14 +166,10 @@ def _prime_targets(c: Any, targets: set[str]) -> None:
 
 def _names(c: Any, actors: set[str]) -> dict[str, str]:
     values = read_cache.cache(c)
-    if values is not None and all(
-        ("one", "SELECT page_link_name FROM names WHERE actor=?", (a,)) in values for a in actors
-    ):
-        return {
-            a: n
-            for a in actors
-            if (n := values[("one", "SELECT page_link_name FROM names WHERE actor=?", (a,))]) is not None
-        }
+    if values is not None and ("page_link_names",) in values:
+        cached = values[("page_link_names",)]
+        if all(a in cached for a in actors):
+            return {a: n for a in actors if (n := cached[a]) is not None}
     return cast(Callable[..., dict[str, str]], names.lookup)(c, actors)
 
 

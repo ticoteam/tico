@@ -1,15 +1,16 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { List } from '@/pagekinds';
 import { useBooksReturn } from './booksReturn';
 import { useCaps } from './caps';
 import { useFinanceHead } from './head';
 import { FINANCE_TAB_IDS, type FinanceSearch, type FinanceTab } from './search';
 
-const AccessPage = lazy(() => import('./Access').then((m) => ({ default: m.AccessPage })));
-const BooksPage = lazy(() => import('./Books').then((m) => ({ default: m.BooksPage })));
-const BudgetsPage = lazy(() => import('./Budgets').then((m) => ({ default: m.BudgetsPage })));
-const PnlPage = lazy(() => import('./Pnl').then((m) => ({ default: m.PnlPage })));
-const SourcesPage = lazy(() => import('./Sources').then((m) => ({ default: m.SourcesPage })));
+const AccessPage = lazyRetry(() => import('./Access').then((m) => ({ default: m.AccessPage })));
+const BooksPage = lazyRetry(() => import('./Books').then((m) => ({ default: m.BooksPage })));
+const BudgetsPage = lazyRetry(() => import('./Budgets').then((m) => ({ default: m.BudgetsPage })));
+const PnlPage = lazyRetry(() => import('./Pnl').then((m) => ({ default: m.PnlPage })));
+const SourcesPage = lazyRetry(() => import('./Sources').then((m) => ({ default: m.SourcesPage })));
 
 /** Finance: its pages under one title, the tab in `?tab=`, each only for a viewer who may open it (finTabShown). A
     page outside the viewer's rights says so; the plain address lands directly on P&L, or the first page they have. */

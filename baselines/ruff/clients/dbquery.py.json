@@ -1,5 +1,6 @@
 {
   "clients/dbquery.py": {
-    "BLE001": 1
+    "BLE001": 1,
+    "S112": 1
   }
 }

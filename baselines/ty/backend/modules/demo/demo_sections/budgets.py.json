@@ -79,18 +79,6 @@
         "startColumn": 48,
         "endColumn": 52,
         "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 44,
-        "endColumn": 65,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 44,
-        "endColumn": 64,
-        "lineCount": 1
       }
     ]
   }

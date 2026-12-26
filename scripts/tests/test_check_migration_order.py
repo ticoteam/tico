@@ -175,3 +175,47 @@ def test_putting_back_the_released_file_after_main_edited_it_passes(tmp_path):
     shipped.write_text("def up(conn): return None\n")  # anything else is still an edit
     commit()
     assert "main already has this migration" in guard.check("main", root=tmp_path)[0]
+
+
+def test_foreign_keys_off_migration_must_declare_foreign_key_tables():
+    bad = paths("20261226000001_rebuild.py")
+    good = paths("20261226000002_rebuild_scoped.py")
+    found = guard.content_errors(
+        bad + good,
+        {
+            bad[0]: "FOREIGN_KEYS_OFF = True\ndef up(conn):\n    pass\n",
+            good[0]: "FOREIGN_KEYS_OFF = True\nFOREIGN_KEY_TABLES = ('tasks',)\ndef up(conn):\n    pass\n",
+        },
+    )
+    assert len(found) == 1
+    assert bad[0] in found[0] and "FOREIGN_KEY_TABLES" in found[0]
+
+
+def test_sql_migration_cannot_disable_foreign_keys_directly():
+    bad = paths("20261226000003_fk_off.sql")
+    good = paths("20261226000004_commented.sql")
+    found = guard.content_errors(
+        bad + good,
+        {
+            bad[0]: "PRAGMA foreign_keys = OFF;\nDROP TABLE t;\n",
+            good[0]: "-- PRAGMA foreign_keys = OFF is never used in .sql\nCREATE TABLE t(id TEXT);\n",
+        },
+    )
+    assert len(found) == 1
+    assert bad[0] in found[0] and "PRAGMA foreign_keys = OFF" in found[0]
+
+
+def test_cutover_prerequisites_and_fk_tables_must_reference_existing_migrations():
+    head = paths("20261226000001_a.sql", "20261226000002_b.py")
+    bad_init = (
+        "CUTOVER_PREREQUISITES = {'20261226000002_b': ('20261226000099_missing.sql',)}\n"
+        "FOREIGN_KEY_TABLES = {'20261226000001_a': ()}\n"
+    )
+    found = guard.content_errors([], {}, init_source=bad_init, head_files=head)
+    assert any("20261226000099_missing.sql" in msg for msg in found)
+    assert any("non-empty tuple" in msg for msg in found)
+    good_init = (
+        "CUTOVER_PREREQUISITES = {'20261226000002_b': ('20261226000001_a.sql',)}\n"
+        "FOREIGN_KEY_TABLES = {'20261226000002_b': ('tasks',)}\n"
+    )
+    assert guard.content_errors([], {}, init_source=good_init, head_files=head) == []

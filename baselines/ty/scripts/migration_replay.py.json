@@ -3,6 +3,12 @@
   "files": {
     "scripts/migration_replay.py": [
       {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 55,
+        "endColumn": 66,
+        "lineCount": 1
+      },
+      {
         "rule": "invalid-argument-type",
         "startColumn": 36,
         "endColumn": 50,

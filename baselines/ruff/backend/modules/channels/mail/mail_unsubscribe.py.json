@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/mail/mail_unsubscribe.py": {
+    "S112": 1
+  }
+}

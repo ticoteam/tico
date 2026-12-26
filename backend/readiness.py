@@ -72,13 +72,14 @@ def prime_runners(c, ids):
 
 def prime_placed(c, bots):
     """PLACED_SQL for many bots in one read per 500 (read_cache.prime): the computer each bot is on."""
-    from .read_cache import cache, prime
+    from .read_cache import cache, prime, projected
 
     if cache(c) is None:
         return
+    cols = ("id", "label", "last_seen_at", "revoked_at", "readiness", "capabilities")
     for part in H.chunks(sorted(set(bots))):
         found = {
-            r["bot"]: r
+            r["bot"]: projected(r, cols)
             for r in c.execute(
                 "SELECT a.bot,r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
                 f"JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot IN ({','.join('?' * len(part))})",

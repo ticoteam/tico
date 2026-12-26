@@ -1,0 +1,43 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/calendar/availability.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 36,
+        "endColumn": 39,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 33,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 33,
+        "endColumn": 39,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 30,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 38,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 29,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ]
+  }
+}

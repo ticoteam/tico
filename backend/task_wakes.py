@@ -629,9 +629,8 @@ def prime_bots(conn: "sqlite3.Connection", actors: Collection[str | None]) -> No
     ):
         placed.setdefault(str(r[0]), (r[1],))
     RC.prime(conn, _PLACED, {(b,): placed.get(b) for b in bots})
-    # Whole rows, onboarding_state first: hubdb reads the same statement by column name.
     onboarding = {
-        str(r["bot"]): r
+        str(r["bot"]): RC.one_col("onboarding_state", r["onboarding_state"])
         for r in conn.execute(
             "SELECT onboarding_state, bot FROM bot_config WHERE bot IN (SELECT value FROM json_each(?))", listed
         )

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "clients/commands/content.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 86,
+        "endColumn": 90,
+        "lineCount": 1
+      }
+    ]
+  }
+}
