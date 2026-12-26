@@ -13,7 +13,8 @@
    answer holds its slot, unsaved work holds its disk), so that every
    promise is seen to rest on its guard.
    Abstracts which bot moves where, sizes, several providers, disk readings
-   and the length of a cooldown. *)
+   and the length of a cooldown. A replacement waits here for the old machine's
+   CPUs, since one machine fills the ceiling. *)
 EXTENDS Naturals, FiniteSets
 CONSTANTS ApplyFixes
 VARIABLES mode, slot, up, unsaved, need, idle, cool, late, broke
@@ -44,7 +45,8 @@ Room == Held + 1 <= Cap
 Switch == /\ mode' = IF mode = "on" THEN "off" ELSE "on"
           /\ cool' = TRUE
           /\ UNCHANGED <<slot, up, unsaved, need, idle, late, broke>>
-Count(k) == /\ mode = "on" /\ slot[k] = "none"
+(* A placement, a sign-in or a count asks for a key, whatever the Pool is set to. *)
+Count(k) == /\ slot[k] = "none"
             /\ slot' = [slot EXCEPT ![k] = "want"] /\ cool' = TRUE
             /\ UNCHANGED <<mode, up, unsaved, need, idle, late, broke>>
 Queue == /\ mode = "on" /\ ~need /\ need' = TRUE
@@ -71,6 +73,14 @@ Wake(k) ==
     /\ slot' = [slot EXCEPT ![k] = "ready"] /\ up' = [up EXCEPT ![k] = 1]
     /\ broke' = IF mode = "off" /\ ~unsaved[k] THEN broke \cup {"off"} ELSE broke
     /\ UNCHANGED <<mode, unsaved, need, idle, cool, late>>
+
+(* A machine being deleted is replaced: its key is asked for again beside it. The
+   fix counts the old one too; without it, a key left out all it runs. *)
+Replace(k) ==
+    /\ slot[k] = "deleting" /\ ApplyFixes => (Room /\ mode = "on")
+    /\ slot' = [slot EXCEPT ![k] = "asked"]
+    /\ broke' = IF mode = "off" THEN broke \cup {"off"} ELSE broke
+    /\ UNCHANGED <<mode, up, unsaved, need, idle, cool, late>>
 
 Made(k) == /\ slot[k] = "asked" /\ up[k] < 2
            /\ slot' = [slot EXCEPT ![k] = "ready"]
@@ -137,6 +147,7 @@ Look ==
 
 Next == \/ Switch \/ Queue \/ BotTurns \/ CoolOver \/ Look
         \/ \E k \in Keys : \/ Count(k) \/ Work(k) \/ Commit(k) \/ Wake(k)
+                           \/ Replace(k)
                            \/ Made(k) \/ Refuse(k) \/ LostReply(k)
                            \/ Inventory(k) \/ Forget(k) \/ Pause(k)
                            \/ Stopped(k) \/ Gone(k)

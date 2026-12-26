@@ -13,7 +13,8 @@ the existing shared fleet. Dedicated Tico machines and temporary overflow machin
 Open a Pool’s **Settings** to set how many Tico machines it uses. **Off** leaves the Pool to your machines: nothing more
 is made or started for it, whatever changed lately, and each Tico machine it has is emptied and deleted, a sleeping one
 too. One that holds the only copy of something (a turn still running, a checkout not saved to GitHub, an agent no other
-computer can take) stays until that is safe, and its row in the Pool says what it waits for.
+computer can take) stays until that is safe, and its row in the Pool says what it waits for. While the default Pool is
+off or set to 0 machines, no agent can be put on the shared machine and no sign-in starts it.
 **Fixed** sets a count from 0 to 8. **Automatic** sets a minimum from 0 to 8. A minimum of zero lets all
 Tico machines scale down while your machines remain in the Pool. For example,
 `tico pool set production --tico-machines auto --min 0` sets that policy for Production alone.
@@ -24,7 +25,8 @@ separately. The default Pool shows active overflow machines and their visiting a
 
 A server you host yourself never needs Tico Cloud. Link it to a Tico Cloud company in **Settings → General** to add
 cloud machines to your own. Linking starts nothing: agents stay on your computers, and every Pool keeps
-**Tico machines** and **Burst overflow** off, until an admin turns one on or places an agent on a cloud machine.
+**Tico machines** and **Burst overflow** off, until an admin turns one on. An agent can still be given a Tico machine of
+its own.
 **Automatic** with a minimum of 0 suits most Pools.
 
 Cloud machines need three things: a public `https://` address for the server (`TICO_PUBLIC_URL`), a payment method on

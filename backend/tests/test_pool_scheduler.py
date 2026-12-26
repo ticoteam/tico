@@ -1309,6 +1309,60 @@ def test_off_keeps_a_machine_that_holds_the_only_copy_of_work_and_says_so(cloud,
     assert "still running" in told()["blocked"]
     asked = {"runner_id": base["runner_id"]}
     assert "rents no Tico machines" in post(api, f"pools/{pid}/members", asked, expected=409)["error"]["detail"]
+    with cloud.store.transaction() as c:  # an agent the Pool does not count, which keeps the machine all the same
+        c.execute("DELETE FROM attempts WHERE id='live'")
+        c.execute("DELETE FROM bot_pools WHERE bot='ops'")
+    assert "still set to run here" in told()["blocked"] and not cloud.row(CM.SHARED)["deleting"]
+
+
+@pytest.mark.parametrize("policy", [("off", 1), ("fixed", 0)], ids=["off", "none counted"])
+def test_nothing_makes_the_shared_machine_of_a_default_pool_that_rents_none(cloud, policy):
+    """Its slot is gone once it is emptied: the Pool's setting still answers for the machine's key."""
+    api = cloud.api
+    roomy_company(cloud)
+    pid = pool(api, "Default", tico_machines_mode="auto", tico_machines_count=1)
+    add(api, pid, paid=base_computer(cloud, CM.SHARED, 70, hq=True))
+    mode, company = policy
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_mode": mode, "tico_machines_count": 0})
+        CM.set_bases(c, company)
+    for _ in range(4):
+        balance(cloud)
+        cloud.tick(61)
+    assert state(cloud, pid)[2] == {} and cloud.hq.machines["m-_shared"]["state"] == "deleted"
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM cloud_machines WHERE bot=?", (CM.SHARED,))  # as on a company that never had one
+        assert not CM.adopt(c, "ops") and CM.row(c, "ops") is None
+        assert not CM.signin_wake(c, cloud.store.settings)
+    cloud.hq.calls.clear()
+    refused = post(api, "bots/ops/cloud-machine", {"placement": "shared"}, token="ana-test", expected=409)
+    assert "rents no Tico machines" in refused["error"]["detail"]
+    with cloud.store.transaction() as c:  # an agent set to run there before
+        scheduler.reserve(c, "finance", CM.SHARED, "human:ana")
+        CM.ensure_shared(c)
+    work(cloud, "finance")
+    for _ in range(2):
+        balance(cloud)
+        cloud.tick(61)
+    assert cloud.hq.actions() == []
+    assert state(cloud, pid)[0] == 0
+    with cloud.store.read() as c:
+        assert pools.find(c, pid)["tico_machines_mode"] == mode, "a row made for the machine turns nothing on"
+
+
+def test_an_automatic_default_pool_at_none_adds_a_base_for_work_of_an_agent_in_no_pool(cloud):
+    roomy_company(cloud)
+    pid = pool(cloud.api, "Default", tico_machines_mode="auto")
+    with cloud.store.transaction() as c:
+        assert placement.auto_place(c, cloud.execution, "ops") is None and CM.row(c, "ops") is None
+    work(cloud)
+    looked(cloud, ["up"])
+    count, reason, slots = state(cloud, pid)
+    assert (count, reason, list(slots)) == (1, "work", [CM.SHARED])
+    with cloud.store.read() as c:
+        assert CM.members(c, CM.SHARED) == ["ops"]
+    cloud.tick(60)
+    assert "create" in cloud.hq.actions()
 
 
 @both_pools
@@ -1412,6 +1466,49 @@ def test_a_refused_floor_slot_stays_wanted_and_stops_no_other_slot(cloud, name):
 
 
 @both_pools
+def test_a_failed_floor_slot_adds_no_other_for_what_waits(cloud, name):
+    cloud.hq.caps = {**cloud.hq.caps, "max_cpu": 64}
+    pid, own = pool_short_of_room(cloud, name, tico_machines_mode="auto", tico_machines_min=1)
+    balance(cloud)
+    [key] = state(cloud, pid)[2]
+    with cloud.store.transaction() as c:
+        CM.save(c, key, problem="no_enroll", enroll_fails=CM.ENROLL_TRIES)
+    cloud.at[0] += 6 * 3600 + 60
+    takes_jobs(cloud, own, free=40)
+    waited(cloud, job(cloud, pid, disk_gb=60))
+    with cloud.store.read() as c:
+        assert compute_jobs.wants_machine(c, pools.find(c, pid)), "something does wait for a machine"
+    for _ in range(2):
+        looked(cloud, ["up"])
+    assert state(cloud, pid)[0] == 1 and list(state(cloud, pid)[2]) == [key]
+
+
+@both_pools
+def test_a_failed_slot_that_cannot_be_given_up_yet_writes_nothing(cloud, name):
+    """An agent out on an overflow computer still counts the slot as its Base."""
+    api = cloud.api
+    roomy_company(cloud)
+    pid = pool(api, name, tico_machines_mode="auto", tico_machines_count=1)
+    out = runner(api, label="overflow")
+    assign(api, out, "ops")
+    with cloud.store.transaction() as c:
+        scheduler.reserve(c, "ops", CM.SHARED, "human:ana")
+        CM.ensure_shared(c)
+        CM.save(c, CM.SHARED, problem="hq:size_unavailable")
+        c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (CM.SHARED, pid))
+        c.execute(
+            "INSERT INTO cloud_machines(bot,mode,placement,runner_id,state) VALUES('_burst:1','cloud','own',?,'running')",
+            (out["runner_id"],),
+        )
+    assert not looked(cloud, execution=False), "a look that would change nothing opens no write"
+    assert not looked(cloud) and state(cloud, pid)[:2] == (1, None)
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM cloud_machines WHERE bot='_burst:1'")
+    assert looked(cloud, execution=False) and looked(cloud)
+    assert state(cloud, pid) == (0, "create_failed", {})
+
+
+@both_pools
 def test_an_unanswered_create_keeps_its_slot_until_hq_lists_it(cloud, name):
     roomy_company(cloud)
     pid = pool(cloud.api, name, tico_machines_mode="auto", tico_machines_count=1)
@@ -1492,8 +1589,8 @@ def test_a_docker_job_gets_a_first_base_only_where_hq_says_docker_runs(cloud, of
     assert machines(cloud, pid) == int(offered)
 
 
-def test_waiting_turns_at_the_routine_limit_add_a_base_with_no_overflow(cloud):
-    """The last of a computer's 40 places is a person's: with 39 taken, other work waits, and that alone counts."""
+def test_waiting_turns_add_a_base_with_no_overflow(cloud):
+    """Work waiting at a computer with no place left counts alone, whether or not overflow ran."""
     api = cloud.api
     roomy_company(cloud)
     pid = pool(api, tico_machines_mode="auto", burst_enabled=0)
@@ -1503,15 +1600,15 @@ def test_waiting_turns_at_the_routine_limit_add_a_base_with_no_overflow(cloud):
     post(api, "chat/ops", {"text": "Waiting to review"})
     with cloud.store.transaction() as c:
         c.execute("UPDATE runners SET turns_at_once=40 WHERE id=?", (local["runner_id"],))
-        # 37 more turns that hold a place: with the running one, 38.
+        assert pressure.queued_at_capacity(c, cloud.at[0] + CM.BURST_WAIT + 1, cloud.execution) == set(), "1 of 40"
+        # With the running one, they leave one place: `start_places` may keep the last for a person, so this fills it.
         names = ",".join(
             r[1] for r in c.execute("PRAGMA table_info(attempts)") if r[1] not in ("id", "lane", "token_hash")
         )
         copied = f"INSERT INTO attempts(id,lane,token_hash,{names}) SELECT ?1,?1,?1,{names} FROM attempts WHERE state='running' LIMIT 1"
-        c.executemany(copied, [(f"held-{n}",) for n in range(37)])
+        c.executemany(copied, [(f"held-{n}",) for n in range(38)])
     at = cloud.at[0] + CM.BURST_WAIT + 1
     with cloud.store.transaction() as c:
-        assert pressure.queued_at_capacity(c, at, cloud.execution) == set(), "38 of 40: a place is free"
         c.execute(copied, ("held-last",))
         assert pressure.queued_at_capacity(c, at, cloud.execution) == {pid}
     for _ in range(scale.SAT_LEAST):
@@ -1543,6 +1640,26 @@ def test_only_what_the_bots_bring_must_fit_when_a_base_is_removed(cloud, session
         assert moving == session_gb * GB
         assert scale.fits_on(c, cloud.at[0], keys, disks, runners, "default", moving) is fits
         assert not scale.fits_on(c, cloud.at[0], keys, disks, runners, "default", bases.moving_bytes({}, ["ops"]))
+
+
+@both_pools
+def test_a_revoked_base_holds_up_no_look_and_no_other_is_removed_beside_it(cloud, name):
+    api = cloud.api
+    roomy_company(cloud)
+    pid = pool(api, name, tico_machines_mode="auto", tico_machines_count=2)
+    lost, last = [add(api, pid, paid=base_computer(cloud, key, 70, hq=True)) for key in (CM.SHARED, "_shared:2")]
+    host(api, pid, last, "ops")
+    report(api, last, 70, "ops")
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_count": 2})
+        CM._put(c, pressure.scoped(pressure.SINCE_KEY, pid), int(cloud.at[0] // 3600) - 24 * (scale.QUIET_DAYS + 1))
+        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), lost["runner_id"]))
+        assert CM.SHARED in scheduler.fleet(c, pid, cloud.at[0]), "its machine still exists"
+    looked(cloud, ["up", "down"])
+    assert state(cloud, pid)[0] == 2
+    with cloud.store.read() as c:
+        keys, disks = [CM.SHARED, "_shared:2"], {"_shared:2": {"total_bytes": 100 * GB, "free_bytes": 70 * GB}}
+        assert not scale.fits_on(c, cloud.at[0], keys, disks, [lost["runner_id"], last["runner_id"]], pid, 0)
 
 
 @both_pools
@@ -1587,6 +1704,8 @@ def test_after_a_ten_minute_blip_a_bot_comes_home_unless_its_base_is_always_on(c
     away(api, home, scheduler.OFFLINE_EVICT_DELAY + 5)
     balance(cloud)
     assert where(api) == base["runner_id"]
+    with cloud.store.read() as c:
+        assert bases.settled(c, "ops", cloud.at[0]) == bool(always_on), "no evening out moves it off a steady home"
     ready(api, base, ["ops"])
     turn = claim(api, base, "ops")
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t"}, base["token"])
@@ -1778,6 +1897,46 @@ def test_cpu_cap_enforced_per_provider_at_every_create_and_wake(cloud):
     with cloud.store.transaction() as c:  # replaced, and HQ has not said the old one is gone
         c.execute("INSERT INTO cloud_machine_deletions(bot,machine_id) VALUES('finance','m-finance')")
     assert over("boat")
+
+
+def test_a_replaced_machine_counts_beside_the_one_that_takes_its_key(cloud):
+    """Until HQ says the old machine is gone it may still run, whichever key it had."""
+    other = {"label": "x", "enabled": True, "runtimes": ["vm"]}
+    cloud.hq.providers = [{**other, "id": "aws", "sizes": [{**BIG, "cpu": 4}], "max_cpu": 6}]
+    cloud.hq.sizes = [*SIZES, {**BIG, "cpu": 4}]
+    cloud.hq.caps = {"machines": 10, "max_cpu": 64}
+    cloud.tick(3600)
+    with cloud.store.transaction() as c:
+        for bot in ("ops", "cpo"):
+            c.execute(
+                "INSERT INTO cloud_machines(bot,mode,placement,size,machine_size,state,machine_id) "
+                "VALUES(?,'cloud','own','same','same','running',?)",
+                (bot, "m-" + bot),
+            )
+        c.execute("INSERT INTO cloud_machine_providers(bot,provider,runtime) VALUES('ops','aws','vm')")
+
+    def over(key, provider, company=64):
+        with cloud.store.transaction() as c:
+            CM._put(c, CM.SIZES_KEY, {**CM._stored_json(c, CM.SIZES_KEY), "caps": {"max_cpu": company}})
+            return CM.cpu_over(c, key, provider, "same", cloud.at[0])
+
+    def told(sql, *args):
+        with cloud.store.transaction() as c:
+            c.execute(sql, args)
+
+    assert not over("ops", "aws") and not over("cpo", "boat", 8), "a restart takes its own machine's place"
+    for bot in ("ops", "cpo"):
+        told("INSERT INTO cloud_machine_deletions(bot,machine_id) VALUES(?,?)", bot, "m-" + bot)
+    assert over("ops", "aws"), "the provider's ceiling, while the old machine runs"
+    assert over("cpo", "boat", 11) and not over("cpo", "boat", 12), "the company's"
+    told("UPDATE cloud_machines SET create_asked_at=? WHERE bot='cpo'", cloud.at[0])
+    with cloud.store.read() as c:
+        assert CM.others_cpu(c, "ops") == 12, "both of cpo's machines, and the one of ops being deleted"
+    # The new machine has the key now, and sleeps: a wake is held to the same ceilings until HQ says the old one is gone.
+    told("UPDATE cloud_machines SET create_asked_at=NULL,state='stopped',machine_id='new-'||bot")
+    assert over("ops", "aws") and over("cpo", "boat", 11) and not over("cpo", "boat", 12)
+    told("DELETE FROM cloud_machine_deletions")
+    assert not over("ops", "aws") and not over("cpo", "boat", 4)
 
 
 @pytest.mark.parametrize("how", ["create", "start"])

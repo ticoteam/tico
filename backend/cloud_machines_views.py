@@ -429,8 +429,8 @@ def change(
     after = _got(CM.row(c, bot))
     if after["mode"] == "cloud" and after["placement"] == "shared":
         if made or "mode" in fields or "placement" in fields:
-            if CM.slot_mode(c, CM.to_base(c, bot)) == "off":
-                # Its next look would empty that Base and send the bot away again.
+            if CM.unrented(c, CM.to_base(c, bot)):
+                # Nothing would make that Base, and its Pool's next look empties one that is there.
                 raise CM.Problem("conflict", "This Base's Pool rents no Tico machines. Turn them on for it first", 409)
         else:
             CM.ensure_shared(c, after["base"] or CM.SHARED)

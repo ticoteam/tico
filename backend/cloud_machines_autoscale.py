@@ -214,11 +214,11 @@ def fits_on(c, at, keys, disks, runners, pid, moving=None):
     its used disk: the most it could be."""
     from . import cloud_machines_pressure as pressure
 
-    rest = [disks[k] for k in keys[:-1]]
-    if not rest or not all(rest) or moving is None and not disks[keys[-1]]:
+    rest, last = [disks.get(k) for k in keys[:-1]], disks.get(keys[-1])
+    if not rest or not all(rest) or moving is None and not last:
         return False
     if moving is None:
-        moving = disks[keys[-1]]["total_bytes"] - disks[keys[-1]]["free_bytes"]
+        moving = last["total_bytes"] - last["free_bytes"]
     if sum(d["total_bytes"] - d["free_bytes"] for d in rest) + moving > sum(d["total_bytes"] for d in rest) * FIT_USED:
         return False
     hour = int(at // 3600)
@@ -386,8 +386,10 @@ def slot_failed(machine):
 
 def _unhoused(c, pid, members, at):
     """The Pool's bots with work that could start now and no computer that can take it: none of the Pool's computers is
-    up or can be woken, and the bot has none, or one silent too long to wait for. Empty while any computer is."""
-    from . import pool_scheduler as scheduler
+    up or can be woken, and the bot has none, or one silent too long to wait for. Empty while any computer is. A Tico
+    Cloud company's default Pool answers for its bots in no Pool too: they go on its Bases, and with none rented
+    (`cloud_machines.unrented`) nothing else would ask for one."""
+    from . import agents, pool_scheduler as scheduler
     from .execution_claims import queued_jobs_sql
 
     CM = _CM()
@@ -395,12 +397,17 @@ def _unhoused(c, pid, members, at):
         return []
     out = []
     for row in c.execute(
-        """SELECT p.bot,a.runner_id,s.last_seen_at FROM bot_pools p JOIN bots b ON b.id=p.bot AND b.state='active'
-        LEFT JOIN assignments a ON a.bot=p.bot LEFT JOIN runner_states s ON s.runner_id=a.runner_id
-        WHERE p.pool_id=? AND EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=p.bot AND j.state='queued' AND j.held=0)
-        ORDER BY p.bot""",
-        (pid,),
+        """SELECT b.id AS bot,a.runner_id,s.last_seen_at FROM bots b LEFT JOIN bot_pools p ON p.bot=b.id
+        LEFT JOIN assignments a ON a.bot=b.id LEFT JOIN runner_states s ON s.runner_id=a.runner_id
+        LEFT JOIN cloud_machines m ON m.bot=b.id
+        WHERE b.state='active' AND (p.pool_id=? OR ? AND p.bot IS NULL AND a.bot IS NULL
+            AND coalesce(m.mode,'cloud')='cloud' AND coalesce(m.placement,'shared')='shared')
+        AND EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=b.id AND j.state='queued' AND j.held=0)
+        ORDER BY b.id""",
+        (pid, pid == "default" and CM.hybrid_cloud.hosted(c)),
     ).fetchall():
+        if not row["runner_id"] and agents.external_harness(c, row["bot"]):
+            continue
         seen = CM.epoch(row["last_seen_at"])
         if row["runner_id"] and (seen is None or at - seen < scheduler.OFFLINE_EVICT_DELAY):
             continue
@@ -475,9 +482,12 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
                 compute_jobs.added(c, job, False)
                 c.execute("DELETE FROM registry_metadata WHERE key=?", (SLOT_JOB_KEY + key,))
         if mode == "auto" and count > floor:
-            if scheduler.drain(c, execution, members[key], homes, at, True, release=True) and execution:
+            drained = scheduler.drain(c, execution, members[key], homes, at, True, release=True)
+            if drained and execution:
                 counted(count, count - 1, "create_failed")
-            return True
+            if drained or changed:
+                return True
+            continue
         # The slot stays, for the floor or the fixed count it fills. Its bots go on where they still can.
         changed |= scheduler.relink(c, execution, members[key], homes, at)
     if changed and failed:
@@ -490,7 +500,8 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
     reason = job = None
     unhoused = []
     if mode == "auto" and count == target:
-        if "up" in looks and not coming:
+        # A floor's slot HQ will not make is tried again by itself: another beside it would only fail the same way.
+        if "up" in looks and not coming and not failed:
             if after >= UP_COOLDOWN:
                 reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at, fresh)
             # Work that cannot start does not wait out another change's cooldown, only that of the last machine added
@@ -507,7 +518,7 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
             "down" in looks
             and target == count > floor
             and len(paid) == sum(bool(m["tier"]) for m in members.values())
-            and not any(not members[k]["id"] for k in paid)
+            and not any(not members[k]["id"] or members[k]["revoked_at"] for k in paid)
             and after >= (DOWN_AFTER_ADD if added else DOWN_COOLDOWN)
             and quiet(c, at, pid)
         ):

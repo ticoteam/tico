@@ -284,7 +284,7 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 bases.unsettle(c, bot)
                 CM.put_meta(c, GUIDED_KEY + bot, str(at))
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
-            elif reason in ("offline", "disk_hold"):
+            elif reason in ("offline", "disk_hold") and not (target["tier"] and target["cloud"]["always_on"]):
                 bases.unsettle(c, bot)  # it goes home once its computer is well, not a week later
             else:
                 bases.settle(c, bot, at)
@@ -315,7 +315,7 @@ def has_capacity(c, m, status=None, slow_disk=False):
         not start_places.computer_hold(c, rid, row=m, status=status)
         and (slow_disk or not start_places.disk_busy(m))
         and not start_places.ready_waiting(c, rid)
-        and sum(start_places.held(c, rid).values()) < start_places.routine_limit(m)
+        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
         and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
     )
 
@@ -424,6 +424,10 @@ def blocked(c, m):
         if unpublished:
             return f"{len(unpublished)} of its agents have work that is not on GitHub yet"
         return f"No other computer can take {len(here)} of its agents now"
+    left = {r[0] for r in c.execute("SELECT bot FROM assignments WHERE runner_id=?", (rid,))} if rid else set()
+    left |= set(CM.members(c, m["key"])) if m["tier"] else set()
+    if left:  # `drain` waits for these too, though this Pool does not count them as its own
+        return f"{len(left)} {'agent is' if len(left) == 1 else 'agents are'} still set to run here"
     if m["tier"] and m["cloud"]["create_asked_at"] is not None:
         return "Waiting to hear whether this machine was made"
     return ""
