@@ -1041,15 +1041,18 @@ describe('Settings › General @s1072', () => {
 describe('Settings › People: joining, left and adds @s1073', () => {
   beforeEach(() => queryClient.setQueryData(accessQuery.queryKey, FULL));
 
-  it('shows that sign-in is off on both the roster row and the open person', async () => {
+  it.each([
+    { id: 'p2', name: 'Ben Sample', status: 'Off', blocked: true },
+    { id: 'p1', name: 'Ana Test', status: 'On', blocked: false },
+  ])('shows sign-in $status for $name', async ({ id, name, status, blocked }) => {
     serveFull();
-    show(<People open="p2" />, '/settings/people?open=p2');
-    const row = await screen.findByRole('link', { name: /Ben Sample/ });
-    expect(within(row).getByText('Sign-in off')).toBeTruthy();
+    show(<People open={id} />, `/settings/people?open=${id}`);
+    const row = await screen.findByRole('link', { name: new RegExp(name) });
+    expect(within(row).queryByText('Sign-in off') !== null).toBe(blocked);
     expect(within(row).queryByText('Invited')).toBeNull();
-    const person = screen.getByRole('group', { name: 'Ben Sample' });
+    const person = screen.getByRole('group', { name });
     expect(within(person).getByText('Sign-in')).toBeTruthy();
-    expect(within(person).getByText('Off')).toBeTruthy();
+    expect(within(person).getByText(status)).toBeTruthy();
     expect(within(person).queryByText('Not yet')).toBeNull();
   });
 

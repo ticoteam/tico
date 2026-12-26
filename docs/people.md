@@ -44,16 +44,18 @@ everything. The full rules, including per-bot See, Read and Write, are in [permi
 
 ## Turn sign-in back on
 
-Someone marked **Sign-in off** stays on the roster. To re-enable sign-in, use the access API while authenticated as the
-company owner. Run `tico api GET access` and find the person's `id` in `people` by checking their email. For someone
-whose `sign_in` is false and `left` is false, run the following command with that ID in place of `PERSON_ID`.
+Someone marked **Sign-in off** stays on the roster. If the person is in **Left**, use **Restore** to bring them back to
+the roster. If their row still says **Sign-in off**, turn sign-in back on separately.
+
+Set up the [Tico CLI](cli.md) with the company owner's personal API token. Run `tico api GET access` and find the
+person's `id` in `people` by checking their email. For someone whose `sign_in` is false and `left` is false, run the
+following command with that ID in place of `PERSON_ID`.
 
 ```sh
 tico api POST access/humans/PERSON_ID '{"sign_in":true}'
 ```
 
-This updates the existing person and preserves their role. If the person is in **Left**, use **Restore** to bring them back
-to the roster.
+This updates the existing person and preserves their role.
 
 ## Sign-in matching
 
@@ -233,6 +235,15 @@ domain) to the humans who should use Tico.
 
 ### Preview, confirmation and the interval
 
+For Google Workspace and Microsoft Entra ID, set the scope before the first sync. Read `GET /api/v2/directory`, then
+send `PUT /api/v2/directory` with the same `source`, `interval_minutes` and `mass_leave_limit`, the current
+`revision` as `expected_revision`, and the intended `filter`. Leave `credentials` out to keep the saved key. Empty
+filters include everyone eligible in the directory.
+
+Use `POST /api/v2/directory/preview` with an empty JSON object to check the people who would be added or restored
+against the intended scope. If anyone outside that scope would gain access, correct the filters and preview again
+before applying.
+
 Every manual pull starts as a dry run. **Sync now** shows counts for people who would join, change, return or
 leave, and lists the emails of people who would leave. Nothing changes until you press **Apply**. You must
 tick a confirmation for the **first** sync, and for any sync that would mark **more than N humans as
@@ -281,13 +292,14 @@ users.)
    (and groups) is better than a super admin: **Account > Admin roles > Create new role**, under
    Admin API privileges tick **Users > Read** (and **Groups > Read**), then assign it to that user.
 5. In Tico, choose **Google Workspace** under **People from**, paste the JSON key, and enter that admin's email.
-   Choose **Save key**, then **Sync now**. Set filters through the [directory API](#api-1).
-   The key is stored encrypted and is never shown again.
+   Choose **Save key**. The key is stored encrypted and is never shown again.
+6. [Set the directory scope and check the API preview](#preview-confirmation-and-the-interval) before choosing **Sync now**.
+   Use `filter.groups` for group email addresses, `filter.org_units` for paths like `/Sales`, and `filter.domains` for
+   email domains. Direct and nested group members and members in sub-units are included. When both groups and units
+   are listed, either match is enough before applying the domain filter.
+7. Open **Sync now**, compare the counts and leavers with the preview, and choose **Apply** once they match.
 
-Filter: **groups** are group email addresses (direct and nested user members),
-**organizational units** are paths like `/Sales` (sub-units are included), **domains** limit by
-email domain. A human in any listed group or unit is in scope, then the domain limit applies.
-Empty means everyone. Suspended and archived users are leavers. Manager comes from the user's
+Suspended and archived users are leavers. Manager comes from the user's
 `manager` relation.
 
 ### Microsoft Entra ID
@@ -303,10 +315,13 @@ flow, and `GET /groups/{id}/members/microsoft.graph.user` for a group filter.
    **User.Read.All**, and **GroupMember.Read.All** only if you will filter by group. Then **Grant
    admin consent for your organization.**
 4. In Tico, choose **Microsoft Entra ID** under **People from**. Enter the tenant, client ID and secret,
-   then choose **Save key** and **Sync now**. Set filters through the [directory API](#api-1).
+   then choose **Save key**.
+5. [Set the directory scope and check the API preview](#preview-confirmation-and-the-interval) before choosing **Sync now**.
+   Use `filter.groups` for group object IDs and `filter.domains` for email domains. A group filter includes its direct
+   user members. Leave `filter.org_units` empty for Entra.
+6. Open **Sync now**, compare the counts and leavers with the preview, and choose **Apply** once they match.
 
-Filter: **groups** are group object IDs (direct user members only; nested groups are not
-expanded), **domains** limit by email domain. Disabled accounts (`accountEnabled: false`) are
+Disabled accounts (`accountEnabled: false`) are
 leavers; guest users are ignored. The email is `mail`, or the user principal name when that is an
 email address. Profile photos come from `/users/{id}/photo/$value`. Client secrets expire, so
 note the date and create a new one before then.
