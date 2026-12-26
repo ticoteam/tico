@@ -2,6 +2,7 @@
 
 Benchmarks, the rollback check and query tests that need more than one company call api_client directly."""
 
+import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -17,6 +18,7 @@ def api_client(tmp_path, api_database=None):
     if api_database is not None:
         restore_new(api_database, settings.db_path)
     app = create_app(settings)
+    app.state.model_key_check_transport = httpx.MockTransport(lambda request: httpx.Response(200))
     with TestClient(app) as client:
         with app.state.store.transaction() as c:
             seed(c)

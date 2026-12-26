@@ -37,6 +37,8 @@ in the chat:
 Tico starts setting the company up as soon as one of these is done:
 
 - **A Claude, ChatGPT or Gemini plan, or an Anthropic or OpenAI API key:** connect it in **Settings > Providers**.
+  If Anthropic or OpenAI refuses a pasted key, enter a replacement. If Tico cannot check the key yet, it saves it
+  and says so. If a saved key is refused on a turn, chat links to **Settings > Providers**, where you can replace it.
 - **OpenRouter:** in **Settings > Providers**, an owner or admin presses **Add**, chooses **OpenRouter key** and pastes
   it. That turns OpenRouter on and gives the key to Tico, the Assistant; one with no model yet, or on Tico Gateway by
   default, then runs on its recommended model. In a company that already chose another provider, pick a `pi` model for

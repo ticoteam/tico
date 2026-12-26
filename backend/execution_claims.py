@@ -942,6 +942,8 @@ def job_refusal(
             state = (ready.get("runtimes") or cast("dict[Any, Any]", {})).get(runtime) or cast("dict[Any, Any]", {})
             if payment is not None:
                 if not payment.subscription:
+                    if payment.key_refused:
+                        return "payer_key_refused"
                     return "payer_update" if payment.update else "payer_wait"
                 if not preparing and bot not in (ready.get("bots") or cast("dict[Any, Any]", {})):
                     return "readiness_unknown"

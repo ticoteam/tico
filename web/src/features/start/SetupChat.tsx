@@ -7,6 +7,7 @@ import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
 import { cloudMachinesQuery, providerReady, providersQuery, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
+import { uncheckedKey } from '@/features/settings/providerStatus';
 import { computersQuery } from '@/features/team/routing';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -138,7 +139,7 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
-    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : openRouter ? <Done title="OpenRouter" sub="API key" /> : later ? <Done title="Model plan" skipped /> : <PlanCard onSkip={() => skip('plan')} />,
+    card: plan ? <Done title={planName(plan)} sub={uncheckedKey(plan) ? plan.status_detail : me.email || plan.name} /> : openRouter ? <Done title="OpenRouter" sub="API key" /> : later ? <Done title="Model plan" skipped /> : <PlanCard onSkip={() => skip('plan')} />,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
   let next = connected;
@@ -287,6 +288,9 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
       {broken && !kind && (
         <span className="f-err" role="status">
           {`${broken.name}: ${broken.problem || 'reconnect it'}`}
+          {(broken.kind === 'anthropic_key' || broken.kind === 'openai_key') && (
+            <> <Link href="/settings/providers">Open Providers</Link></>
+          )}
         </span>
       )}
       {kind && (

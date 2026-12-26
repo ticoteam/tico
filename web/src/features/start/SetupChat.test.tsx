@@ -191,6 +191,19 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(sent('POST', '/api/v2/model-subscriptions')[0]!.body).toEqual({ kind: 'anthropic_key', secret: 'sk-ant-made-up', ...owner });
   });
 
+  it('keeps the key form open after the provider refuses a key', async () => {
+    serve(FRESH, NONE);
+    answers['POST /api/v2/model-subscriptions'] = refusal(422, 'api_key_refused', 'The provider refused this API key. Enter a replacement key.');
+    show();
+    const card = within(await waitFor(() => cardUnder(/^Connect your own Claude/)));
+    fireEvent.click(card.getByRole('button', { name: 'API key' }));
+    fireEvent.change(card.getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
+    fireEvent.click(card.getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    expect((await card.findByRole('alert')).textContent).toContain('The provider refused this API key');
+    expect((card.getByLabelText('Key') as HTMLInputElement).disabled).toBe(false);
+    expect(log().queryByText(/Connect Gmail/)).toBeNull();
+  });
+
   it('takes an OpenRouter key as Tico’s own, and goes on once the server says it is connected', async () => {
     let connected = false;
     serve(FRESH, NONE);

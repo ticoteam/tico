@@ -5,9 +5,10 @@ import hmac
 import json
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 
-from backend import agent_subscriptions, login_holds
+from backend import agent_subscriptions, login_holds, queue_refusals
 from backend import model_subscriptions as MS
 from backend.auth import Identity
 from backend.store import H, Problem, encode
@@ -52,6 +53,91 @@ def limit_notice_soon():
 
 def listed(api, token="ana-test"):
     return get(api, "model-subscriptions", token)["subscriptions"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "secret", "host", "header", "auth_error"),
+    [
+        ("anthropic_key", "sk-ant-made-up", "api.anthropic.com", "x-api-key", {"type": "authentication_error"}),
+        ("openai_key", "sk-acme-made-up", "api.openai.com", "authorization", {"code": "invalid_api_key"}),
+    ],
+)
+def test_a_refused_key_is_never_saved_or_used_as_a_replacement(api, kind, secret, host, header, auth_error):
+    setup(api)
+    saved = add(api, kind, secret + "-first")
+
+    def refuse(request):
+        assert request.method == "GET" and request.url.host == host and request.url.path == "/v1/models"
+        assert request.headers[header].removeprefix("Bearer ") == secret
+        # Provider bodies can echo the credential.
+        return httpx.Response(401, json={"error": {**auth_error, "message": secret}})
+
+    api.app.state.model_key_check_transport = httpx.MockTransport(refuse)
+    error = add(api, kind, secret, expected=422)["error"]
+    assert error["code"] == "api_key_refused" and secret not in json.dumps(error)
+    error = post(api, f"model-subscriptions/{saved['id']}", {"secret": secret}, expected=422)["error"]
+    assert error["code"] == "api_key_refused"
+    [original] = listed(api)
+    assert original["revision"] == saved["revision"] and original["status"] == "new"
+
+
+def test_an_unreachable_key_check_saves_the_key_with_an_unchecked_status(api):
+    setup(api)
+
+    def unavailable(request):
+        raise httpx.ConnectTimeout("provider offline", request=request)
+
+    api.app.state.model_key_check_transport = httpx.MockTransport(unavailable)
+    saved = add(api, "openai_key", "sk-acme-made-up")
+    [sub] = listed(api)
+    assert sub["id"] == saved["id"] and sub["available"] and not sub["problem"]
+    assert sub["status_detail"] == MS.model_key_check.UNCHECKED
+
+
+@pytest.mark.parametrize(
+    ("kind", "secret", "runtime", "model", "failure_code"),
+    [
+        ("anthropic_key", "sk-ant-made-up", "claude", "claude-sonnet-5-5", "authentication_failed"),
+        ("openai_key", "sk-acme-made-up", "codex", "gpt-6.2-sol", "api_error_401"),
+    ],
+)
+def test_a_key_refused_on_a_turn_needs_replacing_and_the_queued_chat_can_resume(
+    api, kind, secret, runtime, model, failure_code
+):
+    setup(api)
+    company(api)
+    on(api, "ops", runtime, model)
+    sid = add(api, kind, secret)["id"]
+    m = machine(api, signed_in=True)
+    pick(api, "ops", runtime, sid, kind="key")
+    chat = post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    root = chat["conversation_id"]
+    turn = claim(api, m)
+    assert turn["attempt_credential"]["id"] == sid
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "refused-key"}, m["token"])
+    post(
+        api,
+        f"attempts/{turn['id']}/complete",
+        {
+            "outcome": "failed",
+            "last_seq": 0,
+            "failure": {"kind": "permission_error", "code": failure_code, "retryable": False},
+        },
+        m["token"],
+    )
+    [sub] = listed(api)
+    assert sub["status"] == "needs_reconnect" and sub["problem"] and not sub["available"]
+    store = api.app.state.store
+    with store.transaction() as c:
+        assert not login_holds.get(c, "", login_holds.subscription_login(sid), runtime)
+        queue_refusals.observe(c, store.settings)
+    [blocked] = get(api, f"threads/{root}/bot-status")["bots"]
+    assert blocked["code"] == "payer_key_refused" and not blocked.get("until")
+    assert blocked["fix"] == {"href": "/settings/providers", "label": "Replace API key"}
+    assert claim(api, m) is None
+    replaced = post(api, f"model-subscriptions/{sid}", {"secret": secret + "-replacement"})
+    assert replaced["available"] and not replaced["problem"]
+    assert claim(api, m)["job_id"] == turn["job_id"]
 
 
 def test_owners_and_admins_save_the_company_subscriptions_and_nobody_reads_a_value(api):
@@ -269,7 +355,7 @@ def test_a_limit_holds_every_agent_selecting_the_plan_without_holding_the_local_
     m, n = machine(api, signed_in=True), machine(api, signed_in=True, bot="cpo", label="Other Mac")
     pick(api, "ops", "claude", sid)
     pick(api, "cpo", "claude", sid)
-    post(api, "chat/ops", {"text": "Summarize the Acme account."})
+    chat = post(api, "chat/ops", {"text": "Summarize the Acme account."})
     turn = claim(api, m)
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "limit"}, m["token"])
     # No reset named: a turn paused at a named reset keeps its saved session for that reset instead (source pause).
@@ -304,6 +390,11 @@ def test_a_limit_holds_every_agent_selecting_the_plan_without_holding_the_local_
     post(api, "chat/cpo", {"text": "Price the Acme plan."})
     assert claim(api, n) is None
     assert claim(api, m) is None
+    with api.app.state.store.transaction() as c:
+        queue_refusals.observe(c, api.app.state.store.settings)
+    [blocked] = get(api, f"threads/{chat['conversation_id']}/bot-status")["bots"]
+    assert blocked["code"] == "payer_wait"
+    assert blocked["fix"]["label"] == "Switch model"
     with api.app.state.store.transaction() as c:
         login_holds.try_now(c, "", sub_login, "claude")
     assert signed_with(api, claim(api, n)) == sid

@@ -120,14 +120,16 @@ def payment(notice):
     return bool(_PAYMENT_RE.search(str(notice or "")))
 
 
-_KEY_RE = re.compile(r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key\b|\bapi key (?:has )?expired\b", re.I)
+_KEY_RE = re.compile(
+    r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key\b|\bapi key (?:has |is |was )?(?:expired|revoked|invalid)\b", re.I
+)
 
 
-def key_refused(notice):
+def key_refused(notice, *, known_api_key=False):
     """Whether a notice says the provider refused the API key itself: a wait for a reset won't fix it. Claude Code words
     a refused sign-in the same way, with "Please run /login"; that one is a plan's, not a key's."""
     notice = str(notice or "")
-    return bool(_KEY_RE.search(notice)) and "/login" not in notice
+    return bool(_KEY_RE.search(notice)) and (known_api_key or "/login" not in notice)
 
 
 # A provider turning the request down: the turn may carry the login's limit, but this line is what stopped it.

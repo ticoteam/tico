@@ -14,7 +14,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from . import claude_login, gateway_connection, holds, login_holds, plan_exits, providers, read_cache, row_clock
-from . import hubdb
+from . import hubdb, wait_reasons
 from . import model_subscriptions as model_subs
 from .auth import Identity
 from .models import ID, Contract
@@ -274,6 +274,7 @@ class Payment:
     limited: str = ""
     # True when every readable plan is at its max_live_turns limit (waits for a running turn to finish).
     full: bool = False
+    key_refused: bool = False
 
     def wait_text(self, auth: Any, who: Any) -> str:
         return plan_exits.waiting(self.exit_computer, auth, who) if self.exit_computer else self.reason
@@ -742,6 +743,8 @@ def resolve(
         return Payment(None, f"{payer_label()}: choose a model this provider can run")
     if not rows:
         return Payment(None, f"{payer_label()}: no provider for {MS.RUNTIME_LABELS.get(runtime, runtime)}")
+    if pick["kind"] == "key" and rows[0]["status"] == "needs_reconnect":
+        return Payment(None, wait_reasons.KEY_REFUSED, key_refused=True)
     eligible: list[tuple[bool, datetime, str, str, Row]] = []
     full: list[tuple[bool, datetime, str, str, Row]] = []
     resets: list[tuple[datetime, str]] = []
@@ -824,6 +827,8 @@ def resolve(
     if resets:
         reset, held = min(resets)
         hold: Row = HOLD.get(c, "", HOLD.subscription_login(held), runtime, loads) if held else {}
+        if pick["kind"] == "key" and HOLD.key_refused(hold.get("error"), known_api_key=True):
+            return Payment(None, wait_reasons.KEY_REFUSED, key_refused=True)
         when = MS._when(reset.isoformat())
         limited = ""
         if HOLD.payment(hold.get("error")):

@@ -595,6 +595,9 @@ def _blocked(c, bot, location, refusal):
     reason = (refusal or {}).get("reason")
     if reason and (refusal or {}).get("runner_id") not in (None, computer):
         reason = None
+    if reason == "payer_key_refused":
+        words, where = wait_reasons.say(reason)
+        return words, _fix("/settings/providers", where[0]), reason
     asleep = computer in resting(c)
     if not computer or not location.get("online") or asleep:
         from .views import cloud_machine_wait
