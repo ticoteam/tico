@@ -54,6 +54,8 @@ pub struct HeartbeatAnswer {
 pub struct ListedJob {
     pub id: String,
     pub stop: bool,
+    /// Which assignment of the job this is; absent from a server that does not fence them.
+    pub assigned_at: Option<String>,
 }
 
 /// `GET runners/compute/{id}`.
@@ -64,6 +66,16 @@ pub struct ComputeJob {
     pub memory_gb: f64,
     pub hours: f64,
     pub files_base64: String,
+    /// Absent from a server that does not fence assignments, as is everything below.
+    pub assigned_at: Option<String>,
+    pub docker: Option<bool>,
+    pub disk_gb: Option<f64>,
+    /// The command may run more than once.
+    pub restartable: Option<bool>,
+    /// The repository it starts in, at the commit `revision`.
+    pub repo: Option<String>,
+    #[serde(rename = "ref")]
+    pub revision: Option<String>,
 }
 
 /// `POST runners/compute/{id}`.

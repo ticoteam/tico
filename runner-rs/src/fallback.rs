@@ -535,6 +535,14 @@ pub fn server_takes_listed_legacy() -> bool {
     SERVER_LISTED_LEGACY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the server reads `readiness.compute`, `compute_running` and `compute_jobs_v2` (crate::job_probes).
+static SERVER_COMPUTE_JOBS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn server_takes_compute_jobs() -> bool {
+    SERVER_COMPUTE_JOBS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static SERVER_RELATIONSHIP_LANES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -588,6 +596,10 @@ pub fn remember(config: &Value) {
     );
     SERVER_CLEANUP_DETAILS.store(
         config["readiness_disk_cleanup_details"] == true,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    SERVER_COMPUTE_JOBS.store(
+        config["readiness_compute_jobs"] == true,
         std::sync::atomic::Ordering::Relaxed,
     );
     SERVER_RELATIONSHIP_LANES.store(
