@@ -16,7 +16,7 @@
 //! while that x11vnc is the one this runner started and still runs; the runner, not the browser, decides which. Bot turns get that `DISPLAY` while the
 //! display is up, so headed browsers and computer use draw where people can see them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
@@ -38,6 +38,10 @@ pub const CAPABILITY: &str = "screen_v1";
 /// The display a screen tries first; when another X server holds it, the next free one up to LAST_DISPLAY.
 const FIRST_DISPLAY: u32 = 99;
 const LAST_DISPLAY: u32 = 120;
+/// Isolated per-turn virtual displays live above the computer's own screen range so they never collide.
+const TURN_FIRST_DISPLAY: u32 = 121;
+const TURN_LAST_DISPLAY: u32 = 199;
+const TURN_XVFB_WAIT: Duration = Duration::from_secs(5);
 /// Where X servers keep their lock files (`.X<n>-lock`) and sockets (`.X11-unix/X<n>`).
 const X_ROOT: &str = "/tmp";
 /// Stands for the chosen display in a program's arguments.
@@ -179,7 +183,22 @@ pub fn endpoint_for(session: &Value) -> Endpoint {
     }
 }
 
+/// Optional target display on a hub screen session (`:121`, etc.), or None for the computer's main screen.
+pub fn display_for(session: &Value) -> Option<String> {
+    let raw = session["display"].as_str()?;
+    display_override(Some(raw))
+        .ok()
+        .flatten()
+        .map(|n| format!(":{n}"))
+}
+
 // ------------------------------------------------------------------------------------------ shared state
+
+struct ActiveTurn {
+    bot: String,
+    dir: PathBuf,
+    alive: watch::Sender<bool>,
+}
 
 struct Shared {
     on: AtomicBool,
@@ -191,12 +210,18 @@ struct Shared {
     dir: Mutex<Option<PathBuf>>,
     /// The hub takes `screen_v1` and readiness `screen` (`runners/desired` features): an older one refuses both.
     hub: AtomicBool,
+    /// The hub takes `readiness.screen.displays` (`runners/desired` feature `screen_displays_v1`).
+    hub_displays: AtomicBool,
     failure: Mutex<Option<String>>,
     /// The display number the running Xvfb serves, chosen each time it starts.
     display: Mutex<Option<u32>>,
     missing: Mutex<Vec<&'static str>>,
     /// Sessions with a bridge running here, so a poll never opens a second one.
     bridging: Mutex<HashSet<String>>,
+    /// Display numbers currently leased by in-flight per-turn Xvfb instances.
+    reserved: Mutex<HashSet<u32>>,
+    /// Active per-turn isolated displays (":121" -> metadata for readiness reporting and on-demand VNC bridges).
+    turns: Mutex<BTreeMap<String, ActiveTurn>>,
     wake: Notify,
     switch: watch::Sender<bool>,
 }
@@ -209,10 +234,13 @@ fn new_shared() -> Shared {
         view_up: AtomicBool::new(false),
         dir: Mutex::new(None),
         hub: AtomicBool::new(false),
+        hub_displays: AtomicBool::new(false),
         failure: Mutex::new(None),
         display: Mutex::new(None),
         missing: Mutex::new(vec![]),
         bridging: Mutex::new(HashSet::new()),
+        reserved: Mutex::new(HashSet::new()),
+        turns: Mutex::new(BTreeMap::new()),
         wake: Notify::new(),
         switch: watch::channel(false).0,
     }
@@ -246,13 +274,221 @@ pub fn readiness() -> Option<Value> {
     }
     let failure = s.failure.lock().unwrap().clone();
     let vnc_up = s.control_up.load(Ordering::SeqCst) && s.view_up.load(Ordering::SeqCst);
-    report(
+    let mut out = report(
         s.on.load(Ordering::SeqCst),
         std::env::consts::OS,
         &s.missing.lock().unwrap(),
         failure.as_deref(),
         vnc_up,
+    )?;
+    if out["available"] == true && s.hub_displays.load(Ordering::SeqCst) {
+        let displays: Vec<Value> = s
+            .turns
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(display, info)| json!({"display": display, "bot": info.bot}))
+            .collect();
+        if !displays.is_empty() {
+            out["displays"] = Value::Array(displays);
+        }
+    }
+    Some(out)
+}
+
+/// Whether per-turn isolated virtual displays are enabled (default on Linux unless `TICO_TURN_DISPLAYS=0|false|off|no`).
+pub fn turn_displays_enabled() -> bool {
+    turn_displays_enabled_from(std::env::var("TICO_TURN_DISPLAYS").ok().as_deref())
+}
+
+fn turn_displays_enabled_from(env: Option<&str>) -> bool {
+    let Some(v) = env.map(str::trim).filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    !matches!(
+        v.to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
     )
+}
+
+/// An isolated Xvfb display + window manager owned by one active turn (held in `env::Vault`).
+/// Dropping it terminates the display, closes any viewer bridged to it, and removes its private temp directories.
+pub struct TurnDisplay {
+    n: u32,
+    display: String,
+    dir: PathBuf,
+    profile_dir: Option<PathBuf>,
+    xvfb: Option<std::process::Child>,
+    wm: Option<std::process::Child>,
+}
+
+impl TurnDisplay {
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+
+    pub fn profile_dir(&self) -> Option<&Path> {
+        self.profile_dir.as_deref()
+    }
+}
+
+impl Drop for TurnDisplay {
+    fn drop(&mut self) {
+        let s = shared();
+        if let Some(active) = s.turns.lock().unwrap().remove(&self.display) {
+            let _ = active.alive.send(false);
+        }
+        s.reserved.lock().unwrap().remove(&self.n);
+        for child in [self.wm.take(), self.xvfb.take()].into_iter().flatten() {
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+        if let Some(profile) = &self.profile_dir {
+            let _ = std::fs::remove_dir_all(profile);
+        }
+    }
+}
+
+fn reserve_turn_display(root: &Path) -> Option<u32> {
+    let mut reserved = shared().reserved.lock().unwrap();
+    let n = (TURN_FIRST_DISPLAY..=TURN_LAST_DISPLAY)
+        .find(|n| !reserved.contains(n) && holder(root, *n).is_none())?;
+    reserved.insert(n);
+    Some(n)
+}
+
+fn private_dir_with(prefix: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!("{prefix}{}", uuid::Uuid::new_v4().simple()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(dir)
+}
+
+/// Acquire an isolated Xvfb display for one turn while the computer's screen is up on Linux.
+/// Returns `None` on non-Linux, when disabled, or on failure (caller falls back to `display()`).
+pub async fn acquire_turn_display(bot: &str) -> Option<TurnDisplay> {
+    if !cfg!(target_os = "linux") || !turn_displays_enabled() || !shared().up.load(Ordering::SeqCst)
+    {
+        return None;
+    }
+    acquire_turn_display_in(bot, Path::new(X_ROOT), TURN_XVFB_WAIT).await
+}
+
+async fn acquire_turn_display_in(bot: &str, root: &Path, wait: Duration) -> Option<TurnDisplay> {
+    let n = reserve_turn_display(root)?;
+    let display = format!(":{n}");
+    let dir = match private_dir_with(crate::temp_names::TURN_SCREEN) {
+        Ok(d) => d,
+        Err(e) => {
+            shared().reserved.lock().unwrap().remove(&n);
+            log(&format!(
+                "Tico runner: screen: cannot make turn display dir ({e}); falling back to shared display"
+            ));
+            return None;
+        }
+    };
+    let profile_dir = if crate::isolation::identity().is_none() {
+        private_dir_with(crate::temp_names::TURN_CHROME).ok()
+    } else {
+        None
+    };
+    let size = format!("{WIDTH}x{HEIGHT}x24");
+    let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let mut xvfb_cmd = std::process::Command::new("Xvfb");
+    xvfb_cmd
+        .args([&display, "-screen", "0", &size, "-nolisten", "tcp"])
+        .env_clear()
+        .env("PATH", &path_env)
+        .env("HOME", &dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        xvfb_cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut xvfb = match xvfb_cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            shared().reserved.lock().unwrap().remove(&n);
+            let _ = std::fs::remove_dir_all(&dir);
+            if let Some(p) = &profile_dir {
+                let _ = std::fs::remove_dir_all(p);
+            }
+            log(&format!(
+                "Tico runner: screen: turn Xvfb {display} failed to start ({e}); falling back to shared display"
+            ));
+            return None;
+        }
+    };
+    let pid = Some(xvfb.id());
+    let deadline = Instant::now() + wait;
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if xvfb.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        if display_socket(root, n).exists() && ours(root, n, pid) {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if !ready {
+        let _ = xvfb.kill();
+        let _ = xvfb.wait();
+        shared().reserved.lock().unwrap().remove(&n);
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(p) = &profile_dir {
+            let _ = std::fs::remove_dir_all(p);
+        }
+        log(&format!(
+            "Tico runner: screen: turn Xvfb {display} did not become ready; falling back to shared display"
+        ));
+        return None;
+    }
+    let wm = window_manager().and_then(|wm_bin| {
+        let mut cmd = std::process::Command::new(wm_bin);
+        cmd.env_clear()
+            .env("PATH", &path_env)
+            .env("HOME", &dir)
+            .env("DISPLAY", &display)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "linux")]
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        cmd.spawn().ok()
+    });
+    let (alive, _) = watch::channel(true);
+    shared().turns.lock().unwrap().insert(
+        display.clone(),
+        ActiveTurn {
+            bot: bot.to_string(),
+            dir: dir.clone(),
+            alive,
+        },
+    );
+    Some(TurnDisplay {
+        n,
+        display,
+        dir,
+        profile_dir,
+        xvfb: Some(xvfb),
+        wm,
+    })
 }
 
 /// `DISPLAY` for a bot turn while the virtual display is up.
@@ -564,11 +800,17 @@ pub fn start(config_path: PathBuf, client: Client, events: Arc<Events>) {
             } else if asked.is_none_or(|at| at.elapsed() >= HUB_EVERY) {
                 // A blip keeps what the hub last said; a hub without `runners/desired` takes no screen.
                 match client.get("runners/desired").await {
-                    Ok(answer) => s
-                        .hub
-                        .store(answer["features"]["screen_v1"] == true, Ordering::SeqCst),
+                    Ok(answer) => {
+                        s.hub
+                            .store(answer["features"]["screen_v1"] == true, Ordering::SeqCst);
+                        s.hub_displays.store(
+                            answer["features"]["screen_displays_v1"] == true,
+                            Ordering::SeqCst,
+                        );
+                    }
                     Err(e) if e.status == 404 || e.status == 405 => {
-                        s.hub.store(false, Ordering::SeqCst)
+                        s.hub.store(false, Ordering::SeqCst);
+                        s.hub_displays.store(false, Ordering::SeqCst);
                     }
                     Err(_) => {}
                 }
@@ -803,8 +1045,9 @@ async fn sessions(client: Client, events: Arc<Events>) {
             }
             let client = client.clone();
             let endpoint = endpoint_for(&row);
+            let target_display = display_for(&row);
             tokio::spawn(async move {
-                if let Err(e) = bridge(&client, &id, endpoint).await {
+                if let Err(e) = bridge(&client, &id, endpoint, target_display.as_deref()).await {
                     log(&format!("Tico runner: screen session {id} ended: {e}"));
                 }
                 shared().bridging.lock().unwrap().remove(&id);
@@ -828,22 +1071,108 @@ pub fn ws_url(hub: &str, session_id: &str) -> Result<String, String> {
     ))
 }
 
+/// Spawn a short-lived x11vnc bound to one active turn's display and Unix socket.
+async fn start_turn_vnc(
+    dir: &Path,
+    display: &str,
+    session_id: &str,
+    endpoint: Endpoint,
+) -> Result<(Child, PathBuf), String> {
+    let sock = dir.join(format!("sess-{session_id}.sock"));
+    let _ = std::fs::remove_file(&sock);
+    let mut cmd = Command::new("x11vnc");
+    for arg in VNC_ARGS {
+        cmd.arg(if *arg == AT_DISPLAY { display } else { *arg });
+    }
+    if endpoint == Endpoint::View {
+        cmd.arg("-viewonly");
+    }
+    cmd.args(["-rfbport", "0", "-rfbportv6", "-1", "-unixsock"])
+        .arg(&sock)
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
+        )
+        .env("HOME", dir)
+        .env("DISPLAY", display)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("turn {endpoint:?} VNC: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sock.exists() && Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
+            return Err(format!("turn {endpoint:?} VNC exited early"));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if !sock.exists() {
+        let _ = child.start_kill();
+        return Err(format!("turn {endpoint:?} VNC socket did not appear"));
+    }
+    Ok((child, sock))
+}
+
 /// Pipe one hub session to the local VNC port until either side closes, the screen goes off or the cap passes.
-async fn bridge(client: &Client, session_id: &str, endpoint: Endpoint) -> Result<(), String> {
+async fn bridge(
+    client: &Client,
+    session_id: &str,
+    endpoint: Endpoint,
+    target_display: Option<&str>,
+) -> Result<(), String> {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
-    // Only to the x11vnc this runner started, while it runs: fail closed otherwise.
+    // Only to an x11vnc this runner started, while it runs: fail closed otherwise.
     let s = shared();
-    let up = match endpoint {
-        Endpoint::Control => &s.control_up,
-        Endpoint::View => &s.view_up,
+    let mut turn_vnc: Option<(Child, PathBuf)> = None;
+    let mut turn_alive: Option<watch::Receiver<bool>> = None;
+    let sock_path = if let Some(d) = target_display {
+        let found = s
+            .turns
+            .lock()
+            .unwrap()
+            .get(d)
+            .map(|t| (t.dir.clone(), t.alive.subscribe()));
+        let Some((turn_dir, rx)) = found else {
+            return Err(format!("turn display {d} is not active"));
+        };
+        let (child, sock) = start_turn_vnc(&turn_dir, d, session_id, endpoint).await?;
+        turn_vnc = Some((child, sock.clone()));
+        turn_alive = Some(rx);
+        sock
+    } else {
+        let up = match endpoint {
+            Endpoint::Control => &s.control_up,
+            Endpoint::View => &s.view_up,
+        };
+        let dir = s.dir.lock().unwrap().clone();
+        let Some(dir) = dir.filter(|_| up.load(Ordering::SeqCst)) else {
+            return Err(format!("{endpoint:?} VNC is not running"));
+        };
+        dir.join(endpoint.socket())
     };
-    let dir = s.dir.lock().unwrap().clone();
-    let Some(dir) = dir.filter(|_| up.load(Ordering::SeqCst)) else {
-        return Err(format!("{endpoint:?} VNC is not running"));
-    };
-    let vnc = tokio::net::UnixStream::connect(dir.join(endpoint.socket()))
+    let vnc = tokio::net::UnixStream::connect(&sock_path)
         .await
-        .map_err(|e| format!("{endpoint:?} VNC: {e}"))?;
+        .map_err(|e| format!("{endpoint:?} VNC: {e}"));
+    let vnc = match vnc {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some((_, sock)) = turn_vnc.take() {
+                let _ = std::fs::remove_file(sock);
+            }
+            return Err(e);
+        }
+    };
     let token = bearer(&client.token).map_err(|e| e.detail)?;
     let mut request = ws_url(&client.url, session_id)?
         .into_client_request()
@@ -903,10 +1232,24 @@ async fn bridge(client: &Client, session_id: &str, endpoint: Endpoint) -> Result
                     break Ok(());
                 }
             }
+            changed = async {
+                match turn_alive.as_mut() {
+                    Some(rx) => rx.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if changed.is_err() || turn_alive.as_ref().is_some_and(|rx| !*rx.borrow()) {
+                    break Ok(());
+                }
+            }
             _ = &mut cap => break Ok(()),
         }
     };
     let _ = to_hub.send(Message::Close(None)).await;
+    if let Some((mut child, sock)) = turn_vnc.take() {
+        let _ = child.start_kill();
+        let _ = std::fs::remove_file(sock);
+    }
     result
 }
 
@@ -1382,5 +1725,82 @@ mod tests {
         // Stream down: 10 s poll.
         e.fall_back();
         assert_eq!(poll_interval(&e), POLL_EVERY);
+    }
+
+    #[test]
+    fn turn_display_flag_and_session_display_parsing_behave_safely() {
+        assert!(turn_displays_enabled_from(None));
+        assert!(turn_displays_enabled_from(Some("")));
+        assert!(turn_displays_enabled_from(Some("1")));
+        for off in ["0", "false", "FALSE", "off", "no"] {
+            assert!(!turn_displays_enabled_from(Some(off)), "{off}");
+        }
+        assert_eq!(display_for(&json!({"control": false})), None);
+        assert_eq!(
+            display_for(&json!({"control": false, "display": ":121"})),
+            Some(":121".into())
+        );
+        assert_eq!(
+            display_for(&json!({"control": false, "display": "bad"})),
+            None
+        );
+    }
+
+    #[test]
+    fn readiness_includes_active_turn_displays_only_when_hub_supports_them() {
+        let s = shared();
+        s.hub.store(true, Ordering::SeqCst);
+        s.on.store(true, Ordering::SeqCst);
+        s.control_up.store(true, Ordering::SeqCst);
+        s.view_up.store(true, Ordering::SeqCst);
+        let (tx, _rx) = watch::channel(true);
+        s.turns.lock().unwrap().insert(
+            ":121".into(),
+            ActiveTurn {
+                bot: "builder".into(),
+                dir: PathBuf::from("/tmp/tico-test-turn"),
+                alive: tx,
+            },
+        );
+        // Without hub_displays, displays are omitted (older servers forbid unknown fields).
+        if std::env::consts::OS == "linux" {
+            s.hub_displays.store(false, Ordering::SeqCst);
+            let old = readiness().unwrap();
+            assert!(old.get("displays").is_none());
+
+            s.hub_displays.store(true, Ordering::SeqCst);
+            let next = readiness().unwrap();
+            assert_eq!(
+                next["displays"],
+                json!([{"display": ":121", "bot": "builder"}])
+            );
+        }
+        s.turns.lock().unwrap().clear();
+    }
+
+    #[tokio::test]
+    async fn concurrent_turns_receive_distinct_displays_and_clean_up_on_drop() {
+        if std::env::consts::OS != "linux" || !missing_tools().is_empty() {
+            return;
+        }
+        let s = shared();
+        s.up.store(true, Ordering::SeqCst);
+        let root = Path::new(X_ROOT);
+        let a = acquire_turn_display_in("bot-a", root, TURN_XVFB_WAIT)
+            .await
+            .expect("first turn display");
+        let b = acquire_turn_display_in("bot-b", root, TURN_XVFB_WAIT)
+            .await
+            .expect("second turn display");
+        assert_ne!(a.display(), b.display());
+        assert!(s.turns.lock().unwrap().contains_key(a.display()));
+        assert!(s.turns.lock().unwrap().contains_key(b.display()));
+        let disp_a = a.display().to_string();
+        let dir_a = a.dir.clone();
+        drop(a);
+        assert!(!s.turns.lock().unwrap().contains_key(&disp_a));
+        assert!(!dir_a.exists());
+        drop(b);
+        assert!(s.turns.lock().unwrap().is_empty());
     }
 }

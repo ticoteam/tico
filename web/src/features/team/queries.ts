@@ -511,6 +511,8 @@ export interface Computer {
   screen_available?: boolean;
   /** Who may open its screen from the app: 'off', 'view' or 'control' (backend/screen.py listing). */
   screen?: string;
+  /** Active per-turn isolated virtual displays reported by the runner (backend/screen.py displays). */
+  screen_displays?: Array<{ display: string; bot: string }>;
   performance?: string;
   may_manage?: boolean;
   gateway_fallback?: boolean;
@@ -1294,8 +1296,11 @@ export async function setProfile(slug: string, profile: ProfileName, dropRules?:
 export type { ScreenSession };
 
 /** The computer's operator or an admin, in person: the server refuses the Assistant and API tokens. */
-export const openScreenSession = (rid: string, control: boolean) =>
-  operation('POST /api/v2/computers/{rid}/screen/sessions', { path: { rid }, body: { control } });
+export const openScreenSession = (rid: string, control: boolean, display?: string | null) =>
+  operation('POST /api/v2/computers/{rid}/screen/sessions', {
+    path: { rid },
+    body: display ? { control, display } : { control },
+  });
 
 /** Who may open the screen: off, view or control. Off closes open sessions; view closes the ones in control. */
 export function setScreenMode(rid: string, mode: 'off' | 'view' | 'control') {

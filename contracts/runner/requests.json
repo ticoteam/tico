@@ -2512,6 +2512,29 @@
    "title": "RuntimeReadiness",
    "type": "object"
   },
+  "ScreenDisplay": {
+   "additionalProperties": false,
+   "description": "One active turn's isolated virtual display on a computer (runner-rs/src/screen.rs).",
+   "properties": {
+    "bot": {
+     "maxLength": 128,
+     "minLength": 1,
+     "title": "Bot",
+     "type": "string"
+    },
+    "display": {
+     "pattern": "^:[0-9]{1,5}$",
+     "title": "Display",
+     "type": "string"
+    }
+   },
+   "required": [
+    "display",
+    "bot"
+   ],
+   "title": "ScreenDisplay",
+   "type": "object"
+  },
   "ScreenReadiness": {
    "additionalProperties": false,
    "description": "The computer's screen, when its owner turned it on there (backend/screen.py): its size, or why it cannot run.",
@@ -2519,6 +2542,14 @@
     "available": {
      "title": "Available",
      "type": "boolean"
+    },
+    "displays": {
+     "items": {
+      "$ref": "#/$defs/ScreenDisplay"
+     },
+     "maxItems": 64,
+     "title": "Displays",
+     "type": "array"
     },
     "height": {
      "anyOf": [

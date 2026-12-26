@@ -240,6 +240,8 @@ pub struct Vault {
     pub subscriptions: Vec<crate::model_subscriptions::Delivered>,
     /// The bot's browser proxy, and the OS users this turn lets use it (crate::browser_exit).
     pub browser_exit: Option<crate::browser_exit::Admission>,
+    /// Isolated per-turn Xvfb display and temporary browser profile (crate::screen::TurnDisplay), dropped at turn end.
+    pub turn_display: Option<crate::screen::TurnDisplay>,
     /// The granted tools whose calls go through the Tico tool proxy (backend/tool_proxy.py): for the prompt's line.
     pub tools: Vec<ProxiedTool>,
     /// The MCP servers the turn's grants bring, with no bot.yaml entry (crate::mcp::granted).
@@ -410,6 +412,7 @@ impl Drop for Vault {
         self.relay.take();
         self.model_exit.take();
         self.model_exit_home.take();
+        self.turn_display.take();
         self.remove_files();
         // A turn that ended before its own `finish` (an error, a panic) still lets go of its subscription homes.
         crate::model_subscriptions::finish(&mut self.subscriptions);
@@ -918,10 +921,6 @@ async fn environment_from(
         Some(folder) => env.insert("HUB_BOT_FOLDER".into(), folder),
         None => env.remove("HUB_BOT_FOLDER"),
     };
-    // Headed browsers and computer use draw on the computer's screen, where people can watch (crate::screen).
-    if let Some(display) = crate::screen::display() {
-        env.insert("DISPLAY".into(), display.into());
-    }
     // A bot with a browser exit browses from that computer's internet: Chrome started by name goes through the proxy,
     // and nothing falls back to this computer's own address (crate::browser_exit). A proxy that can't start fails
     // the turn.
@@ -950,6 +949,28 @@ async fn environment_from(
             ),
         );
         env.insert("TICO_BROWSER_PROXY".into(), proxy);
+    }
+    // Give each Linux turn its own isolated virtual display (and private Chrome profile when no browser exit enforces
+    // its own) so concurrent GUI/browser turns never collide; fall back to the shared computer display when unavailable.
+    if let Some(turn_display) = crate::screen::acquire_turn_display(bot).await {
+        env.insert("DISPLAY".into(), turn_display.display().into());
+        if vault.browser_exit.is_none() {
+            if let Some(profile) = turn_display.profile_dir() {
+                let flag = format!("--user-data-dir={}", profile.display());
+                let current = env.get("CHROMIUM_FLAGS").cloned().unwrap_or_default();
+                if !current.contains("--user-data-dir") {
+                    let chromium = if current.is_empty() {
+                        flag
+                    } else {
+                        format!("{current} {flag}")
+                    };
+                    env.insert("CHROMIUM_FLAGS".into(), chromium);
+                }
+            }
+        }
+        vault.turn_display = Some(turn_display);
+    } else if let Some(display) = crate::screen::display() {
+        env.insert("DISPLAY".into(), display.into());
     }
     if crate::sandbox::gvisor() {
         chrome_without_sandbox(&mut env);

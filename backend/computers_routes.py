@@ -112,6 +112,7 @@ def desired_runner_release(request: Request, deps: Injected, kind: str = ""):
         # `kind`: what the runner says it is, before its first report (runner_versions.through).
         wanted = runner_versions.desired_for(c, request.state.identity.runner_id, kind)
     # `screen_v1`: this server takes the capability and `readiness.screen` (an older one refuses the heartbeat).
+    # `screen_displays_v1`: `readiness.screen.displays` may list active per-turn virtual displays (an older one refuses it).
     # `limit_resets_at`: a run's result may say when its usage limit resets (an older one refuses the field).
     # `usage_requests`: a run's usage may carry each model request's tokens (an older one refuses the field).
     # `usage_request_main`: ... and a fourth count marking the bot's own requests (an older one refuses it).
@@ -142,6 +143,7 @@ def desired_runner_release(request: Request, deps: Injected, kind: str = ""):
             "task_files_multipart": True,
             "runner_commit": True,
             "screen_v1": True,
+            "screen_displays_v1": True,
             "limit_resets_at": True,
             "run_failure": True,
             "turn_memory_limit": True,

@@ -27,4 +27,6 @@ prefixes! {
     PLAN_USAGE = "tico-plan-usage-",
     SCREEN = "tico-screen-",
     TRUST = "tico-trust-",
+    TURN_CHROME = "tico-turn-chrome-",
+    TURN_SCREEN = "tico-turn-screen-",
 }

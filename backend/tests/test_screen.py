@@ -100,3 +100,33 @@ def test_turn_on_from_off_at_control_is_the_operators_or_an_admins_and_they_driv
     for mode in ("control", "view"):  # a member, not Ana's computer's operator
         post(api, f"computers/{anas['runner_id']}/screen", {"mode": mode}, token="cara-test", expected=403)
     assert next(m for m in get(api, "operations")["computers"] if m["id"] == anas["runner_id"])["screen"] == "off"
+
+
+def test_screen_session_carries_optional_turn_display_and_lists_active_displays(api):
+    r = runner(api)
+    rid = r["runner_id"]
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "capabilities": ["screen_v1"],
+            "readiness": {
+                "screen": {
+                    "available": True,
+                    "width": 1440,
+                    "height": 900,
+                    "displays": [{"display": ":121", "bot": "ops"}],
+                }
+            },
+        },
+        token=r["token"],
+    )
+    row = next(m for m in get(api, "operations")["computers"] if m["id"] == rid)
+    assert row["screen_displays"] == [{"display": ":121", "bot": "ops"}]
+
+    post(api, f"computers/{rid}/screen/sessions", {"control": False, "display": "bad"}, expected=422)
+    opened = post(api, f"computers/{rid}/screen/sessions", {"control": False, "display": ":121"})
+    assert opened["display"] == ":121"
+    assert get(api, "runners/me/screen/sessions", token=r["token"]) == {
+        "sessions": [{"session_id": opened["session_id"], "control": False, "display": ":121"}]
+    }

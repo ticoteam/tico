@@ -48,6 +48,10 @@ SCHEMAS.update(
                 },
                 "width": {"type": "integer", "description": "The computer's display, in pixels"},
                 "height": "i",
+                "display": {
+                    "type": "string",
+                    "description": "The isolated turn display opened, when a specific turn display was requested",
+                },
             },
             required=["session_id", "control", "ws_path", "width", "height"],
         ),
