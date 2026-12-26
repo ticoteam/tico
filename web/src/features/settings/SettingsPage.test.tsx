@@ -1041,6 +1041,18 @@ describe('Settings › General @s1072', () => {
 describe('Settings › People: joining, left and adds @s1073', () => {
   beforeEach(() => queryClient.setQueryData(accessQuery.queryKey, FULL));
 
+  it('shows that sign-in is off on both the roster row and the open person', async () => {
+    serveFull();
+    show(<People open="p2" />, '/settings/people?open=p2');
+    const row = await screen.findByRole('link', { name: /Ben Sample/ });
+    expect(within(row).getByText('Sign-in off')).toBeTruthy();
+    expect(within(row).queryByText('Invited')).toBeNull();
+    const person = screen.getByRole('group', { name: 'Ben Sample' });
+    expect(within(person).getByText('Sign-in')).toBeTruthy();
+    expect(within(person).getByText('Off')).toBeTruthy();
+    expect(within(person).queryByText('Not yet')).toBeNull();
+  });
+
   it('adds a person, and restores someone who left', async () => {
     serveFull((url, method) => url === '/api/v2/access/humans' && method === 'POST' ? ok({ person: 'p9' }) : undefined);
     show(
@@ -1080,22 +1092,35 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     expect(told.textContent).not.toContain('Invite sent');
   });
 
-  it('adds a person without attempting an invite when invite email is disabled', async () => {
+  it('shows an added person without reloading or sending an invite when invite email is disabled', async () => {
     const view = { ...FULL, invite_email: false };
+    const added = { id: 'p9', name: 'Dee New', email: 'dee@example.test', left: false, owner: false, role: 'member', sign_in: true, can_sign_in: true };
+    let roster = view;
     queryClient.setQueryData(accessQuery.queryKey, view);
     serve((url, method) => {
-      if (url === '/api/v2/access') return ok(view);
-      if (url === '/api/v2/access/humans' && method === 'POST') return ok({ person: 'p9' });
+      if (url === '/api/v2/access') return ok(roster);
+      if (url === '/api/v2/access/humans' && method === 'POST') {
+        roster = { ...view, people: [...view.people, added] };
+        return ok({ person: added.id, email: added.email, name: added.name });
+      }
       if (url === '/api/v2/access/humans/p9/invite')
         return { status: 422, body: { error: { code: 'invite_unavailable', detail: 'Invite email is disabled.' } } };
     });
-    show(<AddPersonButton />, '/settings/people');
+    show(
+      <>
+        <AddPersonButton />
+        <People />
+      </>,
+      '/settings/people',
+    );
+    expect(screen.queryByRole('link', { name: /Dee New/ })).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'Add person' }));
     const dlg = await screen.findByRole('dialog', { name: 'Add a person' });
     fireEvent.change(within(dlg).getByRole('textbox', { name: 'Email' }), { target: { value: 'dee@example.test' } });
     fireEvent.click(within(dlg).getByRole('button', { name: 'Add' }));
     const told = screen.getByRole('region', { name: 'Notifications' });
     expect(await within(told).findByText('Added')).toBeTruthy();
+    expect(await screen.findByRole('link', { name: /Dee New/ })).toBeTruthy();
     expect(sent).toEqual([{ url: '/api/v2/access/humans', method: 'POST', body: { email: 'dee@example.test', name: '' } }]);
   });
 

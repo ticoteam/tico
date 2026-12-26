@@ -271,7 +271,9 @@ export const invite = defineAction({
   // Inviting a member is Tico's too, as on Team (people.invite): setup is an agent's work.
   run: async ({ queryClient }, { email, name }) => {
     const { invite_email } = await queryClient.ensureQueryData(accessQuery);
-    return addPerson(email, name ?? '', invite_email);
+    const added = await addPerson(email, name ?? '', invite_email);
+    void queryClient.invalidateQueries({ queryKey: accessQuery.queryKey });
+    return added;
   },
   did: ({ email }, out) => {
     if (out?.invite === 'sent') return `Invited ${email}`;

@@ -292,7 +292,7 @@ function PersonOpen(props: { p: AccessPerson; mayEdit: boolean; youOwn: boolean;
             (ROLE[p.owner ? 'owner' : p.role] ?? p.role)
           )}
         </Line>
-        <LabelValue label="Signs in">{p.sign_in ? 'Yes' : 'Not yet'}</LabelValue>
+        <LabelValue label="Sign-in">{p.sign_in ? 'On' : 'Off'}</LabelValue>
       </Facts>
       {((mayEdit && !p.owner) || mayHand || myEmail) && (
         <Foot open>
@@ -432,7 +432,7 @@ export function People({ open }: { open?: string }) {
                 <span className="row-title">{p.name}</span>
                 <span className="row-sub">{p.email}</span>
                 <span className="row-cell">{ROLE[p.owner ? 'owner' : p.role] ?? p.role}</span>
-                <span className="row-age">{p.sign_in ? '' : 'Invited'}</span>
+                <span className="row-age">{p.sign_in ? '' : 'Sign-in off'}</span>
               </Link>
             );
             return open === p.id ? (

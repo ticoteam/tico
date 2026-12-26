@@ -1,11 +1,7 @@
 # People and access
 
-Who is on the team, who may sign in and who owns the environment are settings in the app, not
-files on the server. The owner manages them in **Settings > People**; nothing needs a restart.
-
-![People tab with Add and send invite and Add buttons](images/settings-stage1/settings-people-add-and-send-invite.png)
-
-*Synthetic Acme example. Invite sending is simulated to show the button; no email was sent.*
+Owners and admins manage the roster in **Settings > People**. The page shows each person's role and flags
+anyone whose sign-in is off. Roster and access changes take effect without restarting Tico.
 
 ## Roles
 
@@ -15,30 +11,20 @@ everything. The full rules, including per-bot See, Read and Write, are in [permi
 
 ## Settings > People
 
-The page answers three things: how humans get here, who is here, and what each human may do.
-
-Turning off **Can sign in** or removing an allowed domain asks you to confirm first.
-Cancel keeps the current access. Sign-in switches show **Saved** on success; a refused change shows its reason under the control.
-
-- **How humans join.** Pick **Add manually** or **Sync with directory**. There is no separate mode setting: a saved directory
-  source means Sync, none means manual. Going back to manual turns the sync off; the humans it added stay.
-  - **Add manually** is one row: an email and, optionally, a name. The human goes on the roster and the sign-in list at once.
-    Type a domain instead (`partner.com` or `@partner.com`) to let anyone at it sign in.
-  - **Sync with directory** is the source, its status and **Sync now** ([Directory sync](#directory-sync)). The "ask me first"
-    number for humans a sync would mark as left is under **Options**.
-- **Anyone at <domain> can sign in** (owner only). The domain is the owner's own when that is a work address, else the first
-  allowed domain. On means the domain is in `allowed_domains`; off takes it out. Someone not on the roster whose verified sign-in
-  is at an allowed domain or on the allowed list joins as a normal human on first sign-in (audit event `person.joined`).
-- **Also allowed.** Anything else on the allow list (other domains, and addresses of humans not on the roster yet) is shown as
-  chips the owner can remove. Nothing on the list is rewritten on upgrade: entries saved by an earlier release keep working
-  exactly as before. The server still refuses a wildcard inside an address (`a*@example.com`), a malformed address and a public
-  email domain such as gmail.com. Narrowing the list stops new humans; it does not remove anyone on the roster.
-- **Each human** is one row: the role (**Owner** is fixed; the owner switches **Admin** and **Member**), a **Can sign in** switch
-  (see [permissions](permissions.md)), and a ⋯ menu: **Send invite** (see [Invites](#invites)), **Can add bots** and **Can add humans** for a member, **Make owner** and
-  **Mark as left** for the owner, and **Change my sign-in email** on the owner's own row ([below](#change-the-owners-sign-in-email)). Everything saves when it changes. Title and group are kept on the human but edited on
-  their profile, not here.
-- **Mark as left.** They drop off the team chart, their API tokens are revoked, and they can no longer sign in. The model
-  plans they connected are removed, so the bots on them lose that model, and their direct reports move up to their manager.
+- **Add person.** Enter an email address and, optionally, a name. **Add** puts the person on the roster and lets them sign
+  in. Where Tico can send email invites, the button says **Invite** and also sends a sign-in link.
+- **Joining.** Under **Who can join**, the owner can choose **Invited** or **Anyone at** the company domain when one is
+  available. Switching back to **Invited** asks for confirmation. It takes the company domain off the allow list and
+  keeps existing roster entries and other allow-list entries. Someone with an allowed verified email or domain joins
+  the roster on first sign-in (audit event `person.joined`).
+- **People.** Open a person's row to see their sign-in permission and available actions. The owner can change a teammate's
+  role between **Admin** and **Member**, choose **Make owner** for an eligible teammate, or choose **Change email** on
+  their own row. Owners and admins can [send an invite](#invites) where supported. The page shows sign-in permission
+  without a switch or a record of whether the person has signed in. To change it, see [Turn sign-in back on](#turn-sign-in-back-on).
+  Per-person bot creation and coworker adding permissions are managed through the [API](#api).
+- **Remove** (on an active person's row, owner only) marks them as left. They drop off the team chart, their API tokens
+  are revoked, and they can no longer sign in. The model plans they connected are removed, so the bots on them lose
+  that model, and their direct reports move up to their manager.
   The dialog lists all of that before you press it: the plans and the bots on each, the reports and where they go, the open
   tasks and asks that wait on them, their message bot and the groups they lead. Owners and admins (and a bot whose operator
   is one) read the same list with `tico human remove <person> --preview` (or `tico human leaving <person>`) or
@@ -52,8 +38,22 @@ Cancel keeps the current access. Sign-in switches show **Saved** on success; a r
   is
   not history: Remove moves those seats to their manager, or to the owner removing them, and each move is logged. Anyone else stays as left (`Has history; stays as left`). The audit event `person.removed`
   keeps their name and email.
-- **Bot limit per member**: 25 active bots by default. A team still on the old default of 5 is moved to 25 once on upgrade;
+- **Agents a person** under **Joining** sets the active bot limit, 25 by default. A team still on the old default of 5 is moved to 25 once on upgrade;
   a 5 someone set by changing it from another number, and any other number, stays.
+- **Directory sync** (owner only) sets where Tico gets people and shows the latest sync. See [Directory sync](#directory-sync).
+
+## Turn sign-in back on
+
+Someone marked **Sign-in off** stays on the roster. To re-enable sign-in, use the access API while authenticated as the
+company owner. Run `tico api GET access` and find the person's `id` in `people` by checking their email. For someone
+whose `sign_in` is false and `left` is false, run the following command with that ID in place of `PERSON_ID`.
+
+```sh
+tico api POST access/humans/PERSON_ID '{"sign_in":true}'
+```
+
+This updates the existing person and preserves their role. If the person is in **Left**, use **Restore** to bring them back
+to the roster.
 
 ## Sign-in matching
 
@@ -87,8 +87,8 @@ comment, answer, thread, bot and role stays theirs. It is not a transfer, and no
 Cognito, or your OIDC provider) checks who you are, then tells Tico your address. Add the new address, or its Google
 login method, to the Access application's policy. Then check it, one of two ways:
 
-- **Tico would not let the new address in on its own** (it is not under **Also allowed**, and its domain is not one
-  that **Anyone at <domain> can sign in** covers): in a private window, sign in to Tico with the new address. Tico's
+- **Tico would not let the new address in on its own** (neither the address nor its domain is allowed): in a private
+  window, sign in to Tico with the new address. Tico's
   "not on the roster" page means Cloudflare let the address through; that is what you want for now.
 - **Tico would let it in** (a new address at your own company's domain, usually): don't sign in to Tico with it yet.
   That sign-in would join the address as a second person, and Tico then refuses the change because the address
@@ -99,8 +99,8 @@ For the same reason, don't add the new address on this page or to the allow list
 with the new address, first give that person another email nobody uses: ask Agent Ops (you confirm its card), or call
 `POST /api/v2/access/humans/<their id>` with `{"email": ...}`. Then mark them as left and make the change below.
 
-**Then change it.** Signed in with your current address, open **Settings > People**, open the ⋯ menu on your own row
-and pick **Change my sign-in email**. Type the new address twice and confirm. Only the owner sees this, signed in as
+**Then change it.** Signed in with your current address, open your row in **Settings > People** and choose
+**Change email**. Type the new address twice and confirm. Only the owner sees this, signed in as
 themselves: not through an API token, Agent Ops or the Assistant. Behind Cloudflare Access you are signed out at once;
 sign in again with the new address.
 
@@ -162,64 +162,40 @@ editing `api.env` or the file changes nothing. `private_owners` and `routing_per
 
 ## Add a human behind Cloudflare Access
 
-To add a human teammate and let them sign in, open **Settings > People > Add manually**, enter their
-email and save. Also allow that email in your Cloudflare Access policy.
+To add a human teammate and let them sign in, choose **Add person** in **Settings > People**, enter their
+email and press **Add**. Also allow that email in your Cloudflare Access policy.
 
 ### The identity proxy must agree
 
 With `TICO_AUTH_PROXY=cloudflare` (Cloudflare Access) or `aws-alb` (Cognito) the proxy authenticates
 humans before Tico sees them. Adding a human or an allowed domain here does not change that
 policy: also allow the same addresses in the Access policy or the Cognito user pool, or the human is
-stopped before they reach the app. Tico does not change that policy itself; after an add, Settings > People shows one line saying
-so when either proxy is on.
+stopped before they reach the app.
 
 ## Invites
 
-Plain **Add** sends no email. **Add and send invite** (in Settings > People, where this Tico can send invites) adds the
-person and sends the invite in one click; if the invite can't go, the person stays added and their row says why.
-**Send invite** (owners and admins, in a human's ⋯ menu; **Send invite again** once sent) does: the person gets
-"You're invited to Tico" from Tico's own sign-in mail, the same sender as sign-in codes (login@tico.dev), with the address
+**Add** sends no email. **Invite** adds the person and sends the invite in one click. If delivery fails, the person
+stays on the roster and the app reports the failure.
+Owners and admins can also open an eligible person's row and choose **Send invite** or **Send invite again**.
+The person gets "You're invited to Tico" from Tico's own sign-in mail, the same sender as sign-in codes (login@tico.dev), with the address
 to sign in at. Never the company's connected mailbox, and nothing the sender typed goes in it.
 
 Only an install that signs in with Tico accounts can send one (the built-in sign-in, `TICO_AUTH_PROXY=oidc`, whose issuer
 names `tico_invite_endpoint` in its discovery; hosted installs do). The install asks the issuer with its own client id and
 secret (`POST /oauth2/invite`, `backend/invites.py`), so the secret only ever goes to the issuer it already signs in with.
-A rehearsal (`TICO_REHEARSAL=1`) sends no invites: **Send invite** isn't offered and the API refuses with `rehearsal`.
-Anywhere else, and whenever the mail does not go, the page says so in words and nothing is recorded: *This Tico doesn't sign
-in with Tico accounts, so it can't email invites. Tell Dana to sign in at https://... with dana@...*, too many invites to
-that address today (3 a day per address, 50 a day per install), or the mail could not be delivered. A sent invite is
-recorded (`invites` in `GET /api/v2/access`, audit event `person.invited`) and the row says **Invited 2h ago**.
-The time updates while the page stays open and when you return to the tab. Hover over it for the full date.
+A rehearsal (`TICO_REHEARSAL=1`) sends no invites. When invite email is unavailable, the app offers **Add**.
+The server limits invites to 3 a day per address and 50 a day per install. A sent invite is recorded
+(`invites` in `GET /api/v2/access`, audit event `person.invited`), so the opened row offers **Send invite again**.
+That record shows that mail was sent. The People list does not show whether an invite was accepted.
 One click sends at most one email: a repeat of the same request (the page retrying a lost answer) never sends again,
 and if Tico can't tell whether it went, it says so instead of sending; clicking again sends a new one.
-
-### Create a password for a new teammate
-
-Owners and admins can create a Tico account for someone who has no account yet.
-**Create password** appears only when your Tico account sign-in service supports it, and never in a rehearsal.
-
-1. Open **Settings > People**.
-2. Find the teammate's row, such as Casey at `casey@example.invalid`. They need an email address and **Can sign in** enabled.
-3. Open their ⋯ menu and choose **Create password**.
-4. In **Account created**, press **Copy** to copy the email and password, then share them privately with Casey.
-5. Press **Done** to close the dialog.
-
-![Synthetic Account created dialog showing a fictional email address, a DEMO-ONLY password, Copy, and Done.](images/people-account-created.png)
-
-*Synthetic example. The email and password are fictional; no account was created.*
-
-Casey can sign in to this Tico with that email and password. The password appears once; Tico keeps no copy to show again.
-Casey chooses **Forgot password?** on the sign-in page to prove the email address and set their own password.
-Until then, the account signs in only at this install.
-
-If the dialog closes or the answer is lost, ask Casey to use **Forgot password?**; repeating the same request cannot reveal the password again.
-If Casey already has a Tico account, use **Send invite** instead. A daily account limit means trying again tomorrow.
-If **Create password** is absent, use **Send invite** where offered, or your sign-in provider's own accounts.
 
 ## API
 
 `POST /api/v2/access/humans/{id}/invite` (owners and admins) sends an invite ([above](#invites)); `POST /api/v2/access/humans/{id}/password` (owners and admins)
-makes the account and answers its password once.
+makes a Tico account for a teammate with an email address and sign-in allowed, where supported and outside rehearsal.
+It returns the password once. The account signs in only at this install until the teammate uses **Forgot password?**
+to verify their address and set their own password. If the password is lost, the teammate can use the same reset flow.
 The sign-in issuer advertises `tico_accounts_endpoint` in discovery (`POST /oauth2/accounts`);
 Tico uses the same client ID and secret as sign-in. The password stays out of the request cache, events, logs, and notifications.
 The audit event `person.account_created` records only that the account was made.
@@ -234,7 +210,7 @@ uses `POST /api/v2/humans/{id}` with `left: true` (owner only); removing a left 
 ## Directory sync
 
 Instead of adding humans one by one, the owner can sync them from the team's directory:
-**Settings > People > Sync with directory**. Pick one source: Google Workspace or Microsoft Entra ID
+**Settings > People > Directory sync**. Pick one source under **People from**: Google Workspace or Microsoft Entra ID
 (Tico reads the directory on a schedule) or SCIM (your identity provider pushes changes).
 
 Everyone a sync adds joins the roster and **can sign in**, so scope it (group, organizational unit,
@@ -248,7 +224,7 @@ domain) to the humans who should use Tico.
 - Updates those fields for humans a sync created. The directory wins over hand edits to them.
 - **Leavers are marked left, never deleted.** A suspended or archived Google user, a disabled Entra
   user, or (for a pull) someone who is no longer in scope is marked left: off the chart, API tokens
-  and sessions ended, exactly as **Mark as left** does. If the directory turns them back on, a sync
+  and sessions ended, exactly as **Remove** on an active person's row does. If the directory turns them back on, a sync
   restores them, unless you marked them left by hand.
 - **Never removes a human you added by hand**, and only fills blank fields on them (a title, a
   manager). Someone created by another source is treated the same way.
@@ -257,8 +233,8 @@ domain) to the humans who should use Tico.
 
 ### Preview, confirmation and the interval
 
-Every pull starts as a dry run: **Sync now** shows what would be added, updated, restored and
-marked left, and what is protected or skipped. Nothing changes until you press **Apply**. You must
+Every manual pull starts as a dry run. **Sync now** shows counts for people who would join, change, return or
+leave, and lists the emails of people who would leave. Nothing changes until you press **Apply**. You must
 tick a confirmation for the **first** sync, and for any sync that would mark **more than N humans as
 left** (N is the "ask me first" number, default 10). The confirmation is for that exact list: if
 the directory changes before you apply, Tico asks you to review again.
@@ -304,8 +280,9 @@ users.)
 4. Choose who Tico acts as. A dedicated admin user with a custom role limited to reading users
    (and groups) is better than a super admin: **Account > Admin roles > Create new role**, under
    Admin API privileges tick **Users > Read** (and **Groups > Read**), then assign it to that user.
-5. In Tico: Source **Google Workspace**, paste the JSON key, enter that admin's email, and set the
-   filter, then **Save** and **Sync now**. The key is stored encrypted and is never shown again.
+5. In Tico, choose **Google Workspace** under **People from**, paste the JSON key, and enter that admin's email.
+   Choose **Save key**, then **Sync now**. Set filters through the [directory API](#api-1).
+   The key is stored encrypted and is never shown again.
 
 Filter: **groups** are group email addresses (direct and nested user members),
 **organizational units** are paths like `/Sales` (sub-units are included), **domains** limit by
@@ -325,8 +302,8 @@ flow, and `GET /groups/{id}/members/microsoft.graph.user` for a group filter.
 3. **API permissions > Add a permission > Microsoft Graph > Application permissions**, add
    **User.Read.All**, and **GroupMember.Read.All** only if you will filter by group. Then **Grant
    admin consent for your organization.**
-4. In Tico: Source **Microsoft Entra ID**, enter the tenant, client ID and secret, set the filter,
-   **Save**, **Sync now.**
+4. In Tico, choose **Microsoft Entra ID** under **People from**. Enter the tenant, client ID and secret,
+   then choose **Save key** and **Sync now**. Set filters through the [directory API](#api-1).
 
 Filter: **groups** are group object IDs (direct user members only; nested groups are not
 expanded), **domains** limit by email domain. Disabled accounts (`accountEnabled: false`) are
@@ -336,7 +313,7 @@ note the date and create a new one before then.
 
 ### SCIM (Okta, Microsoft Entra provisioning, JumpCloud)
 
-Select **SCIM**, **Create token** (shown once), and give the identity provider the **Base URL**
+Select **SCIM**, choose **Make token** (shown once), and give the identity provider the **Address**
 (`https://your-tico/scim/v2`) and the token as a bearer token. Tico implements SCIM 2.0 `Users`
 (create, get, list with `filter=userName eq "..."`, `startIndex`/`count`, replace, patch,
 delete), plus `ServiceProviderConfig`, `ResourceTypes` and `Schemas`. `Groups` is answered with an
@@ -378,4 +355,4 @@ encrypted credential per source (`directory_credentials`, sealed with the same k
 App private key) and the last sync result are stored with the other access records.
 
 On a local install, only the owner can sign in with the local token. Adding a human sends no email.
-Sign-in access switches record who will have access once [a domain and sign-in are configured](install.md#add-a-domain-and-sign-in-later).
+The roster records who will have access once [a domain and sign-in are configured](install.md#add-a-domain-and-sign-in-later).
