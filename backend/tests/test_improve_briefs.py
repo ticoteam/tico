@@ -401,7 +401,8 @@ def test_a_snoozed_editor_is_continued_and_one_still_at_work_is_left_alone(api):
         H.task_snooze(c, "bot:loop-agent", editor, "Waiting for a line", H.shift(H.now(), days=6))
     assert run_step(api)["details"]["editor_continued"] is True
     with api.app.state.store.read() as c:
-        assert not H.task(c, editor).get("snooze")
+        ended = c.execute("SELECT ended_at IS NOT NULL FROM snoozes WHERE task_id=?", (editor,)).fetchall()
+        assert [e[0] for e in ended] == [1]
         queued = c.execute(
             "SELECT COUNT(*) FROM jobs j JOIN messages m ON m.id=j.message_id WHERE m.wake_key LIKE ? "
             "AND j.state='queued'",
