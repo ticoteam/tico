@@ -742,7 +742,9 @@ test('settings: change member permissions, computer turns and an agent fallback 
   const fallback = page.getByRole('combobox', { name: 'Fallback model', exact: true });
   await fits(target(page, 'setting:fallback-model'));
   await choose('Fallback model', 'Choose a model');
-  const picker = page.getByRole('dialog', { name: 'Fallback model' });
+  // The closing choice sheet has the same accessible name as the model picker.
+  const picker = page.getByRole('dialog', { name: 'Fallback model', exact: true })
+    .filter({ has: page.getByRole('button', { name: 'Apply', exact: true }) });
   await fits(picker);
   const firstModel = picker.getByRole('radio').first();
   await expect(firstModel).toBeVisible();
