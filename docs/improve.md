@@ -105,15 +105,16 @@ blocks the pair (`0 a day`) holds.
 
 While the approver is out of reach:
 
-- `tico improve brief` is refused with the reason (`reach_closed`, `reach_line` or `reach_cap`) and writes nothing: no
-  ask, no brief, no dropped item. The Loop Agent snoozes the task.
+- `tico improve brief` is refused with the reason (`reach_closed`, `reach_line` or `reach_cap`) and writes no ask, no
+  brief and no dropped item. Tico remembers only that this editor task was refused. The Loop Agent snoozes the task.
 - The daily step files no new editor task. Its line in Maintenance's Runs says why, and says when an editor task that
   is still open holds the week. It never carries the task's id or title, a pool item or a brief.
 
 To recover, someone who may change the Loop Agent's Reach adds a line from it to the approver. The next daily step, or
-`tico maintenance run --step improve`, wakes the Loop Agent on the editor task already open, with the pool as it is
-now; do not close that task or file another. An open editor task that has held a whole week for any other reason is
-woken the same way, unless a run or a wake of its own is under way. That counts as the week's pass.
+`tico maintenance run --step improve`, wakes the Loop Agent on the editor task already open, with the pool as it is now,
+even when Reach was corrected before any daily step saw the refusal; do not close that task or file another. An open
+editor task that has held a whole week for any other reason is woken the same way, unless a run or a wake of its own is
+under way. That counts as the week's pass.
 
 ## API, CLI and MCP
 

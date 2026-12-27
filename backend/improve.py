@@ -1564,8 +1564,8 @@ def run_editor(c: Any, now: str) -> EditorStep:
         return EditorStep(held="open", why=STILL_OPEN) if is_open and due else EditorStep()
     refused = approver_refusal(c)
     if refused:
-        if is_open and not last.get("held"):
-            _keep_editor(c, {**last, "held": True})
+        if is_open:
+            hold_editor(c, last["task_id"])
         lead = STILL_OPEN if is_open else "No editor task was filed"
         return EditorStep(held=refused.code, why=f"{lead}. {_held_words(refused.code)}")
     if is_open:
@@ -1603,6 +1603,14 @@ def _keep_editor(c: Any, value: dict[str, Any]) -> None:
         "INSERT INTO registry_metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (EDITOR_KEY, _json(value)),
     )
+
+
+def hold_editor(c: Any, task_id: str) -> None:
+    """Remember that the approver was out of reach for the current editor task, so the next daily step continues it
+    even when Reach was corrected before that step saw it. Any other task (a brief's own, an older editor) is not it."""
+    last = editor(c)
+    if last.get("task_id") == task_id and not last.get("held"):
+        _keep_editor(c, {**last, "held": True})
 
 
 def _continue_editor(c: Any, task_id: str, now: str) -> bool:
@@ -2076,7 +2084,13 @@ def improve_decide(request: Request, item_id: str, body: Decide, deps: Injected)
 def improve_brief(request: Request, body: Briefs, deps: Injected):
     """At most three briefs wait at once; a refused one refuses the whole answer."""
     who = request.state.identity
-    return deps.mutate(request, body, lambda c: brief(c, who, body))
+    try:
+        return deps.mutate(request, body, lambda c: brief(c, who, body))
+    except Problem as refused:
+        if refused.code in HELD:  # the answer was rolled back, so what it met is written on its own
+            with deps.store.transaction() as c:
+                hold_editor(c, body.task_id)
+        raise
 
 
 @router.post(

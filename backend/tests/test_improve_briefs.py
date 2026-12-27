@@ -328,6 +328,16 @@ def editor_wakes(api, editor):
         return len(X.wakes(c, editor, "bot:loop-agent"))
 
 
+def queued_runs(api, editor):
+    """Runs waiting to start on the editor task: a wake that replaced another's leaves one."""
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT COUNT(*) FROM jobs j JOIN messages m ON m.id=j.message_id WHERE m.wake_key LIKE ? "
+            "AND j.state='queued'",
+            (editor + ":%",),
+        ).fetchone()[0]
+
+
 def its_run_ended(api, editor):
     with api.app.state.store.transaction() as c:
         X.ran(c, editor, "bot:loop-agent")
@@ -388,6 +398,46 @@ def test_an_editor_that_cannot_reach_the_approver_says_why_and_continues_once_a_
     assert row(api, made["id"])["status"] == "approved" and statuses(api)[a] == "applied"
 
 
+def test_a_refused_editor_is_continued_when_reach_was_corrected_before_the_next_daily_step(api, monkeypatch):
+    """The refusal itself is remembered: no daily step ran while the approver was out of reach."""
+    a, b = pool(api, [consider("Hire a closer"), consider("Hire a packer")])
+    editor = editor_task(api)
+    its_run_ended(api, editor)
+    far_from_ana(api, monkeypatch)
+    before = asks(api)
+    key = headers(LOOP, "same-key")
+    body = {"task_id": editor, "briefs": [brief("Closing", a)], "drop": [{"id": b, "reason": "Stale."}]}
+    assert api.post("/api/v2/improve/briefs", json=body, headers=key).json()["error"]["code"] == "reach_closed"
+    assert asks(api) == before and statuses(api) == {a: "pending", b: "pending"}
+    with api.app.state.store.transaction() as c:
+        H.task_snooze(c, "bot:loop-agent", editor, "Waiting for a line", H.shift(H.now(), days=6))
+    reach_line(api)
+
+    assert queued_runs(api, editor) == 0
+    out = run_step(api)
+    assert out["details"]["editor_continued"] is True and out["details"]["editor"] is None, out
+    assert queued_runs(api, editor) == 1
+    its_run_ended(api, editor)
+    assert run_step(api)["details"]["editor_continued"] is False
+    assert queued_runs(api, editor) == 0 and editors(api) == [editor]  # woken once
+
+    r = api.post("/api/v2/improve/briefs", json=body, headers=key)  # a retry of the refused answer is a new try
+    assert r.status_code == 200, r.text
+    assert asks(api) == (1, before[1] + 1) and row(api, r.json()["briefs"][0]["id"])["asked_to"] == "human:ana"
+
+
+def test_a_refused_revision_of_a_brief_does_not_wake_the_editor(api, monkeypatch):
+    a, _ = pool(api, [consider("Hire a closer"), consider("Hire a packer")])
+    editor = editor_task(api)
+    first = answer(api, editor, [brief("Closing", a)])["briefs"][0]
+    its_run_ended(api, editor)
+    send_back(api, first["requirement_id"], note="Say why it matters.")
+    far_from_ana(api, monkeypatch)
+    assert answer(api, first["task_id"], [brief("Closing", a)], expected=409)["error"]["code"] == "reach_closed"
+    reach_line(api)
+    assert run_step(api)["details"]["editor_continued"] is False and queued_runs(api, editor) == 0
+
+
 def test_a_snoozed_editor_is_continued_and_one_still_at_work_is_left_alone(api):
     pool(api, [consider("Hire a closer")])
     editor = editor_task(api)
@@ -403,12 +453,7 @@ def test_a_snoozed_editor_is_continued_and_one_still_at_work_is_left_alone(api):
     with api.app.state.store.read() as c:
         ended = c.execute("SELECT ended_at IS NOT NULL FROM snoozes WHERE task_id=?", (editor,)).fetchall()
         assert [e[0] for e in ended] == [1]
-        queued = c.execute(
-            "SELECT COUNT(*) FROM jobs j JOIN messages m ON m.id=j.message_id WHERE m.wake_key LIKE ? "
-            "AND j.state='queued'",
-            (editor + ":%",),
-        ).fetchone()[0]
-    assert queued == 1 and editors(api) == [editor]
+    assert queued_runs(api, editor) == 1 and editors(api) == [editor]
 
 
 def test_an_editor_that_got_through_by_itself_is_the_weeks_pass(api, monkeypatch):
