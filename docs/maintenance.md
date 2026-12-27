@@ -33,7 +33,7 @@ In order:
 
 Suggest waits at least 24 hours between successful fetches, measured from the request time. A skip inside that window keeps its daily attempt for a later run that day.
 
-Improve files no Loop Agent task while the month's spend is at the cap below, while the Loop Agent is not set up, or for a scope whose last task is still open; its unused-rule pass and brief expiry run anyway.
+Improve files no Loop Agent task while the month's spend is at the cap below, while the Loop Agent is not set up, or for a scope whose last task is still open; its unused-rule pass and brief expiry run anyway. When the weekly task waits on an open one, or on [Reach](improve.md#when-the-approver-is-out-of-reach), the step's reason says so.
 
 Update skips before 05:00 company time without using up its cadence, so it can build the day's queue on a later run.
 

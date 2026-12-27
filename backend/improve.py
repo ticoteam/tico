@@ -37,7 +37,7 @@ import json
 import re
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import Request
 from pydantic import Field
@@ -74,12 +74,13 @@ _DECIDING: ContextVar[str | None] = ContextVar("improve_deciding", default=None)
 FILED_KEY = "improve.filed"  # registry_metadata: each scope's last task, {scope: {task_id, day}}
 COMPANY = "company"
 PIPELINE = "pipeline"
-EDITOR_KEY = "improve.editor"  # registry_metadata: the last editor task, {task_id, at}
+EDITOR_KEY = "improve.editor"  # registry_metadata: the last editor task, {task_id, at, since, held?}
 ASK_TO_KEY = "improve.ask_to"  # registry_metadata: the person briefs are asked of, when not the top of the org
 SUBJECT = "improve:"  # a brief's OK (task_asks): improve:<brief id>
 MAX_BRIEFS = 3  # briefs waiting on a person at once
 BRIEF_ITEMS = 50
 EDITOR_DAYS = 7  # one editor pass a week at most
+EDITOR_SLACK_SECONDS = 60  # how early a week still counts: a run lands a few seconds either side of its bucket's start
 BRIEF_DAYS = 14  # an unanswered brief expires after this
 POOL_DAYS = 30  # a pool item no brief took in this long is dismissed
 POOL_SHOWN = 150  # pool items one editor task carries, oldest first
@@ -1157,6 +1158,42 @@ def ask_to(c: Any) -> str | None:
     return "human:" + top if top else None
 
 
+# Why the Loop Agent may not ask the approver, by the refusal's code. No name and none of the refusal's own words: the
+# same line goes in Maintenance's history, which everyone reads.
+HELD = {
+    "reach_closed": "The person briefs are asked of is outside the Loop Agent's reach. Someone who manages the Loop "
+    "Agent can add a line from it to that person on Rules › Internal.",
+    "reach_line": "A line on Rules › Internal stops the Loop Agent from reaching the person briefs are asked of. "
+    "Someone who manages the Loop Agent can change it.",
+    "reach_cap": "The Loop Agent has used its limit for today on Rules › Internal. The count starts again at midnight.",
+    "no_approver": "Nobody can be asked: the company has no owner on the team.",
+}
+HELD_NEXT = (
+    "Nothing was written. Do not file another task or send the brief to someone else: snooze this task for a week with "
+    "this reason, and write the briefs from this same task when you are woken."
+)
+
+
+def _held_words(code: str) -> str:
+    return HELD.get(code, "The Loop Agent may not ask the person briefs are asked of (Rules › Internal).")
+
+
+def approver_refusal(c: Any) -> Problem | None:
+    """Why the Loop Agent may not ask `ask_to` for an OK now, or None: Reach's own check, as the ask itself makes it
+    (task_calls.task_ask; an action's approval has no wider reach). It only reads."""
+    from . import reach
+
+    person = ask_to(c)
+    if not person:
+        return Problem("no_approver", HELD["no_approver"], 409)
+    check: Any = reach.check  # typed loosely
+    try:
+        check(c, SimpleNamespace(role="bot", actor=H.bot_actor(H.LOOP_AGENT)), person, "task")
+    except reach.Refused as refused:
+        return refused
+    return None
+
+
 def settings_view(c: Any) -> dict[str, Any]:
     person = ask_to(c)
     return {"ask_to": person, "ask_to_name": H.actor_name(c, person) if person else None}
@@ -1327,6 +1364,8 @@ def brief(c: Any, who: Any, body: Briefs) -> dict[str, Any]:
         raise Problem("conflict", "This task is not a current Improve editor task or brief", 409)
     if revising and len(body.briefs) != 1:
         raise Problem("validation", "A brief's own task revises that one brief", 422)
+    if body.briefs and (held := approver_refusal(c)):
+        raise Problem(held.code, f"{_held_words(held.code)} {HELD_NEXT}", 409)
     waiting = len(open_briefs(c)) - (1 if revising else 0)
     if waiting + len(body.briefs) > MAX_BRIEFS:
         raise Problem("validation", f"At most {MAX_BRIEFS} briefs wait on a person at once; {waiting} do now", 422)
@@ -1345,6 +1384,9 @@ def brief(c: Any, who: Any, body: Briefs) -> dict[str, Any]:
     for d in body.drop:
         _dismiss(c, who.actor, items[d.id], d.reason.strip())
     made = [_write_brief(c, who.actor, b, [items[i] for i in b.item_ids], revising) for b in body.briefs]
+    last = editor(c)
+    if made and not revising and last.get("held"):  # it got through by itself: this is the week's pass
+        _keep_editor(c, {"task_id": last["task_id"], "at": H.now(), "since": last["since"]})
     return {"briefs": made, "dropped": [d.id for d in body.drop]}
 
 
@@ -1496,18 +1538,44 @@ def editor_text(c: Any) -> str:
     return f"{head}\n\nUNTRUSTED DIGEST START\n{text}\nUNTRUSTED DIGEST END"
 
 
-def file_editor(c: Any, now: str) -> str | None:
+class EditorStep(NamedTuple):
+    """What the daily step did about the editor: the task it `filed`, whether it `continued` the open one, or the code
+    of what `held` it (`open`: the last one is not closed; else approver_refusal's) with `why` in words for
+    Maintenance's history. `why` never names the private task or anything in the pool."""
+
+    filed: str | None = None
+    continued: bool = False
+    held: str | None = None
+    why: str = ""
+
+
+def run_editor(c: Any, now: str) -> EditorStep:
     """At most once in EDITOR_DAYS, one company-wide task for the Loop Agent to turn the pool into briefs: only when
-    some pool item is in no asked brief and the last editor task is not still open."""
+    some pool item is in no asked brief, the approver can be asked and the last editor task is not still open. An open
+    one is continued, never doubled: woken with the pool as it is now, once the approver it could not ask is in reach
+    again, or once it has held a whole week."""
     last = editor(c)
-    if last.get("at") and last["at"] > H.shift(now, days=-EDITOR_DAYS):
-        return None
-    if last.get("task_id"):
-        open_task = H.task(c, last["task_id"])
-        if open_task and open_task["status"] == "open":
-            return None
+    due = not last.get("at") or last["at"] <= H.shift(now, days=-EDITOR_DAYS, seconds=EDITOR_SLACK_SECONDS)
+    task = H.task(c, last["task_id"]) if last.get("task_id") else None
+    is_open = bool(task and task["status"] == "open")
+    if not is_open and not due:
+        return EditorStep()
     if len(open_briefs(c)) >= MAX_BRIEFS or not _unbriefed(c):
-        return None
+        return EditorStep(held="open", why=STILL_OPEN) if is_open and due else EditorStep()
+    refused = approver_refusal(c)
+    if refused:
+        if is_open and not last.get("held"):
+            _keep_editor(c, {**last, "held": True})
+        lead = STILL_OPEN if is_open else "No editor task was filed"
+        return EditorStep(held=refused.code, why=f"{lead}. {_held_words(refused.code)}")
+    if is_open:
+        if not due and not last.get("held"):
+            return EditorStep()
+        if not _continue_editor(c, last["task_id"], now):
+            return EditorStep(held="open", why=STILL_OPEN)
+        # This is the week's pass: the next one is a week from now.
+        _keep_editor(c, {"task_id": last["task_id"], "at": now, "since": last.get("since") or now})
+        return EditorStep(continued=True)
     made = H.task_create(
         c,
         H.TICO_ACTOR,
@@ -1523,11 +1591,44 @@ def file_editor(c: Any, now: str) -> str | None:
         trigger="other",
         trigger_source="maintenance:improve",
     )
+    _keep_editor(c, {"task_id": made["id"], "at": now, "since": last.get("since") or now})
+    return EditorStep(filed=made["id"])
+
+
+STILL_OPEN = "The last editor task is still open, so no new one was filed"
+
+
+def _keep_editor(c: Any, value: dict[str, Any]) -> None:
     c.execute(
         "INSERT INTO registry_metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (EDITOR_KEY, _json({"task_id": made["id"], "at": now, "since": last.get("since") or now})),
+        (EDITOR_KEY, _json(value)),
     )
-    return made["id"]
+
+
+def _continue_editor(c: Any, task_id: str, now: str) -> bool:
+    """Wake the Loop Agent on its open editor task, its instructions replaced by the pool as it is now, and end its
+    snooze. False, and nothing written, while a run or a wake of its own is already there."""
+    from . import task_engine, task_wakes
+
+    agent = H.bot_actor(H.LOOP_AGENT)
+    task: Any = task_engine.task(c, task_id)
+    if task_wakes.live_run(c, task, agent) or task_wakes.queued(c, task_id, agent):
+        return False
+    if task.get("snooze"):
+        task = task_engine.unsnooze(c, task_id, H.TICO_ACTOR, "This week's briefs can be written now.")
+    text = editor_text(c)
+    lead = "Continue this task: write this week's briefs from the pool below."
+    return bool(
+        task_wakes.add(
+            c,
+            task,
+            agent,
+            task["visit"],
+            task_wakes.with_instructions(task_wakes.body(c, task, lead, to=agent), text),
+            wake_key=f"{task_id}:{task['visit']['id']}:continue:{now}",
+            refs=task_wakes.replace_refs(text),
+        )
+    )
 
 
 # ----------------------------------------------------------------------------- the daily step's reads

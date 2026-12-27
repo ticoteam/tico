@@ -46,6 +46,10 @@ an item that is stale (its sources are done and the problem is gone) or a duplic
 in plain words for a busy owner: what keeps going wrong and what the changes do about it, never ids or JSON. Leave an
 item in the pool when it is not yet worth a brief. Never brief again what a declined or expired brief carried.
 
+When the command is refused because the person briefs are asked of is out of your reach, nothing was written. Snooze the
+task for a week with that reason. Do not ask someone else, file another task or close this one: Tico wakes you on it
+once you may reach them, and you write the briefs then.
+
 ## A brief sent back
 A person sent the brief back with a note. Revise it from its own task with `tico improve brief --task <that task's id>
 --file <path>` and exactly one brief (the same items or fewer, reworded as the note asks), or, when the note says no,
