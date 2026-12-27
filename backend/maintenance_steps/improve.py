@@ -1,5 +1,5 @@
 """Improve (docs/improve.md): once a day, the unused-rule pre-pass, briefs nobody answered expired, one Loop Agent task
-per scope with activity, and at most once a week the editor task that turns the pool into briefs.
+per scope with activity, and at most once a week the editor task that turns the pool into briefs, or why it waits.
 
 The pre-pass and expiry are SQL only and always run. The Loop Agent's tasks wait while the month's judge spend is at its
 cap, while the Loop Agent is not set up, and for a scope whose last task is still open. The step's own cost is
@@ -59,14 +59,22 @@ def run(c, ctx):
         if task_id:
             filed.append(task_id)
     with store.transaction() as tx:
-        editor = improve.file_editor(tx, now)
+        editor = improve.run_editor(tx, now)
     details["tasks"] = filed
-    details["editor"] = editor
-    woke = len(filed) + (1 if editor else 0)
+    details["editor"] = editor.filed
+    details["editor_continued"] = editor.continued
+    details["editor_hold"] = editor.held
+    woke = len(filed) + (1 if editor.filed or editor.continued else 0)
     if woke:
-        reason = f"{counted(len(filed), 'Loop Agent task')} filed" + (", and this week's editor task" if editor else "")
+        reason = f"{counted(len(filed), 'Loop Agent task')} filed"
+        if editor.filed:
+            reason += ", and this week's editor task"
+        elif editor.continued:
+            reason += ", and the open editor task continued"
     elif not scopes:
         reason = "No shared activity since the last run"
     else:
         reason = "Each scope already has its task"
+    if editor.why:
+        reason += ". " + editor.why
     return _result("ran", reason, len(scopes), found + woke, woke=woke, details=details)

@@ -650,7 +650,9 @@ release that made it so, older clients keep working: `follow` on create is accep
 A new task is readable by the company's people and bots. Reading does not give the right to change it.
 
 Turn on **Private** to limit reads to the requester, the owner, a person assignee, its readers and the managers of any
-bot on it (not of an agent assignee). The human requester can make it company-visible again. For a bot's request,
+bot on it (not of an agent assignee). Access through the org chart is only for people acting directly, signed in as
+themselves: a bot that manages another bot does not read its private tasks, nor does an agent acting for a person gain
+them this way. The human requester can make it company-visible again. For a bot's request,
 a company Owner or Admin who can already read the task can do this directly. Tasks in private pipelines stay private.
 Reassigning a private task takes access from the old owner unless they still read it through another role or the reader
 list. When the assigner can manage readers, the assigned bot goes on that list at creation or handoff. Bots that hold

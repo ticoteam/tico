@@ -4,9 +4,12 @@ is revised or declined, and an unanswered brief expires.
 
 The org (backend/tests/helpers/org_rules.py): Ana owns the company, Ben is an admin, Cara a plain member, Ops a bot."""
 
+import json
+
 from backend import improve, task_wakes
 from backend.auth import Identity
 from backend.store import H
+from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, give_ok, headers, post, send_back
 from backend.tests.helpers.improve import LOOP, consider, decide, propose, run_step, scope_task, setup, task
 
@@ -292,3 +295,195 @@ def test_a_long_pool_never_pushes_the_history_out(api):
             )
     items = get(api, "improve")["items"]
     assert len(items) == improve.SHOWN_ITEMS and items[0]["id"] == a
+
+
+def far_from_ana(api, monkeypatch):
+    """The shipped reach default, with the Loop Agent reporting to a bot: Ana, whom briefs are asked of, is not near."""
+    monkeypatch.delenv("TICO_REACH_DEFAULT", raising=False)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='bot:botops' WHERE bot=?", (H.LOOP_AGENT,))
+
+
+def reach_line(api, **more):
+    line = {"sender": "bot:loop-agent", "receiver": "human:ana", **more}
+    return post(api, "reach/lines", line, token="ana-test")["line"]["id"]
+
+
+def editors(api):
+    with api.app.state.store.read() as c:
+        return [r[0] for r in c.execute("SELECT id FROM tasks WHERE title=?", ("Improve: this week's briefs",))]
+
+
+def asks(api):
+    """How many requests for a brief's OK were written, and how many tasks there are."""
+    with api.app.state.store.read() as c:
+        return (
+            c.execute("SELECT COUNT(*) FROM ok_grants WHERE subject LIKE 'improve:%'").fetchone()[0],
+            c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0],
+        )
+
+
+def editor_wakes(api, editor):
+    with api.app.state.store.read() as c:
+        return len(X.wakes(c, editor, "bot:loop-agent"))
+
+
+def queued_runs(api, editor):
+    """Runs waiting to start on the editor task: a wake that replaced another's leaves one."""
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT COUNT(*) FROM jobs j JOIN messages m ON m.id=j.message_id WHERE m.wake_key LIKE ? "
+            "AND j.state='queued'",
+            (editor + ":%",),
+        ).fetchone()[0]
+
+
+def its_run_ended(api, editor):
+    with api.app.state.store.transaction() as c:
+        X.ran(c, editor, "bot:loop-agent")
+
+
+def last_editor_at(api, at, close=False):
+    with api.app.state.store.transaction() as c:
+        last = improve.editor(c)
+        if close:
+            H.task_close(c, "bot:loop-agent", last["task_id"], "Done", H.task(c, last["task_id"])["version"])
+        value = improve._json({**last, "at": at})
+        c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (value, improve.EDITOR_KEY))
+
+
+def test_an_editor_that_cannot_reach_the_approver_says_why_and_continues_once_a_line_allows_it(api, monkeypatch):
+    a, b = pool(api, [consider("Hire a closer"), consider("Hire a packer")])
+    editor = editor_task(api)
+    its_run_ended(api, editor)
+    far_from_ana(api, monkeypatch)
+    before = asks(api)
+
+    said = answer(api, editor, [brief("Closing", a)], [{"id": b, "reason": "Stale."}], expected=409)["error"]
+    assert said["code"] == "reach_closed" and "Rules › Internal" in said["detail"] and "same task" in said["detail"]
+    assert asks(api) == before and before[0] == 0
+    assert statuses(api) == {a: "pending", b: "pending"}  # nothing is written, the drops included
+
+    last_editor_at(api, H.shift(H.now(), days=-8))  # the next week is due, and this editor still holds it
+    wakes = editor_wakes(api, editor)
+    out = run_step(api)
+    assert out["details"]["editor"] is None and out["details"]["editor_hold"] == "reach_closed"
+    assert "still open" in out["reason"] and "Rules › Internal" in out["reason"]
+    for private in ("Hire a", "Closing", "Improve: this week's briefs", editor):
+        assert private not in json.dumps(out)
+
+    blocked = reach_line(api, per_day=0)  # an explicit block holds it as firmly
+    assert answer(api, editor, [brief("Closing", a)], expected=409)["error"]["code"] == "reach_line"
+    assert run_step(api)["details"]["editor_hold"] == "reach_line"
+    assert editor_wakes(api, editor) == wakes and asks(api) == before
+    assert api.delete(f"/api/v2/reach/lines/{blocked}", headers=headers("ana-test", "unblock")).status_code == 200
+
+    reach_line(api)
+    out = run_step(api)
+    assert out["details"]["editor_continued"] is True and out["details"]["editor"] is None, out
+    assert editor_wakes(api, editor) == wakes + 1 and editors(api) == [editor]
+    with api.app.state.store.read() as c:
+        assert (task_wakes.instructions(c, editor) or "").count(a) == 1  # the pool as it is now, once
+    its_run_ended(api, editor)
+    run_step(api)
+    assert editor_wakes(api, editor) == wakes + 1 and editors(api) == [editor]  # continued once
+
+    made = answer(api, editor, [brief("Closing", a)])["briefs"][0]
+    answer(api, editor, [brief("Closing", a)], expected=422)
+    assert asks(api) == (1, before[1] + 1)
+    with api.app.state.store.read() as c:
+        ok = c.execute("SELECT * FROM ok_grants WHERE requirement_id=?", (made["requirement_id"],)).fetchone()
+    assert ok["asked_of_id"] == "human:ana" and ok["subject"] == f"improve:{made['id']}"
+    give_ok(api, made["requirement_id"])
+    assert row(api, made["id"])["status"] == "approved" and statuses(api)[a] == "applied"
+
+
+def test_a_refused_editor_is_continued_when_reach_was_corrected_before_the_next_daily_step(api, monkeypatch):
+    """The refusal itself is remembered: no daily step ran while the approver was out of reach."""
+    a, b = pool(api, [consider("Hire a closer"), consider("Hire a packer")])
+    editor = editor_task(api)
+    its_run_ended(api, editor)
+    far_from_ana(api, monkeypatch)
+    before = asks(api)
+    key = headers(LOOP, "same-key")
+    body = {"task_id": editor, "briefs": [brief("Closing", a)], "drop": [{"id": b, "reason": "Stale."}]}
+    assert api.post("/api/v2/improve/briefs", json=body, headers=key).json()["error"]["code"] == "reach_closed"
+    assert asks(api) == before and statuses(api) == {a: "pending", b: "pending"}
+    with api.app.state.store.transaction() as c:
+        H.task_snooze(c, "bot:loop-agent", editor, "Waiting for a line", H.shift(H.now(), days=6))
+    reach_line(api)
+
+    assert queued_runs(api, editor) == 0
+    out = run_step(api)
+    assert out["details"]["editor_continued"] is True and out["details"]["editor"] is None, out
+    assert queued_runs(api, editor) == 1
+    its_run_ended(api, editor)
+    assert run_step(api)["details"]["editor_continued"] is False
+    assert queued_runs(api, editor) == 0 and editors(api) == [editor]  # woken once
+
+    r = api.post("/api/v2/improve/briefs", json=body, headers=key)  # a retry of the refused answer is a new try
+    assert r.status_code == 200, r.text
+    assert asks(api) == (1, before[1] + 1) and row(api, r.json()["briefs"][0]["id"])["asked_to"] == "human:ana"
+
+
+def test_a_refused_revision_of_a_brief_does_not_wake_the_editor(api, monkeypatch):
+    a, _ = pool(api, [consider("Hire a closer"), consider("Hire a packer")])
+    editor = editor_task(api)
+    first = answer(api, editor, [brief("Closing", a)])["briefs"][0]
+    its_run_ended(api, editor)
+    send_back(api, first["requirement_id"], note="Say why it matters.")
+    far_from_ana(api, monkeypatch)
+    assert answer(api, first["task_id"], [brief("Closing", a)], expected=409)["error"]["code"] == "reach_closed"
+    reach_line(api)
+    assert run_step(api)["details"]["editor_continued"] is False and queued_runs(api, editor) == 0
+
+
+def test_a_snoozed_editor_is_continued_and_one_still_at_work_is_left_alone(api):
+    pool(api, [consider("Hire a closer")])
+    editor = editor_task(api)
+    last_editor_at(api, H.shift(H.now(), days=-8))
+    out = run_step(api)  # its first wake is still queued
+    assert out["details"]["editor_hold"] == "open" and "still open" in out["reason"]
+    assert editor_wakes(api, editor) == 1
+
+    its_run_ended(api, editor)
+    with api.app.state.store.transaction() as c:
+        H.task_snooze(c, "bot:loop-agent", editor, "Waiting for a line", H.shift(H.now(), days=6))
+    assert run_step(api)["details"]["editor_continued"] is True
+    with api.app.state.store.read() as c:
+        ended = c.execute("SELECT ended_at IS NOT NULL FROM snoozes WHERE task_id=?", (editor,)).fetchall()
+        assert [e[0] for e in ended] == [1]
+    assert queued_runs(api, editor) == 1 and editors(api) == [editor]
+
+
+def test_an_editor_that_got_through_by_itself_is_the_weeks_pass(api, monkeypatch):
+    a, _ = pool(api, [consider("Hire a closer"), consider("Hire a packer")])
+    editor = editor_task(api)
+    its_run_ended(api, editor)
+    far_from_ana(api, monkeypatch)
+    last_editor_at(api, H.shift(H.now(), days=-8))
+    run_step(api)  # it sees the editor held
+    reach_line(api)
+    answer(api, editor, [brief("Closing", a)])
+    out = run_step(api)  # one item still waits in the pool, for next week's pass
+    assert out["details"]["editor_continued"] is False and editor_wakes(api, editor) == 1
+
+
+def test_no_new_editor_is_filed_while_the_approver_is_out_of_reach(api, monkeypatch):
+    pool(api, [consider("Hire a closer")])
+    far_from_ana(api, monkeypatch)
+    out = run_step(api)
+    assert out["details"]["editor_hold"] == "reach_closed" and "Rules › Internal" in out["reason"]
+    assert editors(api) == []
+    reach_line(api)
+    assert [run_step(api)["details"]["editor"]] == editors(api)
+
+
+def test_the_weekly_check_allows_a_minute_of_jitter(api):
+    pool(api, [consider("Hire a closer")])
+    first = editor_task(api)
+    last_editor_at(api, H.shift(H.now(), days=-improve.EDITOR_DAYS, minutes=5), close=True)
+    assert run_step(api)["details"]["editor"] is None
+    last_editor_at(api, H.shift(H.now(), days=-improve.EDITOR_DAYS, seconds=6))
+    second = run_step(api)["details"]["editor"]
+    assert second and second != first

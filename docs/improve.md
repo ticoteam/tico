@@ -21,8 +21,9 @@ suggestions. A bot still keeps its own memory in its repository ([Memory and Dre
    run. For each, the step files one routine task to the Loop Agent carrying a digest of that activity, the titles of
    the last 30 items dismissed there, and the titles already waiting in the pool from every scope. A scope's reading
    starts where its last task's ended, so activity during a skipped day reaches the next task.
-3. **The editor task.** At most once a week, when some pool item is in no waiting brief, fewer than three briefs wait
-   and the last editor task is closed, the step files one private task, "Improve: this week's briefs", listing every such item (its change in
+3. **The editor task.** At most once a week (a run up to one minute early counts), when some pool item is in no waiting
+   brief, fewer than three briefs wait, the last editor task is closed and the Loop Agent [may reach the
+   approver](#when-the-approver-is-out-of-reach), the step files one private task, "Improve: this week's briefs", listing every such item (its change in
    words and whether the tasks it cites are still open), the briefs waiting on a person, and those declined or expired
    lately with why.
 
@@ -68,6 +69,8 @@ Each brief is a bound OK (`improve:<brief id>`, `backend/task_asks.py`) on a tas
 Loop Agent: the problem, the proposal, how many shared tasks its items were seen in, and each change in words. It is asked
 of the person set on Improve (`POST /api/v2/improve/settings`, an owner or an admin), else the top of the org.
 
+The ask keeps to the Loop Agent's [Reach](reach.md), as any bot's does ([below](#when-the-approver-is-out-of-reach)).
+
 - **Approve** is that person's own OK, never the Assistant's, Agent Ops' or any bot's. Each item is accepted as them,
   through the object's own path and its checks (Rules, stage rules, Docs, the bot's settings, a new task, an Agent Ops
   task), and the OK binds what each item writes, not only its summary. An item that cannot be made is named on the
@@ -92,6 +95,26 @@ or skipped on the Rules pages.
 
 Every step is an event (`improve.proposed`, `improve.briefed`, `improve.brief_approved`, `improve.brief_declined`,
 `improve.brief_expired`, `improve.accepted`, `improve.dismissed`, `improve.undone`).
+
+## When the approver is out of reach
+
+A bot reaches a person only when they are its manager, on its team or on a line from it (Rules › Internal). A Loop Agent
+that reports to another bot therefore cannot ask the top of the org, or whoever is set on Improve, until a line from
+the Loop Agent to that person allows it. Improve never widens Reach and never asks someone else instead; a line that
+blocks the pair (`0 a day`) holds.
+
+While the approver is out of reach:
+
+- `tico improve brief` is refused with the reason (`reach_closed`, `reach_line` or `reach_cap`) and writes no ask, no
+  brief and no dropped item. Tico remembers only that this editor task was refused. The Loop Agent snoozes the task.
+- The daily step files no new editor task. Its line in Maintenance's Runs says why, and says when an editor task that
+  is still open holds the week. It never carries the task's id or title, a pool item or a brief.
+
+To recover, someone who may change the Loop Agent's Reach adds a line from it to the approver. The next daily step, or
+`tico maintenance run --step improve`, wakes the Loop Agent on the editor task already open, with the pool as it is now,
+even when Reach was corrected before any daily step saw the refusal; do not close that task or file another. An open
+editor task that has held a whole week for any other reason is woken the same way, unless a run or a wake of its own is
+under way. That counts as the week's pass.
 
 ## API, CLI and MCP
 
