@@ -1632,3 +1632,129 @@ def test_no_failure_is_cleared_while_a_listed_check_is_of_a_run_the_list_lacks(c
     gh._call = inner
     gate.read(H.shift(H.now(), minutes=12))
     assert (gate.state(), gate.stage()) == ("pending", "Build")
+
+
+def lists(gh, *seen):
+    """What GitHub lists from now on: (the run of a check or None, the check) pairs of `workflow`."""
+    gh.runs, gh.jobs = [run for run, _ in seen if run], [job for _, job in seen if job]
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["a whole read", "a read cut short"])
+@pytest.mark.parametrize("then", ["listed no more", "403", "not accepted"])
+def test_an_unlisted_green_job_is_accounted_for_by_its_id(company, then, cut):
+    """Attempt 2's passed check is seen once, without its run. After a read that has neither, or that GitHub refuses,
+    the lists show only the finished attempt 1."""
+    gh = Actions()
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+    docs = gh.runs[-1], gh.jobs[-1]
+    gh.workflow(2, "success", {"plan": "success"})
+    first = gh.runs[-1], gh.jobs[-1]
+    gh.workflow(2, None, {"plan": "success"}, attempt=2)
+    second = gh.jobs[-1]
+    gate = Gate(company, gh)
+    lists(gh, docs, (None, second))
+    inner = in_order(gh, "/actions/runs", refused(502) if cut else None)
+    gate.read(H.shift(H.now(), minutes=6))
+    gh._call = inner
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    lists(gh, docs)
+    denied(gh, then)
+    gate.read(H.shift(H.now(), minutes=12))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    assert second["id"] in {c["id"] for c in gate.checks()}
+    lists(gh, docs, first)
+    denied(gh, "given")
+    gate.read(H.shift(H.now(), minutes=18))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gh.workflow(2, "success", {"plan": "success"}, attempt=2)
+    gate.read(H.shift(H.now(), minutes=24))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+def test_an_unlisted_green_job_is_accounted_for_beside_a_failure_of_its_run(company):
+    """`lint` failed in attempt 1 and `plan` passed in attempt 3; then GitHub shows only attempt 2, which passed."""
+    gh = Actions()
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9)
+    docs = gh.runs[-1], gh.jobs[-1]
+    both = {"plan": "success", "lint": "success"}
+    gh.workflow(2, "failure", {"plan": "success", "lint": "failure"})
+    red = gh.jobs[-1]
+    gh.workflow(2, "success", both, attempt=2)
+    second = gh.runs[-1], gh.jobs[-2], gh.jobs[-1]
+    gh.workflow(2, None, {"plan": "success"}, attempt=3)
+    third = gh.jobs[-1]
+    gate = Gate(company, gh)
+    for at, seen in enumerate(([(None, red), (None, third)], [(None, red)]), 1):
+        lists(gh, docs, *seen)
+        gate.read(H.shift(H.now(), minutes=6 * at))
+        assert (gate.state(), gate.stage()) == ("failure", "Build")
+    lists(gh, docs, second[:2], (None, second[2]))
+    gate.read(H.shift(H.now(), minutes=18))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gh.workflow(2, "success", both, attempt=3)
+    gate.read(H.shift(H.now(), minutes=24))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+@pytest.mark.parametrize(
+    ("first", "how"),
+    [
+        ("part of the list", "403"),
+        ("part of the list", "not accepted"),
+        ("502", "not accepted"),
+        ("no checks", "403"),
+        ("part of the list, then no checks", "not accepted"),
+    ],
+)
+def test_a_refusal_does_not_end_the_hold_of_a_read_that_was_not_complete(company, first, how):
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    gate = Gate(company, gh)
+    with company.transaction() as c:
+        save(c, gh)
+    inner = gh._call
+    if first != "no checks":
+        short = without("workflow_runs", lambda x: False, total=2)
+        in_order(gh, "/actions/runs", refused(502) if first == "502" else short)
+        gate.read(H.shift(H.now(), minutes=6))
+    if first.endswith("no checks"):
+        in_order(gh, "/check-runs", refused(502))
+        gate.read(H.shift(H.now(), minutes=12))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gh._call = inner
+    denied(gh, how)
+    for minutes in (18, 24):
+        gate.read(H.shift(H.now(), minutes=minutes))
+        assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gh.workflow(9, "failure", {"docs": "failure"}, workflow=9)
+    gate.read(H.shift(H.now(), minutes=30))
+    assert (gate.state(), gate.stage()) == ("failure", "Build")
+    gh.workflow(9, "success", {"docs": "success"}, workflow=9, attempt=2)
+    denied(gh, "given")
+    gate.read(H.shift(H.now(), minutes=36))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+def test_without_leave_a_passed_retry_takes_the_place_of_the_checks_before_it(company):
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    denied(gh, "not accepted")
+    gate = Gate(company, gh)
+    with company.transaction() as c:
+        save(c, gh)
+    gh.workflow(2, "success", GREEN, attempt=2)
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
+def test_an_outage_holds_an_installation_without_leave_only_until_the_checks_are_read(company):
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    denied(gh, "not accepted")
+    gate = Gate(company, gh)
+    inner = in_order(gh, "/check-runs", refused(502))
+    gate.read(H.shift(H.now(), minutes=6))
+    assert (gate.state(), gate.stage()) == ("pending", "Build")
+    gh._call = inner
+    gate.read(H.shift(H.now(), minutes=12))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")

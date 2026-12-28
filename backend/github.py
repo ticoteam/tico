@@ -2923,17 +2923,24 @@ def _whole(rows, total):
     return total is not None and len({row.get("id") for row in rows}) >= total
 
 
+def _actions_token(service, repo):
+    """A token that may read the workflow runs, or None when the installation has not accepted Actions: read."""
+    try:
+        return service.mint([repo], {"actions": "read", "metadata": "read"})[0]
+    except Problem as problem:
+        if problem.code != "github_app_permissions":
+            raise
+        return None
+
+
 def _actions(service, repo, path, field, per_page, found, **params):
     """Adds the rows of one of GitHub's Actions lists to `found`, page by page, so a failure keeps those read. Whether
     they are all of them (`_whole`), or None when the App may not read it (an installation that has not accepted
     Actions: read, or GitHub's 403 or 404). Any other failure, a rate limit too, raises."""
     from .github_app import rate_limited
 
-    try:
-        token, _ = service.mint([repo], {"actions": "read", "metadata": "read"})
-    except Problem as problem:
-        if problem.code != "github_app_permissions":
-            raise
+    token = _actions_token(service, repo)
+    if token is None:
         return None
     total = None
     for page in range(1, ACTIONS_LISTED // per_page + 1):
@@ -2978,7 +2985,8 @@ class _Seen:
         self.checks = []  # every row of every list of checks
         self.runs = {}  # run id: the workflow run as its latest attempt was seen
         self.last = {}  # run id: the workflow run in the last list
-        self.readable = False  # whether the App may read the workflow runs
+        self.readable = False  # whether GitHub gave the workflow runs
+        self.leave = False  # whether the installation has accepted that the App reads them
         self.told = _told_ids.setdefault(service, {})
         if len(self.told) > TOLD_MAX:
             self.told.clear()
@@ -2998,8 +3006,10 @@ class _Seen:
     def list_runs(self):
         """The workflow runs, none when the App may not read them, so nothing is replaced."""
         rows = []
+        self.leave, whole = _actions_token(self.service, self.repo) is not None, None
         try:
-            whole = _actions(self.service, self.repo, "", "workflow_runs", 100, rows, head_sha=self.sha)
+            if self.leave:
+                whole = _actions(self.service, self.repo, "", "workflow_runs", 100, rows, head_sha=self.sha)
         finally:
             for run in rows:
                 old = self.runs.get(run["id"])
@@ -3024,6 +3034,13 @@ class _Seen:
         seen = [c for c in [*self.saved, *self.checks] if c["app"] == RUNS.ACTIONS]
         return {c["suite"]: c for c in seen if c["suite"] not in known}
 
+    def owed(self):
+        """The row that holds the commit since a read that was not complete, when GitHub refused this one the workflow
+        runs: a refusal accounts for nothing. An installation that never gave leave has every check count instead."""
+        return [
+            c for c in self.saved if c["app"] == RUNS.UNREAD and not self.readable and (self.leave or c.get("runs"))
+        ]
+
     def undecided(self):
         """What counts when the read could not be finished: the checks Tico has, with what the read saw as news that waits
         for the next one, a passed Actions check too: it can be of an attempt that GitHub does not list yet. A row of
@@ -3036,7 +3053,8 @@ class _Seen:
             if (check["app"], check["id"]) not in known:
                 rows = GS.latest_checks([*rows, RUNS.held(check) if check["app"] == RUNS.ACTIONS else check])
         rows = RUNS.with_unsettled(rows, self.runs.values())
-        return [*(c for c in rows if c["app"] != RUNS.UNREAD), *RUNS.unread(self.checks, rows), RUNS.unread_row()]
+        hold = RUNS.unread_row(self.leave or any(c.get("runs") for c in self.saved))
+        return [*(c for c in rows if c["app"] != RUNS.UNREAD), *RUNS.unread(self.checks, rows), hold]
 
 
 def _settled(service, repo, sha, listed, saved=()):
@@ -3148,8 +3166,11 @@ def _reconciled(seen):
         run = RUNS.latest(row, run)
         if not proven(run):
             rows[row["suite"]] = RUNS.joined(row, run, rows.get(row["suite"]))
-    left = [c for c in [*saved, *seen.checks] if c["suite"] in unknown]  # the next read has to account for them too
-    return [*checks, *rows.values(), *RUNS.unread(left, checks)]
+    owed = seen.owed()
+    unlisted_runs = {suite for suite in strays if suite and (seen.readable or owed or suite in rows)}
+    lost = unknown | unlisted_runs  # the next read has to account for each check of these too, by its id
+    left = [c for c in [*saved, *seen.checks] if c["suite"] in lost]
+    return [*checks, *rows.values(), *RUNS.unread(left, checks), *owed]
 
 
 def _as_checked(run, jobs_of, ids):

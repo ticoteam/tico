@@ -111,10 +111,12 @@ def stray_row(check: Row) -> Row:
     return run_row({"check_suite_id": check["suite"], "name": check["name"], "html_url": check["url"]})
 
 
-def unread_row() -> Row:
-    """The metadata row that holds a commit as pending until a complete read of its checks, which leaves it out."""
+def unread_row(runs: bool = False) -> Row:
+    """The metadata row that holds a commit as pending until a complete read of its checks, which leaves it out. `runs`:
+    Tico could read the workflow runs, so no later refusal of them ends the hold."""
     name = "GitHub's list of checks (not complete)"
-    return {"name": name, "app": UNREAD, "state": "pending", "url": "", "tico": False, "suite": None, "id": None}
+    row = {"name": name, "app": UNREAD, "state": "pending", "url": "", "tico": False, "suite": None, "id": None}
+    return {**row, "runs": runs}
 
 
 def with_news(checks: Iterable[Row], run: Row) -> list[Row]:
