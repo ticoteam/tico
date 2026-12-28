@@ -426,6 +426,25 @@ def test_a_turn_refused_during_a_refresh_waits_for_the_new_token_and_is_handed_i
         assert c.execute("SELECT 1 FROM changes WHERE kind='work' AND subject_id=?", (m["runner_id"],)).fetchone()
 
 
+def test_a_task_waiting_for_its_plans_token_refresh_is_not_paused(api):
+    """The refresh takes seconds and the turn then goes on by itself: the task stays its agent's turn, Up next."""
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    sid = add(api, "claude_login", full(minutes=30), name=None)["id"]
+    m = computer(api, bot="ops")
+    pick(api, "ops", "claude", sid)
+    task = post(api, "tasks", {"owner": "ops", "title": "Summarize the Acme account", "body": "Summarize it."})["id"]
+    turn = claim(api, m)
+    assert turn["task"]["id"] == task
+    poll(api, m, [(sid, 1)])
+    assert refused_turn(api, m, turn)[0] == "interrupted"
+    assert claim(api, m) is None
+    shown = get(api, f"tasks/{task}")
+    shown = shown.get("task", shown)
+    assert (shown["status_line"], shown["turn"]["state"]) == ("up_next", "bot"), shown["turn"]
+
+
 def test_a_refused_turn_waits_five_minutes_at_most_and_a_second_refusal_is_a_failure(api):
     setup(api)
     company(api)

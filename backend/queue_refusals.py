@@ -174,7 +174,9 @@ def waits_on(c, settings, runner_id, bot, why, job, loads=None):
 
 def _turn(c, settings, runner, bot, followed, job, loads=None):
     """(config, payment) this queued job's turn would run with, as the claim works it out (execution.job_refusal)."""
-    row = c.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
+    from .read_cache import one
+
+    row = one(c, JOB_SQL, (job,))
     message = H.message(c, row['message_id']) if row else None
     if not message:
         return followed, None
@@ -192,27 +194,107 @@ TASK_JOBS_SQL = (
     "JOIN conversations cv ON cv.id=m.conversation_id WHERE j.bot_id=? AND j.state='queued' AND j.held=0 "
     "ORDER BY j.created_at, j.id"
 )
+JOB_SQL = 'SELECT * FROM jobs WHERE id=?'
 
 
-def task_hold(c, bot, task):
-    """What holds `bot`'s work on `task` while a usage limit stops the bot (task_wakes.USAGE_LIMIT), as the claim's own
-    reason code: 'cooling_off' for a usage limit, 'payer_wait' or 'payer_update' when the plan its turn is paid by
-    cannot take it for another reason, or None when a turn queued there has a plan or login with room."""
+def prime_task_holds(c, owners):
+    """What task_hold reads for the queued turns of {task: its bot}, one table at a time, for a list that asks it
+    of each task. Outside a snapshot nothing is kept."""
+    from .batch_work import report, storage_error
+
+    try:
+        _prime_task_holds(c, owners)
+    except Exception as exc:
+        if storage_error(exc):
+            raise
+        report('task usage limit reads', None, exc)  # each task then reads its own
+
+
+def _prime_task_holds(c, owners):
+    from . import claim_loads, read_cache as RC, task_models, task_run_models
+
+    values = RC.cache(c)
+    if values is None:
+        return
+    bots = [bot for bot in sorted(set(owners.values())) if ('queue_refusals.task_jobs', bot) not in values]
+    if not bots:
+        return
+    E.agent_subscriptions.prime_picks(c, bots)
+    queues, asked, places = {bot: {} for bot in bots}, [], dict.fromkeys(bots)
+    for part in H.chunks(bots):
+        marks = ','.join('?' * len(part))
+        for row in c.execute(
+            TASK_JOBS_SQL.replace('SELECT j.id', 'SELECT j.bot_id, j.id').replace('bot_id=?', f'bot_id IN ({marks})'),
+            part,
+        ):
+            queues[row['bot_id']].setdefault(row['task'], []).append(row['id'])
+            if owners.get(row['task']) == row['bot_id']:
+                asked.append((row['id'], row['task'], row['bot_id']))
+        for row in c.execute(f'SELECT runner_id,bot FROM assignments WHERE bot IN ({marks})', part):
+            places[row['bot']] = RC.one_col('runner_id', row['runner_id'])
+    values.update({('queue_refusals.task_jobs', bot): queue for bot, queue in queues.items()})
+    E.check_models.prime(c, [(task, bot) for _, task, bot in asked])
+    asked = [(job, task, bot) for job, task, bot in asked if _may_hold(c, bot, task)]
+    if not asked:
+        return
+    E.check_models.prime_records(c, [task for _, task, bot in asked if H.check_model(c, task, bot)])
+    RC.prime(c, E.PLACE_SQL, {(bot,): place for bot, place in places.items()})
+    jobs = {}
+    for part in H.chunks([job for job, _, _ in asked]):
+        for row in c.execute(f"SELECT * FROM jobs WHERE id IN ({','.join('?' * len(part))})", part):
+            jobs[row['id']] = row
+    RC.prime(c, JOB_SQL, {(job,): jobs.get(job) for job, _, _ in asked})
+    messages = H.prime_messages(c, [job['message_id'] for job in jobs.values()])
+    H.prime_conversations(c, [message['conversation_id'] for message in messages.values()])
+    H.prime_session_roots(c, [task for _, task, _ in asked])
+    task_run_models.prime(c, [task for _, task, _ in asked])
+    for part in H.chunks(sorted({task for _, task, _ in asked})):
+        routines = {
+            row['id']: RC.one_col('routine', row['routine'])
+            for row in c.execute(f"SELECT id,routine FROM tasks WHERE id IN ({','.join('?' * len(part))})", part)
+        }
+        RC.prime(c, task_models.ROUTINE_SQL, {(task,): routines.get(task) for task in part})
+    queued = sorted({bot for _, _, bot in asked})
+    found = {place['runner_id'] for bot in queued if (place := places[bot])}
+    runners = {rid: runner for rid in found if (runner := RC.one(c, E.RUNNER_SQL, (rid,)))}
+    loads = claim_loads.read(c, None, runners, queued)
+    E.prime_job_continuations(c, list(jobs.values()), loads)
+    for bot in queued:
+        values.setdefault(('queue_refusals.limit_loads', bot), loads)
+
+
+def _may_hold(c, bot, task):
+    """Whether a queued turn of a bot with room can be held on `task` at all, which every list asks of every task: only
+    by a Paid by, a login's limit, or the model of a check."""
+    from .read_cache import one
+
+    return bool(
+        E.agent_subscriptions.loaded_picks(c, bot) or one(c, E.holds.ANY_LOGIN_HOLD_SQL) or H.check_model(c, task, bot)
+    )
+
+
+def task_hold(c, bot, task, limited=True):
+    """What holds `bot`'s work on `task`, as the claim's own reason code: 'cooling_off' for a usage limit, 'payer_wait'
+    or 'payer_update' when the plan its turn is paid by cannot take it for another reason, 'sign_in' when its computer
+    is signed out of the check's tool, or None when a turn queued there has a plan or login with room. `limited`:
+    whether a usage limit stops the bot itself (task_wakes.USAGE_LIMIT), which then answers for a task with no queued
+    turn; a bot with room holds only a turn whose own plan is held."""
     from .batch_work import report, storage_error
     from .read_cache import value
 
+    unknown = 'cooling_off' if limited else None
     try:
-        if not value(c, ('queue_refusals.by_job', bot), lambda: _judged_by_job(c, bot), shared=True):
+        if limited and not value(c, ('queue_refusals.by_job', bot), lambda: _judged_by_job(c, bot), shared=True):
             return 'cooling_off'
         jobs = value(c, ('queue_refusals.task_jobs', bot), lambda: _task_jobs(c, bot), shared=True).get(task, [])
-        why = [_plan_hold(c, bot, job) for job in jobs]
+        if not jobs or not (limited or _may_hold(c, bot, task)) or not _place(c, bot)[0]:
+            return unknown  # nothing queued there, or on no computer: only the bot's own answer
+        why = [_plan_hold(c, bot, task, job) for job in jobs]
     except Exception as exc:
         if storage_error(exc):
             raise
         report('task usage limit check', task, exc)  # the page still renders, with the agent's own answer
-        return 'cooling_off'
-    if not why:
-        return 'cooling_off'
+        return unknown
     return why[0] if all(why) else None
 
 
@@ -244,14 +326,20 @@ def _judged_by_job(c, bot):
 
 def _place(c, bot):
     """(runner, settings, loads) the bot's turns run with, or three Nones. Read once a snapshot, and without Settings,
-    as holds._usage_limit does."""
+    as holds._usage_limit does. Shared: a caller must not change it."""
+    from .read_cache import value
+
+    return value(c, ('queue_refusals.place', bot), lambda: _read_place(c, bot), shared=True)
+
+
+def _read_place(c, bot):
     from . import claim_loads
     from .read_cache import one, value
     from .shared_bots import follow
 
     place = one(c, E.PLACE_SQL, (bot,))
     runner = one(c, E.RUNNER_SQL, (place['runner_id'],)) if place else None
-    config = one(c, E.CLAIM_CONFIG_SQL, (bot,))
+    config = E.BS.one(c, bot)  # as execution.cooling_off reads it: the roster shares it between requests
     if not runner or not config:
         return None, None, None
     loads = value(
@@ -263,15 +351,19 @@ def _place(c, bot):
     return runner, follow(c, bot, H._json(config['config'], {}) or {}), loads
 
 
-def _plan_hold(c, bot, job):
+def _plan_hold(c, bot, task, job):
     """Why the plan or login this one queued job would run on cannot take it now (task_hold), or None. Its place in line
     is not asked: a turn behind the agent's running ones still waits for its own plan."""
+    from .read_cache import readiness
+
     runner, followed, loads = _place(c, bot)
-    if not runner:
-        return 'cooling_off'
     config, payment = _turn(c, None, runner, bot, followed, job, loads)
+    check = E.check_models.of(c, task, bot, loads=loads)
+    if check and E.check_models.held(c, task):
+        return 'cooling_off'  # the check's own wait for its model's reset, whoever pays
     if payment:
-        if payment.subscription or payment.full:  # full: it waits for a running turn, not for the plan
+        # full: it waits for a running turn, not for the plan. refreshing: for seconds.
+        if payment.subscription or payment.full or payment.refreshing:
             return None
         if payment.limited:
             return 'cooling_off'
@@ -280,7 +372,12 @@ def _plan_hold(c, bot, job):
         held = E.gateway_wait(c, runner['id'], bot, loads)
     else:
         held = E.login_refusal(c, None, runner['id'], bot, config, job, loads=loads)
-    return 'cooling_off' if held else None
+    if held:
+        return 'cooling_off'
+    if not check:
+        return None
+    ready = E.runner_readiness.local_sign_ins(readiness(c, runner['id'], runner['readiness']))
+    return 'sign_in' if E.check_models.signed_out(ready, check) else None
 
 
 def limit_words(payer):

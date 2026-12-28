@@ -72,6 +72,15 @@ def picks(c: Connection, bot: str) -> dict[str, Row]:
     return {r["runtime"]: dict(r) for r in RC.rows(c, PICKS, (bot,))}
 
 
+def prime_picks(c: Connection, bots: list[str]) -> None:
+    """Seed `picks` for these agents, one query for all."""
+    for part in H.chunks(sorted(set(bots))):
+        found: dict[str, list[Any]] = {bot: [] for bot in part}
+        for row in c.execute(PICKS.replace("bot=?", f"bot IN ({','.join('?' * len(part))})", 1), part):
+            found[row["bot"]].append(row)
+        RC.prime_rows(c, PICKS, {(bot,): rows for bot, rows in found.items()})
+
+
 def wait_fixer(c: Connection, runner: Any, pick: Row, payment: "Payment") -> str:
     owner = runner["owner_id"] if payment.update else pick["person"]
     return f"{MS._name_of(c, owner)} or an admin" if owner else "An admin"
@@ -275,6 +284,8 @@ class Payment:
     limited: str = ""
     # True when every readable plan is at its max_live_turns limit (waits for a running turn to finish).
     full: bool = False
+    # True while its sign-in is being refreshed, which takes seconds.
+    refreshing: bool = False
 
     def wait_text(self, auth: Any, who: Any) -> str:
         return plan_exits.waiting(self.exit_computer, auth, who) if self.exit_computer else self.reason
@@ -839,7 +850,7 @@ def resolve(
     if probing:
         return Payment(None, f"{payer_label()}: checking usage after the reset", limited=payer_label())
     if refreshing:
-        return Payment(None, f"{payer_label()}: refreshing sign-in")
+        return Payment(None, f"{payer_label()}: refreshing sign-in", refreshing=True)
     return Payment(None, f"{payer_label()}: no provider can sign in. Check Settings > Providers")
 
 
@@ -905,7 +916,7 @@ def _runner_payment(c: Connection, runner: Any, runtime: str, payment: Payment) 
         from . import claude_login
 
         if claude_login.refresh_pending(c, sub["id"]):
-            return Payment(None, f"{sub['name']}: refreshing sign-in")
+            return Payment(None, f"{sub['name']}: refreshing sign-in", refreshing=True)
     return payment
 
 
