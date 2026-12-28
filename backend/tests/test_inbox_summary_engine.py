@@ -19,7 +19,7 @@ from clients import judge as J
 from backend import hubdb as H
 from backend import inbox, inbox_threads, task_asks
 from backend import inbox_rewrite as RW
-from backend import inbox_rewrite_jobs as JOBS
+from backend import pool_prompt as JOBS
 from backend.tests.helpers.thread_seed import members_thread, say
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401 - autouse pytest fixture
 
