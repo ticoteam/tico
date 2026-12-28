@@ -696,8 +696,8 @@ def summary(c, runner_id, settings, default=None, *, classify=True):
     pools/groups/spend while classifying queued bots.
 
     `classify=False` skips only claim_refusal for each queued bot (quota, readiness, sign-in, spend): Health below
-    its warning level, where its stuck and queue checks already name why a bot is not starting. Paused bots and a
-    busy computer still read as waits."""
+    its warning level, where its stuck and queue checks already name why a bot is not starting. Paused bots, a busy
+    computer and the turns of a late bot with a recorded refusal still read as waits."""
     from .read_cache import value
 
     return value(
@@ -860,16 +860,22 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     ).fetchall()
     if configs is not None:
         queued_rows = [{**dict(r), "config": configs[r["bot_id"]]} for r in queued_rows if r["bot_id"] in configs]
-    asked = {
-        (row['runner_id'], row['bot_id'])
+    payers = [
+        row
         for row in queued_rows
-        if classify
-        and row['has_payer']
+        if row['has_payer']
         and not row['held']
         and row['bot_state'] == 'active'
         and row['runner_id'] in runners
         and row['runner_id'] not in asleep
-    }
+    ]
+    if not classify:
+        # The recorded refusal is about a bot's oldest held job only: a late bot that has one is asked job by job, so
+        # one turn's plan never counts for the turns behind it.
+        if payers := [row for row in payers if row['oldest'] < late]:
+            recorded = recent_refusals(queued_rows)
+            payers = [row for row in payers if recorded.get(row['bot_id'], {}).get('runner_id') == row['runner_id']]
+    asked = {(row['runner_id'], row['bot_id']) for row in payers}
     samples = _queue_samples(c, {rid for rid, _ in asked}) if asked else {}
     loads = None
     try:
@@ -898,7 +904,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         if not why and rid not in asleep and runner and paused(runner):
             add(rid, PAUSED, row['n'], row['oldest'])
             continue
-        if not why and (rid in asleep or (runner and classify and row['has_payer'])):
+        if not why and (rid in asleep or (rid, row['bot_id']) in asked):
             # Paid by follows the job's tool. A sleeping computer's reported readiness may also be stale.
             counted = 0
             sleeping = rid in asleep
@@ -908,7 +914,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                 # A job can use its own plan or be snoozed independently of its neighbours.
                 # Unsampled work stays queued. Only a confirmed refusal counts as a wait.
                 out[rid]['queued'] += row['n'] - len(sample)
-            if classify:
+            if classify or not sleeping:
                 try:
                     if sample is None or sample:
                         worktree_waits = {}

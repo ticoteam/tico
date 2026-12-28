@@ -100,11 +100,90 @@ def current(c, settings, bot, default=None, loads=None):
         'oldest': created,
         'reason': why,
     }
-    if why == 'payer_wait' and (payer := payer_wait(c, settings, row['runner_id'], bot, loads)):
+    if payer := waits_on(c, settings, row['runner_id'], bot, why, job, loads):
         value['payer'] = payer
-    elif why == 'cooling_off' and (limit := login_limit(c, settings, row['runner_id'], bot)):
-        value['payer'] = limit
     return value
+
+
+def of_job(c, settings, bot, job, seen) -> RefusalState:
+    """Why the claim passes over this one queued job, given the bot's recorded refusal `seen`, which is about its oldest
+    held job only: `seen` itself when it is this job's own, else this job's own reason asked of the claim now, {} when
+    nothing holds it. With nothing recorded, a job no other is queued ahead of is not held; one behind another can be:
+    the older can start, or waits on purpose (ON_PURPOSE). `settings` None (a caller without the server's) cannot ask,
+    and reads `seen` as it is."""
+    if not job or settings is None or (seen and seen.get('job') == job):
+        return seen or {}
+    if not seen and not c.execute(BEHIND_SQL, (job, bot)).fetchone():
+        return {}
+    return ask_job(c, settings, bot, job, seen or {})
+
+
+# Whether the bot has a queued job older than this one.
+BEHIND_SQL = (
+    "SELECT 1 FROM jobs own CROSS JOIN jobs j ON j.state='queued' AND j.held=0 AND j.bot_id=own.bot_id "
+    "AND (j.created_at,j.id)<(own.created_at,own.id) WHERE own.id=? AND own.bot_id=? LIMIT 1"
+)
+
+
+def ask_job(c, settings, bot, job, seen) -> RefusalState:
+    """This one queued job's own refusal, asked of the claim now. Its login's limit comes with it: a provider and a
+    reset. A Paid by plan's name is a person's own label, said only to who may read the recorded job: `seen` itself
+    answers when the same plan holds both, and any other plan's wait is the code alone."""
+    from . import claim_loads
+    from .batch_work import report, storage_error
+    from .read_cache import one, value
+
+    row = one(c, CURRENT_SQL, (bot,))
+    if not row:
+        return {}
+    runner_id = row['runner_id']
+    try:
+        runner = one(c, E.RUNNER_SQL, (runner_id,))
+        if not runner:
+            return {}
+        # Read once a snapshot: a chat or a task list asks about several of a bot's jobs.
+        loads = value(
+            c,
+            ('queue_refusals.loads', runner_id, bot),
+            lambda: claim_loads.read(c, settings, {runner_id: runner}, [bot]),
+            shared=True,
+        )
+        why = next((why for _, why in E.queued_reasons(c, settings, runner_id, bot, sample=[job], loads=loads)), None)
+        if not why or why in ON_PURPOSE:
+            return {}
+        out: RefusalState = {'bot': bot, 'runner_id': runner_id, 'job': job, 'reason': why}
+        payer = waits_on(c, settings, runner_id, bot, why, job, loads)
+        if why == 'payer_wait' == seen.get('reason') and limit_words(payer) == limit_words(seen.get('payer')):
+            return seen
+        if payer and why != 'payer_wait':
+            out['payer'] = payer
+        return out
+    except Exception as exc:
+        if storage_error(exc):
+            raise
+        report('queued job wait check', job, exc)  # the claim holds such a job by itself; the chat still renders
+        return {}
+
+
+def waits_on(c, settings, runner_id, bot, why, job, loads=None):
+    """The plan or limit this queued job waits on when `why` is one ({'plan', 'until'}, {'busy'}), else {}."""
+    if why == 'payer_wait':
+        return payer_wait(c, settings, runner_id, bot, loads, job=job)
+    return login_limit(c, settings, runner_id, bot, job=job, loads=loads) if why == 'cooling_off' else {}
+
+
+def _turn(c, settings, runner, bot, followed, job, loads=None):
+    """(config, payment) this queued job's turn would run with, as the claim works it out (execution.job_refusal)."""
+    row = c.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
+    message = H.message(c, row['message_id']) if row else None
+    if not message:
+        return followed, None
+    room = H.conversation(c, message['conversation_id'])
+    task = E.work_task_id(message, room)
+    check = E.check_models.of(c, task, bot, loads=loads)
+    if E.agent_subscriptions.loaded_picks(c, bot, loads):
+        return E.queued_payer(c, settings, runner, row, followed, message, room, task, check, loads)
+    return E.check_models.apply(followed, check), None
 
 
 def limit_words(payer):
@@ -132,9 +211,10 @@ def gateway_credit_hold(c):
     return hold if (hold.get('until') or '') > H.now() and gateway.out_of_credit(hold.get('error')) else {}
 
 
-def login_limit(c, settings, runner_id, bot):
+def login_limit(c, settings, runner_id, bot, job=None, loads=None):
     """{'plan', 'until'} when the bot's own login waits out its provider's usage limit (login_holds), else {}: a
-    capacity or payment hold on it is no usage limit."""
+    capacity or payment hold on it is no usage limit. `job`: the login this one queued job waits on, which is another
+    when it runs on a check model or continues a fallback's session."""
     from .model_subscriptions import RUNTIME_LABELS
     from .read_cache import one
     from .shared_bots import follow
@@ -143,7 +223,16 @@ def login_limit(c, settings, runner_id, bot):
     if not config:
         return {}
     followed = follow(c, bot, H._json(config['config'], {}) or {})
-    login = E._limits_login(c, settings, runner_id, bot, followed)
+    source = None
+    # The bot's own login at its limit holds its whole queue (claim_refusal), unless its jobs are judged one by one.
+    if job and (E.agent_subscriptions.loaded_picks(c, bot, loads) or not E.cooling_off(c, settings, bot)):
+        source = E.source_continuation(c, job, loads)
+        followed, _ = _turn(c, settings, one(c, E.RUNNER_SQL, (runner_id,)), bot, followed, job, loads)
+    if source:
+        runtime = source['runtime']
+        login = (runner_id, login_holds.canonical(c, runner_id, source['profile'], runtime), runtime)
+    else:
+        login = E._limits_login(c, settings, runner_id, bot, followed)
     if credit := gateway_credit_hold(c):
         runner = one(c, E.RUNNER_SQL, (runner_id,))
         if (login and login[1] == login_holds.GATEWAY) or (
@@ -166,10 +255,10 @@ def login_limit(c, settings, runner_id, bot):
     return {'plan': RUNTIME_LABELS.get(runtime, runtime), 'until': hold['until']}
 
 
-def payer_wait(c, settings, runner_id, bot, loads=None):
+def payer_wait(c, settings, runner_id, bot, loads=None, job=None):
     """What the bot's Paid by waits for, so the chat can say it (thread_bot_status): {'text'} as Health says it,
     'plan' and 'until' when a plan waits out its usage limit, and 'busy' when every plan is at max_live_turns.
-    {} when no queued job waits on a payer now."""
+    {} when no queued job waits on a payer now. `job`: only what this one queued job waits for."""
     from .read_cache import one
     from .shared_bots import follow
 
@@ -178,7 +267,12 @@ def payer_wait(c, settings, runner_id, bot, loads=None):
     if not runner or not config:
         return {}
     followed = follow(c, bot, H._json(config['config'], {}) or {})
-    for _, payment in E.waiting_payers(c, settings, runner, bot, followed, loads):
+    if job:
+        payment = _turn(c, settings, runner, bot, followed, job, loads)[1]
+        waiting = [payment] if payment and not payment.subscription else []
+    else:
+        waiting = (payment for _, payment in E.waiting_payers(c, settings, runner, bot, followed, loads))
+    for payment in waiting:
         out = {'text': payment.reason}
         if payment.limited and payment.until:
             out.update(plan=payment.limited, until=payment.until.isoformat())
