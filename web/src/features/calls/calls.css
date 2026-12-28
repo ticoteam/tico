@@ -291,7 +291,7 @@
 .cal-link-t small{font-size:var(--t-xs);color:var(--muted)}
 .btn.cal-copy{min-width:98px;justify-content:center;flex:none}
 .btn.cal-copy.is-copied .ico{color:inherit}
-.btn.cal-copy.is-copied{background:var(--goal-green);color:var(--on-fill)}
+.btn.cal-copy.is-copied{background:var(--st-done);color:var(--on-fill)}
 .cal-hrs{display:grid;gap:var(--s-0);max-height:min(424px,56dvh);overflow:auto;scrollbar-width:thin}
 .cal-hr{display:grid;grid-template-columns:128px minmax(40px,1fr) auto;align-items:center;gap:var(--s-2) var(--s-3);padding:var(--s-1) 0}
 .cal-hr-who{min-width:0;display:flex;align-items:center;gap:var(--s-1);padding:0;border:0;background:none;color:inherit;font-family:inherit;font-size:inherit;text-align:left;cursor:pointer}

@@ -1,4 +1,5 @@
 // The Dot's jade may appear only in its own files; the removed amber Late pill and red appear nowhere.
+// A goal's green, yellow and red are for goals: a thing that waits on a person is --st-ask, a finished one --st-done.
 import { globSync, readFileSync } from 'node:fs';
 
 const RULES: { re: RegExp; ok: RegExp; what: string }[] = [
@@ -6,6 +7,8 @@ const RULES: { re: RegExp; ok: RegExp; what: string }[] = [
   { re: /var\(--warn-(ink|line)\)/, ok: /^$/, what: 'amber (removed Late pill)' },
   { re: /\bpill-warn\b/, ok: /^$/, what: 'the removed Late pill' },
   { re: /var\(--danger-/, ok: /^$/, what: 'red (removed)' },
+  // Calendar's Book, Hold and Decline (.cal-out) keep them, and so does the Wave look's preview picture.
+  { re: /^(?!\.cal-out ).*var\(--goal-(green|yellow|red)\)/, ok: /^src\/features\/(alignment\/alignment|fleet\/fleet|settings\/ThemePicker)\.css$/, what: "a goal's colour" },
 ];
 
 let bad = 0;
