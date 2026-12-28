@@ -432,7 +432,8 @@ lists all of them. The list is never empty for an open task. Each state's look i
 3. **Paused**
    - Starts: It is a bot's turn but the bot can't run: paused, out of credit, over a limit, quarantined, no computer, or
      a login to reconnect. A usage limit pauses only the tasks whose own turn it holds: a turn already running, or one
-     queued on another plan that has room, shows as the bot's turn.
+     queued on another plan that has room, shows as the bot's turn. One whose own plan can't take it for another reason
+     (a sign-in, a computer to update) is Paused for that reason.
    - Ends: The bot can run again.
    - If not: One row per cause in the list of the person who can fix it.
 4. **A bot's turn**

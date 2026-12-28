@@ -270,7 +270,8 @@ class Payment:
     held_subscription: str = ""
     delivery: Literal["claim", "model_exit"] = "claim"
     exit_computer: Any = None
-    # The plan's name when it waits for its usage limit to reset at `until` (the chat says so, backend/wait_reasons.py).
+    # The plan's name when its usage limit holds it: until it resets at `until` (the chat says so,
+    # backend/wait_reasons.py), or with no `until` while one turn checks it after the reset.
     limited: str = ""
     # True when every readable plan is at its max_live_turns limit (waits for a running turn to finish).
     full: bool = False
@@ -836,7 +837,7 @@ def resolve(
             reason, limited = f"next reset {when}", payer_label()
         return Payment(None, f"{payer_label()}: {reason}", reset, held_subscription=held, limited=limited)
     if probing:
-        return Payment(None, f"{payer_label()}: checking usage after the reset")
+        return Payment(None, f"{payer_label()}: checking usage after the reset", limited=payer_label())
     if refreshing:
         return Payment(None, f"{payer_label()}: refreshing sign-in")
     return Payment(None, f"{payer_label()}: no provider can sign in. Check Settings > Providers")

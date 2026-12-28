@@ -194,35 +194,57 @@ TASK_JOBS_SQL = (
 )
 
 
-def limit_holds(c, bot, task):
-    """Whether the usage limit that stops `bot` (task_wakes.USAGE_LIMIT) holds its work on `task`: False only when a turn
-    is queued there that signs in with another plan or login, which has room. With no Paid by of its own, the bot's
-    login at its limit holds its whole queue (claim_refusal). Each bot's queue is read once a snapshot."""
+def task_hold(c, bot, task):
+    """What holds `bot`'s work on `task` while a usage limit stops the bot (task_wakes.USAGE_LIMIT), as the claim's own
+    reason code: 'cooling_off' for a usage limit, 'payer_wait' or 'payer_update' when the plan its turn is paid by
+    cannot take it for another reason, or None when a turn queued there has a plan or login with room."""
     from .batch_work import report, storage_error
     from .read_cache import value
 
-    if not E.agent_subscriptions.loaded_picks(c, bot):
-        return True
-
-    def queued():
-        out = {}
-        for row in c.execute(TASK_JOBS_SQL, (bot,)):
-            out.setdefault(row['task'], []).append(row['id'])
-        return out
-
-    jobs = value(c, ('queue_refusals.task_jobs', bot), queued, shared=True).get(task, [])
     try:
-        return all(_limited(c, bot, job) for job in jobs)
+        if not value(c, ('queue_refusals.by_job', bot), lambda: _judged_by_job(c, bot), shared=True):
+            return 'cooling_off'
+        jobs = value(c, ('queue_refusals.task_jobs', bot), lambda: _task_jobs(c, bot), shared=True).get(task, [])
+        why = [_plan_hold(c, bot, job) for job in jobs]
     except Exception as exc:
         if storage_error(exc):
             raise
         report('task usage limit check', task, exc)  # the page still renders, with the agent's own answer
+        return 'cooling_off'
+    if not why:
+        return 'cooling_off'
+    return why[0] if all(why) else None
+
+
+def _task_jobs(c, bot):
+    """{task: the ids of the bot's jobs queued for it, oldest first}."""
+    out = {}
+    for row in c.execute(TASK_JOBS_SQL, (bot,)):
+        out.setdefault(row['task'], []).append(row['id'])
+    return out
+
+
+def _judged_by_job(c, bot):
+    """Whether the claim judges each of the bot's queued jobs by the plan or login of its own turn. With no Paid by, the
+    bot's login at its limit holds its whole queue, unless a turn saved on another login can go on there
+    (execution.claim_refusal)."""
+    if E.agent_subscriptions.loaded_picks(c, bot):
         return True
+    runner, followed, loads = _place(c, bot)
+    if not runner:
+        return False
+    jobs = c.execute("SELECT id FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,)).fetchall()
+    E.prime_job_continuations(c, jobs, loads)
+    return any(
+        E.source_continuation(c, job['id'], loads)
+        and not E.login_refusal(c, None, runner['id'], bot, followed, job['id'], loads=loads)
+        for job in jobs
+    )
 
 
-def _limited(c, bot, job):
-    """Whether the plan or login this one queued job would run on is held now. Its place in line is not asked: a turn
-    behind the agent's running ones still waits for its own plan. Read without Settings, as holds._usage_limit does."""
+def _place(c, bot):
+    """(runner, settings, loads) the bot's turns run with, or three Nones. Read once a snapshot, and without Settings,
+    as holds._usage_limit does."""
     from . import claim_loads
     from .read_cache import one, value
     from .shared_bots import follow
@@ -231,20 +253,34 @@ def _limited(c, bot, job):
     runner = one(c, E.RUNNER_SQL, (place['runner_id'],)) if place else None
     config = one(c, E.CLAIM_CONFIG_SQL, (bot,))
     if not runner or not config:
-        return True
+        return None, None, None
     loads = value(
         c,
         ('queue_refusals.limit_loads', bot),
         lambda: claim_loads.read(c, None, {runner['id']: runner}, [bot]),
         shared=True,
     )
-    followed = follow(c, bot, H._json(config['config'], {}) or {})
+    return runner, follow(c, bot, H._json(config['config'], {}) or {}), loads
+
+
+def _plan_hold(c, bot, job):
+    """Why the plan or login this one queued job would run on cannot take it now (task_hold), or None. Its place in line
+    is not asked: a turn behind the agent's running ones still waits for its own plan."""
+    runner, followed, loads = _place(c, bot)
+    if not runner:
+        return 'cooling_off'
     config, payment = _turn(c, None, runner, bot, followed, job, loads)
     if payment:
-        return not payment.subscription and not payment.full  # full: it waits for a running turn, not for a reset
+        if payment.subscription or payment.full:  # full: it waits for a running turn, not for the plan
+            return None
+        if payment.limited:
+            return 'cooling_off'
+        return 'payer_update' if payment.update else 'payer_wait'
     if E.gateway_waits(c, None, runner, config, loads, bot=bot):
-        return bool(E.gateway_wait(c, runner['id'], bot, loads))
-    return bool(E.login_refusal(c, None, runner['id'], bot, config, job, loads=loads))
+        held = E.gateway_wait(c, runner['id'], bot, loads)
+    else:
+        held = E.login_refusal(c, None, runner['id'], bot, config, job, loads=loads)
+    return 'cooling_off' if held else None
 
 
 def limit_words(payer):
