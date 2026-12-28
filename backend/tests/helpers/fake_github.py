@@ -175,7 +175,7 @@ class FakeGitHub:
         names = self.required.get(repo, [])
         return {**found, "required_checks": list(names) if names is not None else None}
 
-    def read_checks(self, repo, sha):
+    def read_checks(self, repo, sha, known=()):
         self._call("read_checks", repo, sha)
         from backend.item_sources import github as GS
 

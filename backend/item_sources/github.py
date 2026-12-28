@@ -27,7 +27,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -76,10 +76,11 @@ class GitHub(Protocol):
         is GitHub's reason and `failing_check` / `failing_check_url` the check that failed in the queue, when one did."""
         ...
 
-    def read_checks(self, repo: str, sha: str) -> list[Row]:
+    def read_checks(self, repo: str, sha: str, known: Sequence[Row] = ()) -> list[Row]:
         """The check runs and statuses on a commit: [{name, app, state: pending|success|skipped|failure, url, tico,
         suite, id}], one per check (`latest_checks`: a re-run's newest run only). `tico` is true for Tico's own check
-        runs, which Checks pass ignores. `suite` is a run's check suite id and `id` its run (or status) id."""
+        runs, which Checks pass ignores. `suite` is a run's check suite id and `id` its run (or status) id. `known` are
+        the saved rows of workflow runs going at `sha` (`github_runs.RUN`): each stays until GitHub's own list has it."""
         ...
 
     def read_releases(self, repo: str) -> list[Row]:
@@ -1028,7 +1029,12 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
             if event == "check_run" and RUNS.run_again(checks):
                 IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event == "workflow_run":
+        run = _obj(payload.get("workflow_run"))
         for number in run_news(conn, payload):
+            if run.get("status") is not None and not RUNS.ended(run):
+                old = (pr(conn, repo, number) or {}).get("checks") or []
+                if save_and_settle(conn, repo, number, {"checks": RUNS.with_going(old, run, _h().now())}, version):
+                    out.append(pr_ref(repo, number))
             IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event == "release":
         release: Row = payload.get("release") or {}
@@ -1049,13 +1055,13 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
 
 
 def run_news(conn: "sqlite3.Connection", payload: Row) -> list[int]:
-    """The open PRs a `workflow_run` webhook (queued, started or finished) asks a full read of. A run changes no saved
-    check itself; the read says which runs it replaced, also before its first job exists."""
+    """The open PRs a `workflow_run` webhook (queued, started or finished) asks a full read of
+    (`github_runs.wants_read`). The read says which runs it replaced, also before its first job exists."""
     repo, run = str(_obj(payload.get("repository")).get("full_name") or ""), _obj(payload.get("workflow_run"))
     return [
         number
         for number in _open_at_head(conn, repo, str(run.get("head_sha") or ""))
-        if RUNS.wants_read((pr(conn, repo, number) or {}).get("checks") or [], run.get("check_suite_id"))
+        if RUNS.wants_read((pr(conn, repo, number) or {}).get("checks") or [], run)
     ]
 
 
@@ -1084,15 +1090,18 @@ def due_reads(conn: "sqlite3.Connection", now: str, limit: int = REREAD_BATCH) -
     return [split_key(key) for key in IM.due_reads(conn, SOURCE, PR, now, limit)]
 
 
-def read_pr(github: GitHub, repo: str, number: int) -> Row | None:
+def read_pr(github: GitHub, repo: str, number: int, saved: Row | None = None) -> Row | None:
     """What GitHub says of one PR now, with the checks at its head while it is open: metadata for `save_pr`. None when
-    the PR is gone. Raises when GitHub could not be asked."""
+    the PR is gone. Raises when GitHub could not be asked. `saved` is the metadata Tico has: the workflow runs it holds as
+    going at this head stay so until GitHub's lists know of them."""
     found = github.read_pr(repo, number)
     if found is None:
         return None
     metadata = dict(found)
     if metadata.get("state") == "open" and metadata.get("head_sha"):
-        metadata["checks"] = github.read_checks(repo, str(metadata["head_sha"]))
+        same = saved is not None and saved.get("head_sha") == metadata["head_sha"]
+        known = [c for c in (saved or {}).get("checks") or [] if same and c.get("app") == RUNS.RUN]
+        metadata["checks"] = github.read_checks(repo, str(metadata["head_sha"]), known)
     return metadata
 
 
@@ -1111,8 +1120,10 @@ def refresh(store: Any, github: GitHub, now: str | None = None) -> int:
     changed = 0
     for repo, number in due:
         version = version_now()
+        with store.read() as conn:
+            saved = pr(conn, repo, number)
         try:
-            metadata = read_pr(github, repo, number)
+            metadata = read_pr(github, repo, number, saved)
         except Exception as exc:  # noqa: BLE001 - GitHub down or refusing: the metadata waits for the next pass
             LOG.warning("Reading %s from GitHub failed: %s", pr_ref(repo, number), exc)
             continue

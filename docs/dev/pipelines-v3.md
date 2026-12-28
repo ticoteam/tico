@@ -1507,12 +1507,16 @@ late. Nothing depends on the exact 10 seconds.
   its check suite: two workflows or two Apps that both name a run `checks` are two checks, and a red one fails the PR
   whichever GitHub lists first. A re-run stays in its suite, so only its newest run counts (a re-run that goes green
   passes; one that goes red fails). A second GitHub Actions run of the same workflow at the same commit (same event and
-  branch) replaces the first, whatever the first said: until it ends the checks are running, also when one of its jobs has failed
-  already, and its result is the result. Tico reads GitHub's workflow runs to know which workflow each is, so a red run is never hidden behind another
-  workflow, nor behind a newer run that was cancelled, skipped or never started. Those runs are read again after the checks, and
-  when one changed meanwhile, a re-run under the same id included, the read starts over; if they keep changing, the task keeps what
-  it had. A finished newer run counts only when its own jobs are the checks GitHub lists; until then the older failure stays. A cancelled run with a newer check of
-  the same name waits as running until that read. When the App may not read workflow runs, every run counts. When every check is skipped or neutral, the task's Checks pass requirement is met.
+  branch) replaces the first, whatever the first said: until it ends the checks are running, also before its first job and
+  when one of its jobs has failed already, and then its result counts. A run started again is running too, from GitHub's
+  webhook on; when GitHub's list of runs does not show it yet, it stays so for up to ten minutes. Tico reads the workflow
+  runs to know which workflow each is, so a red run is never hidden behind another workflow, nor behind a newer run that
+  was cancelled, skipped or never started. A finished newer run counts only when its own jobs are the checks GitHub lists,
+  and a run that failed counts as failed also while GitHub leaves its jobs out of the list. When a run changes during the
+  read, the read starts over; if they keep changing, the task keeps what it had. A cancelled run with a newer check of the
+  same name waits as running until that read. Without leave to read workflow runs, every run counts. This is the task's
+  Checks pass; a pull request link keeps its own state and can still show the older failure. When every check is skipped
+  or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge

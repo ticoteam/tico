@@ -304,7 +304,7 @@ def test_the_pr_link_reads_a_waiting_run_as_approval_and_finishes_the_head_once_
     assert _link_detail(c, task_id)["checks"]["build"] == "approval"
     said = {"sha": "h7", "context": "ci/jenkins", "description": "Build not triggered: approval required"}
     G.pr_signal(c, "status", {**said, "state": "pending", "repository": repo})
-    assert _link_detail(c, task_id)["checks"]["status:ci/jenkins"] == "approval"
+    assert _link_detail(c, task_id)["checks"]["ci/jenkins"] == "approval"
     G.pr_signal(
         c, "check_run", {"check_run": {**waiting, "status": "completed", "conclusion": "success"}, "repository": repo}
     )
@@ -353,7 +353,7 @@ def test_the_periodic_read_takes_a_link_left_at_approval_and_finishes_its_head(c
             return {"org": "acme"}
 
     G._pending_reads.clear()
-    monkeypatch.setattr(G, "_fresh_checks", lambda *_: {"build": "passing"})
+    monkeypatch.setattr(G, "_fresh_checks", lambda service, repo, head: {"build": "passing"})
     G.refresh_pending_checks(Service())
     with company.transaction() as c:
         assert c.execute("SELECT checks FROM task_links WHERE task_id=?", (task_id,)).fetchone()[0] == "passing"

@@ -156,7 +156,7 @@ def test_a_signal_about_nothing_kept_opens_no_write_transaction(hooks):
         ("check_run", check_run(), "unit"),
         ("check_suite", suite(), None),
         ("workflow_run", workflow(), "workflow:CI"),
-        ("status", status(), "status:ci/lint"),
+        ("status", status(), "ci/lint"),
     ],
     ids=["run-number", "run-head", "suite-head", "workflow-head", "status-head"],
 )
@@ -174,7 +174,7 @@ def test_a_repository_matches_whatever_its_case(hooks):
     for n, (event, payload) in enumerate([("check_run", check_run(numbers=[7])), ("status", status())]):
         answer, opened, _ = hooks(event, payload, f"case-{n}", repo="acme/APP")
         assert (answer["tasks"], opened) == (1, 1)
-    assert set(checks(hooks.store, task)) == {"unit", "status:ci/lint"}
+    assert set(checks(hooks.store, task)) == {"unit", "ci/lint"}
 
 
 def test_a_check_on_a_tracked_pull_request_no_link_matches_is_saved(hooks):
@@ -207,4 +207,17 @@ def test_a_delivery_answered_before_its_pull_request_was_linked_counts_when_sent
     assert hooks("status", status(), "again") == ({"ok": True, "tasks": 0}, 0, 0)
     task = link(hooks.store)
     assert hooks("status", status(), "again") == ({"ok": True, "tasks": 1}, 1, 1)
-    assert checks(hooks.store, task) == {"status:ci/lint": "passing"}
+    assert checks(hooks.store, task) == {"ci/lint": "passing"}
+
+
+def test_a_run_started_again_reaches_the_metadata_and_not_the_link(hooks):
+    task = link(hooks.store)
+    track(hooks.store)
+    going = {"id": 5, "check_suite_id": 2, "status": "in_progress", "head_sha": HEAD}
+    first = {"action": "in_progress", "workflow_run": {**going, "run_attempt": 1}}
+    assert hooks("workflow_run", first, "first")[:2] == ({"ok": True, "tasks": 0}, 0)  # nothing it could replace
+    again = {"action": "in_progress", "workflow_run": {**going, "run_attempt": 2}}
+    answer, opened, _ = hooks("workflow_run", again, "again")
+    assert (answer["tasks"], opened) == (0, 1)
+    assert metadata(hooks.store)["checks_state"] == "pending"
+    assert checks(hooks.store, task) == {}

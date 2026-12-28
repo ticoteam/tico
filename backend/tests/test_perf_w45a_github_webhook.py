@@ -142,5 +142,5 @@ def test_a_signal_is_matched_in_one_read_snapshot(api, monkeypatch):
     assert status("c" * 40) == {"ok": True, "tasks": 0}
     assert "checks" not in _prs(api, task["id"])[412]["detail"]
     assert status(HEAD)["tasks"] == 1
-    assert _prs(api, task["id"])[412]["detail"]["checks"] == {"status:ci": "passing"}
+    assert _prs(api, task["id"])[412]["detail"]["checks"] == {"ci": "passing"}
     assert asked == [(True, True, False), (True, True, True)]
