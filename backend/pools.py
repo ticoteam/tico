@@ -121,6 +121,16 @@ def update_pool(request: Request, pool: str, body: PoolChange, deps: Injected):
                 body.tico_machines_min,
             )
             pools.sync_default(c, mode)
+        elif fields.keys() & {"tico_machines_size", "always_on", "pause_minutes", "grow_storage"}:
+            CM.apply_pool_machine_settings(
+                c,
+                request.state.identity.actor,
+                CM.base_slots(c, found["id"]),
+                body.tico_machines_size,
+                body.always_on,
+                body.pause_minutes,
+                body.grow_storage,
+            )
         if body.burst_enabled is not None:
             compute_pool.follow_pool(c, deps, request.state.identity, body.burst_enabled)
         return pools.find(c, pool)

@@ -39,6 +39,7 @@ __all__ = [
     "POOL_REASONS",
     "change_summary",
     "pool_view",
+    "apply_pool_machine_settings",
     "change_shared",
     "manage",
     "removable",
@@ -524,6 +525,7 @@ POOL_REASONS = {
     "work": "no computer could take waiting work",
     "off": "its Pool rents no machines",
     "quiet": f"{QUIET_DAYS} quiet days",
+    "consolidated": "it was asleep and the others had room for its agents",
     "create_failed": "it couldn't be made",
 }
 
@@ -569,8 +571,8 @@ def draining_stuck(c: Any, runner_id: Any, change: Any):
 def pool_view(c: Any):
     """The company's shared cloud compute as one summary, None while it has no shared Base (off Tico Cloud, or before
     its first bot runs on one): how the count is chosen (`mode`, `min`, `max`, `count`), each Base (at most BASES_MOST:
-    its computer's name, state, bots set to run there, free disk and a problem in words; one being emptied after a
-    lower count is `removing`), the overflow computers running now (online or hosting a guest, at most 8), how many bots
+    its computer's name, state, bots set to run there, free disk and a problem in words; one being emptied is
+    `removing`), the overflow computers running now (online or hosting a guest, at most 8), how many bots
     have a turn running on any of them (`working_bots`), whether anything needs a look (`health`, `problem`) and the
     count's last change with its reason in words (`last_change`). A fixed number of reads, whatever the count."""
     CM = _CM()
@@ -578,8 +580,19 @@ def pool_view(c: Any):
     if CM.SHARED not in found:
         return None
     policy, count = CM.bases_policy(c), CM.bases(c)
-    counted = CM.base_keys(count)
-    keys = sorted(set(counted) | set(found), key=_base_number)[: CM.BASES_MOST]
+    # {slot: whether its Pool is emptying it}. A Base in no Pool is one the company runs, or one on its way out.
+    slots = {
+        r["bot"]: bool(r["leaving"])
+        for r in c.execute(
+            "SELECT s.bot,p.tico_machines_mode='off' OR coalesce(x.draining,0) AS leaving FROM cloud_machine_pools s "
+            "JOIN compute_pools p ON p.id=s.pool_id JOIN cloud_machines m ON m.bot=s.bot "
+            f"LEFT JOIN compute_pool_members x ON x.runner_id=m.runner_id WHERE {CM.BASE_ROW}"
+        )
+    }
+    running = {key for key in CM.base_slots(c) if not slots.get(key)}
+    # The row a removed Base leaves behind says nothing: only Base 1's stays on purpose, for the settings it holds.
+    listed = running | set(slots) | {key for key, r in found.items() if CM.has_machine(r)}
+    keys = sorted(listed, key=_base_number)[: CM.BASES_MOST]
     shown = CM.visible_rows(c)
     disks = CM.base_disks(c, keys)
     bots = {
@@ -608,7 +621,7 @@ def pool_view(c: Any):
         runner_id = current["runner_id"] if current and not current["deleting"] else None
         disk = disks.get(key)
         label = labels.get(runner_id) or CM.base_label(key)
-        if key not in counted:
+        if slots.get(key, key not in running):
             state = "removing"
         elif current and current["machine_id"]:
             state = shown[key]["state"]
@@ -681,6 +694,46 @@ def pool_view(c: Any):
     }
 
 
+def apply_pool_machine_settings(
+    c: Any,
+    actor: Any,
+    keys: Any,
+    size: Any = None,
+    always_on: Any = None,
+    pause_minutes: Any = None,
+    grow_storage: Any = None,
+    told: Any = None,
+):
+    """Give a Pool's machines `keys` (`cloud_machines.base_slots`: never a bot's own nor an overflow one) the size,
+    Always on, Pause after and Grow storage a person chose; what is None stays. Each machine that changed has its event.
+    `told` is what else changed with them, for Base 1's event, which is always sent then."""
+    CM = _CM()
+    for key in keys:
+        before: dict[str, Any] | None = CM.row(c, key)
+        fields = {"changed_by": actor}
+        on = CM.cluster.placed(c, key, before)[0]
+        # Bases made before the provider changed keep their own provider's size when it has none of this name.
+        fitting = size if size in CM.size_names(c, on) else None
+        if fitting and on != CM.cluster.BOAT and not _got(before)["provider"]:
+            fields["provider"] = on
+        fields.update(CM.size_fields(c, before, fitting, grow_storage, on))
+        if always_on is not None:
+            fields["always_on"] = int(always_on)
+        if pause_minutes is not None:
+            fields["pause_minutes"] = pause_minutes
+        CM.save(c, key, **fields)
+        after = _got(CM.row(c, key))
+        changed = {
+            name: after[name]
+            for name in ("size", "always_on", "pause_minutes", "grow_storage")
+            if after[name] != _got(before)[name]
+        }
+        if key == CM.SHARED and told is not None:
+            changed.update(told)
+        if changed or key == CM.SHARED and told is not None:
+            CM.H.event(c, actor, "cloud_machine.changed", key, changed)
+
+
 def change_shared(
     c: Any,
     auth: Any,
@@ -718,32 +771,14 @@ def change_shared(
         CM.set_bases(c, bases)
     if CM.bases(c) != was:
         CM.record_bases_change(c, was, CM.bases(c), "person", who.actor, CM.now())
-    for key in CM.base_keys(CM.bases(c)) or [CM.SHARED]:
-        before: dict[str, Any] | None = CM.row(c, key)
-        fields = {"changed_by": who.actor}
-        on = CM.cluster.placed(c, key, before)[0]
-        # Bases made before the provider changed keep their own provider's size when it has none of this name.
-        fitting = size if size in CM.size_names(c, on) else None
-        if fitting and on != CM.cluster.BOAT and not _got(before)["provider"]:
-            fields["provider"] = on
-        fields.update(CM.size_fields(c, before, fitting, grow_storage, on))
-        if always_on is not None:
-            fields["always_on"] = int(always_on)
-        if pause_minutes is not None:
-            fields["pause_minutes"] = pause_minutes
-        CM.save(c, key, **fields)
-        after = _got(CM.row(c, key))
-        changed = {
-            name: after[name]
-            for name in ("size", "always_on", "pause_minutes", "grow_storage")
-            if after[name] != _got(before)[name]
-        }
-        if key == CM.SHARED and CM.bases(c) != was:
-            changed["bases"] = CM.bases(c)
-        if key == CM.SHARED and CM.bases_policy(c) != policy:
-            changed.update(bases_mode=CM.bases_policy(c)["mode"], bases_min=CM.bases_policy(c)["min"])
-        if key == CM.SHARED or changed:
-            CM.H.event(c, who.actor, "cloud_machine.changed", key, changed)
+    told: dict[str, Any] = {}
+    if CM.bases(c) != was:
+        told["bases"] = CM.bases(c)
+    if CM.bases_policy(c) != policy:
+        told.update(bases_mode=CM.bases_policy(c)["mode"], bases_min=CM.bases_policy(c)["min"])
+    # Base 1's row holds the company's settings even while it runs no Base.
+    keys = list(dict.fromkeys([CM.SHARED, *CM.due_bases(c)]))
+    CM.apply_pool_machine_settings(c, who.actor, keys, size, always_on, pause_minutes, grow_storage, told)
     return CM.shared_view(c)
 
 

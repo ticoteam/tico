@@ -182,6 +182,7 @@ from .cloud_machines_views import (
     shared_view as shared_view,
     pool_view as pool_view,
     change_summary as change_summary,
+    apply_pool_machine_settings as apply_pool_machine_settings,
     change_shared as change_shared,
     manage as manage,
     removable as removable,
@@ -655,6 +656,33 @@ def base_keys(count):
     return [SHARED] + [f"{SHARED_PREFIX}{n}" for n in range(2, count + 1)] if count >= 1 else []
 
 
+def base_slots(c, pid="default"):
+    """The shared Bases Pool `pid` runs: its slots, without those being emptied. Their numbers may skip some, since any
+    Base can be the one removed. A company without a default Pool runs its first `bases`."""
+    if pid == "default" and not c.execute("SELECT 1 FROM compute_pools WHERE id='default'").fetchone():
+        return base_keys(bases(c))
+    return [
+        r[0]
+        for r in c.execute(
+            f"""SELECT m.bot FROM cloud_machine_pools s JOIN cloud_machines m ON m.bot=s.bot
+            LEFT JOIN compute_pool_members x ON x.runner_id=m.runner_id
+            WHERE s.pool_id=? AND {BASE_ROW} AND coalesce(x.draining,0)=0 ORDER BY length(m.bot),m.bot""",
+            (pid,),
+        )
+    ]
+
+
+def due_bases(c):
+    """`base_slots` of the default Pool and, only while it has fewer than the company counts, the first numbers of that
+    count no Pool has. The number of a removed Base stays free while the others make up the count."""
+    keys = base_slots(c)
+    short = bases(c) - len(keys)
+    if short <= 0:
+        return keys
+    taken = {r[0] for r in c.execute("SELECT bot FROM cloud_machine_pools")}
+    return keys + [k for k in base_keys(bases(c)) if k not in taken][:short]
+
+
 def base_label(key):
     """The name a shared Base's computer enrolls with when nobody has named it: Base 1 keeps its single-Base name."""
     return "Shared cloud machine" if key == SHARED else f"Shared cloud machine {key.removeprefix(SHARED_PREFIX)}"
@@ -781,13 +809,19 @@ def max_bases(c, caps=None):
 
 
 def ensure_bases(c):
-    """The rows of the company's shared Bases from 2 up (`bases`), made once. A new one starts with Base 1's size,
+    """The rows of the company's shared Bases from 2 up (`due_bases`), made once. A new one starts with Base 1's size,
     Always on, Pause after and Grow storage: they are the company's (`change_shared`)."""
-    keys = base_keys(bases(c))[1:]
+    slots = base_slots(c)
+    keys = [key for key in due_bases(c) if key != SHARED]
     if keys:
         ensure_shared(c)
     for key in keys:
-        if row(c, key) is None:
+        current = row(c, key)
+        if current and key not in slots and not has_machine(current):
+            # Left from a Base removed earlier: its size and refusals are not the new one's.
+            c.execute("DELETE FROM cloud_machines WHERE bot=?", (key,))
+            current = None
+        if current is None:
             ensure_shared(c, key)
             c.execute(
                 "UPDATE cloud_machines SET (size,always_on,pause_minutes,grow_storage)=(SELECT size,always_on,"
@@ -836,6 +870,16 @@ def roomy(disk):
     return free * 100 > ROOMY_PCT * total or free >= ROOMY_GB * 1024**3
 
 
+def has_machine(current):
+    """Whether a shared Base's row stands for a machine: one with a computer, one HQ has, or one asked for."""
+    return bool(
+        current["runner_id"]
+        or current["deleting"]
+        or current["create_asked_at"] is not None
+        or current["state"] not in ("none", "deleted")
+    )
+
+
 def base_open(current):
     """Whether shared Base row `current` can take another bot: it is not being deleted or WEDGED, and one with no
     computer yet is not stuck making it (it never enrolled, the company is out of credit, or HQ refused to make it)."""
@@ -850,7 +894,7 @@ def base_open(current):
 
 
 def roomiest_base(c, keys=None, at=None):
-    """Which of shared Bases `keys` (the company's, by default) a bot goes on: one that can take it (`base_open`) before
+    """Which of shared Bases `keys` (`base_slots`, by default) a bot goes on: one that can take it (`base_open`) before
     one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk in
     PLACE_DISK_STEP steps (a Base with no reading yet, such as one not made, counts as a fresh disk), then the least
     turn time this past week of the bots on it (`cloud_machines_bases.turn_minutes`), then the fewest bots, then the lowest
@@ -858,7 +902,7 @@ def roomiest_base(c, keys=None, at=None):
     from .cloud_machines_autoscale import critical_disk
     from .cloud_machines_bases import turn_minutes
 
-    keys = list(keys or base_keys(bases(c)) or [SHARED])
+    keys = list(keys or base_slots(c) or [SHARED])
     if len(keys) == 1:
         return keys[0]
     at = now() if at is None else at
@@ -890,7 +934,7 @@ def to_base(c, bot):
     the roomiest (`roomiest_base`). Its Base's row is made. Writes only a change."""
     current = row(c, bot)
     key = current.get("base")
-    if key not in base_keys(bases(c))[1:]:  # no Base chosen (Base 1, NULL), or one the company no longer runs
+    if key == SHARED or key not in base_slots(c):  # no Base chosen (Base 1, NULL), or one the company no longer runs
         key = roomiest_base(c)
     if (current.get("base") or SHARED) != key:
         save(c, bot, base=None if key == SHARED else key)

@@ -185,6 +185,32 @@ def test_default_settings_both_directions(cloud):
     assert cloud.row(CM.SHARED)["pause_minutes"] == 30
 
 
+def test_a_named_pools_machine_settings_reach_its_machines_and_no_others(cloud):
+    api = cloud.api
+    mine, other = (pool(api, name, tico_machines_mode="fixed", tico_machines_count=2) for name in ("Dev", "Builds"))
+    slots = {"_shared:2": mine, "_shared:3": mine, "_shared:4": other}
+    for key, pid in slots.items():
+        add(api, pid, paid=base_computer(cloud, key, 70, hq=True))
+    guest = "_burst:1"
+    adopt(cloud, "ops")
+    with cloud.store.transaction() as c:
+        CM.ensure_shared(c)
+        c.execute("INSERT INTO cloud_machines(bot,size) VALUES(?,'large')", (guest,))
+        c.execute("INSERT INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (guest, mine))
+    names = ("size", "always_on", "pause_minutes", "grow_storage")
+
+    def settings(key):
+        return tuple(cloud.row(key)[name] for name in names)
+
+    others = {key: settings(key) for key in (CM.SHARED, "_shared:4", guest, "ops")}
+    body = {"tico_machines_size": "xlarge", "always_on": True, "pause_minutes": 45, "grow_storage": False}
+    change(api, "PATCH", "pools/dev", body)
+    assert settings("_shared:2") == settings("_shared:3") == ("xlarge", 1, 45, 0)
+    change(api, "PATCH", "pools/dev", {"always_on": False})
+    assert settings("_shared:2") == settings("_shared:3") == ("xlarge", 0, 45, 0), "what is left out stays"
+    assert {key: settings(key) for key in others} == others
+
+
 def test_cli_and_mcp_share_pool_arguments(cloud):
     from backend.tests.helpers.automation_cli import Client
     from backend.tests.helpers.mcp import call

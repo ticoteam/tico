@@ -213,6 +213,20 @@ def hosted(c, m):
     ]
 
 
+def residents(c, m):
+    """Every bot `drain` waits for: those placed on this computer or due back to it, whether or not its Pool counts them,
+    and those set to run on this machine that have no computer yet."""
+    placed = c.execute(
+        "SELECT bot FROM assignments WHERE runner_id=?1 UNION SELECT bot FROM burst_guests WHERE base_runner=?1",
+        (m["id"],),
+    ).fetchall()
+    return {r[0] for r in placed} | {b for b in CM.members(c, m["key"]) if not assigned(c, b)}
+
+
+def assigned(c, bot):
+    return bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
+
+
 def movable(c, m, reason, at):
     from .lifecycle import claim_message_sql
     from .execution_claims import queued_jobs_sql, source_idle
