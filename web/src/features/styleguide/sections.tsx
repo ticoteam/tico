@@ -44,7 +44,7 @@ const SWATCHES: readonly (readonly [string, readonly (readonly [string, string])
   ['Ink', [['--ink', 'Titles, names'], ['--ink-2', 'Text'], ['--muted', 'Second lines'], ['--faint', 'Marks']]],
   ['The one button', [['--fill', 'Filled'], ['--on-fill', 'Its label']]],
   ['Color', [['--dot', 'The Dot'], ['--st-ask', 'Waits on you: the Flow mark, a status dot'], ['--st-done', 'Done: a ✓ line, a followed task']]],
-  ['A goal, on Alignment', [['--goal-green', 'Green: on track'], ['--goal-yellow', 'Yellow: at risk'], ['--goal-red', 'Red: at risk']]],
+  ['A goal, on Alignment', [['--goal-green', 'Green: on track'], ['--goal-yellow', 'Yellow: at risk'], ['--goal-red', 'Red: off track']]],
 ];
 
 /** The Dot is shown as the only thing that wears it; the other colors show as plain swatches. */
@@ -268,7 +268,7 @@ const REVIEW = (
 
 export function RowsArea() {
   return (
-    <Area id="rows" title="Rows" rule="A title, its marks, who has it, how long. One line. A card on the Tasks board wraps a long title.">
+    <Area id="rows" title="Rows" rule="A title, its marks, who has it, how long. One line; a long title wraps and its row grows.">
       <Section name="A section">
         <Named
           rows={[
