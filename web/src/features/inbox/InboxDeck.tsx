@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { refusalFor } from '@/actions';
-import { answerAsk, askKey, askOf, holdQuery, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
+import { answerAsk, askKey, askOf, emailOf, holdQuery, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
@@ -113,7 +113,8 @@ export function TriageBar({
   const pipelines = pipelinesResult.data;
   const ask = asked && detail ? askOf(detail, asked) : null;
   const docReview = !!(ask && isDocumentApproval(ask));
-  const canMove = inline === 'ask' && !!detail && detail.status === 'open' && !!(detail.can_close || detail.mover);
+  const isEmailAsk = !!(ask && emailOf(ask));
+  const canMove = inline === 'ask' && !!detail && detail.status === 'open' && !isEmailAsk && !!(detail.can_close || detail.mover);
   const stages = pipelineId ? pipelines?.find((p) => p.id === pipelineId)?.stages : undefined;
   // Wait for pipelinesQuery to settle on non-general pipelines so the primary label never flips mid-tap,
   // while still falling back to detail.next if the pipeline is retired or omitted from the active list.
