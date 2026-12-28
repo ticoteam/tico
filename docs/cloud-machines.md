@@ -155,6 +155,7 @@ this.
     under 15% or 10 GB free, when at least the floor's number of Bases is running and those with room can take every
     bot on it. The fullest goes first. One with a pinned bot or a checkout that was never published stays.
     Work queued for a paused bot does not hold it, and an archived bot still set to run there is let go, not moved.
+    Before it is deleted it wakes to save the task checkouts left on its disk, an archived bot's too.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
     row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. In a Pool that is the exact machine

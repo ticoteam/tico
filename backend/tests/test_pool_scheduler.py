@@ -2105,23 +2105,55 @@ def test_an_off_default_pool_runs_no_base_and_turned_on_keeps_those_it_was_empty
         assert not CM.row(c, "_shared:6")
 
 
+def checkout(c, bot, base):
+    """Give `bot` a task whose checkout is on computer `base`; the link's id."""
+    link = H.new_id()
+    task = H.task_create(c, "human:ana", "Work", "Keep checkout", "bot:" + bot)
+    detail = encode({"owner": "bot:" + bot, "checkout_state": "ready"})
+    c.execute(
+        """INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail)
+        VALUES(?,?,'worktree','',?,'present',?,?,'Acme/product','tico/work','tasks/work',?)""",
+        (link, task["id"], H.now(), "bot:" + bot, base, detail),
+    )
+    c.execute("UPDATE jobs SET state='canceled'")
+    return link
+
+
 def test_a_leaving_base_waits_for_the_checkouts_only_its_disk_holds(cloud):
     api = cloud.api
     pid, homes, idle = five_bases(cloud, "Production")
-    base, link = homes["_shared:2"]["runner_id"], H.new_id()
+    base = homes["_shared:2"]["runner_id"]
     with cloud.store.transaction() as c:
-        task = H.task_create(c, "human:ana", "Work", "Keep checkout", "bot:" + idle[0])
-        detail = encode({"owner": "bot:" + idle[0], "checkout_state": "ready"})
-        c.execute(
-            """INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail)
-            VALUES(?,?,'worktree','',?,'present',?,?,'Acme/product','tico/work','tasks/work',?)""",
-            (link, task["id"], H.now(), "bot:" + idle[0], base, detail),
-        )
-        c.execute("UPDATE jobs SET state='canceled'")
+        link = checkout(c, idle[0], base)
     for _ in range(20):
         looked(cloud, ["down"])
     assert base not in {where(api, bot) for bot in idle}
     assert leaving(cloud, pid) == ["_shared:2"] and not cloud.row("_shared:2")["deleting"]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE task_links SET state='removed' WHERE id=?", (link,))
+    looked(cloud)
+    assert cloud.row("_shared:2")["deleting"]
+
+
+def test_a_leaving_base_wakes_to_save_an_archived_agents_checkout_before_it_goes(cloud):
+    from backend.cloud_machines_bases import unsaved_due
+    from backend.settings_admin import archive_bot
+
+    pid, homes, idle = five_bases(cloud, "Production")
+    base = homes["_shared:2"]["runner_id"]
+    with cloud.store.transaction() as c:
+        link = checkout(c, idle[0], base)
+        for bot in idle:
+            archive_bot(c, "human:ana", bot)
+        assert unsaved_due(c, base) is None, "a Base that stays is not woken for it"
+    for _ in range(5):
+        looked(cloud, ["down"])
+    assert leaving(cloud, pid) == ["_shared:2"] and not cloud.row("_shared:2")["deleting"]
+    with cloud.store.read() as c:
+        assert unsaved_due(c, base) == 0
+        assert "not saved to GitHub" in scheduler.blocked(c, scheduler.fleet(c, pid, cloud.at[0])["_shared:2"])
+        wants = CM.facts(c, cloud.store.settings, CM.row(c, "_shared:2"), cloud.at[0])["wants"]
+        assert CM.UNSAVED_WANT + base in wants
     with cloud.store.transaction() as c:
         c.execute("UPDATE task_links SET state='removed' WHERE id=?", (link,))
     looked(cloud)
