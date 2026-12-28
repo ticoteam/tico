@@ -1146,6 +1146,7 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
     """A list asks of each task whether its agent's turn there is held. Ten more tasks add
     only each check's read of its own model (check_models.prime), and each answer is the one its own page gives."""
     from backend.tests.helpers.check_models import parent_turn
+    from backend.tests.helpers.statement_scope import recorder
 
     setup(api)
     box, _, running = parent_turn(api)
@@ -1168,7 +1169,7 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
     def together(ids):
         with store.read_transaction() as c:
             seen = []
-            c.set_trace_callback(seen.append)
+            c.set_trace_callback(recorder(seen.append))
             waits = H.task_waits(c, ids)
             c.set_trace_callback(None)
         return {tid: waits[tid][0].state for tid in ids}, [s for s in seen if "FROM task_check_models m" not in s]
