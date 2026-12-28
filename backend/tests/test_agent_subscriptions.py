@@ -269,7 +269,11 @@ def report(api, computer, bots, *, modern=True, codex=False, signed_in=True):
                 "schema_version": 1,
                 "runtimes": {
                     "claude": {"installed": True, "authenticated": "ready" if signed_in else "missing"},
-                    **({"codex": {"installed": True, "authenticated": "ready"}} if codex else {}),
+                    **(
+                        {"codex": {"installed": True, "authenticated": "ready" if codex is True else codex}}
+                        if codex
+                        else {}
+                    ),
                 },
                 "bots": {bot: {"runtime": "claude", "ready": True, "sign_in": "ready"} for bot in bots},
             },
@@ -1142,9 +1146,11 @@ def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, 
         assert [w.state for w in waiting_on.waiting_on(c, check)] == [waiting_on.BOT], "what the engine reads"
 
 
-def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task_by_task(api):
-    """A list asks of each task whether its agent's turn there is held. Ten more tasks add
-    only each check's read of its own model (check_models.prime), and each answer is the one its own page gives."""
+@pytest.mark.parametrize("signs_in", ["plan", "computer"])
+def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task_by_task(api, signs_in):
+    """A list asks of each task whether its agent's turn there is held. Ten more tasks, half of them with a model of
+    their own, add only each check's read of its own model (check_models.prime), and each answer is the one its own
+    page gives."""
     from backend.tests.helpers.check_models import parent_turn
     from backend.tests.helpers.statement_scope import measuring, recorder
 
@@ -1155,7 +1161,7 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
     claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
     picks = {"claude": {"kind": "plan", "subscription_id": claude}, "codex": {"kind": "key", "subscription_id": codex}}
     for bot in ("ops", "cpo"):
-        put(api, f"bots/{bot}/subscriptions", {"subscriptions": picks})
+        put(api, f"bots/{bot}/subscriptions", {"subscriptions": picks if signs_in == "plan" else {}})
     report(api, box, ["ops", "cpo"], codex=True)
     store = api.app.state.store
     checks, others = [], []
@@ -1163,8 +1169,12 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
         review = {"owner": "ops", "title": f"Review part {i}", "body": "Review it.", "check_model": "codex"}
         checks.append(post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"])
         others.append(post(api, "tasks", {"owner": "cpo", "title": f"Read part {i}", "body": "Read."})["id"])
-    with store.transaction() as c:
-        login_holds.record(c, "", login_holds.subscription_login(codex), "codex", H.now(), error="usage limit reached")
+        post(api, f"tasks/{others[-1]}/model", {"model": "claude-haiku-5-5", "effort": "low", "harness": "claude"})
+    if signs_in == "computer":
+        report(api, box, ["ops", "cpo"], codex="missing")  # nothing is at a limit: only the sign-in holds the checks
+    else:
+        with store.transaction() as c:
+            login_holds.record(c, "", login_holds.subscription_login(codex), "codex", H.now(), error="limit reached")
 
     def together(ids):
         with store.read_transaction() as c:
