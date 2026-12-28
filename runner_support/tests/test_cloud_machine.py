@@ -1,8 +1,10 @@
 """The base image step and the enroll-at-boot step of a cloud machine, a bot's own or the shared one
 (runner_support/cloud_machine.py)."""
 
+import grp
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -90,6 +92,8 @@ def machine(tmp_path):
             etc=etc,
             which=lambda name: None,  # no Docker, whatever the computer running the tests has
             cgroups=home.parent / "cgroup",
+            job_root=home.parent / "lib" / "tico-jobs",
+            setpriv=home.parent / "setpriv",  # missing, so no test makes a job user unless it asks to
         )
         return m, fake
 
@@ -961,6 +965,259 @@ def test_a_runner_starts_when_dockers_slice_cannot_be_set_up(tmp_path, run):
     said = []
     slice_at_start(tmp_path, etc, cgroups, run, say=said.append)  # never raises
     assert any("memory limit is not set up" in line for line in said)
+
+
+class Accounts:
+    """The computer's users and groups (Python's `pwd` and `grp`), and the commands that change or use them."""
+
+    def __init__(self, home):
+        self.calls, self.visudo, self.sudo_works, self.useradd_works = [], 0, True, True
+        self.users = {"user": (os.getuid(), os.getgid(), str(home))}
+        self.groups = {"docker": (117, []), "sudo": (27, [])}
+        self.etc = home.parent / "etc"
+
+    def getpwnam(self, name):
+        uid, gid, home = self.users[name]
+        return pwd.struct_passwd((name, "x", uid, gid, "", home, "/bin/sh"))
+
+    def getgrall(self):
+        return [grp.struct_group((name, "x", gid, list(who))) for name, (gid, who) in self.groups.items()]
+
+    def getgrgid(self, gid):
+        return {group.gr_gid: group for group in self.getgrall()}[gid]
+
+    def add(self, uid=990, gid=980, group="tico-job"):
+        self.users["tico-job"] = (uid, gid, "/nonexistent")
+        self.groups.setdefault(group, (gid, []))
+
+    def __call__(self, command, **kw):
+        self.calls.append(command)
+        out, code = "", 0
+        if command[0] == "useradd":
+            code = 0 if self.useradd_works else 9
+            if self.useradd_works:
+                self.add()
+        elif command[:3] == ["usermod", "-G", ""]:
+            self.groups = {n: (g, [u for u in who if u != command[3]]) for n, (g, who) in self.groups.items()}
+        elif command[0] == "visudo" and "tico-runner-job" in command[-1]:
+            code = self.visudo
+            checked = Path(command[-1])
+            assert checked.parent == self.etc / "sudoers.d" and "." in checked.name  # sudo skips a name with a dot
+            assert oct(checked.stat().st_mode & 0o777) == "0o440"
+        elif command == ["sudo", "-n", "-l"]:
+            out = self.listed()
+        elif command[:3] == ["sudo", "-n", "-u"]:
+            code = 0 if self.sudo_works else 1
+        return subprocess.CompletedProcess(command, code, out, "")
+
+    def listed(self):
+        """`sudo -l` as Ubuntu 24.04 prints it, with the job rule only when its file is there."""
+        head = "    env_reset, use_pty\n\n"
+        rule = "/usr/bin/setpriv --no-new-privs --inh-caps\\=-all --ambient-caps\\=-all -- *"
+        if not (self.etc / "sudoers.d" / "tico-runner-job").exists():
+            return head + "    (ALL) NOPASSWD: ALL\n"
+        rule = rule.replace("/usr/bin/setpriv", str(self.etc.parent / "setpriv"))
+        options = "!use_pty, !pam_session, !pam_setcred, !requiretty, !syslog"
+        return f"{head}    Defaults!{rule} {options}\n\n    (ALL) NOPASSWD: ALL\n    (tico-job : tico-job) NOPASSWD: {rule}\n"
+
+    def named(self, word):
+        return [c for c in self.calls if c[0] == word]
+
+
+@pytest.fixture
+def job_machine(machine, monkeypatch):
+    """(machine, its accounts) on a prepared cloud machine. Only root can give a folder away, so its owner is recorded
+    here instead; the run on a real computer is in the pull request."""
+    m, _ = machine()
+    accounts = Accounts(machine.home)
+    m.run, m.which = accounts, lambda name: None if name == "docker" else f"/usr/bin/{name}"
+    m.setpriv.write_text("")
+    monkeypatch.setattr(cm, "pwd", accounts)
+    monkeypatch.setattr(cm, "grp", accounts)
+    owners, lstat = {}, Path.lstat
+
+    def owned(path):
+        info = lstat(path)
+        uid, gid = owners.get(str(path), (info.st_uid, info.st_gid))
+        return os.stat_result((*info[:4], uid, gid, *info[6:]))
+
+    monkeypatch.setattr(cm.os, "chown", lambda path, uid, gid, **kw: owners.update({str(path): (uid, gid)}))
+    monkeypatch.setattr(Path, "lstat", owned)
+    marked(machine.etc, "0.6.500")
+    m.home.chmod(0o755)
+    return m, accounts
+
+
+def mode(path):
+    return oct(path.stat().st_mode & 0o7777)
+
+
+def test_the_job_user_its_folder_and_its_sudo_rule_are_made_once(job_machine):
+    m, accounts = job_machine
+    assert cm.ensure_job_user(m)
+    assert accounts.named("useradd") == [
+        ["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent"]
+        + ["--shell", "/usr/sbin/nologin", "tico-job"]
+    ]
+    folder = m.job_root.lstat()
+    assert (folder.st_uid, folder.st_gid, mode(m.job_root)) == (990, m.gid, "0o750")
+    assert mode(m.home) == "0o700"
+    rule = m.etc / "sudoers.d" / "tico-runner-job"
+    assert rule.read_text() == (
+        f"Cmnd_Alias TICO_JOB_EXEC = {m.setpriv} --no-new-privs --inh-caps=-all --ambient-caps=-all -- *\n"
+        "Defaults!TICO_JOB_EXEC !use_pty, !pam_session, !pam_setcred, !requiretty, !syslog\n"
+        "user ALL=(tico-job:tico-job) NOPASSWD: TICO_JOB_EXEC\n"
+    )
+    assert mode(rule) == "0o440" and rule.name > cm.SUDOERS.name
+    accounts.calls.clear()
+    before = rule.stat().st_ino
+    assert cm.ensure_job_user(m)
+    assert accounts.calls == [] and rule.stat().st_ino == before
+
+
+def test_a_job_user_in_dockers_group_is_taken_out_of_it(job_machine):
+    m, accounts = job_machine
+    accounts.add()
+    accounts.groups["docker"] = (117, ["user", "tico-job"])
+    assert cm.ensure_job_user(m)
+    assert accounts.groups["docker"] == (117, ["user"]) and not accounts.named("useradd")
+
+
+@pytest.mark.parametrize(
+    "uid, gid, group",
+    [(0, 980, "tico-job"), (os.getuid(), 980, "tico-job"), (990, 117, "docker"), (990, os.getgid(), "tico-job")],
+)
+def test_an_account_that_could_reach_more_than_a_job_may_gets_no_rule(job_machine, uid, gid, group):
+    # Root, the runner itself, Docker's group and the runner's group, each as what the name tico-job already means.
+    m, accounts = job_machine
+    accounts.add(uid, gid, group)
+    assert not cm.ensure_job_user(m)
+    assert not (m.etc / "sudoers.d").exists() and not m.job_root.exists()
+
+
+def test_a_job_folder_that_is_a_link_is_left_alone(job_machine, tmp_path):
+    m, _ = job_machine
+    target = tmp_path / "target"
+    target.mkdir(mode=0o755)
+    m.job_root.parent.mkdir()
+    m.job_root.symlink_to(target)
+    assert not cm.ensure_job_user(m)
+    assert mode(target) == "0o755" and not (m.etc / "sudoers.d").exists()
+
+
+def test_a_home_is_closed_only_on_a_cloud_machine_and_only_when_it_is_the_users(job_machine):
+    m, _ = job_machine
+    cm.marker_path(m.etc).unlink()
+    assert cm.ensure_job_user(m) and mode(m.home) == "0o755"
+    marked(m.etc, "0.6.500")
+    cm.os.chown(m.home, 0, 0)  # closing root's folder would shut the runner out
+    assert not cm.ensure_job_user(m) and mode(m.home) == "0o755"
+
+
+@pytest.mark.parametrize("old", [None, "# the rule before\n"])
+def test_a_rule_visudo_refuses_changes_nothing(job_machine, old):
+    m, accounts = job_machine
+    rules = m.etc / "sudoers.d"
+    rules.mkdir()
+    if old:
+        (rules / "tico-runner-job").write_text(old)
+    accounts.visudo = 1
+    assert not cm.ensure_job_user(m)
+    assert {p.name: p.read_text() for p in rules.iterdir()} == ({"tico-runner-job": old} if old else {})
+
+
+@pytest.mark.parametrize("name", ["ALL", "%docker", "user ALL=(ALL) NOPASSWD:ALL #", "user\nroot", "a,b"])
+def test_a_user_name_that_sudoers_reads_as_something_else_gets_no_rule(job_machine, name):
+    m, accounts = job_machine
+    m.user = name
+    assert not cm.ensure_job_user(m)
+    assert not (m.etc / "sudoers.d").exists()
+
+
+def test_a_computer_without_setpriv_or_sudo_gets_no_job_user(job_machine):
+    m, accounts = job_machine
+    m.which = lambda name: None
+    assert cm.ensure_job_user(m)
+    m.which = lambda name: f"/usr/bin/{name}"
+    m.setpriv.unlink()
+    assert cm.ensure_job_user(m)
+    assert accounts.calls == [] and mode(m.home) == "0o755"
+
+
+def test_a_boot_makes_the_job_user_and_goes_on_without_it(job_machine, tmp_path):
+    m, accounts = job_machine
+    assert cm.boot(m, {}, unit_dir=tmp_path / "units") == 0
+    assert accounts.named("useradd") and (m.etc / "sudoers.d" / "tico-runner-job").exists()
+    del accounts.users["tico-job"]
+    accounts.useradd_works = False
+    assert cm.boot(m, {}, unit_dir=tmp_path / "units") == 0
+
+
+def test_a_base_makes_the_job_user_and_leaves_the_home_for_the_first_boot(machine, job_machine, tmp_path):
+    m, accounts = job_machine
+    cm.marker_path(m.etc).unlink()
+    where = {"sudoers": tmp_path / "sudoers", "unit_dir": tmp_path / "units", "apt": tmp_path / "apt"}
+    cm.base(m, release="0.6.500", arch="x86_64", **where)
+    assert accounts.named("useradd") and mode(m.home) == "0o755"
+
+
+def job_user_at_start(m, env=UNIT_ENV, which=lambda name: f"/usr/bin/{name}", run=None, say=print):
+    cm.ensure_job_user_if_needed(
+        env,
+        etc=m.etc,
+        run=run or m.run,
+        which=which,
+        python="/py",
+        root=m.root,
+        say=say,
+        job_root=m.job_root,
+        setpriv=m.setpriv,
+    )
+
+
+def test_a_runner_start_asks_root_for_the_job_user_only_where_something_is_missing(job_machine):
+    m, accounts = job_machine
+    helper = ["sudo", "-n", "/py", "-m", "runner_support.cloud_machine", "job-user"]
+
+    def asked(**kw):
+        accounts.calls.clear()
+        job_user_at_start(m, **kw)
+        return helper in accounts.calls
+
+    assert asked()  # nothing there yet
+    assert not asked(env={}) and not asked(which=lambda name: None)  # started by hand; no sudo
+    assert cm.ensure_job_user(m)
+    assert not asked()
+    probe = [str(m.setpriv), "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--", "/usr/bin/true"]
+    assert accounts.calls == [
+        ["sudo", "-n", "-l"],
+        ["sudo", "-n", "-u", "tico-job", "-g", "tico-job", "--", *probe],
+    ]
+    m.home.chmod(0o755)
+    assert asked() and cm.ensure_job_user(m) and not asked()
+    m.job_root.chmod(0o755)
+    assert asked() and cm.ensure_job_user(m) and not asked()
+    accounts.groups["docker"] = (117, ["tico-job"])
+    assert asked() and cm.ensure_job_user(m) and not asked()
+    # The runner's own rule still lets it run commands as the job user, but with a terminal and a PAM session.
+    (m.etc / "sudoers.d" / "tico-runner-job").unlink()
+    assert asked() and cm.ensure_job_user(m) and not asked()
+    accounts.sudo_works = False
+    assert asked()
+    cm.marker_path(m.etc).unlink()
+    assert not asked() and accounts.calls == []  # not a cloud machine
+
+
+@pytest.mark.parametrize(
+    "run", [Sudo(code=1), Sudo(raises=subprocess.TimeoutExpired("sudo", 60)), Sudo(raises=FileNotFoundError("sudo"))]
+)
+def test_a_runner_starts_when_the_job_user_cannot_be_set_up(job_machine, run):
+    m, accounts = job_machine
+    said = []
+    job_user_at_start(m, run=run, say=said.append)  # never raises
+    accounts.users.clear()
+    job_user_at_start(m, run=run, say=said.append)  # nor when the marker names a user this computer does not have
+    assert sum("user for jobs is not set up" in line for line in said) == 2
 
 
 def marked(etc, release):

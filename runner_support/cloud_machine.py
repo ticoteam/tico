@@ -20,7 +20,8 @@ every machine made from the snapshot would be the same runner.
 build tools (`rg`, `fd`, `jq`, `gh`, `git-lfs`, `tmux`, `build-essential`, `sqlite3`, `ffmpeg`, `imagemagick`). It also
 writes `/etc/sysctl.d/90-tico-cloud.conf` to raise inotify/memory-map ceilings and unblock browser user-namespace
 sandboxes, and gives Docker's containers a memory limit of their own (`ensure_docker_slice`, which each boot and each
-runner start repeat, so machines from older images get it too). Anything else a bot needs it installs itself with sudo,
+runner start repeat, so machines from older images get it too), and makes the user plain compute jobs can run as, who
+reaches neither Docker nor sudo nor the runner's files (`ensure_job_user`, repeated the same way). Anything else a bot needs it installs itself with sudo,
 and that stays on the machine's disk across stops (on the shared machine, for every member bot).
 
 `boot` is that service, at every boot. Without the marker it does nothing, so it can never act on another computer.
@@ -49,6 +50,7 @@ can stop the sandbox.
 from __future__ import annotations
 
 import argparse
+import grp
 import json
 import os
 import platform
@@ -57,6 +59,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -101,6 +104,16 @@ DAEMON_FILE = Path("docker") / "daemon.json"
 # Docker's `cgroup-parent` for each cgroup driver: a slice's name for systemd, a path for cgroupfs. With the other
 # driver's form no container starts in the slice.
 CGROUP_PARENTS = {"systemd": DOCKER_SLICE, "cgroupfs": f"/{DOCKER_SLICE_CGROUP}"}
+# The user a plain compute job can run as: no Docker, no sudo, none of the runner's files.
+JOB_USER = "tico-job"
+JOB_ROOT = Path("/var/lib/tico-jobs")
+# sudo reads this folder in name order and the last matching rule wins, so this name sorts after SUDOERS.
+JOB_SUDOERS = Path("sudoers.d") / "tico-runner-job"
+SETPRIV_BIN = Path("/usr/bin/setpriv")
+SETPRIV_ARGS = ("--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--")
+JOB_SUDO_OPTIONS = "!use_pty, !pam_session, !pam_setcred, !requiretty, !syslog"
+# What useradd takes on Debian and Ubuntu. sudoers reads other spellings as an alias, a group or a list.
+USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 # The computer screen's programs (runner-rs/src/screen.rs, docs/install.md): the same packages, so one set of tools.
 DISPLAY_PACKAGES = ("xvfb", "x11vnc", "matchbox-window-manager")
 FONT_PACKAGES = ("fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji", "fonts-dejavu-core")
@@ -254,10 +267,12 @@ class Machine:
         etc: Path = Path("/etc"),
         which=shutil.which,
         cgroups: Path = Path("/sys/fs/cgroup"),
+        job_root: Path = JOB_ROOT,
+        setpriv: Path = SETPRIV_BIN,
     ):
         self.user, self.home, self.uid, self.gid, self.root = user, home, uid, gid, root
         self.run, self.say, self.sleep, self.etc, self.which = run, say, sleep, etc, which
-        self.cgroups = cgroups
+        self.cgroups, self.job_root, self.setpriv = cgroups, job_root, setpriv
 
     @classmethod
     def for_user(cls, user: str, root: Path, **kw) -> "Machine":
@@ -774,6 +789,223 @@ def ensure_docker_slice_if_needed(
         say(f"Tico runner: Docker's memory limit is not set up: {type(exc).__name__}")
 
 
+# -- the user plain jobs run as ----------------------------------------------------------------------------------------
+
+
+def job_command(m: Machine) -> str:
+    return " ".join((str(m.setpriv), *SETPRIV_ARGS, "*"))
+
+
+def job_sudoers_text(m: Machine) -> str:
+    """The runner may run `setpriv ... -- <anything>` as the job user, and that rule can never become root. Each option
+    is for those commands only:
+    - `!use_pty`: Ubuntu 24.04 gives a command a terminal, which changes the bytes of a tar stream.
+    - `!pam_session`, `!pam_setcred`: PAM would move the command out of `tico-work.slice`, and so out of its limits.
+    - `!requiretty`: the runner has no terminal.
+    - `!syslog`: every probe and job step would be a line in auth.log."""
+    return (
+        f"Cmnd_Alias TICO_JOB_EXEC = {job_command(m)}\n"
+        f"Defaults!TICO_JOB_EXEC {JOB_SUDO_OPTIONS}\n"
+        f"{m.user} ALL=({JOB_USER}:{JOB_USER}) NOPASSWD: TICO_JOB_EXEC\n"
+    )
+
+
+def job_account() -> pwd.struct_passwd | None:
+    try:
+        return pwd.getpwnam(JOB_USER)
+    except KeyError:
+        return None
+
+
+def job_account_problem(m: Machine, account: pwd.struct_passwd) -> str:
+    """Why this account must not run jobs, or "". Its groups are `job_groups`' to say."""
+    if account.pw_uid == 0:
+        return "it is root"
+    if account.pw_uid == m.uid or m.user == JOB_USER:
+        return "it is the runner's own user"
+    try:
+        group = grp.getgrgid(account.pw_gid).gr_name
+    except KeyError:
+        group = ""
+    # `usermod -G ""` leaves the primary group, which could be docker's or the runner's.
+    return "" if group == JOB_USER and account.pw_gid not in (0, m.gid) else "its main group is not its own"
+
+
+def job_groups() -> list[str]:
+    """The job user's groups besides its own: any of them could open Docker, sudo or the runner's files."""
+    return [group.gr_name for group in grp.getgrall() if JOB_USER in group.gr_mem]
+
+
+def ensure_job_account(m: Machine) -> pwd.struct_passwd | None:
+    account = job_account()
+    if account is None:
+        home = ("--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin")
+        answer(m, "useradd", "--system", "--user-group", *home, JOB_USER)
+        account = job_account()  # whatever useradd said: a boot and a runner's start can both be making it
+        if account is None:
+            m.say(f"warning: could not make the user {JOB_USER}")
+            return None
+        m.say(f"made the user {JOB_USER}")
+    problem = job_account_problem(m, account)
+    if problem:
+        m.say(f"warning: {JOB_USER} cannot run jobs: {problem}")
+        return None
+    extra = job_groups()
+    if extra:
+        answer(m, "usermod", "-G", "", JOB_USER)
+        if job_groups():
+            m.say(f"warning: could not take {JOB_USER} out of {', '.join(extra)}")
+            return None
+        m.say(f"took {JOB_USER} out of {', '.join(extra)}")
+    return account
+
+
+def job_root_ready(m: Machine, account: pwd.struct_passwd) -> bool:
+    try:
+        info = m.job_root.lstat()
+    except OSError:
+        return False
+    owned = (info.st_uid, info.st_gid) == (account.pw_uid, m.gid)
+    return stat.S_ISDIR(info.st_mode) and owned and stat.S_IMODE(info.st_mode) == 0o750
+
+
+def ensure_job_root(m: Machine, account: pwd.struct_passwd) -> bool:
+    """The folder jobs' folders go in. The runner's group can list it, to find what a job left and to read the disk's
+    free space; each job's own folder is closed to everyone but the job user."""
+    if job_root_ready(m, account):
+        return True
+    m.job_root.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        m.job_root.mkdir(mode=0o700)
+    except FileExistsError:
+        if not stat.S_ISDIR(m.job_root.lstat().st_mode):
+            m.say(f"warning: {m.job_root} is a link or a file: left as it is")
+            return False
+    os.chown(m.job_root, account.pw_uid, m.gid, follow_symlinks=False)
+    os.chmod(m.job_root, 0o750)
+    return True
+
+
+def home_closed(m: Machine) -> bool:
+    try:
+        info = m.home.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+
+
+def close_home(m: Machine) -> bool:
+    """Close the runner's home, which holds its token and every bot's files, to other users. Only on a prepared cloud
+    machine: `base` has no marker yet, and the first boot closes it before the runner starts. Everything that reads it
+    there is root or the user."""
+    if not marker_path(m.etc).exists() or home_closed(m):
+        return True
+    info = m.home.lstat()
+    # A home someone else owns would be closed to the runner itself.
+    if m.home == Path("/") or not stat.S_ISDIR(info.st_mode) or info.st_uid != m.uid:
+        m.say(f"warning: {m.home} is not a folder of {m.user}'s: left open to other users")
+        return False
+    os.chmod(m.home, 0o700)
+    m.say(f"closed {m.home} to other users")
+    return True
+
+
+def write_job_sudoers(m: Machine) -> bool:
+    """visudo reads the new rule before it replaces the old one: one sudo cannot read could stop all of sudo. sudo
+    skips a name with a dot in it, so the file being checked is never a rule."""
+    if not USER_RE.fullmatch(m.user):
+        m.say(f"warning: {m.user!r} is not a plain user name: no sudo rule for {JOB_USER}")
+        return False
+    path, text = m.etc / JOB_SUDOERS, job_sudoers_text(m)
+    if read(path) == text and not path.is_symlink() and stat.S_IMODE(path.stat().st_mode) == 0o440:
+        return True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.chmod(tmp, 0o440)
+        if answer(m, "visudo", "-cf", str(tmp)) is None:
+            m.say(f"warning: visudo refused the rule for {JOB_USER}: {path} stays as it was")
+            return False
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    m.say(f"{m.user} may run jobs as {JOB_USER} ({path})")
+    return True
+
+
+def ensure_job_user(m: Machine) -> bool:
+    """Make the user a plain compute job can run as, as root: the account, the folder its jobs go in, the runner's home
+    closed to it, and last the rule that lets the runner start commands as it. Safe to run again: with all of it in
+    place it changes nothing. False when something is still missing; every caller goes on without it, and the next
+    runner start tries again."""
+    if not m.setpriv.exists() or not m.which("sudo"):
+        return True
+    try:
+        account = ensure_job_account(m)
+        return bool(account and ensure_job_root(m, account) and close_home(m) and write_job_sudoers(m))
+    except OSError as exc:
+        m.say(f"warning: could not set up {JOB_USER}: {exc.strerror or type(exc).__name__}")
+    return False
+
+
+def job_rule_listed(m: Machine) -> bool:
+    """Whether sudo has the rule and its options. Running a command as the job user does not tell: the runner's own
+    rule (sudoers_text) allows that too, with a terminal and PAM's session. The runner's user cannot read sudoers.d."""
+    listed = " ".join((answer(m, "sudo", "-n", "-l") or "").replace("\\", "").split())
+    command = job_command(m)
+    return (
+        f"Defaults!{command} {JOB_SUDO_OPTIONS}" in listed
+        and f"({JOB_USER} : {JOB_USER}) NOPASSWD: {command}" in listed
+    )
+
+
+def job_user_ready(m: Machine) -> bool:
+    """Whether all of it is in place, asked as the runner's user."""
+    account = job_account()
+    if account is None or job_account_problem(m, account) or job_groups():
+        return False
+    if not job_root_ready(m, account) or not home_closed(m):
+        return False
+    as_job = ("sudo", "-n", "-u", JOB_USER, "-g", JOB_USER, "--", str(m.setpriv), *SETPRIV_ARGS)
+    return job_rule_listed(m) and answer(m, *as_job, "/usr/bin/true") is not None
+
+
+def ensure_job_user_if_needed(
+    env=None,
+    *,
+    etc: Path = Path("/etc"),
+    run=subprocess.run,
+    which=shutil.which,
+    python: str | None = None,
+    root: Path = ROOT,
+    say=warn,
+    **paths,
+) -> None:
+    """At a runner's start: run `job-user` as root on a cloud machine that lacks any of it, so one made from an older
+    image gets it with its runner's update. For the same runners as move_at_start. Never raises: the runner starts
+    either way."""
+    from runner_support import release_update
+
+    try:
+        if not release_update.systemd_unit(os.environ if env is None else env) or not marker_path(etc).exists():
+            return
+        m = load(etc, run=run, which=which, say=say, **paths)
+        if m is None or not m.setpriv.exists() or not which("sudo") or job_user_ready(m):
+            return
+        command = ["sudo", "-n", python or sys.executable, "-m", "runner_support.cloud_machine", "job-user"]
+        done = run(command, cwd=str(root), capture_output=True, text=True, timeout=240)
+        for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
+            if line.strip():
+                say(f"Tico runner: {line}")
+        if done.returncode:
+            say(f"Tico runner: the user for jobs is not set up (exit {done.returncode})")
+    except (OSError, ValueError, Refused, subprocess.SubprocessError) as exc:
+        say(f"Tico runner: the user for jobs is not set up: {type(exc).__name__}")
+
+
 def enroll_here(m: Machine, environ: dict[str, str], files: list[Path]) -> bool | None:
     """Enrolls with the code and hub found here: None when there is nothing usable to enroll with, False on a failure."""
     code, hub, where = inputs(environ, files)
@@ -814,6 +1046,7 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
         m.say(f"could not record how this boot started: {exc.strerror or type(exc).__name__}")
     move_boot_unit(m, unit_dir)
     ensure_docker_slice(m)
+    ensure_job_user(m)
     files = env_files(m.home, environ, m.etc / "environment")
     if not m.config.exists():
         enrolled = enroll_here(m, environ, files)
@@ -1162,6 +1395,7 @@ def base(
         raise Refused(f"sysctl -e -p {sysctl_file} failed{f': {detail}' if detail else ''}")
     m.say(f"applied cloud machine sysctl limits ({sysctl_file})")
     ensure_docker_slice(m)
+    ensure_job_user(m)
     fd, tmp = tempfile.mkstemp(prefix="tico-sudoers.")
     with os.fdopen(fd, "w") as handle:
         handle.write(sudoers_text(m.user))
@@ -1199,6 +1433,7 @@ def main(argv=None) -> int:
     sub.add_parser("sandbox", help="a sandbox without systemd: enroll once, then keep the runner running (not as root)")
     sub.add_parser("move-unit", help="point the boot unit at runner_support now (a runner's start runs it)")
     sub.add_parser("docker-slice", help="give Docker's containers a memory limit now (a runner's start runs it)")
+    sub.add_parser("job-user", help="make the user plain compute jobs can run as now (a runner's start runs it)")
     args = parser.parse_args(argv)
     if args.cmd == "sandbox":
         if os.geteuid() == 0:
@@ -1219,6 +1454,9 @@ def main(argv=None) -> int:
         if args.cmd == "docker-slice":
             m = load()
             return 0 if m is None or ensure_docker_slice(m) else 1
+        if args.cmd == "job-user":
+            m = load()
+            return 0 if m is None or ensure_job_user(m) else 1
         return boot(load(), dict(os.environ))
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
