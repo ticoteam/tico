@@ -55,8 +55,9 @@ come first, then agents, each by name.
 
 **Moving around the graph.** If anyone reports to you, Home starts on your card with your direct reports under it. If
 nobody does, it starts at the top of the chart. Select the count on a card, such as **3 reports**, to see that
-teammate's reports. The names above the card go back up one manager at a time, and **All people** (**All goals** in
-Goals) goes back to the top.
+teammate's reports. The count on the card at the top does nothing, as its reports already show. The names above that
+card are the managers over it: select any of them to go straight there. **All people** (**All goals** in Goals) goes
+back to the top.
 
 **What a card shows.** The teammate's name, team and live goals (not done or dropped ones). A card with reports also has
 their count and one dot for each direct report. A card without reports shows the teammate's latest update, if there is
@@ -70,7 +71,8 @@ one. Select a goal to see its status, owner, note and open tasks.
 | Gray | No check-in |
 
 A report's dot takes the colour that most needs attention among that report's own goals: red, then yellow, then gray,
-then green. An empty dot, only an outline, means the report has no goals. It says nothing about the people under them.
+then green. An empty dot, only an outline, means the report has no live goals. It says nothing about the
+people under them.
 
 **Finding someone.** **At risk** keeps teammates with a yellow or red goal, or in Goals the yellow and red goals.
 **Search** matches names, teams, goals and latest updates. In Graph the matches show side by side. Table keeps the
