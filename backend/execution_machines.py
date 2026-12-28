@@ -761,7 +761,8 @@ def assign(
     if not old or old["runner_id"] != body.runner_id:
         from .views import roster  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-        E.inbox_isolation.check(c, bot, body.runner_id, roster(c))
+        people = roster(c)
+        E.inbox_isolation.check(c, bot, body.runner_id, people, save=False)
         from . import browser_commands
 
         browser_commands.check_placement(c, bot, body.runner_id)  # the browser host takes no other bots
@@ -777,6 +778,12 @@ def assign(
         ):
             raise E.Problem("repository_unpublished", blocked, 409)
         keep_sessions(c, bot, runner)
+        # Read from who sits where before this move. Not stored any earlier: a placement refused above writes nothing,
+        # so the Pool scheduler can try it each look without taking the writer.
+        E.inbox_isolation.inbox_only(c, people, save=True)
+    # Written before `expire`, which may use up a server stall's one grace in memory: a pass that may not write
+    # (`Store.write_if_due`) is refused here, with that grace left for the run that counts.
+    forget_closed(c, bot=bot)
     self.expire(c)
     assigned = c.execute(
         "INSERT INTO assignments VALUES(?,?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
@@ -784,7 +791,6 @@ def assign(
         "updated_by=excluded.updated_by RETURNING *",
         (bot, body.runner_id, generation + 1, E.H.now(), who.actor),
     ).fetchone()
-    forget_closed(c, bot=bot)
     keep_closed(c, bot, runner)
     if not old or old["runner_id"] != body.runner_id:
         if old:

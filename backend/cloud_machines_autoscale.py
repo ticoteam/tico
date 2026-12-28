@@ -332,8 +332,7 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
         now = tracked(old, {k: disk if k in fresh else None for k, disk in disks.items()}, test, at)
         if old != now:
             changed = True
-            if execution:
-                CM._put(c, key, now)
+            CM._put(c, key, now)
         return now
 
     def counted(was, now, reason):
@@ -347,8 +346,7 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
     if mode == "off":
         if not pool["tico_machines_count"]:
             return False
-        if execution:
-            counted(pool["tico_machines_count"], 0, "off")
+        counted(pool["tico_machines_count"], 0, "off")
         return True
     if "up" in looks:
         low = track(LOW_DISK_KEY, CM.low_disk)
@@ -361,16 +359,11 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
         job = CM._stored_json(c, SLOT_JOB_KEY + key)
         if job is not None:
             changed = True
-            if execution:
-                compute_jobs.added(c, job, False)
-                c.execute("DELETE FROM registry_metadata WHERE key=?", (SLOT_JOB_KEY + key,))
+            compute_jobs.added(c, job, False)
+            c.execute("DELETE FROM registry_metadata WHERE key=?", (SLOT_JOB_KEY + key,))
         if mode == "auto" and count > floor:
             drained = scheduler.drain(c, execution, members[key], homes, at, True, release=True)
-            if (
-                drained
-                and execution
-                and not c.execute("SELECT 1 FROM cloud_machine_pools WHERE bot=?", (key,)).fetchone()
-            ):
+            if drained and not c.execute("SELECT 1 FROM cloud_machine_pools WHERE bot=?", (key,)).fetchone():
                 counted(count, count - 1, "create_failed")
             if drained or changed:
                 return True
@@ -422,8 +415,7 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
         if not members[key]["id"]:
             others = [m for m in homes if m["key"] != key]
             return scheduler.drain(c, execution, members[key], others, at, True, release=True) or changed
-        if execution:
-            c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (members[key]["id"],))
+        c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (members[key]["id"],))
     else:
         # Numbered slots above the legacy range never collide with Default's contiguous Base keys.
         candidates = CM.base_keys(CM.BASES_MOST * 2)
@@ -443,37 +435,34 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
         )
         if key is None:
             return changed
-        if execution:
-            CM.ensure_shared(c, key)
-            CM.save(
-                c,
-                key,
-                state="none",
-                size=pool["tico_machines_size"],
-                always_on=pool["always_on"],
-                pause_minutes=pool["pause_minutes"],
-                grow_storage=pool["grow_storage"],
-                # A key used before starts clean: an earlier machine's refusals are not this one's.
-                problem="",
-                problem_at=None,
-                failures=0,
-                next_try_at=None,
-                enroll_fails=0,
-                wake_key=None,
-                woke_at=None,
-            )
-            c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (key, pid))
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (SLOT_JOB_KEY + key,))
-            if job:
-                compute_jobs.added(c, job)
-                CM._put(c, SLOT_JOB_KEY + key, job)
-            for row in unhoused:
-                if not row["runner_id"]:
-                    scheduler.reserve(c, row["bot"], key, CM.H.TICO_ACTOR)
-            if reason and reason != "work":
-                _seed(c, execution, members, key, reason, at, pid)
-    if not execution:
-        return True
+        CM.ensure_shared(c, key)
+        CM.save(
+            c,
+            key,
+            state="none",
+            size=pool["tico_machines_size"],
+            always_on=pool["always_on"],
+            pause_minutes=pool["pause_minutes"],
+            grow_storage=pool["grow_storage"],
+            # A key used before starts clean: an earlier machine's refusals are not this one's.
+            problem="",
+            problem_at=None,
+            failures=0,
+            next_try_at=None,
+            enroll_fails=0,
+            wake_key=None,
+            woke_at=None,
+        )
+        c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (key, pid))
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (SLOT_JOB_KEY + key,))
+        if job:
+            compute_jobs.added(c, job)
+            CM._put(c, SLOT_JOB_KEY + key, job)
+        for row in unhoused:
+            if not row["runner_id"]:
+                scheduler.reserve(c, row["bot"], key, CM.H.TICO_ACTOR)
+        if reason and reason != "work":
+            _seed(c, execution, members, key, reason, at, pid)
     if reason or target != pool["tico_machines_count"]:
         counted(count, target, reason or "floor")
     return True

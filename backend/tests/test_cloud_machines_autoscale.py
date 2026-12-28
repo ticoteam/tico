@@ -469,9 +469,13 @@ def test_an_idle_look_writes_nothing(cloud, monkeypatch):
     cloud.tick()  # the first look takes every slow look
     balanced = []
     look = pool_scheduler.balance
-    monkeypatch.setattr(
-        pool_scheduler, "balance", lambda *args: balanced.append(args) if args[1] is not None else look(*args)
-    )
+
+    def seen(c, execution, at, looks, cloud):
+        if not c.execute("PRAGMA query_only").fetchone()[0]:  # past the snapshot: it holds the writer
+            balanced.append(looks)
+        return look(c, execution, at, looks, cloud)
+
+    monkeypatch.setattr(pool_scheduler, "balance", seen)
     for _ in range(3):
         cloud.tick(A.DOWN_LOOK)
     assert balanced == []
@@ -480,7 +484,40 @@ def test_an_idle_look_writes_nothing(cloud, monkeypatch):
         assert c.execute("SELECT value FROM registry_metadata WHERE key=?", (A.CRITICAL_SINCE_KEY,)).fetchone() is None
     disk(cloud, one, 5)  # nearly full: due a move, and a record of since when
     cloud.tick(A.UP_LOOK)
-    assert [args[3] for args in balanced] == [("up", "gentle")]
+    assert balanced == [("up", "gentle")]
+
+
+def test_a_look_refused_its_write_leaves_a_stalls_grace_for_the_one_that_counts(cloud, monkeypatch):
+    """A server stall gives each lease that lapsed in it one grace, kept in memory. A move looks for lapsed leases, so
+    its first run, which may not write, must not use the grace up."""
+    put(cloud, CM.BASES_KEY, 2)
+    one = base_computer(cloud, CM.SHARED, 5)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, one, "ops")
+    on_base(cloud, two, "finance")
+    disk(cloud, one, 5, ("ops",))
+    execution, now = cloud.execution, H.now()
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,lease_until) "
+            "VALUES('late','finance',?,'running',?,?,?)",
+            (two["runner_id"], now, now, H.shift(now, seconds=-1)),
+        )
+    execution.record_contact(H.shift(now, seconds=-(cloud.store.settings.lease_seconds / 2 + 10)))
+    before = execution.stall_seen, list(execution.stall_graces)
+    opened, real = [], cloud.store.transaction
+
+    def opening(*args, **options):
+        opened.append((execution.stall_seen, list(execution.stall_graces)))
+        return real(*args, **options)
+
+    monkeypatch.setattr(cloud.store, "transaction", opening)
+    assert cloud.manager.balance(cloud.at[0], True)
+    assert opened == [before]
+    assert bases_of(cloud, "ops") == {"ops": "_shared:2"}
+    assert execution.stall_seen == execution.served_at and len(execution.stall_graces) == 1
+    with cloud.store.read() as c:
+        assert c.execute("SELECT lease_until>? FROM attempts WHERE id='late'", (now,)).fetchone()[0]
 
 
 def test_the_pool_view_sums_up_bases_overflow_working_bots_and_the_last_change(cloud):

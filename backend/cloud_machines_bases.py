@@ -18,7 +18,6 @@ SPREAD_GAP_PCT = 30  # to a roomy Base with at least this many more percentage p
 LOAD_RATIO = 2  # a Base with this many times another's turn time this week, while turns waited, gives it a bot
 TURN_WINDOW = 7 * 86400  # the turn time `turn_minutes` adds up
 WARM_FOR = 15 * 60  # a bot whose last turn ended this recently still has a warm session: it leaves last (`move_order`)
-LOOKS = ("up", "down", "gentle")  # the slower looks `pool_scheduler.balance` may take
 
 
 def _CM() -> Any:

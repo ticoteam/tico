@@ -204,6 +204,13 @@ def employee(api, bot="ops"):  # noqa: F811
     return next(e for e in api.get("/api/employees", headers=headers()).json() if e["name"] == bot)
 
 
+def write_transactions(store, monkeypatch):
+    """The options of each write transaction `store` opens from now on."""
+    opened, real = [], store.transaction
+    monkeypatch.setattr(store, "transaction", lambda *args, **options: opened.append(options) or real(*args, **options))
+    return opened
+
+
 def events(cloud, action):
     with cloud.store.read() as c:
         return [dict(r) for r in c.execute("SELECT * FROM events WHERE action=?", (action,))]
