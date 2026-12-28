@@ -21,7 +21,8 @@ def pool(api, name="Production", **fields):
 
 def report(api, r, free, *bots, installed=True, state="idle"):
     tools = {
-        name: {"installed": installed, "state": state} for name in ("fake", "pi", "codex", "claude", "claude-code")
+        name: {"installed": installed, "state": state}
+        for name in ("fake", "hermes", "pi", "codex", "claude", "claude-code")
     }
     doc = dict(
         schema_version=1,

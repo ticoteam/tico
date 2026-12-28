@@ -1861,6 +1861,324 @@ def test_a_revoked_base_holds_up_no_look_and_no_other_is_removed_beside_it(cloud
         assert not scale.fits_on(c, cloud.at[0], keys, disks, [lost["runner_id"], last["runner_id"]], pid, 0)
 
 
+def asleep(cloud, key, r, free, *bots):
+    """Base `key` stopped, its last report `free` GB of 100 with these bots' checkouts published."""
+    report(cloud.api, r, free, *bots)
+    away(cloud.api, r, 3600)
+    with cloud.store.transaction() as c:
+        CM.save(c, key, state="stopped", always_on=0)
+    cloud.hq.machines["m-" + key].update(state="stopped", stopped_at=H.now())
+
+
+def five_bases(cloud, name="Default", second=5, third=11):
+    """An automatic Pool of five Bases, floor 2: 2 (14 idle bots) and 3 (one) asleep on nearly full disks, the others
+    running with room. Returns (pool id, {key: computer}, Base 2's bots)."""
+    from backend.tests.helpers.bot_list_reads import add_bots
+
+    api = cloud.api
+    roomy_company(cloud)
+    pid = pool(api, name, tico_machines_mode="auto", tico_machines_count=5, tico_machines_min=2)
+    keys = [CM.SHARED, *(f"_shared:{n}" for n in range(2, 6))]
+    homes = {key: add(api, pid, 70, base_computer(cloud, key, 70, hq=True)) for key in keys}
+    idle = [f"idle-{n}" for n in range(14)]
+    add_bots(api, {bot: {} for bot in idle})
+    host(api, pid, homes["_shared:2"], *idle)
+    host(api, pid, homes["_shared:3"], "finance")
+    host(api, pid, homes["_shared:5"], "ops")
+    report(api, homes["_shared:5"], 70, "ops")
+    asleep(cloud, "_shared:2", homes["_shared:2"], second, *idle)
+    asleep(cloud, "_shared:3", homes["_shared:3"], third, "finance")
+    with cloud.store.transaction() as c:
+        if name == "Default":
+            CM.set_bases_policy(c, "auto", 2)
+            CM.set_bases(c, 5)
+        pools.update(c, pid, {"tico_machines_count": 5, "tico_machines_min": 2})
+    return pid, homes, idle
+
+
+def leaving(cloud, pid):
+    with cloud.store.read() as c:
+        return [m["key"] for m in scheduler.fleet(c, pid, cloud.at[0]).values() if m["draining"]]
+
+
+def emptied(cloud, pid, homes, key, tries=40):
+    """Look until Base `key` is gone, its Pool's running computers reporting as they go; the keys ever seen leaving."""
+    seen = set()
+    for _ in range(tries):
+        with cloud.store.read() as c:
+            hosted = {
+                rid: [r[0] for r in c.execute("SELECT bot FROM assignments WHERE runner_id=?", (rid,))]
+                for rid in (r["runner_id"] for r in homes.values())
+            }
+        for at, r in homes.items():
+            if cloud.row(at) and cloud.row(at)["state"] == "running":
+                report(cloud.api, r, 70, *hosted[r["runner_id"]])
+        looked(cloud, ["up", "down"])
+        now = leaving(cloud, pid)
+        assert len(now) <= 1
+        seen.update(now)
+        cloud.tick(61)
+        if key not in state(cloud, pid)[2]:
+            return seen
+    raise AssertionError(f"{key} is still there")
+
+
+@both_pools
+def test_a_sleeping_full_base_in_the_middle_goes_first_and_stays_gone(cloud, name):
+    api = cloud.api
+    pid, homes, idle = five_bases(cloud, name)
+    assert emptied(cloud, pid, homes, "_shared:2") == {"_shared:2"}
+    left = [CM.SHARED, "_shared:3", "_shared:4", "_shared:5"]
+    count, reason, slots = state(cloud, pid)
+    assert (count, reason, sorted(slots)) == (4, "consolidated", left)
+    assert cloud.hq.machines["m-_shared:2"]["state"] == "deleted"
+    running = {homes[k]["runner_id"] for k in (CM.SHARED, "_shared:4", "_shared:5")}
+    assert {where(api, bot) for bot in idle} <= running
+    assert where(api, "ops") == homes["_shared:5"]["runner_id"]
+    made = len([a for a in cloud.hq.actions() if a == "create"])
+    for _ in range(3):
+        looked(cloud, ["up", "down"])
+        cloud.tick(61)
+    assert sorted(state(cloud, pid)[2]) == left
+    assert len([a for a in cloud.hq.actions() if a == "create"]) == made
+    if name != "Default":
+        return
+    view = get(api, "cloud-machines")["shared"]["pool"]
+    assert not [b for b in view["bases"] if b["state"] == "removing"] and len(view["bases"]) == 4
+    post(api, "cloud-machines/shared", {"pause_minutes": 45})
+    assert {k: cloud.row(k)["pause_minutes"] for k in left} == dict.fromkeys(left, 45)
+    body = {"always_on": True, "tico_machines_size": "xlarge", "grow_storage": False}
+    assert api.patch("/api/v2/pools/default", json=body, headers=headers()).status_code == 200
+    for key in left:
+        now = cloud.row(key)
+        assert (now["always_on"], now["size"], now["grow_storage"]) == (1, "xlarge", 0)
+    assert sorted(state(cloud, pid)[2]) == left
+
+
+def test_consolidating_keeps_the_floor_and_a_day_between_two(cloud):
+    pid, homes, _ = five_bases(cloud)
+    just_changed(cloud, pid, 4, 5)
+    looked(cloud, ["down"])
+    assert (state(cloud, pid)[0], leaving(cloud, pid)) == (5, []), "a day after any change"
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (pressure.scoped(CM.BASES_CHANGE_KEY, pid),))
+        pools.update(c, pid, {"tico_machines_min": 5})
+        CM.set_bases_policy(c, "auto", 5)
+    looked(cloud, ["down"])
+    assert (state(cloud, pid)[0], leaving(cloud, pid)) == (5, []), "at its floor"
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_min": 4})
+        CM.set_bases_policy(c, "auto", 4)
+    looked(cloud, ["down"])
+    assert (state(cloud, pid)[0], leaving(cloud, pid)) == (5, []), "only three of the four it needs are running"
+
+
+@pytest.mark.parametrize("held", [None, "queued", "turn", "job", "unpublished", "room"])
+def test_a_sleeping_full_base_stays_while_anything_there_is_not_ready_to_go(cloud, held):
+    api = cloud.api
+    pid, homes, idle = five_bases(cloud, "Production", third=60)
+    base = homes["_shared:2"]["runner_id"]
+    with cloud.store.transaction() as c:
+        if held == "turn":
+            c.execute(
+                "INSERT INTO attempts(id,bot_id,runner_id,state,created_at) VALUES('a1',?,?,'running',?)",
+                (idle[0], base, H.now()),
+            )
+        elif held == "unpublished":
+            c.execute(
+                "UPDATE runner_states SET readiness=json_set(readiness,'$.bots.idle-3.published',json('false')) "
+                "WHERE runner_id=?",
+                (base,),
+            )
+    if held == "queued":
+        post(api, "chat/" + idle[0], {"text": "Please review the plan"})
+    elif held == "job":
+        found = job(cloud, pid, disk_gb=1)
+        with cloud.store.transaction() as c:
+            c.execute("UPDATE compute_jobs SET state='running',runner_id=? WHERE id=?", (base, found))
+    elif held == "room":
+        for key in (CM.SHARED, "_shared:4", "_shared:5"):
+            report(api, homes[key], 12, *(["ops"] if key == "_shared:5" else []))
+    looked(cloud, ["down"])
+    assert (state(cloud, pid)[0], leaving(cloud, pid)) == ((5, []) if held else (4, ["_shared:2"]))
+
+
+def test_a_sleeping_base_goes_with_agents_that_name_no_model_of_their_own(cloud):
+    """One runs on the company's default and one on what its original does: neither says so in its own settings."""
+    from backend import bot_settings, providers
+
+    pid, homes, idle = five_bases(cloud, "Production", third=60)
+    with cloud.store.transaction() as c:
+        chosen = {"enabled": ["anthropic"], "runtime": "claude", "model": "claude-sonnet-5-5"}
+        CM._put(c, providers.KEY, chosen)
+        for bot, source in ((idle[0], {}), (idle[1], {"shared_from": idle[2]})):
+            config = H._json(bot_settings.one(c, bot)["config"], {})
+            bot_settings.write(c, bot, {**{k: v for k, v in config.items() if k not in ("runtime", "model")}, **source})
+        members = scheduler.fleet(c, pid, cloud.at[0])
+        assert all(scheduler.ranked(c, bot, members.values(), cloud.at[0]) for bot in idle[:2])
+    looked(cloud, ["down"])
+    assert leaving(cloud, pid) == ["_shared:2"]
+
+
+def test_a_paused_agents_old_work_does_not_keep_a_sleeping_base(cloud):
+    pid, _, idle = five_bases(cloud, "Production", third=60)
+    post(cloud.api, "chat/" + idle[0], {"text": "Please review the plan"})
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id=?", (idle[0],))
+        assert scheduler.queued_jobs(c, idle[0]) and not scheduler.claimable_work(c, idle[0])
+    looked(cloud, ["down"])
+    assert leaving(cloud, pid) == ["_shared:2"]
+
+
+@both_pools
+def test_a_sleeping_base_with_only_archived_agents_goes_and_takes_them_nowhere(cloud, name):
+    from backend.settings_admin import archive_bot
+
+    pid, homes, idle = five_bases(cloud, name, third=60)
+    with cloud.store.transaction() as c:
+        for bot in idle:
+            scheduler.reserve(c, bot, "_shared:2", "human:ana")
+            archive_bot(c, "human:ana", bot)
+        assert set(CM.members(c, "_shared:2")) == set(idle)
+        assert not c.execute(
+            "SELECT 1 FROM assignments WHERE runner_id=?", (homes["_shared:2"]["runner_id"],)
+        ).fetchone()
+    emptied(cloud, pid, homes, "_shared:2")
+    count, reason, slots = state(cloud, pid)
+    assert (count, reason) == (4, "consolidated") and "_shared:2" not in slots
+    assert cloud.hq.machines["m-_shared:2"]["state"] == "deleted"
+    assert [cloud.row(bot) for bot in idle] == [None] * len(idle)
+    with cloud.store.read() as c:
+        marks = ",".join("?" * len(idle))
+        assert not c.execute(f"SELECT 1 FROM assignments WHERE bot IN ({marks})", idle).fetchone()
+
+
+def test_an_agent_in_no_pool_needs_a_rented_home_before_its_base_goes(cloud):
+    api = cloud.api
+    pid, homes, idle = five_bases(cloud, "Production", third=60)
+    add(api, pid, 70)
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot=?", (idle[0],))
+        c.execute("DELETE FROM bot_pools WHERE bot=?", (idle[0],))
+        scheduler.reserve(c, idle[0], "_shared:2", "human:ana")
+        members = scheduler.fleet(c, pid, cloud.at[0])
+        own = [m for m in members.values() if not m["tier"]]
+        assert scheduler.ranked(c, idle[1], own, cloud.at[0]) and not scheduler.homes_for(c, idle[0], own, cloud.at[0])
+        rented = [m for m in members.values() if m["tier"] and m["online"]]
+        base = members["_shared:2"]
+        bots = scheduler.residents(c, base)
+        assert idle[0] in bots
+        assert not scale._asleep_for_good(c, base, bots, own, cloud.at[0])
+        assert scale._asleep_for_good(c, base, bots, rented, cloud.at[0])
+
+
+@pytest.mark.parametrize("left", ["row", "nothing"])
+def test_changing_settings_while_a_base_is_short_brings_no_removed_one_back(cloud, left):
+    pid, _, _ = five_bases(cloud)
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot GLOB 'idle-*'")
+        c.execute("DELETE FROM cloud_machine_pools WHERE bot='_shared:2'")
+        c.execute("DELETE FROM compute_pool_members WHERE runner_id=?", (CM.row(c, "_shared:2")["runner_id"],))
+        CM.save(c, "_shared:2", state="deleted", runner_id=None, machine_id=None, always_on=0)
+        if left == "nothing":
+            c.execute("DELETE FROM cloud_machines WHERE bot='_shared:2'")
+        assert len(CM.base_slots(c)) < CM.bases(c)
+    kept = [CM.SHARED, "_shared:3", "_shared:4", "_shared:5"]
+    post(cloud.api, "cloud-machines/shared", {"always_on": True})
+    assert sorted(state(cloud, pid)[2]) == kept
+    assert [cloud.row(key)["always_on"] for key in kept] == [1] * 4
+    ghost = cloud.row("_shared:2")
+    assert ghost is None if left == "nothing" else (ghost["state"], ghost["always_on"]) == ("deleted", 0)
+    post(cloud.api, "cloud-machines/shared", {"bases": 5})
+    assert cloud.row("_shared:2")["state"] == "none" and cloud.row("_shared:2")["always_on"], "asked for again"
+    assert len(state(cloud, pid)[2]) == 5
+
+
+def test_an_off_default_pool_runs_no_base_and_turned_on_keeps_those_it_was_emptying(cloud):
+    pid, _, _ = five_bases(cloud)
+    with cloud.store.transaction() as c:
+        pools.update(c, pid, {"tico_machines_mode": "off"})
+        assert CM.base_slots(c) == CM.due_bases(c) == []
+    post(cloud.api, "cloud-machines/shared", {"bases": 5})
+    with cloud.store.read() as c:
+        assert CM.base_slots(c) == [CM.SHARED, "_shared:2", "_shared:3", "_shared:4", "_shared:5"]
+        assert not CM.row(c, "_shared:6")
+
+
+def checkout(c, bot, base):
+    """Give `bot` a task whose checkout is on computer `base`; the link's id."""
+    link = H.new_id()
+    task = H.task_create(c, "human:ana", "Work", "Keep checkout", "bot:" + bot)
+    detail = encode({"owner": "bot:" + bot, "checkout_state": "ready"})
+    c.execute(
+        """INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail)
+        VALUES(?,?,'worktree','',?,'present',?,?,'Acme/product','tico/work','tasks/work',?)""",
+        (link, task["id"], H.now(), "bot:" + bot, base, detail),
+    )
+    c.execute("UPDATE jobs SET state='canceled'")
+    return link
+
+
+def test_a_leaving_base_waits_for_the_checkouts_only_its_disk_holds(cloud):
+    api = cloud.api
+    pid, homes, idle = five_bases(cloud, "Production")
+    base = homes["_shared:2"]["runner_id"]
+    with cloud.store.transaction() as c:
+        link = checkout(c, idle[0], base)
+    for _ in range(20):
+        looked(cloud, ["down"])
+    assert base not in {where(api, bot) for bot in idle}
+    assert leaving(cloud, pid) == ["_shared:2"] and not cloud.row("_shared:2")["deleting"]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE task_links SET state='removed' WHERE id=?", (link,))
+    looked(cloud)
+    assert cloud.row("_shared:2")["deleting"]
+
+
+def test_a_leaving_base_wakes_to_save_an_archived_agents_checkout_before_it_goes(cloud):
+    from backend.cloud_machines_bases import unsaved_due
+    from backend.settings_admin import archive_bot
+
+    pid, homes, idle = five_bases(cloud, "Production")
+    base = homes["_shared:2"]["runner_id"]
+    with cloud.store.transaction() as c:
+        link = checkout(c, idle[0], base)
+        for bot in idle:
+            archive_bot(c, "human:ana", bot)
+        assert unsaved_due(c, base) is None, "a Base that stays is not woken for it"
+    for _ in range(5):
+        looked(cloud, ["down"])
+    assert leaving(cloud, pid) == ["_shared:2"] and not cloud.row("_shared:2")["deleting"]
+    with cloud.store.read() as c:
+        assert unsaved_due(c, base) == 0
+        assert "not saved to GitHub" in scheduler.blocked(c, scheduler.fleet(c, pid, cloud.at[0])["_shared:2"])
+        wants = CM.facts(c, cloud.store.settings, CM.row(c, "_shared:2"), cloud.at[0])["wants"]
+        assert CM.UNSAVED_WANT + base in wants
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE task_links SET state='removed' WHERE id=?", (link,))
+    looked(cloud)
+    assert cloud.row("_shared:2")["deleting"]
+
+
+def test_a_quiet_pool_gives_up_an_empty_base_before_the_highest(cloud):
+    api = cloud.api
+    roomy_company(cloud)
+    pid = pool(api, tico_machines_mode="auto", tico_machines_count=4, tico_machines_min=1)
+    keys = [CM.SHARED, "_shared:2", "_shared:3", "_shared:4"]
+    homes = {key: add(api, pid, 70, base_computer(cloud, key, 70, hq=True)) for key in keys}
+    for key, bot in ((CM.SHARED, "cpo"), ("_shared:2", "finance"), ("_shared:4", "ops")):
+        host(api, pid, homes[key], bot)
+        report(api, homes[key], 70, bot)
+    looked(cloud, ["down"])
+    assert leaving(cloud, pid) == [], "no quiet days yet"
+    with cloud.store.transaction() as c:
+        CM._put(c, pressure.scoped(pressure.SINCE_KEY, pid), int(cloud.at[0] // 3600) - 24 * (scale.QUIET_DAYS + 1))
+    looked(cloud, ["down"])
+    count, reason, _ = state(cloud, pid)
+    assert (count, reason) == (3, "quiet") and cloud.row("_shared:3")["deleting"]
+    assert not cloud.row("_shared:4")["deleting"]
+
+
 @both_pools
 def test_a_pool_goes_from_one_base_to_none_and_back(cloud, name):
     api = cloud.api

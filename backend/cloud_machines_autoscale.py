@@ -24,6 +24,10 @@ writes nothing.
   DOWN_COOLDOWN after any change, when each of the last QUIET_DAYS days (with that much ledger kept) had no waiting turn
   and at most QUIET_OVF overflow VM-minutes, and what the Base's bots bring fits on the computers left (`fits_on`).
   A Pool with a floor of 0 gives up its last Base once no bot lives there. `drain` empties and deletes the Base.
+  Without Pools that is the highest Base. A Pool gives up the one that costs its work least (`_least_missed`).
+- Consolidate (`_asleep_for_good`), in a Pool, on the same cooldowns and one Base at a time but with no wait for quiet
+  days: a Base that sleeps with nothing to do, is empty or nearly out of disk, and whose every bot can move now to a
+  running computer with room. Such a Base takes no new work, so it only fills a slot and keeps the Pool on Health.
 - Take back (`create_failed`), at once and whatever the cooldowns: a Base HQ will not make
   (`cloud_machines.base_open`). In a Pool that is the very slot that failed, wherever it is among them, and the job it
   was added for may ask again later; a slot the floor or a fixed count asks for stays, and is tried again at the pace
@@ -212,8 +216,6 @@ def fits_on(c, at, keys, disks, runners, pid, moving=None):
     within FIT_USED of their disks, and the busiest hour of the last QUIET_DAYS within FIT_PEAK of their places for
     routine work (start_places.routine_limit). Its system, images and caches stay behind with its disk. When its
     computer measured nothing, `moving` is all of its used disk: the most it could be."""
-    from . import cloud_machines_pressure as pressure
-
     rest, last = [disks.get(k) for k in keys[:-1]], disks.get(keys[-1])
     if not rest or not all(rest) or moving is None and not last:
         return False
@@ -221,9 +223,16 @@ def fits_on(c, at, keys, disks, runners, pid, moving=None):
         moving = last["total_bytes"] - last["free_bytes"]
     if sum(d["total_bytes"] - d["free_bytes"] for d in rest) + moving > sum(d["total_bytes"] for d in rest) * FIT_USED:
         return False
+    return holds_peak(c, at, runners[:-1], pid)
+
+
+def holds_peak(c, at, runners, pid):
+    """Whether these computers' places would have held the busiest hour of the last QUIET_DAYS (FIT_PEAK)."""
+    from . import cloud_machines_pressure as pressure
+
     hour = int(at // 3600)
     peak = max((b["peak"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24 * QUIET_DAYS), default=0)
-    return peak <= FIT_PEAK * sum(_slots(c, rid) for rid in runners[:-1])
+    return peak <= FIT_PEAK * sum(_slots(c, rid) for rid in runners)
 
 
 def create_failed(c: Any, policy: Any, count: int, change: Any):
@@ -421,6 +430,69 @@ def _unhoused(c, pid, members, at):
     return out
 
 
+def _asleep_for_good(c, m, bots, siblings, at):
+    """Whether paid machine `m` sleeps, has nothing to do, and is of no more use to its Pool than `siblings`, the
+    computers running now: it is empty and they hold the Pool's busiest hour without it, or it is nearly out of disk
+    and each of its `bots` can move to one with room. Its own disk says nothing of theirs, so only what the bots bring
+    counts; one not measured is weighed at each move, which `ranked` keeps off a disk that is low by then. A bot that
+    cannot move yet would leave the machine half emptied, so it stays until all can."""
+    from . import cloud_machines_bases as bases, compute_jobs, pool_scheduler as scheduler
+
+    CM = _CM()
+    rid, machine = m["id"], m["cloud"]
+    if machine["state"] != "stopped" or machine["start_asked_at"] is not None or m["online"]:
+        return False
+    if (
+        c.execute("SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running')", (rid,)).fetchone()
+        or compute_jobs.busy(c, rid)
+        or compute_jobs.woken_for(c, m["key"])
+        or any(scheduler.claimable_work(c, bot) for bot in bots)
+    ):
+        return False
+    if not bots:
+        return CM.low_disk(m["disk"]) or holds_peak(c, at, [s["id"] for s in siblings], m["pool_id"])
+    roomy = [s for s in siblings if CM.roomy(s["disk"])]
+    if not roomy or not CM.low_disk(m["disk"]):
+        return False
+    total = sum(s["disk"]["total_bytes"] for s in roomy)
+    left = sum(s["disk"]["free_bytes"] for s in roomy) - (bases.moving_bytes(m["doc"], bots) or 0)
+    if left * 100 < CM.ROOMY_PCT * total:
+        return False
+    ready = {row["bot"] for row in scheduler.movable(c, m, "drain", at)}
+    return all(
+        (bot in ready or not scheduler.assigned(c, bot)) and scheduler.homes_for(c, bot, roomy, at) for bot in bots
+    )
+
+
+def _least_missed(c, pid, members, homes, paid, floor, disks, at):
+    """(key, reason) of the paid machine its Pool can give up now, or None. Base 1 goes only as the last one: a person's
+    sign-in runs there, and would have it made again."""
+    from . import cloud_machines_bases as bases, pool_scheduler as scheduler
+
+    keys = [k for k in paid if k != _CM().SHARED] or paid
+    bots = {k: scheduler.residents(c, members[k]) for k in keys}
+    running = [m for m in homes if m["online"]]
+    if sum(bool(m["tier"]) for m in running) >= max(1, floor):
+        # The fullest first: it is the one on Health.
+        for key in sorted(keys, key=lambda k: bases._pct(disks[k]) if disks[k] else float("inf")):
+            if _asleep_for_good(c, members[key], bots[key], [m for m in running if m["key"] != key], at):
+                return key, "consolidated"
+    if not quiet(c, at, pid):
+        return None
+    own = [m["key"] for m in homes if not m["tier"]]
+    for key in sorted(
+        reversed(keys), key=lambda k: (bool(bots[k]), members[k]["cloud"]["state"] != "stopped", len(bots[k]))
+    ):
+        rest = own + [k for k in paid if k != key]
+        moving = bases.moving_bytes(members[key]["doc"], bots[key])
+        if not bots[key] or (
+            fits_on(c, at, [*rest, key], disks, [members[k]["id"] for k in [*rest, key]], pid, moving)
+            and all(scheduler.homes_for(c, bot, [members[k] for k in rest], at) for bot in bots[key])
+        ):
+            return key, "quiet"
+    return None
+
+
 def pool_scale(c, execution, pool, members, at, looks, cloud):
     """One look at how many paid machines `pool` runs. Every slot is counted once, made or not: one being made is room
     on its way, so nothing more is bought for the same need, and one that failed holds up no other."""
@@ -429,7 +501,6 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
         pool_scheduler as scheduler,
         cloud_machines_pressure as pressure,
         hubdb_pools,
-        cloud_machines_bases as bases,
     )
 
     CM = _CM()
@@ -503,7 +574,7 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
         change = {}
     after = at - change.get("at", float("-inf"))
     coming = [k for k in paid if not members[k]["id"] and k not in failed]
-    reason = job = None
+    reason = job = going = None
     unhoused = []
     if mode == "auto" and count == target:
         # A floor's slot HQ will not make is tried again by itself: another beside it would only fail the same way.
@@ -524,27 +595,20 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
             "down" in looks
             and target == count > floor
             and len(paid) == sum(bool(m["tier"]) for m in members.values())
-            and not any(not members[k]["id"] or members[k]["revoked_at"] for k in paid)
+            and not any(
+                not members[k]["id"] or members[k]["revoked_at"] or members[k]["cloud"]["deleting"] for k in paid
+            )
             and after >= (DOWN_AFTER_ADD if added else DOWN_COOLDOWN)
-            and quiet(c, at, pid)
+            and (found := _least_missed(c, pid, members, homes, paid, floor, disks, at))
         ):
-            last = members[paid[-1]]
-            bots = scheduler.hosted(c, last)
-            keys = [m["key"] for m in homes if not m["tier"]] + paid
-            empty = not bots and not CM.members(c, last["key"])
-            if empty or (
-                fits_on(
-                    c, at, keys, disks, [members[k]["id"] for k in keys], pid, bases.moving_bytes(last["doc"], bots)
-                )
-                and all(scheduler.ranked(c, bot, [members[k] for k in keys[:-1]], at) for bot in bots)
-            ):
-                target = count - 1
-                reason = "quiet"
+            going, reason = found
+            target = count - 1
     if target == count or (target > count and (_closed(c) or not room_for_base(c, pool))):
         return changed
     if target < count:
-        # A slot with no computer yet costs nothing to give up, so it goes before one with bots.
-        key = next((k for k in reversed(paid) if not members[k]["id"]), paid[-1])
+        # For a lower count a person chose, a slot with no computer yet costs nothing to give up, so it goes before the
+        # highest one with bots.
+        key = going or next((k for k in reversed(paid) if not members[k]["id"]), paid[-1])
         if not members[key]["id"]:
             others = [m for m in homes if m["key"] != key]
             return scheduler.drain(c, execution, members[key], others, at, True, release=True) or changed

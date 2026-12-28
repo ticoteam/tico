@@ -114,7 +114,7 @@ def test_pool_placement_drain_and_standalone(cloud):
         {
             "version": "test",
             "platform": "test",
-            "readiness": {"schema_version": 1, "bots": {}, "runtimes": {"fake": tool}, "harnesses": {"fake": tool}},
+            "readiness": {"schema_version": 1, "bots": {}, "runtimes": {"fake": tool}, "harnesses": {"hermes": tool}},
         },
         token=r["token"],
     )
@@ -147,7 +147,12 @@ def test_enrollment_preserves_an_explicit_machine_pool(cloud):
         c.execute("INSERT OR REPLACE INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (CM.SHARED, dev["id"]))
     post(api, "cloud-machines/shared", {"bases": 1})
     work(cloud, "ops")
-    rid = enroll_made(cloud, CM.SHARED)["runner_id"]
+    cloud.tick()
+    # Dev has the company's first number, so the Base the default Pool counts takes the next one.
+    codes = {call[1]: call[3] for call in cloud.hq.calls if call[0] == "create"}
+    assert sorted(codes) == [CM.SHARED, "_shared:2"]
+    enrolling = {"code": codes[CM.SHARED], "label": "boat-vm", "platform": "linux"}
+    rid = post(api, "runners/enroll", enrolling)["runner_id"]
     assert get(api, "pools/dev")["members"][0]["runner_id"] == rid
     assert not get(api, "pools/default")["members"]
     change(api, "DELETE", f"pools/dev/members/{rid}")
@@ -183,6 +188,32 @@ def test_default_settings_both_directions(cloud):
     cloud.tick()
     assert get(api, "cloud-machines")["shared"]["bases"] == 0
     assert cloud.row(CM.SHARED)["pause_minutes"] == 30
+
+
+def test_a_named_pools_machine_settings_reach_its_machines_and_no_others(cloud):
+    api = cloud.api
+    mine, other = (pool(api, name, tico_machines_mode="fixed", tico_machines_count=2) for name in ("Dev", "Builds"))
+    slots = {"_shared:2": mine, "_shared:3": mine, "_shared:4": other}
+    for key, pid in slots.items():
+        add(api, pid, paid=base_computer(cloud, key, 70, hq=True))
+    guest = "_burst:1"
+    adopt(cloud, "ops")
+    with cloud.store.transaction() as c:
+        CM.ensure_shared(c)
+        c.execute("INSERT INTO cloud_machines(bot,size) VALUES(?,'large')", (guest,))
+        c.execute("INSERT INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (guest, mine))
+    names = ("size", "always_on", "pause_minutes", "grow_storage")
+
+    def settings(key):
+        return tuple(cloud.row(key)[name] for name in names)
+
+    others = {key: settings(key) for key in (CM.SHARED, "_shared:4", guest, "ops")}
+    body = {"tico_machines_size": "xlarge", "always_on": True, "pause_minutes": 45, "grow_storage": False}
+    change(api, "PATCH", "pools/dev", body)
+    assert settings("_shared:2") == settings("_shared:3") == ("xlarge", 1, 45, 0)
+    change(api, "PATCH", "pools/dev", {"always_on": False})
+    assert settings("_shared:2") == settings("_shared:3") == ("xlarge", 0, 45, 0), "what is left out stays"
+    assert {key: settings(key) for key in others} == others
 
 
 def test_cli_and_mcp_share_pool_arguments(cloud):

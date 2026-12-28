@@ -71,11 +71,12 @@ def sync_default(c, mode=None):
             grow_storage=CM.grows(shared),
         ),
     )
-    # Keep mappings for machines still draining, but never adopt another Pool's numbered slots.
+    # Keep mappings for machines still draining, but never adopt another Pool's numbered slots, nor bring back a
+    # removed Base by the row it left (only Base 1's stays on purpose): pool_scale makes the slot a new one.
     c.executemany(
         """INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id)
-        SELECT bot,'default' FROM cloud_machines WHERE bot=?""",
-        [(key,) for key in CM.base_keys(CM.bases(c))],
+        SELECT bot,'default' FROM cloud_machines WHERE bot=? AND (bot=? OR state<>'deleted')""",
+        [(key, CM.SHARED) for key in CM.due_bases(c)],
     )
 
 

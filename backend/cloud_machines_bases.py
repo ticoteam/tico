@@ -128,11 +128,31 @@ def movable(c: Any, key: Any, worktrees: bool = True):
     return move_order(c, bots, document, CM.now())
 
 
+def emptying(c: Any, computer: Any):
+    """Whether `computer` is a rented Base its Pool is emptying, which is deleted with its disk once it is empty."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM cloud_machines m JOIN cloud_machine_pools s ON s.bot=m.bot "
+            "JOIN compute_pools p ON p.id=s.pool_id "
+            "LEFT JOIN compute_pool_members x ON x.runner_id=m.runner_id AND x.pool_id=s.pool_id "
+            "WHERE m.runner_id=? AND (p.tico_machines_mode='off' OR x.draining=1)",
+            (computer,),
+        ).fetchone()
+    )
+
+
 def left_behind_checkouts(c: Any, computer: Any):
     """The details of the task checkouts `computer` still holds of bots that moved off it: it saves each to GitHub and
-    removes it, and the bot's new computer sets it up again (`worktrees.left_behind`, `carry_over`)."""
+    removes it, and the bot's new computer sets it up again (`worktrees.left_behind`, `carry_over`). An archived bot's
+    are saved and removed too, but in their own time: they count only on a Base about to be deleted (`emptying`), so
+    no other sleeping Base is woken for them."""
     from .worktrees import WORKTREE_OWNER, left_behind
 
+    archived = (
+        {f"bot:{r[0]}" for r in c.execute("SELECT id FROM bots WHERE state='archived'")}
+        if emptying(c, computer)
+        else set()
+    )
     moved: dict[str, Any] = {}
     found = []
     for row in c.execute(
@@ -142,7 +162,7 @@ def left_behind_checkouts(c: Any, computer: Any):
     ):
         owner = row["owner_id"] or ""
         if owner not in moved:
-            moved[owner] = left_behind(c, {"owner_id": owner}, computer)
+            moved[owner] = owner in archived or left_behind(c, {"owner_id": owner}, computer)
         if moved[owner]:
             try:
                 detail = json.loads(row["detail"] or "{}")
@@ -153,13 +173,13 @@ def left_behind_checkouts(c: Any, computer: Any):
 
 
 def unsaved(c: Any, computer: Any):
-    """Whether `computer` still holds a moved bot's task checkout (`left_behind_checkouts`): its machine is not deleted
-    before it has saved them all."""
+    """Whether `computer` still holds a task checkout only it can save (`left_behind_checkouts`): its machine is not
+    deleted before it has saved them all."""
     return bool(left_behind_checkouts(c, computer))
 
 
 def unsaved_due(c: Any, computer: Any):
-    """When `computer` is next due to save a moved bot's checkout, as epoch seconds: one never tried, or whose refused
+    """When `computer` is next due to save such a checkout, as epoch seconds: one never tried, or whose refused
     save's retry (`cleanup_retry_at`, worktrees' backoff) has come, is due now (`at` or earlier; 0 for never tried).
     None when it holds none. Between retries nothing is due, so its machine may pause until the next one."""
     CM = _CM()

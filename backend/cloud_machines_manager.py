@@ -262,8 +262,8 @@ class Manager:
             machines = c.execute(MACHINES_SQL).fetchall()
             keys = [r["bot"] for r in machines]
             unshared = CM.SHARED not in keys and bool(CM.members(c))
-            configured = CM.base_keys(CM.bases(c))
-            missing = unshared or any(k not in keys for k in configured[1:])
+            # A Pool makes its own slots (cloud_machines_autoscale.pool_scale), so a Base it removed is not missing.
+            missing = unshared or any(k not in keys for k in CM.base_slots(c) if k != CM.SHARED)
             # Only a Base due to give a bot, one past the company's count, a count due to change or a gentle move due
             # opens a write: else a look writes nothing. The slower looks run at their own pace (`base_looks`).
             looks = self.base_looks(at)

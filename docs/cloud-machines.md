@@ -117,7 +117,9 @@ this.
 - **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
   on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. In a Pool, a machine the
   Pool counts is made whether or not a bot could move to it yet, and queued work moves there once it is up. A new Base starts
-  with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base.
+  with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base. In a named Pool,
+  changing them (`PATCH /api/v2/pools/{pool}`) changes every machine that Pool rents, and no other. A removed Base's
+  number stays free while the others make up the count, so the numbers may skip one.
   - **How many.** By default Tico chooses (`auto`, with a floor of 1 Base). Owners and admins may fix the count
     (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
     (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
@@ -126,7 +128,7 @@ this.
     `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
-    job, work, quiet, off or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
+    job, work, quiet, consolidated, off or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
   - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
     Each Pool shows working and assigned agents, machine status and free disk where reported.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
@@ -145,8 +147,15 @@ this.
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk with
     what its bots bring (their sessions, not its images and caches), and their turn places, without the one each keeps
     for people, would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no bot
-    lives there. The highest Base is emptied as below. A Base still being emptied when an add is due is kept, with its
-    remaining bots.
+    lives there. A Pool gives up an empty Base first, then a sleeping one, then the one with the fewest bots, then the
+    highest; Base 1 only goes last, since sign-ins run there. Without Pools the highest Base goes. It is emptied as
+    below. A Base still being emptied when an add is due is kept, with its remaining bots.
+  - **Auto consolidates a sleeping Base** (`consolidated`) in a Pool, on the same 24 hours and one at a time, but without
+    waiting for quiet days: a stopped Base above the floor with no turn, queued work or compute job, that is empty or
+    under 15% or 10 GB free, when at least the floor's number of Bases is running and those with room can take every
+    bot on it. The fullest goes first. One with a pinned bot or a checkout that was never published stays.
+    Work queued for a paused bot does not hold it, and an archived bot still set to run there is let go, not moved.
+    Before it is deleted it wakes to save the task checkouts left on its disk, an archived bot's too.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
     row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. In a Pool that is the exact machine

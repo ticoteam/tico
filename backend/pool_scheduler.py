@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from . import bot_settings, cloud_machines as CM, cloud_machines_autoscale as scale
 from . import cloud_machines_bases as bases, compute_pool, gateway_connection, hybrid_cloud, models_preset, performance
-from . import execution_machines, hubdb_pools, runner_online, runner_versions, start_places
+from . import execution_machines, hubdb_pools, providers, runner_online, runner_versions, shared_bots, start_places
 from .store import H, Problem, readiness_document, bot_readiness
 
 OFFLINE_EVICT_DELAY = 10 * 60
@@ -130,7 +130,9 @@ def active(c, m):
 
 
 def ranked(c, bot, members, at):
-    config = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
+    declared = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
+    # What it runs on may be the company's default or its original's, which its own settings do not name.
+    config = providers.fill(providers.load(c), shared_bots.follow(c, bot, declared))
     eligible = [
         m
         for m in members
@@ -211,6 +213,32 @@ def hosted(c, m):
             (m["pool_id"], m["id"], m["id"]),
         )
     ]
+
+
+def residents(c, m):
+    """Every bot `drain` waits for: those placed on this computer or due back to it, whether or not its Pool counts them,
+    and those set to run on this machine that have no computer yet. An archived one has none and needs none: `relink`
+    lets it go."""
+    placed = c.execute(
+        "SELECT bot FROM assignments WHERE runner_id=?1 UNION SELECT bot FROM burst_guests WHERE base_runner=?1",
+        (m["id"],),
+    ).fetchall()
+    return {r[0] for r in placed} | {b for b in CM.members(c, m["key"]) if not assigned(c, b) and not archived(c, b)}
+
+
+def assigned(c, bot):
+    return bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
+
+
+def archived(c, bot):
+    return bool(c.execute("SELECT 1 FROM bots WHERE id=? AND state='archived'", (bot,)).fetchone())
+
+
+def homes_for(c, bot, targets, at):
+    """`ranked`, for a bot that leaves a rented machine: one in no Pool goes on rented machines only, since a Pool's own
+    computers refuse it."""
+    pooled = c.execute("SELECT 1 FROM bot_pools WHERE bot=?", (bot,)).fetchone()
+    return ranked(c, bot, targets if pooled else [t for t in targets if t["tier"]], at)
 
 
 def movable(c, m, reason, at):
@@ -303,6 +331,20 @@ def queued_jobs(c, bot):
     return c.execute("SELECT count(*) FROM jobs WHERE bot_id=? AND state='queued' AND held=0", (bot,)).fetchone()[0]
 
 
+def claimable_work(c, bot):
+    """Whether the bot has queued work its state lets a computer take: a paused, planned or archived bot's waits for a
+    person, wherever the bot is."""
+    from .lifecycle import claim_message_sql
+
+    return bool(
+        c.execute(
+            "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? AND j.state='queued' "
+            f"AND j.held=0 AND {claim_message_sql()} LIMIT 1",
+            (bot,),
+        ).fetchone()
+    )
+
+
 def elapsed(c, key, at, gap):
     last = CM.meta_float(c, key)
     return last is None or at - last >= gap
@@ -363,8 +405,8 @@ def clear_replaced(c, execution, pid):
 def relink(c, execution, m, targets, at, release=False):
     """Settle the bots a paid machine still counts as its own though none of their work is there: one placed elsewhere
     belongs to that computer, and one with no computer goes to another. `release` lets go of one nothing can take, for
-    a machine that will never be made. A bot in no Pool goes on rented machines only, bound there once one is up: the
-    Pool's own computers refuse it. Whether anything changed."""
+    a machine that will never be made. An archived bot is let go wherever it was: it has no more work for a computer. A
+    bot in no Pool (`homes_for`) is bound to its rented machine once that is up. Whether anything changed."""
     changed = False
     for bot in CM.members(c, m["key"]):
         at_home = c.execute(
@@ -380,8 +422,13 @@ def relink(c, execution, m, targets, at, release=False):
                 CM.placed(c, bot, at_home["runner_id"], H.TICO_ACTOR)
             changed = True
             continue
+        if archived(c, bot):
+            if execution:
+                let_go(c, bot)
+            changed = True
+            continue
         pooled = c.execute("SELECT 1 FROM bot_pools WHERE bot=?", (bot,)).fetchone()
-        homes = ranked(c, bot, targets if pooled else [t for t in targets if t["tier"]], at)
+        homes = homes_for(c, bot, targets, at)
         if not homes and not release:
             continue
         changed = True

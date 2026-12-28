@@ -586,8 +586,13 @@ def test_a_pool_left_on_while_the_company_settings_are_off_is_finished_by_its_ow
 
 
 def test_bots_leave_a_cloud_machine_hq_will_not_start_for_the_pools_own_computer(server):
+    from backend import providers
+    from backend.tests.helpers.model_subscriptions import on
+
     server.tick()
     api = server.api
+    # A Pool moves an agent only to a computer with the tools its settings resolve to, so it needs a real runtime.
+    on(api, "ops", "codex", providers.recommended("openai", "codex"))
     local = runner(api, label="Office Mac")
     with server.store.transaction() as c:
         pid = pools.find(c, "early")["id"]
