@@ -44,6 +44,7 @@ The threads sidebar ranks first the roots `attention` names: the same open @s an
 review, and unread DMs.
 """
 
+from dataclasses import dataclass
 from datetime import timezone
 import itertools
 import json
@@ -382,8 +383,8 @@ def _is_quiet_notice(wrote, m, clean):
 
 def _lines(c, v, conv_ids, seen=None):
     """({conv id: (preview line, preview sender, newest sender, newest id, newest body, preview id, preview seq,
-    preview body)}, {conv id: [(seq, msg id, sender, body), ...]}) of each conversation's newest LINE_TRIES readable
-    messages (the second map chronologically ordered and excluding quiet notices)."""
+    preview body)}, {conv id: (max seq, msg id)}) of each conversation's newest LINE_TRIES readable messages (the
+    second map tracks the newest non-quiet non-empty message for later-reply detection)."""
     ids = sorted({str(cid) for cid in conv_ids if cid})
     if not ids:
         return {}, {}
@@ -402,7 +403,7 @@ def _lines(c, v, conv_ids, seen=None):
         ]
     out = {}
     newest = {}
-    recent = {}
+    latest_reply = {}
     for m in R._readable_rows(c, v, rows, {} if seen is None else seen):
         cid = str(m["conversation_id"])
         line, clean = _preview_line(m["body"])
@@ -411,16 +412,16 @@ def _lines(c, v, conv_ids, seen=None):
         seq = int(m.get("seq") or 0)
         if cid not in newest:
             newest[cid] = (line, wrote, msg_id, seq, clean)
-        # Skip automated "Watcher note." and quiet "Started task:" notices when picking the preview line and follow-up
-        # replies, while keeping the true newest message in `newest` for the stale-`direct` check.
+        # Skip automated "Watcher note." and quiet "Started task:" notices when picking the preview line and checking
+        # for later replies, while keeping the true newest message in `newest` for the stale-`direct` check.
         if _is_quiet_notice(wrote, m, clean):
             continue
         if clean.strip():
-            recent.setdefault(cid, []).append((seq, msg_id, wrote, clean))
+            prev = latest_reply.get(cid)
+            if prev is None or (seq, msg_id) > prev:
+                latest_reply[cid] = (seq, msg_id)
         if cid not in out:
             out[cid] = (line, wrote, msg_id, seq, clean)
-    for msgs in recent.values():
-        msgs.sort(key=lambda item: (item[0], item[1]))
     lines = {
         cid: (
             out[cid][0] if cid in out else line,
@@ -434,7 +435,7 @@ def _lines(c, v, conv_ids, seen=None):
         )
         for cid, (line, wrote, msg_id, seq, clean) in newest.items()
     }
-    return lines, recent
+    return lines, latest_reply
 
 
 def _mention_previews(c, v, roots_to_ids, seen):
@@ -880,74 +881,34 @@ def _source_roots(c, root_ids):
     return out
 
 
-def items(
-    c,
-    auth,
-    who,
-    marked=None,
-    pinned=frozenset(),
-    source_modes=None,
-    done_versions=None,
-    *,
-    count_only=False,
-    snoozes=frozenset(),
-    held=None,
-    need_cards=None,
-    marked_roots=None,
-):
-    """(the lane's items, newest activity first as the walk orders them; whether it is partial; whether the walk stopped
-    at CATCH_UP_SHOWN roots a person raised, so the count may be past the badge's cap). `marked(root,
-    version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
-    snoozed one listed for the Snoozed section. A root bots alone raised carries its bot (`_raisers`), for the cap the
-    Inbox applies once it has each item's section (`left_out`). The walk stops once CATCH_UP_SHOWN roots in neither
-    section that a person raised or the person pinned are found: roots bots alone raised never stop it, so however many
-    bots write, an older root of a person's is still read. `pinned`: the root ids the person pinned. `source_modes`:
-    {source_id: 'mentions'|'all'|'off'} saved for thread-backed InboxSourceProviders (pinned and snoozed roots always
-    remain reachable). `done_versions`: {root_id: seq} for roots with a Done mark, used by `mentions`-mode external
-    sources so an older handled mention does not re-open the channel on later unrelated messages. `snoozes`: the root
-    ids the person snoozed, listed (with the pinned ones) whatever is unread, so a snooze always wakes into the list.
-    `held(root, version)` says whether the person's mark holds the root (inbox_rank.held): such a root, and one a person
-    waits on the reader in (`_person_waits`), is never dropped for its age. `marked_roots`: every root id `marked` or
-    `held` could answer for; without it a caller that gives either walks the roots it drops too (`_walk_settler`)."""
-    v = R._viewer(viewer(auth, who))
-    me = str(who.actor)
-    stats, seen = {}, {}
-    # What takes a root out of the lane whatever is new in it is asked first: most of a busy person's roots with
-    # something new are finished tasks' or marked Done, and proving a readable message in each is most of a count.
-    asks, capped = open_task_mentions(c, me)
-    unchecked = _mentions_by_root(asks)
-    settled = _settler(c, me, unchecked, marked, done_versions or {}, pinned, source_modes or {})
-    on_tasks = _mentions_by_root(R._readable_rows(c, v, R._unsettled(asks, settled), {}))
-    flags = R._flags(c, v, include_held=False, stats=stats, open_only=True, settled=settled)
-    modes = source_modes or {}
-    cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
-    walk_settled = settled
-    if marked_roots is not None or (marked is None and held is None):
-        spared = {*pinned, *snoozes, *(marked_roots or ()), *flags[0], *on_tasks}
-        walk_settled = _walk_settler(c, settled, spared, modes, cutoff_dt)
-    R.kept_raisers(c, v, keep=True)
-    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled)
-    # `settled` kept a finished task's root for any @ in `unchecked`; only one with an @ the reader may not read can
-    # still leave, even where an earlier @ of theirs is readable.
-    recheck = {rid for rid, ats in unchecked.items() if len(on_tasks.get(rid, ())) < len(ats)}
+@dataclass(frozen=True)
+class _Entry:
+    row: dict
+    activity: object
+    mention: bool
+    new_count: int
+    bot: tuple[str, str] | None = None
+    mine: bool = False
+    raw: object = None
+    person: bool = False
+    attention: frozenset[str] = frozenset()
+
+
+def _walk_entries(c, v, me, walk, flags, on_tasks, recheck, marked, pinned, modes, dones, cutoff_dt, held, seen):
+    """Walk Catch Up batches until CATCH_UP_SHOWN non-bot, non-mine-last roots are found."""
     found, snoozed, scanned, people, full = [], [], 0, 0, False
-    dones = done_versions or {}
     channel_mentions = set()
-    later_mentions = None  # `_mentions_after`, read once, by the first batch that needs it
+    later_mentions = None
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
             break
-        # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished or the
-        # reader pinned it: decided a root at a time, so one root of a task kept never keeps its others.
         rows = {it["row"]["id"]: it["row"] for it in batch if it["row"]["id"] in recheck}
         finished = _finished_roots(c, me, rows, on_tasks, pinned)
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
-        # A mentions-mode channel's or open pipeline task's card is its newest @ of the person: its version is that
-        # message's, so later non-mention chatter neither ends a snooze nor makes the mark version look changed.
         by_mention = {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
         by_mention -= _finished_task_roots(c, by_mention)
-        mention_seq = mention_versions(c, str(who.actor), by_mention)
+        mention_seq = mention_versions(c, me, by_mention)
         for it in batch:
             it["newest"] = int(it["activity"] or 0)
             rid = it["row"]["id"]
@@ -969,9 +930,6 @@ def items(
             if section:
                 continue
             active_batch.append(it)
-        # For mentions-mode external sources with an existing Done mark, require a mention strictly newer than the Done
-        # watermark so unrelated channel chatter cannot re-open a channel whose earlier mention was already marked Done.
-        # Only the roots still in the list are checked: one its mark takes out is out whatever its mentions are.
         done_check_ids, fallback_ids = set(), set()
         for it in active_batch:
             rid = it["row"]["id"]
@@ -991,8 +949,6 @@ def items(
         fallback_new = set()
         if fallback_ids:
             if later_mentions is None:
-                # Every root a later batch could ask about too, as the scan costs the same for one: a mentions-mode one
-                # with a Done mark that an @ raises with no message of its own (`_mentioned`, `on_tasks`).
                 unnamed = [
                     rid
                     for rid in dones
@@ -1010,10 +966,9 @@ def items(
             kept = rid in pinned or (held is not None and held(rid, str(int(it["activity"] or 0))))
             it["stale"] = not kept and _is_stale(it["row"], batch_times, cutoff_dt)
             if it["stale"] and not (it["mention"] or T.audience_of(it["row"]) == "personal"):
-                continue  # too old, unless a person waits on the reader in it (`_person_waits`, below)
+                continue
             if rid in sourced and rid not in pinned:
-                sid, default_mode = sourced[rid]
-                mode = modes.get(sid, default_mode)
+                mode = modes.get(*sourced[rid])
                 if mode == "off":
                     continue
                 if mode == "mentions":
@@ -1022,8 +977,7 @@ def items(
                     done_seq = dones.get(rid)
                     if done_seq is not None:
                         att = it.get("attention") or ()
-                        has_newer = any(att_seqs.get(m, 0) > done_seq for m in att) if att else rid in fallback_new
-                        if not has_newer:
+                        if not (any(att_seqs.get(m, 0) > done_seq for m in att) if att else rid in fallback_new):
                             continue
             listed.append(it)
         opened = _opened(c, {m for it in listed for m in it.get("attention") or ()})
@@ -1039,9 +993,6 @@ def items(
             it["person"] = _person_waits(it["row"], raised[it["row"]["id"]], by_people, me)
         listed = [it for it in listed if not it["stale"] or it["person"]]
         task_owners = _task_owners(c, [it["row"].get("task_id") for it in listed if it["row"].get("task_id")])
-        # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`). A
-        # mentions-mode card's version is its @, which is not the person's: a task's thread reads its root's newest
-        # message, a channel the newest of the @'s own Slack thread (`_thread_newest`).
         unpinned = [it for it in listed if it["row"]["id"] not in pinned]
         channels = {
             it["row"]["id"] for it in unpinned if it["row"]["id"] in mention_seq and not it["row"].get("task_id")
@@ -1052,7 +1003,6 @@ def items(
                 c, {it["row"]["id"]: int(it["activity"] or 0) for it in unpinned if it["row"]["id"] in channels}
             )
         )
-        # Asked before the two rules below: their roots are among these, so they find each newest message read.
         mine = _mine_last(c, me, newest)
         notices = _notice_last(
             c,
@@ -1083,8 +1033,6 @@ def items(
             tid = it["row"].get("task_id")
             if rid in notices or rid in about_done:
                 continue
-            # Routine bot progress updates on a task thread where the reader is not the task's active owner
-            # (and not explicitly @mentioned / replied to / pinned) stay readable on the task, not in Inbox.
             if tid and rid not in pinned and it["bot"] is not None and not it["mention"] and task_owners.get(tid) != me:
                 continue
             found.append(it)
@@ -1093,12 +1041,28 @@ def items(
                 if people >= R.CATCH_UP_SHOWN:
                     full = True
                     break
-    partial = bool(stats.get("capped")) or full or scanned >= R.CATCH_UP_SCAN
-    walked = found + snoozed
-    roots = {it["row"]["id"] for it in walked}
-    # Beside the walk: the open @s on task threads, and the roots the person pinned or snoozed, read or not.
+    entries = [
+        _Entry(
+            row=it["row"],
+            activity=it["activity"],
+            mention=bool(it["mention"]),
+            new_count=int(it["new_count"]),
+            bot=it.get("bot"),
+            mine=bool(it.get("mine_last")),
+            raw=it.get("newest", it["activity"]),
+            person=bool(it.get("person")),
+            attention=frozenset(it.get("attention") or ())
+            | frozenset(m for m, _, _ in on_tasks.get(it["row"]["id"], ())),
+        )
+        for it in (found + snoozed)
+    ]
+    return entries, channel_mentions, scanned, full
+
+
+def _extra_entries(c, v, me, roots, on_tasks, marked, pinned, snoozes, modes, dones, cutoff_dt, held, seen):
+    """Open @s on task threads plus pinned/snoozed roots not already yielded by the walk."""
     rows = R._rows_by_id(c, sorted((set(on_tasks) | pinned | snoozes) - roots))
-    finished_extra = _finished_roots(c, str(who.actor), rows, on_tasks, pinned)
+    finished_extra = _finished_roots(c, me, rows, on_tasks, pinned)
     open_rows = {
         rid: T.thread_row(c, row)
         for rid, row in rows.items()
@@ -1109,7 +1073,6 @@ def items(
     }
     marks_only = [rid for rid, row in open_rows.items() if row and rid not in on_tasks]
     if marks_only:
-        # An @ was read-checked with its message; a pinned or snoozed root is checked here.
         from . import task_privacy
 
         T.prime_members(c, v, marks_only, roots=marks_only)
@@ -1120,8 +1083,6 @@ def items(
     live_extra_ids = [rid for rid, row in open_rows.items() if row]
     extra_sourced = _source_roots(c, live_extra_ids)
     raw_activity = versions(c, list(open_rows))
-    # A mentions-mode open root's version is its @ (`mention_versions`), matching `readable_version`; keep
-    # `raw_activity` separately for `_mine_last` on task/ordinary roots and rank-cache freshness.
     extra_mention_roots = _mentions_mode_roots(
         c, me, [rid for rid in live_extra_ids if rid not in pinned], modes, sourced=extra_sourced
     )
@@ -1141,8 +1102,7 @@ def items(
     extra_done_mids = {
         mid
         for rid, sec in extra_sections.items()
-        if sec != "done"
-        and sec not in ("snoozed", "passed")
+        if sec not in ("done", "snoozed", "passed")
         and rid not in pinned
         and rid in extra_sourced
         and rid in dones
@@ -1158,7 +1118,7 @@ def items(
             rid in pinned or sec in ("snoozed", "passed") or (held is not None and held(rid, activity.get(rid, "0")))
         )
         if rid not in on_tasks and not protected:
-            continue  # a snooze of another version, or one woken over inbox_rank.WOKEN_DAYS ago
+            continue
         if not protected and rid in extra_sourced:
             mode = modes.get(*extra_sourced[rid])
             if mode == "off":
@@ -1170,8 +1130,32 @@ def items(
             extra_person.add(rid)
         if protected or rid in extra_person or not _is_stale(open_rows[rid], extra_times, cutoff_dt):
             extra[rid] = open_rows[rid]
-    told_map, told_capped = _told_tasks(c, v, str(who.actor))
-    told_candidates = {rid: row for rid, row in told_map.items() if rid not in roots and rid not in extra}
+    bots, _people = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
+    unpinned_extra = [rid for rid in extra if rid not in pinned]
+    extra_channels = {rid for rid in unpinned_extra if rid in extra_mentions and not extra[rid].get("task_id")}
+    extra_newest = {rid: int(raw_activity.get(rid, "0") or 0) for rid in unpinned_extra if rid not in extra_channels}
+    extra_newest.update(_thread_newest(c, {rid: int(extra_mentions[rid] or 0) for rid in extra_channels}))
+    extra_mine = _mine_last(c, me, extra_newest)
+    return [
+        _Entry(
+            row=row,
+            activity=activity.get(rid, "0"),
+            mention=rid in on_tasks,
+            new_count=int(rid in on_tasks),
+            bot=bots.get(rid),
+            mine=rid in extra_mine,
+            raw=raw_activity.get(rid),
+            person=rid in extra_person,
+            attention=frozenset(m for m, _, _ in on_tasks.get(rid, ())),
+        )
+        for rid, row in extra.items()
+    ]
+
+
+def _told_entries(c, v, me, already, marked, pinned, cutoff_dt):
+    """Opted-in Done task notices not already in the walk or extra sets."""
+    told_map, told_capped = _told_tasks(c, v, me)
+    told_candidates = {rid: row for rid, row in told_map.items() if rid not in already}
     told_activity = versions(c, list(told_candidates))
     told_sections = {
         rid: (marked(rid, told_activity.get(rid, "0"), False) if marked else None)
@@ -1190,89 +1174,63 @@ def items(
             sec in ("snoozed", "passed") or rid in pinned or not _is_stale(told_candidates[rid], told_times, cutoff_dt)
         )
     }
-    bots, _people = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
-    unpinned_extra = [rid for rid in extra if rid not in pinned]
-    extra_channels = {rid for rid in unpinned_extra if rid in extra_mentions and not extra[rid].get("task_id")}
-    extra_newest = {rid: int(raw_activity.get(rid, "0") or 0) for rid in unpinned_extra if rid not in extra_channels}
-    extra_newest.update(_thread_newest(c, {rid: int(extra_mentions[rid] or 0) for rid in extra_channels}))
-    extra_mine = _mine_last(c, str(who.actor), extra_newest)
-    told_open = {rid: int(told_activity.get(rid, "0") or 0) for rid in told_extra if rid not in pinned}
-    told_mine = _mine_last(c, str(who.actor), told_open)
-    if count_only and need_cards:
-        # The caller says, by each root's rank version, whether this count needs its cards whole all the same.
-        at = {it["row"]["id"]: _rank_ver(it["row"], it["activity"], it.get("newest", it["activity"])) for it in walked}
-        at |= {rid: _rank_ver(row, activity.get(rid), raw_activity.get(rid)) for rid, row in extra.items()}
-        at |= {rid: str(int(told_activity.get(rid, "0") or 0)) for rid in told_extra}
-        count_only = not need_cards({"thread:" + rid: ver for rid, ver in at.items()})
-    if count_only:
+    told_mine = _mine_last(
+        c, me, {rid: int(told_activity.get(rid, "0") or 0) for rid in told_extra if rid not in pinned}
+    )
+    entries = [
+        _Entry(
+            row=row,
+            activity=told_activity.get(rid, "0"),
+            mention=False,
+            new_count=1,
+            mine=rid in told_mine,
+            raw=told_activity.get(rid, "0"),
+        )
+        for rid, row in told_extra.items()
+    ]
+    return entries, told_capped
 
-        def count_card(row, activity_, mention, new_count, bot, mine=False, raw=None):
-            audience = T.audience_of(row)
-            out_card = _card(
+
+def _render_cards(c, auth, who, v, me, entries, channel_mentions, count_only, need_cards, seen):
+    """Build either lightweight count cards or full Inbox thread cards from the unified entry list."""
+    if count_only and need_cards:
+        at = {
+            "thread:" + e.row["id"]: _rank_ver(e.row, e.activity, e.activity if e.raw is None else e.raw)
+            for e in entries
+        }
+        count_only = not need_cards(at)
+    if count_only:
+        out = []
+        for e in entries:
+            audience = T.audience_of(e.row)
+            cd = _card(
                 c,
                 v,
-                row,
-                activity_,
-                mention,
-                new_count,
+                e.row,
+                e.activity,
+                e.mention,
+                e.new_count,
                 "",
                 None,
                 "",
-                bot,
-                direct=bool(mention) or audience == "personal",
-                mine=mine,
+                e.bot,
+                direct=e.mention or audience == "personal",
+                mine=e.mine,
             )
-            rv = _rank_ver(row, activity_, activity_ if raw is None else raw)
-            if rv != out_card["item_version"]:
-                out_card["_rank_version"] = rv
-            return out_card
+            rv = _rank_ver(e.row, e.activity, e.activity if e.raw is None else e.raw)
+            if rv != cd["item_version"]:
+                cd["_rank_version"] = rv
+            if e.person:
+                cd["_person"] = True
+            out.append(cd)
+        return out
 
-        out = [
-            count_card(
-                it["row"],
-                it["activity"],
-                it["mention"],
-                it["new_count"],
-                it.get("bot"),
-                it.get("mine_last"),
-                it.get("newest"),
-            )
-            | ({"_person": True} if it.get("person") else {})
-            for it in walked
-        ]
-        out += [
-            count_card(
-                row,
-                activity.get(rid, "0"),
-                rid in on_tasks,
-                int(rid in on_tasks),
-                bots.get(rid),
-                rid in extra_mine,
-                raw_activity.get(rid),
-            )
-            | ({"_person": True} if rid in extra_person else {})
-            for rid, row in extra.items()
-        ]
-        out += [
-            count_card(row, told_activity.get(rid, "0"), False, 1, None, rid in told_mine)
-            for rid, row in told_extra.items()
-        ]
-        return out, partial or capped or told_capped, full
-
-    attention_ids = {it["row"]["id"]: set(it.get("attention") or ()) for it in walked}
-    for rid, msgs in on_tasks.items():
-        attention_ids.setdefault(rid, set()).update(mid for mid, _, _ in msgs)
-    me = str(who.actor)
-
-    # Each @'d card's newest open @ of the person: opening the card lands on it (`focus_message_id`), and its line is
-    # that @ when the newest message doesn't name them. A mentions-mode channel's card is the @ itself: its line,
-    # sender and time are the @'s, whatever the channel said after.
-    mentioned = {it["row"]["id"]: attention_ids[it["row"]["id"]] for it in walked if it["mention"]}
-    mentioned.update({rid: attention_ids[rid] for rid in extra if rid in on_tasks})
-    previews = _mention_previews(c, v, {rid: ids for rid, ids in mentioned.items() if ids}, seen)
-    subthreads = {thread for rid, (_, _, _, _, thread, _, _) in previews.items() if thread and thread != rid}
-    lines, recent = _lines(c, v, [*roots, *extra, *told_extra, *subthreads], seen)
-    all_rows = [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values())
+    mentioned = {e.row["id"]: set(e.attention) for e in entries if e.mention and e.attention}
+    previews = _mention_previews(c, v, mentioned, seen)
+    subthreads = {thread for _, (_, _, _, _, thread, _, _) in previews.items() if thread}
+    entry_ids = [e.row["id"] for e in entries]
+    lines, latest_reply = _lines(c, v, [*entry_ids, *(subthreads - set(entry_ids))], seen)
+    all_rows = [e.row for e in entries]
     names = T.shown_names(c, v, all_rows)
     task_pipelines = _task_pipelines(c, [r.get("task_id") for r in all_rows if r.get("task_id")])
     known = teammate_access.Known(c, who, auth)
@@ -1294,99 +1252,76 @@ def items(
         return hit
 
     focus, mention_at = {}, {}
-    for rid, (mline, mwrote, mid, at, thread, mseq, mclean) in previews.items():
+    for rid, (mline, mwrote, mid, at_ts, thread, mseq, mclean) in previews.items():
         focus[rid] = (mid, thread, mseq, mclean)
         _, _, newest_wrote, msg_id, clean, _, _, _ = lines.get(rid, ("", "", "", "", "", "", 0, ""))
         if rid in channel_mentions:
-            mention_at[rid] = at
-        elif msg_id in attention_ids[rid] or _names_me(rid, clean):
+            mention_at[rid] = at_ts
+        elif msg_id in mentioned.get(rid, ()) or _names_me(rid, clean):
             continue
         lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean, mid, mseq, mclean)
 
-    def card(row, activity_, mention, new_count, bot, mine=False, raw=None):
-        rid = row["id"]
-        line, preview_wrote, newest_wrote, msg_id, clean, preview_id, preview_seq, preview_clean = lines.get(
+    from . import inbox_pass, inbox_rewrite
+
+    out = []
+    for e in entries:
+        rid = e.row["id"]
+        line, preview_wrote, newest_wrote, msg_id, clean, preview_id, _preview_seq, preview_clean = lines.get(
             rid, ("", "", "", "", "", "", 0, "")
         )
         sender = _from(c, known, rid, preview_wrote)
-        audience = T.audience_of(row)
-        direct = bool(mention) or audience == "personal"
-        # On a task thread whose newest message is a bot status update that no longer addresses the reader,
-        # drop the stale `direct` (+0.10) boost so bot-to-bot chatter doesn't stay pinned at the top of Inbox.
+        audience = T.audience_of(e.row)
+        direct = e.mention or audience == "personal"
         if direct and audience == "task" and newest_wrote.startswith("bot:"):
-            newest_hits = msg_id in attention_ids.get(rid, ()) or _names_me(rid, clean)
-            if not newest_hits:
+            if msg_id not in e.attention and not _names_me(rid, clean):
                 direct = False
-        found = _card(
-            c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct, mine=mine
+        cd = _card(
+            c,
+            v,
+            e.row,
+            e.activity,
+            e.mention,
+            e.new_count,
+            line,
+            sender,
+            names.get(rid, ""),
+            e.bot,
+            direct=direct,
+            mine=e.mine,
         )
-        rv = _rank_ver(row, activity_, activity_ if raw is None else raw)
-        if rv != found["item_version"]:
-            found["_rank_version"] = rv
-        tid = row.get("task_id")
+        rv = _rank_ver(e.row, e.activity, e.activity if e.raw is None else e.raw)
+        if rv != cd["item_version"]:
+            cd["_rank_version"] = rv
+        tid = e.row.get("task_id")
         if tid and str(tid) in task_pipelines:
-            found["_pipeline_id"], found["_pipeline_name"] = task_pipelines[str(tid)]
+            cd["_pipeline_id"], cd["_pipeline_name"] = task_pipelines[str(tid)]
         if rid in mention_at:
-            found["created_at"] = mention_at[rid]
-        if mention and rid in focus:
-            # An @ in a sub-thread (a Slack thread reply, say) is shown in the root's flat chat, and a reply from the
-            # card goes into that sub-thread (`reply_thread_id`), so it lands where the @ was, not at the top level.
-            found["focus_message_id"], at_thread, focus_seq, focus_clean = focus[rid]
+            cd["created_at"] = mention_at[rid]
+        if e.mention and rid in focus:
+            cd["focus_message_id"], at_thread, focus_seq, focus_clean = focus[rid]
             if at_thread != rid:
-                found["reply_thread_id"] = at_thread
+                cd["reply_thread_id"] = at_thread
             # Top-level @ in a mentions-mode channel: later main-channel messages are unrelated chatter.
-            has_later_replies = False
-            if not (rid in channel_mentions and at_thread == rid):
-                has_later_replies = any(
-                    (s, mid_) > (focus_seq, found["focus_message_id"]) for s, mid_, _, _ in recent.get(at_thread, ())
-                )
+            latest = latest_reply.get(at_thread)
+            has_later_replies = not (rid in channel_mentions and at_thread == rid) and (
+                latest is not None and latest > (focus_seq, cd["focus_message_id"])
+            )
             if (
                 not has_later_replies
                 and at_thread == rid
-                and found["focus_message_id"] == preview_id == msg_id
+                and cd["focus_message_id"] == preview_id == msg_id
                 and preview_wrote.startswith("human:")
                 and sender
             ):
-                # Only the current root request can be compared using the full text of the focus message.
-                found["_matchable"] = True
+                cd["_matchable"] = True
                 if focus_clean.strip():
-                    found["_match_text"] = focus_clean
+                    cd["_match_text"] = focus_clean
         first_line = next((part.strip() for part in str(preview_clean or "").splitlines() if part.strip()), "")
-        if first_line:
-            from . import inbox_rewrite
-
-            if inbox_rewrite.prefix_has_secret(first_line, LINE_MAX):
-                found["_line_secret"] = True
-        return found
-
-    out = [
-        card(
-            it["row"],
-            it["activity"],
-            it["mention"],
-            it["new_count"],
-            it.get("bot"),
-            it.get("mine_last"),
-            it.get("newest"),
-        )
-        | ({"_person": True} if it.get("person") else {})
-        for it in walked
-    ]
-    out += [
-        card(
-            row,
-            activity.get(rid, "0"),
-            rid in on_tasks,
-            int(rid in on_tasks),
-            bots.get(rid),
-            rid in extra_mine,
-            raw_activity.get(rid),
-        )
-        | ({"_person": True} if rid in extra_person else {})
-        for rid, row in extra.items()
-    ]
-    out += [card(row, told_activity.get(rid, "0"), False, 1, None, rid in told_mine) for rid, row in told_extra.items()]
-    from . import inbox_pass
+        if first_line and inbox_rewrite.prefix_has_secret(first_line, LINE_MAX):
+            cd["_line_secret"] = True
+        if e.person:
+            cd["_person"] = True
+        out.append(cd)
 
     pf = inbox_pass.passed_from_map(c, [str(cd.get("thread_id") or "") for cd in out], me)
     if pf:
@@ -1394,6 +1329,54 @@ def items(
             tid = str(cd.get("thread_id") or "")
             if tid in pf:
                 cd["passed_from"] = pf[tid]
+    return out
+
+
+def items(
+    c,
+    auth,
+    who,
+    marked=None,
+    pinned=frozenset(),
+    source_modes=None,
+    done_versions=None,
+    *,
+    count_only=False,
+    snoozes=frozenset(),
+    held=None,
+    need_cards=None,
+    marked_roots=None,
+):
+    """(the lane's items, newest activity first as the walk orders them; whether it is partial; whether the walk stopped
+    at CATCH_UP_SHOWN roots a person raised, so the count may be past the badge's cap)."""
+    v = R._viewer(viewer(auth, who))
+    me = str(who.actor)
+    stats, seen = {}, {}
+    asks, capped = open_task_mentions(c, me)
+    unchecked = _mentions_by_root(asks)
+    modes = source_modes or {}
+    dones = done_versions or {}
+    settled = _settler(c, me, unchecked, marked, dones, pinned, modes)
+    on_tasks = _mentions_by_root(R._readable_rows(c, v, R._unsettled(asks, settled), {}))
+    flags = R._flags(c, v, include_held=False, stats=stats, open_only=True, settled=settled)
+    cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
+    walk_settled = settled
+    if marked_roots is not None or (marked is None and held is None):
+        spared = {*pinned, *snoozes, *(marked_roots or ()), *flags[0], *on_tasks}
+        walk_settled = _walk_settler(c, settled, spared, modes, cutoff_dt)
+    R.kept_raisers(c, v, keep=True)
+    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled)
+    recheck = {rid for rid, ats in unchecked.items() if len(on_tasks.get(rid, ())) < len(ats)}
+
+    walked, channel_mentions, scanned, full = _walk_entries(
+        c, v, me, walk, flags, on_tasks, recheck, marked, pinned, modes, dones, cutoff_dt, held, seen
+    )
+    partial = bool(stats.get("capped")) or full or scanned >= R.CATCH_UP_SCAN
+    walked_ids = {e.row["id"] for e in walked}
+    extra = _extra_entries(c, v, me, walked_ids, on_tasks, marked, pinned, snoozes, modes, dones, cutoff_dt, held, seen)
+    already = walked_ids | {e.row["id"] for e in extra}
+    told, told_capped = _told_entries(c, v, me, already, marked, pinned, cutoff_dt)
+    out = _render_cards(c, auth, who, v, me, walked + extra + told, channel_mentions, count_only, need_cards, seen)
     return out, partial or capped or told_capped, full
 
 
