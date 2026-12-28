@@ -94,6 +94,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-who-link:hover{background:var(--hover)}
 .al .al-fold{flex:none;width:20px}
 .al .al-fold.is-folded svg{transform:rotate(-90deg)}
+.al .al-who-link>.pill{flex:none}
 .al .al-name{min-width:0;font-weight:var(--w-strong);line-height:1.35;overflow-wrap:break-word}
 .al .al-up{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px}
 .al .al-latest{position:relative;display:flex;align-items:center;gap:var(--s-1);flex:1;min-width:0;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-sm);white-space:nowrap;text-align:left;cursor:pointer}

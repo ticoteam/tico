@@ -114,6 +114,26 @@ describe('orgTree', () => {
       'Zed',
     ]);
   });
+
+  it('lists a manager’s reports in their saved order, across teams and people and agents, before any with no place', () => {
+    const under = (boss: string) => [
+      agent('eng', 'Builder', { teamId: 'engineering', reportsTo: boss, reportPosition: 3 }),
+      agent('fin', 'Finance Owner', { teamId: 'corporate', reportsTo: boss, reportPosition: 0 }),
+      person('kim', 'Kim', { teamId: 'engineering', reportsTo: boss, reportPosition: 2 }),
+      agent('pm', 'Product Manager', { teamId: 'product', reportsTo: boss, reportPosition: 1 }),
+      // no manager of its own: the lead's row holds it, and nobody placed it there
+      agent('ops', 'Agent Ops', { teamId: 'general' }),
+    ];
+    const saved = ['Finance Owner · Corporate', 'Product Manager', 'Kim · Engineering', 'Builder · Engineering'];
+    // your own reports, at the top
+    const top = shape(orgTree({ actors: under(ME), teams: TEAMS }, ME));
+    expect(top).toEqual([...saved, ['[General] (1)', ['Agent Ops']]]);
+    // another manager's, whoever looks
+    const gm = agent('gm', 'General Manager', { teamId: 'general', reportsTo: ME });
+    const led = TEAMS.map((t) => (t.id === 'general' ? { ...t, lead: 'bot:gm' } : t));
+    const actors = [gm, ...under('bot:gm')];
+    for (const viewer of [ME, 'human:else']) expect(shape(orgTree({ actors, teams: led }, viewer))).toEqual([['General Manager (5)', [...saved, 'Agent Ops']]]);
+  });
 });
 
 describe('revealTeam', () => {

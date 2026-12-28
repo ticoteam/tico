@@ -12,6 +12,7 @@ from . import (
     profiles,
     read_cache,
     report_managers,
+    report_order,
     rooms,
     routines,
     start_places,
@@ -552,7 +553,7 @@ def bot_detail(request: Request, deps: Injected, bot: str):
 def org(request: Request, deps: Injected, person: str | None = None, team: str | None = None, can: str | None = None):
     """The mixed people-and-bots org chart. Bots use this (and `tico team show` / `tico_team_show`) to
     find who handles a kind of work and how to reach them. Only the bots the caller may see,
-    each with `access`, its `reports_to`, its `team` (its group's id), its `department` (its group's name)
+    each with `access`, its `reports_to`, its `report_position` there, its `team` (its group's id), its `department` (its group's name)
     and its `template`; the groups come with their `parent`, `order` and `lead`; `?can=read` or `?can=write`
     keeps those they hold that level on."""
     store = deps.store
@@ -687,6 +688,19 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
             group["lead"] = "" if lead.startswith("bot:") and lead[4:] not in on_chart else lead
         # People and groups the caller may not see are left out, and what hung under them moves up.
         people_hidden, groups_hidden = teammate_access.unseen(c, who, auth)
+        # A place counts among the reports of the manager it was given under, so it goes with that manager.
+        places = report_order.placed(c)
+
+        def place_of(key):
+            manager, at = places.get(key, ("", None))
+            kind, _, ident = manager.partition(":")
+            seen = ident not in people_hidden if kind == "human" else drawn(ident)
+            return at if seen else None
+
+        for row in bots:
+            row["report_position"] = place_of("bot:" + row["id"])
+        for row in view["people"]:
+            row["report_position"] = place_of("human:" + row["id"])
         return teammate_access.redact_chart(
             {**view, "bots": bots, "seats": seats}, roster, people_hidden, groups_hidden
         )

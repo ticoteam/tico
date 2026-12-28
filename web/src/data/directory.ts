@@ -23,6 +23,9 @@ export interface Actor {
   teamId?: string;
   /** Who they report to, by actor id ('human:<id>' or 'bot:<id>'), when that one is in the directory. */
   reportsTo?: string;
+  /** Their place among the reports of `reportsTo`, lowest first, when someone put those in order
+      (backend/report_order.py). It means nothing under anyone else: compare with `bySavedPlace`. */
+  reportPosition?: number;
   /** Who they hang under on the org chart as the server places them (`org_parent`, a department stepped through to the
       person it reports to, an archived manager skipped, an agent with no manager of its own under its team's lead or
       the founder): an actor id, or "" at the top. Left out when the server did not say. */
@@ -94,7 +97,21 @@ function agentHue(slug: string): number {
   return h;
 }
 
+/** Sorts whoever hangs under `manager` by their saved place there, ahead of anyone with none. 0 where neither has one,
+    so a list's own order decides. */
+export function bySavedPlace(manager: string | undefined): (a: Actor | undefined, b: Actor | undefined) => number {
+  const at = (x: Actor | undefined) => (manager && x?.reportsTo === manager ? (x.reportPosition ?? Infinity) : Infinity);
+  return (a, b) => {
+    const [x, y] = [at(a), at(b)];
+    return x === y ? 0 : x < y ? -1 : 1;
+  };
+}
+
+/** An agent someone paused: every list of teammates says so until it is resumed. */
+export const isPaused = (a: Pick<Actor, 'lifecycle'>): boolean => a.lifecycle === 'paused';
+
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : undefined);
+const placeOf = (v: number | null | undefined) => (typeof v === 'number' ? { reportPosition: v } : {});
 const statusOf = (line: StatusLine | null | undefined) => ({
   status: text(line?.focus),
   working: line?.state === 'running',
@@ -139,6 +156,7 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
       team: teamName(p.team),
       teamId: teamId(p.team),
       hue: personHue(name),
+      ...placeOf(p.report_position),
     };
     if (text(p.reports_to)) boss.set(a, p.reports_to!);
     if (typeof p.org_parent === 'string') placed.set(a, p.org_parent);
@@ -159,6 +177,7 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
       ...(row.template === 'assistant' ? { assistant: true } : {}),
       ...(text(row.template) ? { template: row.template } : {}),
       ...(text(b.status) ? { lifecycle: b.status } : {}),
+      ...placeOf(b.report_position),
       ...statusOf(statuses.get(b.id)),
     };
     if (text(b.reports_to)) boss.set(a, b.reports_to!);

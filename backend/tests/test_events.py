@@ -237,7 +237,11 @@ def test_every_source_writes_its_topic(api):
         ("bots", "status")
     }
     assert logged(lambda c: c.execute("UPDATE bot_status SET updated_at='x' WHERE bot='finance'")) == set()
-    assert logged(lambda c: c.execute("UPDATE bots SET state='paused' WHERE slug='finance'")) == {("bots", "state")}
+    # A pause also moves the org chart, which labels the bot for people who may not open it.
+    assert logged(lambda c: c.execute("UPDATE bots SET state='paused' WHERE slug='finance'")) == {
+        ("bots", "state"),
+        ("setup", "org"),
+    }
     assert logged(lambda c: c.execute("INSERT INTO bot_control(bot,draining) VALUES('finance',1)")) == {
         ("bots", "control")
     }

@@ -12,7 +12,7 @@ import { sawBuild } from '@/lib/build';
 import { tabId } from '@/lib/tab';
 import { dropFrame, push, setSink } from './frame';
 import { installNotices } from './notices';
-import { dispatch, installPatchers, resetPatchState } from './patch';
+import { dispatch, installPatchers, refetchSoon, resetPatchState } from './patch';
 
 // One EventSource for the whole app on GET /api/v2/events (backend/events.py). Frames are `id: <seq>`,
 // `event: <topic>`, `data: {seq, actor, at, ...}`; control frames are `ready` (no id; it names the server's build for
@@ -249,6 +249,9 @@ function connect(): void {
       // stream runs on without a gap.
       after = seqOf(d);
       confirmed();
+      // The chart alone is read once more: it is kept for minutes and names no change number, so an order saved or an
+      // agent resumed between its read and this stream would stay wrong on screen. Unchanged, it is a 304.
+      if (queryClient.getQueryState(keys.directory())) refetchSoon(keys.directory(), true);
       if (heldRestart) {
         heldRestart = false;
         // A ready with no change number may come twice: one held restart, never two.

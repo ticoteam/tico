@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { directoryQuery, meQuery, type Actor } from '@/data';
+import { directoryQuery, isPaused, meQuery, type Actor } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { useDrag, announce } from '@/kit/Drag';
@@ -8,6 +8,7 @@ import { SettledSearch } from '@/kit/Field';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
+import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
 import { List } from '@/pagekinds';
 import { goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
@@ -243,6 +244,7 @@ function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, upda
         <Link className="al-who-link" href={whoHref(actor)} title={actor.name}>
           <Avatar kind={actor.kind} name={actor.name} hue={actor.hue} live={actor.working} size={22} decorative />
           <span className="al-name">{actor.name}</span>
+          {isPaused(actor) && <Pill flag>Paused</Pill>}
         </Link>
       </div>
       {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} quietAdd={actor.name} />}

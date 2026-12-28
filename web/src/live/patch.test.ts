@@ -931,6 +931,26 @@ describe('read-again topics', () => {
     expect(rosters.map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, true]);
   });
 
+  it('reads the chart again after a first read already in flight when an order is saved or an agent resumes meanwhile', async () => {
+    const reads: ((order: string[]) => void)[] = [];
+    const read = () => new Promise<string[]>((done) => reads.push(done));
+    const seen = new QueryObserver(queryClient, { queryKey: keys.directory(), queryFn: read, staleTime: Infinity });
+    const stop = seen.subscribe(() => {});
+    try {
+      await vi.waitFor(() => expect(reads).toHaveLength(1)); // answered from before the change, still on its way
+      FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'org' }));
+      flushFrame();
+      expect(reads).toHaveLength(1); // the read out is never aborted
+      reads[0]?.(['before']);
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      reads[1]?.(['after']);
+      await vi.waitFor(() => expect(queryClient.getQueryData(keys.directory())).toEqual(['after']));
+      expect(queryClient.getQueryState(keys.directory())?.isInvalidated).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
   it("reads the holds on screen again on a `needs` frame, so a held reply follows its hold's decision without polling", () => {
     const held = ['rules', 'holds', 'one', 'h1'];
     queryClient.setQueryData(held, { id: 'h1', state: 'held' });

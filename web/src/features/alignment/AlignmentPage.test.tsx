@@ -645,3 +645,20 @@ describe('Alignment', () => {
     expect(requested.some((u) => u.includes('/api/v2/goals/tree'))).toBe(true);
   });
 });
+
+describe('a paused agent', () => {
+  it('is labelled Paused beside its name until it is resumed', async () => {
+    const put = (lifecycle: string) =>
+      act(() => {
+        const actors = ACTORS.map((a) => (a.id === 'bot:ops' ? { ...a, lifecycle } : a));
+        queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
+      });
+    put('paused');
+    await show();
+    await screen.findByText('Ops', { selector: '.al-name' });
+    expect(within(row('Ops')).getByText('Paused')).toBeTruthy();
+    expect(screen.getAllByText('Paused')).toHaveLength(1);
+    put('active');
+    await waitFor(() => expect(screen.queryByText('Paused')).toBeNull());
+  });
+});
