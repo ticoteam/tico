@@ -14,6 +14,7 @@ Row = dict[str, Any]
 
 ACTIONS = "github-actions"  # the App whose suites are workflow runs
 RUN = "workflow-run"  # `app` of the row that stands for a replacing run still going (`replaced`)
+UNREAD = "github-read"  # `app` of the row that holds a commit whose last read was not complete
 RED = ("failure", "failing", "cancelled")  # as metadata and as a link's stored checks name them
 JUDGED = ("success", "failure", "timed_out")  # how a finished run ends when its jobs ran: only such a run replaces one
 LOST = ("failure", "timed_out", "cancelled")  # how a finished run ends when a job of it can be red
@@ -77,7 +78,7 @@ def wants_read(checks: Iterable[Row], run: Row) -> bool:
     suite, going = run.get("check_suite_id"), run.get("status") is not None and not ended(run)
     return again(run) or any(
         c.get(HELD)
-        or c.get("app") == RUN
+        or c.get("app") in (RUN, UNREAD)
         or (
             c.get("suite") != suite
             and (red([c]) or (going and c.get("app") == ACTIONS and c.get("state") == "success"))
@@ -103,6 +104,17 @@ def run_row(run: Row, over: Iterable[int] = ()) -> Row:
         "conclusion": conclusion,
         "over": sorted(over),
     }
+
+
+def stray_row(check: Row) -> Row:
+    """The metadata row of a workflow run that GitHub does not list yet, known by a passed `check` of its suite."""
+    return run_row({"check_suite_id": check["suite"], "name": check["name"], "html_url": check["url"]})
+
+
+def unread_row() -> Row:
+    """The metadata row that holds a commit as pending until a complete read of its checks, which leaves it out."""
+    name = "GitHub's list of checks (not complete)"
+    return {"name": name, "app": UNREAD, "state": "pending", "url": "", "tico": False, "suite": None, "id": None}
 
 
 def with_news(checks: Iterable[Row], run: Row) -> list[Row]:
@@ -156,7 +168,9 @@ def not_passed(checks: Iterable[Row]) -> list[Row]:
     return [
         {**{k: v for k, v in c.items() if k not in (HELD, WAS, KEPT)}, "state": c.get(WAS) or c.get("state")}
         for c in checks
-        if (c.get(WAS) or c.get("state")) not in ("success", "skipped") and c.get("app") != RUN and not c.get("tico")
+        if (c.get(WAS) or c.get("state")) not in ("success", "skipped")
+        and c.get("app") not in (RUN, UNREAD)
+        and not c.get("tico")
     ]
 
 

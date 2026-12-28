@@ -42,6 +42,7 @@ import logging
 import re
 import threading
 import time
+import weakref
 from typing import Any
 from urllib.parse import quote
 
@@ -2962,6 +2963,12 @@ def _attempt_jobs(service, repo, run):
     return jobs if _actions(service, repo, path, "jobs", 40, jobs) else None
 
 
+# Per GitHub client, the checks that GitHub's lists of jobs put in an attempt or one before it, by (repo, run id,
+# attempt). That never changes, so an open pull request's finished runs are not asked for their jobs at every read.
+_told_ids = weakref.WeakKeyDictionary()
+TOLD_MAX = 5000
+
+
 class _Seen:
     """What one read of a commit's checks has seen, in any list GitHub gave: a later list that lacks it, or a failure,
     takes nothing back. `saved` are the checks Tico has at the commit."""
@@ -2971,6 +2978,10 @@ class _Seen:
         self.checks = []  # every row of every list of checks
         self.runs = {}  # run id: the workflow run as its latest attempt was seen
         self.last = {}  # run id: the workflow run in the last list
+        self.readable = False  # whether the App may read the workflow runs
+        self.told = _told_ids.setdefault(service, {})
+        if len(self.told) > TOLD_MAX:
+            self.told.clear()
 
     def list_checks(self):
         from .item_sources import github as GS
@@ -2994,7 +3005,7 @@ class _Seen:
                 old = self.runs.get(run["id"])
                 if old is None or RUNS.reached(run) >= RUNS.reached(old):
                     self.runs[run["id"]] = run
-        self.last = {run["id"]: run for run in rows}
+        self.last, self.readable = {run["id"]: run for run in rows}, whole is not None
         if whole is False or (whole is None and self.runs):
             raise GitHubRefused(f"GitHub gave part of the workflow runs on {self.repo}, or none")
         return list(self.last.values())
@@ -3007,9 +3018,16 @@ class _Seen:
         """The Actions checks seen in `suite`, passed ones too: each is of one of its run's attempts."""
         return {c["id"] for c in [*self.saved, *self.checks] if c["app"] == RUNS.ACTIONS and c["suite"] == suite}
 
+    def strays(self):
+        """The Actions checks seen whose workflow run is in no list, by suite: GitHub lists a run's checks before it."""
+        known = {run["check_suite_id"] for run in self.runs.values()}
+        seen = [c for c in [*self.saved, *self.checks] if c["app"] == RUNS.ACTIONS]
+        return {c["suite"]: c for c in seen if c["suite"] not in known}
+
     def undecided(self):
         """What counts when the read could not be finished: the checks Tico has, with what the read saw as news that waits
-        for the next one, a passed Actions check too: it can be of an attempt that GitHub does not list yet."""
+        for the next one, a passed Actions check too: it can be of an attempt that GitHub does not list yet. A row of
+        its own (`RUNS.UNREAD`) holds the commit, also when the read saw nothing new: it can have missed a new run."""
         from .item_sources import github as GS
 
         rows = self.saved
@@ -3018,24 +3036,21 @@ class _Seen:
             if (check["app"], check["id"]) not in known:
                 rows = GS.latest_checks([*rows, RUNS.held(check) if check["app"] == RUNS.ACTIONS else check])
         rows = RUNS.with_unsettled(rows, self.runs.values())
-        return [*rows, *RUNS.unread(self.checks, rows)]
+        return [*(c for c in rows if c["app"] != RUNS.UNREAD), *RUNS.unread(self.checks, rows), RUNS.unread_row()]
 
 
 def _settled(service, repo, sha, listed, saved=()):
     """A commit's checks for the task's Checks pass, by one rule: a check or run seen not to have passed stays until a
     complete read verifies the result of its workflow that accounts for it. `listed(rows)` adds every row GitHub gives
     to `rows` and says whether that is all of them; `saved` are the checks Tico has at `sha`. A read that GitHub fails,
-    cuts short or keeps changing under clears nothing and keeps what it saw (`_Seen.undecided`); it raises when that is
-    nothing new, and the caller keeps what it had."""
+    cuts short or keeps changing under clears nothing, keeps what it saw and holds the commit as pending until the next
+    complete one (`_Seen.undecided`)."""
     seen = _Seen(service, repo, sha, listed, saved)
     try:
         return _reconciled(seen)
-    except Exception as exc:  # any failure leaves the read unfinished, and what it saw still counts
-        rows = seen.undecided()
-        if rows == seen.saved:
-            raise
+    except Exception as exc:  # noqa: BLE001 - any failure leaves the read unfinished, and what it saw still counts
         logging.getLogger("tico.github").warning("The checks on %s were not read to the end: %s", repo, exc)
-        return rows
+        return seen.undecided()
 
 
 def _reconciled(seen):
@@ -3045,7 +3060,8 @@ def _reconciled(seen):
     the runs again after those, until the runs say the same on both sides. A finished attempt is verified when the last
     list of runs has it, its own jobs are listed, and every check seen in its suite is a job of it or of an attempt
     before (`_as_checked`). Without leave to read the runs or their jobs, or beside a check of a run that is not listed,
-    nothing is replaced and no attempt is verified."""
+    nothing is replaced and no attempt is verified. A run that only its checks show is pending until it is listed and
+    verified, and so is one that GitHub lists as going while none of its checks holds the commit."""
     from .item_sources import github as GS
 
     repo, saved, given = seen.repo, seen.saved, {}
@@ -3073,7 +3089,7 @@ def _reconciled(seen):
     else:
         raise GitHubRefused(f"GitHub's workflow runs on {repo} kept changing")
     runs = list(seen.runs.values())
-    strays = {c["suite"] for c in seen.checks if c["app"] == RUNS.ACTIONS} - {run["check_suite_id"] for run in runs}
+    strays = seen.strays()
     listed = {c["id"] for c in checks}
     checks, unlisted = _with_seen(checks, RUNS.not_passed([*saved, *seen.checks]))
     ran_again = {suite for _, suite, *_ in RUNS.moment(runs)} | {c["suite"] for c in saved if c["app"] == RUNS.RUN}
@@ -3081,11 +3097,14 @@ def _reconciled(seen):
     for at, run in enumerate(runs):
         suite = run["check_suite_id"]
         ids, lost = seen.ids(suite), run.get("conclusion") in RUNS.LOST and not RUNS.red(RUNS.own_checks(checks, run))
-        if RUNS.final(run) and (suite in ran_again or lost or ids - listed):
+        told = seen.told.setdefault((repo, run["id"], RUNS.attempt(run)), set())
+        if RUNS.final(run) and (suite in ran_again or lost or ids - listed or ids - told):
             runs[at] = _as_checked(run, jobs_of, ids)
             if runs[at] is None:
                 runs[at] = run
                 unknown.add(suite)
+            elif runs[at] is run:
+                told |= ids
     whole = checks  # with the runs that are taken out below: one of them can answer an older one
     for run in runs:
         if RUNS.final(run) and any(c["id"] in unlisted for c in RUNS.own_checks(whole, run)):
@@ -3100,6 +3119,8 @@ def _reconciled(seen):
         suite, own = run["check_suite_id"], RUNS.own_checks(checks, run)
         if suite in unknown:
             rows.setdefault(suite, RUNS.run_row(run))
+        elif not RUNS.ended(run) and suite not in gone and not RUNS.not_passed(own):
+            rows.setdefault(suite, RUNS.run_row(run))  # before its first job, or between two
         elif suite in gone:
             red = [c for c in RUNS.not_passed(own) if not any(answers(newer, c) for newer in gone[suite])]
             keys = {GS.check_key(c) for c in own}
@@ -3112,11 +3133,16 @@ def _reconciled(seen):
                 red = RUNS.not_passed(_job_checks(run, jobs))
                 keys = {GS.check_key(c) for c in red}
                 checks = [c for c in checks if GS.check_key(c) not in keys] + red
-    by_id = {run["id"]: run for run in runs}
+    if seen.readable:  # a failed check of a stray holds the commit by itself, and stays failed
+        unheld = [
+            c for suite, c in strays.items() if suite and not RUNS.not_passed(x for x in checks if x["suite"] == suite)
+        ]
+        rows.update({c["suite"]: RUNS.stray_row(c) for c in unheld})
+    by_suite = {run["check_suite_id"]: run for run in runs}
     for row in saved:
         if row.get("app") != RUNS.RUN:
             continue
-        run = by_id.get(row["run"])
+        run = by_suite.get(row["suite"])
         if run and row["suite"] in gone and RUNS.attempt(run) >= row["attempt"]:
             continue
         run = RUNS.latest(row, run)
