@@ -8,7 +8,7 @@ from backend import pool_scheduler as scheduler
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, ready, runner
 from backend.tests.helpers.cloud_machines import adopt, cloud, enroll_made, work
-from backend.tests.helpers.cloud_machines_shared import balance, base_computer
+from backend.tests.helpers.cloud_machines_shared import balance, base_computer, wanted
 from backend.tests.helpers.pools import add, host, pool, report, where
 
 
@@ -298,8 +298,7 @@ def test_revoked_byo_and_replaced_base_drain_and_delete_row(cloud):
     assert where(api, "finance") == peer["runner_id"] and where(api, "cpo") == byo["runner_id"]
     settled = {byo["runner_id"]: 1, peer["runner_id"]: 0}
     assert rows() == settled
-    with cloud.store.read() as c:
-        assert not scheduler.balance(c, None, cloud.at[0], (), True), "nothing left to do while a person's pin holds"
+    assert not wanted(cloud, ()), "nothing left to do while a person's pin holds"
     balance(cloud)
     assert rows() == settled and where(api, "cpo") == byo["runner_id"]
     with cloud.store.transaction() as c:

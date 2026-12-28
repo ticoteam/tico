@@ -2,12 +2,13 @@
 
 import json
 
-from backend import cloud_machines as CM, cloud_machines_bases as bases, hubdb_pools, pool_scheduler
+from backend import cloud_machines as CM, hubdb_pools, pool_scheduler
 from backend.store import H
 from backend.tests.helpers.cloud_machines import adopt, reported
 from backend.tests.helpers.api import assign, runner
 
 GB = 1024**3
+LOOKS = ("up", "down", "gentle")  # every slower look (`Manager.base_looks`)
 
 
 def base_computer(cloud, key, free_gb, published=(), hq=False):
@@ -68,13 +69,22 @@ def on_base(cloud, computer, *bots):
 
 def balance(cloud):
     with cloud.store.transaction() as c:
-        pool_scheduler.balance(c, cloud.execution, cloud.at[0], bases.LOOKS, True)
+        pool_scheduler.balance(c, cloud.execution, cloud.at[0], LOOKS, True)
 
 
-def wanted(cloud, looks=bases.LOOKS):
-    """Whether that look would change anything, as the manager asks before it opens a write."""
-    with cloud.store.read_transaction() as c:
-        return pool_scheduler.balance(c, None, cloud.at[0], looks, True)
+class Undo(Exception):
+    pass
+
+
+def wanted(cloud, looks=LOOKS):
+    """Whether that look would change anything: it runs whole, and is then undone."""
+    try:
+        with cloud.store.transaction() as c:
+            before = c.total_changes
+            pool_scheduler.balance(c, cloud.execution, cloud.at[0], looks, True)
+            raise Undo(c.total_changes > before)
+    except Undo as undone:
+        return undone.args[0]
 
 
 def bases_of(cloud, *bots):

@@ -27,7 +27,7 @@ from backend.execution_machines import can_run
 from backend.store import H, Problem, encode
 from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner
 from backend.tests.helpers.cloud_machines import SIZES, adopt, cloud, enroll_made, own_computer, work
-from backend.tests.helpers.cloud_machines_shared import balance, base_computer, on_base
+from backend.tests.helpers.cloud_machines_shared import balance, base_computer, on_base, wanted
 from backend.tests.helpers.compute_pool import PREP, SWITCH, heartbeat, machine, prepare, saturate_base
 from backend.tests.helpers.model_subscriptions import on
 from backend.tests.helpers.pools import GB, add, away, host, pool, report, sample, where
@@ -717,8 +717,7 @@ def test_hundred_bot_wave_avoids_a_low_disk_then_paces_emergency_moves(cloud):
     cloud.at[0] += 3600
     balance(cloud)
     assert where(api, "cpo") == source["runner_id"]
-    with cloud.store.read() as c:
-        assert not scheduler.balance(c, None, cloud.at[0], (), True)
+    assert not wanted(cloud, ())
 
 
 def test_a_low_disk_yields_to_running_or_sleeping_cloud_capacity(cloud):

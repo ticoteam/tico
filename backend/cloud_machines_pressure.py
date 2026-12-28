@@ -6,7 +6,7 @@ The manager takes one reading a minute (`Manager.pressure`) and adds it to the h
 
     {"h": epoch hour, "sat": minutes, "ovf": VM-minutes, "ovb": VM-minutes, "peak": turns}
 
-- `sat`: minutes in which some queued job had already waited BURST_WAIT on its Base (`compute_pool.base_saturated`,
+- `sat`: minutes in which some queued job had already waited BURST_WAIT on its Base (`compute_pool.saturated_jobs`,
   or the overflow scaler's own wait).
 - `ovf`: overflow machines running, summed over the hour's minutes; `ovb`: those of them with a turn or a guest
   (`cloud_machines.burst_work`).

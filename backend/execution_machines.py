@@ -777,6 +777,9 @@ def assign(
         ):
             raise E.Problem("repository_unpublished", blocked, 409)
         keep_sessions(c, bot, runner)
+    # Written before `expire`, which may use up a server stall's one grace in memory: a pass that may not write
+    # (`Store.write_if_due`) is refused here, with that grace left for the run that counts.
+    forget_closed(c, bot=bot)
     self.expire(c)
     assigned = c.execute(
         "INSERT INTO assignments VALUES(?,?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
@@ -784,7 +787,6 @@ def assign(
         "updated_by=excluded.updated_by RETURNING *",
         (bot, body.runner_id, generation + 1, E.H.now(), who.actor),
     ).fetchone()
-    forget_closed(c, bot=bot)
     keep_closed(c, bot, runner)
     if not old or old["runner_id"] != body.runner_id:
         if old:

@@ -287,8 +287,6 @@ def transfer(c, execution, source, targets, reason, at, only=None):
         if only and bot != only:
             continue
         for target in ranked(c, bot, targets, at):
-            if execution is None:
-                return True
             waiting = queued_jobs(c, bot)
             c.execute("SAVEPOINT pool_move")
             try:
@@ -381,12 +379,11 @@ def clear_gone(c, execution, m, targets, at):
     moved = bool(hosted(c, m)) and any(transfer(c, execution, m, targets, why, at) for why in ("offline", "drain"))
     if hosted(c, m):
         return moved
-    if execution:
-        c.execute("DELETE FROM compute_pool_members WHERE runner_id=?", (m["id"],))
+    c.execute("DELETE FROM compute_pool_members WHERE runner_id=?", (m["id"],))
     return True
 
 
-def clear_replaced(c, execution, pid):
+def clear_replaced(c, pid):
     """Delete the rows of paid runners no machine names any more. Their bots follow the machine's stable key, so there
     is nothing to move and no machine to delete; a row waits only for work still recorded on its old runner."""
     rows = c.execute(
@@ -397,8 +394,7 @@ def clear_replaced(c, execution, pid):
         (pid,),
     ).fetchall()
     done = [(rid,) for (rid,) in rows if hubdb_pools.gone(c, rid)]
-    if execution:
-        c.executemany("DELETE FROM compute_pool_members WHERE runner_id=?", done)
+    c.executemany("DELETE FROM compute_pool_members WHERE runner_id=?", done)
     return bool(done)
 
 
@@ -419,13 +415,11 @@ def relink(c, execution, m, targets, at, release=False):
             back = c.execute("SELECT 1 FROM burst_guests WHERE bot=? AND base_runner IS ?", (bot, m["id"])).fetchone()
             if at_home["runner_id"] == m["id"] or back or CM.burst_key(at_home["key"] or ""):
                 continue
-            if execution:
-                CM.placed(c, bot, at_home["runner_id"], H.TICO_ACTOR)
+            CM.placed(c, bot, at_home["runner_id"], H.TICO_ACTOR)
             changed = True
             continue
         if archived(c, bot):
-            if execution:
-                let_go(c, bot)
+            let_go(c, bot)
             changed = True
             continue
         pooled = c.execute("SELECT 1 FROM bot_pools WHERE bot=?", (bot,)).fetchone()
@@ -433,8 +427,6 @@ def relink(c, execution, m, targets, at, release=False):
         if not homes and not release:
             continue
         changed = True
-        if not execution:
-            continue
         if homes:
             placed = False
             for home in homes:
@@ -510,13 +502,11 @@ def blocked(c, m):
 
 def drain(c, execution, m, targets, at, cloud, release=False):
     moved = bool(m["tier"] and cloud and relink(c, execution, m, targets, at, release))
-    if moved and not execution:
-        return True
     if hosted(c, m):
         if not transfer(c, execution, m, targets, "drain", at):
             return moved
         moved = True
-        if not execution or hosted(c, m):
+        if hosted(c, m):
             return True
     rid = m["id"]
     from .compute_jobs import busy  # it places jobs with this module's reads
@@ -536,25 +526,24 @@ def drain(c, execution, m, targets, at, cloud, release=False):
             ).fetchone()
         ):
             return moved
-        if execution:
-            if machine["machine_id"] and machine["state"] != "deleted":
-                CM.intend_delete(c, machine, "base_removed")
-                return True
-            bases.forget(c, m["key"])
-    if execution:
-        c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND pool_id=?", (rid, m["pool_id"]))
+        if machine["machine_id"] and machine["state"] != "deleted":
+            CM.intend_delete(c, machine, "base_removed")
+            return True
+        bases.forget(c, m["key"])
+    c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND pool_id=?", (rid, m["pool_id"]))
     return True
 
 
 def balance(c, execution, at, looks, cloud, drain_only=False):
-    """With no executor, preview in a read snapshot so idle ticks never open a write."""
+    """One look over every Pool: whether anything changed. The manager runs it on a read snapshot first
+    (`Store.write_if_due`), so it writes only what differs, and touches nothing in memory before its first write."""
     any_changed = False
     # While Decide answers for a Pool's guidance it weighs load and cost too (backend/pool_keeper.py): no reclaim or
     # gentle move here then undoes what people asked for.
     for pool in c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall():
         changed = False
         pid = pool["id"]
-        changed |= clear_replaced(c, execution, pid)
+        changed |= clear_replaced(c, pid)
         guided = pool["guidance"] and not elapsed(c, GUIDING_KEY + pid, at, GUIDING_FOR)
         everyone = fleet(c, pid, at)
         # A computer that is gone has no room to count and must not hold the others' scaling and moves.
@@ -590,8 +579,7 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                         rescued = transfer(c, execution, m, warm, "disk_hold", at)
                 if rescued or (roomy and transfer(c, execution, m, roomy, "low_disk", at)):
                     changed = True
-                    if execution:
-                        CM.put_meta(c, bases.MOVED_KEY + key, str(at))
+                    CM.put_meta(c, bases.MOVED_KEY + key, str(at))
             elif not steady(m, at) and not guided:
                 # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
                 byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
@@ -628,7 +616,6 @@ def gentle(c, execution, members, targets, pid, at):
             if (not even or has_capacity(c, members[target])) and transfer(
                 c, execution, members[source], [members[target]], "gentle", at, bot
             ):
-                if execution:
-                    CM.put_meta(c, bases.GENTLE_KEY + source, str(at))
+                CM.put_meta(c, bases.GENTLE_KEY + source, str(at))
                 return True
     return False

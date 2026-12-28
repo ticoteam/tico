@@ -228,8 +228,6 @@ class Manager:
 
     def _tick(self):
         CM = _CM()
-        from . import pool_scheduler
-
         at = CM.now()
         with self.store.read() as c:
             hosted = CM.cloud_company(c, self.settings)
@@ -265,25 +263,16 @@ class Manager:
             unshared = not pools if CM.SHARED in keys else bool(CM.members(c))
             # A Pool makes its own slots (cloud_machines_autoscale.pool_scale), so a Base it removed is not missing.
             missing = unshared or any(k not in keys for k in CM.base_slots(c) if k != CM.SHARED)
-            # Only a Base due to give a bot, one past the company's count, a count due to change or a gentle move due
-            # opens a write: else a look writes nothing. The slower looks run at their own pace (`base_looks`).
-            looks = self.base_looks(at)
-            try:
-                balancing = self.execution is not None and pool_scheduler.balance(c, None, at, looks, True)
-            except Exception:  # the machines' own looks still run
-                CM.log.exception("Looking over the shared Bases failed")
-                balancing = False
         if missing:  # a member whose row came another way than adopt, or a Base the company runs without one
             with self.store.transaction() as c:
                 CM.ensure_shared(c)
                 CM.ensure_bases(c)
-        if balancing:
-            try:
-                with self.store.transaction() as c:
-                    pool_scheduler.balance(c, self.execution, at, looks, True)
-            except Exception:  # the machines' own looks still run
-                CM.log.exception("Balancing the shared Bases failed")
-        if missing or balancing:
+        try:
+            balanced = self.balance(at, True)
+        except Exception:  # the machines' own looks still run
+            CM.log.exception("Balancing the shared Bases failed")
+            balanced = False
+        if missing or balanced:
             with self.store.read() as c:
                 machines = c.execute(MACHINES_SQL).fetchall()
         self.look(hq, machines, at)
@@ -359,20 +348,23 @@ class Manager:
             self.cleanup_deletions(hq, at)
 
     def local_pools(self, at: Any):
+        self.balance(at, False)
+        self.pressure(at)
+
+    def balance(self, at: Any, cloud: bool) -> bool:
+        """One look over every Pool's computers (`pool_scheduler.balance`). The slower looks are taken once, before it:
+        a look that writes runs twice, and both runs must ask the same."""
         from . import pool_scheduler
 
         looks = self.base_looks(at)
-        with self.store.read_transaction() as c:
-            due = self.execution is not None and pool_scheduler.balance(c, None, at, looks, False)
-        if due:
-            with self.store.transaction() as c:
-                pool_scheduler.balance(c, self.execution, at, looks, False)
-        self.pressure(at)
+        return self.execution is not None and self.store.write_if_due(
+            lambda c: pool_scheduler.balance(c, self.execution, at, looks, cloud)
+        )
 
     def base_looks(self, at: Any):
-        """The slower looks over the shared Bases due at `at` (cloud_machines_bases.LOOKS), each then taken: a look for
-        a Base to add or a gentle move every UP_LOOK, for one to remove every DOWN_LOOK. Kept in memory, so a look that
-        finds nothing writes nothing; a restart looks again at once."""
+        """The slower looks over the shared Bases due at `at`, each then taken: a look for a Base to add or a
+        gentle move every UP_LOOK, for one to remove every DOWN_LOOK. Kept in memory, so a look that finds nothing
+        writes nothing; a restart looks again at once."""
         from . import cloud_machines_autoscale as autoscale
 
         gaps = {"up": autoscale.UP_LOOK, "down": autoscale.DOWN_LOOK, "gentle": autoscale.UP_LOOK}
@@ -520,6 +512,12 @@ class Manager:
                 return
             workers = self.burst_workers(c)
             job, slot = self.burst_demand(c, workers)
+            launchable = (
+                bool(job)
+                and slot == ""
+                and not CM.hybrid_cloud.paused(c)
+                and self.burst_launchable(c, workers, job, at)
+            )
             running = [
                 worker
                 for worker in workers
@@ -564,7 +562,7 @@ class Manager:
         if self.burst_waiting is None or self.burst_waiting[0] != waiting:
             self.burst_waiting = (waiting, at)
         ready_at = self.burst_waiting[1] + CM.BURST_WAIT
-        if at < ready_at:
+        if at < ready_at or not launchable:
             return
         if self.list_refused is not None or self.synced is None or at - self.synced >= CM.SYNC:
             return
@@ -634,28 +632,32 @@ class Manager:
         short of a confirmed lease or out of credit is recalled (`compute_pool.recall`), and returns waiting on a turn
         that has since ended complete."""
         CM = _CM()
-        with self.store.read() as c:
+
+        def look(c: Any):
             if not c.execute("SELECT 1 FROM burst_guests LIMIT 1").fetchone():
                 return
-        with self.store.transaction(notify=True) as c:
             CM.compute_pool.return_idle(c)
             CM.compute_pool.recall_off_pools(c)
             CM.compute_pool.send_home_base_only(c, self.settings)
             frozen = CM.cloud_access.frozen(c)
-            for runner_id, pending in c.execute(
-                "SELECT runner_id,min(return_pending IN ('',?)) FROM burst_guests GROUP BY runner_id",
+            for runner_id, staying, returning in c.execute(
+                "SELECT runner_id,sum(return_pending IN ('',?1)),sum(return_pending NOT IN ('',?1)) "
+                "FROM burst_guests GROUP BY runner_id",
                 (CM.compute_pool.STICKY,),
             ).fetchall():
-                # A recall marks every guest still there, whatever another guest on the same computer awaits. Credit
-                # and leases are Tico's to watch on a managed computer only; any pool computer gone offline recalls.
-                if (
+                # A recall marks every guest still there, whatever another guest on the same computer awaits, and with
+                # none left to mark it would still take the writer each look. Credit and leases are Tico's to watch on
+                # a managed computer only; any pool computer gone offline recalls.
+                if staying and (
                     frozen or self.burst_unhealthy(c, runner_id, at)
                     if CM.burst_managed(c, runner_id)
                     else self.burst_offline(c, runner_id)
                 ):
                     CM.compute_pool.recall(c, runner_id)
-                if not pending:
+                if returning:
                     CM.compute_pool.return_guests(c, runner_id)
+
+        self.store.write_if_due(look, notify=True)
 
     @staticmethod
     def burst_offline(c: Any, runner_id: Any):
@@ -1360,6 +1362,8 @@ class Manager:
             if managed and current["state"] in CM.ON and current["drain_started_at"] is not None:
                 if at < max(current["stop_until"] or 0, current["next_try_at"] or 0):
                     return None
+                from .cloud_machines_bases import unsaved
+
                 with self.store.read() as c:
                     if CM.burst_work(c, current["runner_id"]):
                         return None
@@ -1379,13 +1383,14 @@ class Manager:
                     # credit, unhealthy) is stopped, its disk and anything not yet pushed kept, and is started again
                     # for the next bot it takes.
                     # A guest whose turn settled but has not gone back yet may still have work only this disk holds, and
-                    # so may a turn held for recovery or a bot still placed there.
+                    # so may a turn held for recovery, a bot still placed there, or a task checkout it has not saved.
                     ran = c.execute("SELECT 1 FROM attempts WHERE runner_id=? LIMIT 1", (live["runner_id"],)).fetchone()
                     action = (
                         "delete"
                         if not CM.burst_work(c, live["runner_id"], include_settled=True)
                         and (not ran or CM.burst_idle_since(c, live, at) + CM.BURST_COOLDOWN_S <= at)
                         and not CM.compute_pool.held_there(c, live["runner_id"])
+                        and not unsaved(c, live["runner_id"])
                         else "stop"
                     )
                     CM.save(c, key, stop_until=at + CM.STOP_HOLD)
@@ -1586,6 +1591,8 @@ class Manager:
             with self.store.transaction() as c:  # room again, or growing turned off
                 CM.save(c, key, problem="", problem_at=None, grow_note="")
                 return CM.row(c, key)
+        if target is None and current["problem"] == "disk_full" and current["grow_note"] == why:
+            return current  # already said
         with self.store.transaction() as c:
             live = _got(CM.row(c, key))
             if (
