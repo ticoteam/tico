@@ -707,7 +707,7 @@ def bases(c):
 def set_bases(c, count):
     """A person's choice of how many shared Bases the company runs. More: each new Base's row is made now, and its
     machine with its first bot's work. Fewer: the manager moves the highest Bases' bots onto the others, one idle bot
-    at a time, then deletes each emptied Base (cloud_machines_bases.drain)."""
+    at a time, then deletes each emptied Base (pool_scheduler.drain)."""
     if type(count) is not int or not 0 <= count <= BASES_MOST:
         raise Problem("validation", f"Bases takes a whole number from 0 to {BASES_MOST}", 422)
     _put(c, BASES_KEY, count)
@@ -784,18 +784,6 @@ def record_bases_change(c, was, count, reason, by, at):
     """Remember a change of the count, for the autoscaler's cooldowns and the reason Settings shows."""
     _put(c, BASES_CHANGE_KEY, {"at": at, "from": was, "to": count, "reason": reason, "by": by})
     H.event(c, by, "cloud_machine.bases_changed", SHARED, {"from": was, "to": count, "reason": reason})
-
-
-def auto_set_bases(c, count, reason, at):
-    """Tico's own change of how many shared Bases the company runs (cloud_machines_autoscale): no person's permission,
-    and the change is recorded with its `reason` (disk, load, quiet). Whether the count changed."""
-    was = bases(c)
-    if type(count) is not int or not 1 <= count <= BASES_MOST or count == was:
-        return False
-    _put(c, BASES_KEY, count)
-    record_bases_change(c, was, count, reason, H.TICO_ACTOR, at)
-    ensure_bases(c)
-    return True
 
 
 def max_bases(c, caps=None):
@@ -1026,28 +1014,24 @@ def count_enrollment_failure(c, key, machine_id, last_error=None):
     tracked = current if current and current["machine_id"] == machine_id else None
     if last_error is None:
         last_error = tracked["last_error"] if tracked else ""
+    counted = c.execute(
+        "SELECT bot FROM cloud_machine_enrollment_failures WHERE machine_id=?", (machine_id,)
+    ).fetchone()
     if last_error in TEMPORARY_REFUSALS:
         # An older server may already have charged this id and stopped trying. Only the tracked id's error is known.
-        if (
-            tracked
-            and tracked["enroll_fails"]
-            and c.execute(
-                "DELETE FROM cloud_machine_enrollment_failures WHERE machine_id=? AND bot=?", (machine_id, key)
-            ).rowcount
-        ):
+        if tracked and tracked["enroll_fails"] and counted and counted["bot"] == key:
+            c.execute("DELETE FROM cloud_machine_enrollment_failures WHERE machine_id=?", (machine_id,))
             save(c, key, enroll_fails=tracked["enroll_fails"] - 1)
             return row(c, key)
         return current
     if plan_refusal(last_error) or (tracked and tracked["runner_id"]):
         return current
-    added = c.execute(
-        "INSERT OR IGNORE INTO cloud_machine_enrollment_failures(machine_id,bot) VALUES(?,?)", (machine_id, key)
-    ).rowcount
-    if added:
+    if not counted:
+        c.execute("INSERT INTO cloud_machine_enrollment_failures(machine_id,bot) VALUES(?,?)", (machine_id, key))
         c.execute("UPDATE cloud_machines SET enroll_fails=enroll_fails+1 WHERE bot=?", (key,))
     current = row(c, key)
     if current and current["enroll_fails"] >= ENROLL_TRIES:
-        save(c, key, problem="no_enroll", problem_at=current["problem_at"] or H.now())
+        save_changes(c, key, problem="no_enroll", problem_at=current["problem_at"] or H.now())
     return row(c, key)
 
 
@@ -1248,6 +1232,13 @@ def save(c, key, **fields):
         _status_moved(c, key)
 
 
+def save_changes(c, key, **fields):
+    """`save`, when one of `fields` differs from the row: what HQ lists again unchanged writes nothing."""
+    current = row(c, key)
+    if current and any(current[k] != value for k, value in fields.items()):
+        save(c, key, **fields)
+
+
 def _status_moved(c, key):
     """The bots that run on machine `key`, or wait for it (a cloud bot with no computer waits for the shared one): their
     tasks are sent again on the live stream (task_reads.status_moved)."""
@@ -1305,7 +1296,10 @@ def adopt(c, bot, actor=H.TICO_ACTOR):
 def ensure_shared(c, key=SHARED):
     """Shared Base `key`'s row, made once: Large with Always on off, so a Base pauses after PAUSE_MINUTES idle instead
     of spending credit while idle. A person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`.
-    The row alone rents nothing, and never changes what a Pool is set to rent."""
+    The row alone rents nothing, and never changes what a Pool is set to rent. Base 1's comes with the default Pool, which
+    is what moves, adds and removes the company's Bases (`hubdb_pools.ensure_default`)."""
+    from . import hubdb_pools
+
     if not shared_key(key):
         raise ValueError(f"not a shared Base key: {key!r}")
     c.execute(
@@ -1313,6 +1307,8 @@ def ensure_shared(c, key=SHARED):
         "VALUES(?,?,?,?,0,?,?)",
         (key, "cloud", "shared", BURST_SIZE, H.TICO_ACTOR, H.now()),
     )
+    if key == SHARED:
+        hubdb_pools.ensure_default(c)
 
 
 def members(c, key=None):
@@ -2055,6 +2051,9 @@ def bind(c, execution, bot, lasting=False):
             raise
         return False
     c.execute("RELEASE cloud_bind")
+    from . import hubdb_pools
+
+    hubdb_pools.join_base(c, bot, machine["bot"])
     return True
 
 
@@ -2268,7 +2267,7 @@ def facts(c, settings, current, at):
             out["wants"] = [w for w in out["wants"] if w.startswith(UNSAVED_WANT)]
             last = max(activity, current["active_at"] or 0)
             out["active"] = bool(out["wants"] or bots and current["state"] in ON and at - last < pause_after(current))
-        elif not current["runner_id"] and slot_mode(c, key):
+        elif not current["runner_id"] and slot_mode(c, key) and slot_due(c, current, at):
             # The slot itself is what has it made: queued work moves here once it is up, not before.
             out["wants"].append(SLOT_WANT + key)
             out["active"], out["want_at"] = True, max(out["want_at"], at)
@@ -2309,6 +2308,26 @@ def slot_mode(c, key):
         (key,),
     ).fetchone()
     return found[0] if found else None
+
+
+def slot_due(c, current, at):
+    """Whether a slot with no computer is made for being a slot. Each is, but for a Base 1 nobody ever had or counted:
+    every company on Tico Cloud has that one, so it waits for a compute job, or work no other computer takes. A bot set
+    to run on it asks for it by itself (`bot_want`)."""
+    if current["bot"] != SHARED or current["machine_id"] or current["state"] != "none" or bases_change(c):
+        return True
+    from . import pool_scheduler
+    from .cloud_machines_autoscale import _unhoused
+
+    pool = c.execute(
+        "SELECT p.* FROM cloud_machine_pools s JOIN compute_pools p ON p.id=s.pool_id WHERE s.bot=?", (SHARED,)
+    ).fetchone()
+    if not pool["is_default"] or pool["tico_machines_count"] > 1:
+        return True
+    if c.execute("SELECT 1 FROM compute_jobs WHERE pool_id=? AND state='queued'", (pool["id"],)).fetchone():
+        return True
+    others = {k: m for k, m in pool_scheduler.fleet(c, pool["id"], at).items() if k != SHARED}
+    return bool(_unhoused(c, pool["id"], others, at))
 
 
 def unrented(c, key):

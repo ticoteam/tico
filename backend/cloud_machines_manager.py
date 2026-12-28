@@ -228,7 +228,7 @@ class Manager:
 
     def _tick(self):
         CM = _CM()
-        from . import cloud_machines_bases
+        from . import pool_scheduler
 
         at = CM.now()
         with self.store.read() as c:
@@ -261,14 +261,15 @@ class Manager:
         with self.store.read_transaction() as c:
             machines = c.execute(MACHINES_SQL).fetchall()
             keys = [r["bot"] for r in machines]
-            unshared = CM.SHARED not in keys and bool(CM.members(c))
+            # Base 1 with no Pool at all has nothing to move, add or remove it (`hubdb_pools.ensure_default`).
+            unshared = not pools if CM.SHARED in keys else bool(CM.members(c))
             # A Pool makes its own slots (cloud_machines_autoscale.pool_scale), so a Base it removed is not missing.
             missing = unshared or any(k not in keys for k in CM.base_slots(c) if k != CM.SHARED)
             # Only a Base due to give a bot, one past the company's count, a count due to change or a gentle move due
             # opens a write: else a look writes nothing. The slower looks run at their own pace (`base_looks`).
             looks = self.base_looks(at)
             try:
-                balancing = self.execution is not None and cloud_machines_bases.wanted(c, at, looks)
+                balancing = self.execution is not None and pool_scheduler.balance(c, None, at, looks, True)
             except Exception:  # the machines' own looks still run
                 CM.log.exception("Looking over the shared Bases failed")
                 balancing = False
@@ -279,7 +280,7 @@ class Manager:
         if balancing:
             try:
                 with self.store.transaction() as c:
-                    cloud_machines_bases.balance(c, self.execution, at, looks)
+                    pool_scheduler.balance(c, self.execution, at, looks, True)
             except Exception:  # the machines' own looks still run
                 CM.log.exception("Balancing the shared Bases failed")
         if missing or balancing:
@@ -358,14 +359,14 @@ class Manager:
             self.cleanup_deletions(hq, at)
 
     def local_pools(self, at: Any):
-        from . import cloud_machines_bases as bases
+        from . import pool_scheduler
 
         looks = self.base_looks(at)
         with self.store.read_transaction() as c:
-            due = self.execution is not None and bases.wanted(c, at, looks, cloud=False)
+            due = self.execution is not None and pool_scheduler.balance(c, None, at, looks, False)
         if due:
             with self.store.transaction() as c:
-                bases.balance(c, self.execution, at, looks, cloud=False)
+                pool_scheduler.balance(c, self.execution, at, looks, False)
         self.pressure(at)
 
     def base_looks(self, at: Any):
@@ -854,167 +855,167 @@ class Manager:
         at = max(at, CM.now())  # HQ may have taken a while
         self.list_refused = None
         self.hybrid_listed(bool(listed["sizes"]))
-        with self.store.transaction() as c:
-            unsure = self.calls.unsure()  # changed while HQ read its list: the next list says
-            if not unsure:
-                self.relist_until = 0
-            # What a create waiting on the list said: an hq: problem with no refusal of its own (a refused create or
-            # start counts a failure), whatever the code and across restarts.
-            c.execute("UPDATE cloud_machines SET problem='',problem_at=NULL WHERE problem LIKE 'hq:%' AND failures=0")
-            # The link can end while HQ answers: its list then offers nothing.
-            listing = bool(listed["sizes"]) and CM.cloud_compute_enabled(c, self.settings)
-            learned = listing and (first or not CM.sizes(c))
-            if listing:
-                c.execute(
-                    "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (
-                        CM.SIZES_KEY,
-                        CM.json.dumps(
-                            {
-                                "sizes": listed["sizes"],
-                                "caps": listed["caps"],
-                                **({"providers": listed["providers"]} if "providers" in listed else {}),
-                                "at": CM.H.now(),
-                            }
-                        ),
-                    ),
-                )
-            mine = CM.rows(c)
-            by_id = {machine["id"]: machine for machine in listed["machines"]}
-            for intent in c.execute("SELECT * FROM cloud_machine_deletions").fetchall():
-                if not unsure.isdisjoint((intent["bot"], intent["machine_id"])):
-                    continue
-                current = mine.get(intent["bot"])
-                if (
-                    current
-                    and current["machine_id"] == intent["machine_id"]
-                    and current["problem"] == "replacing"
-                    and (current["stop_until"] or 0) > CM.now()
-                ):
-                    continue  # a list read during the first DELETE cannot settle it
-                machine = by_id.get(intent["machine_id"])
-                if not self.settle_delete(c, intent, machine):
-                    if (
-                        machine
-                        and current
-                        and current["machine_id"] == intent["machine_id"]
-                        and current["state"] != "deleted"
-                    ):
-                        CM.save(c, intent["bot"], **self.described(machine), start_asked_at=None)
-            mine = CM.rows(c)
-            # Per key, a machine that is not dead wins, then the one this row already has. HQ renames a machine a new
-            # one replaces (key ":superseded:"), so it lists one per key; a dead one already counted is never re-read.
-            latest: dict[str, Any] = {}
-            for machine in listed["machines"]:
-                had = latest.get(machine["key"])
-                mine_row: dict[str, Any] = mine.get(machine["key"]) or {}
-                mine_id = mine_row.get("machine_id")
-                if (
-                    had is None
-                    or had["state"] in CM.DEAD
-                    and (machine["state"] not in CM.DEAD or machine["id"] == mine_id)
-                ):
-                    latest[machine["key"]] = machine
-            for key, machine in latest.items():
-                current = mine.get(key)
-                if not unsure.isdisjoint((key, machine["id"])):
-                    continue
-                if CM.deleting(c, machine["id"]):
-                    continue  # a superseded id cannot become another row's machine
-                if current and current["problem"] == "replacing" and (current["stop_until"] or 0) > CM.now():
-                    continue  # an HQ list cannot release a replacement's claim fence
-                if current and current["state"] == "deleted" and current["machine_id"] == machine["id"]:
-                    continue  # deleted here: live at HQ only until boat confirms
-                if current and (
-                    current["machine_id"] in (None, machine["id"])
-                    or ((current["state"] in CM.DEAD or current["deleting"]) and machine["id"] != current["machine_id"])
-                ):
-                    if current["machine_id"] != machine["id"]:
-                        if current["burst_managed"] and (
-                            current["create_asked_at"] is None or machine.get("managed") is not True
-                        ):
-                            continue
-                        self.adopt(c, current, machine, at)
-                        continue
-                    managed = current["burst_managed"]
-                    if managed and machine["state"] in CM.DEAD:
-                        self.finish_burst_launch(c, current, at, failed=True)
-                    if machine["state"] == "deleted" and current["runner_id"]:
-                        _machine_destroyed(c, current["runner_id"])
-                    if CM.burst_key(key) and machine["state"] in CM.DEAD and current["runner_id"]:
-                        CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
-                        CM.save(c, key, last_error=machine["last_error"])
-                        continue
-                    gone: dict[str, Any] = (
-                        {"enroll_by": None, "start_asked_at": None} if machine["state"] == "deleted" else {}
-                    )
-                    if machine["state"] == "failed" or machine["state"] == "deleted" and not current["runner_id"]:
-                        counted = CM.count_enrollment_failure(c, key, machine["id"], machine["last_error"])
-                        if not managed and machine["state"] == "failed" and current["state"] != "failed":
-                            self.plan_failed(c, current, machine, at)
-                        gone.update(CM.temporary_create_retry(counted, machine, at))
-                        gone.update(enroll_by=None, wake_key=None, start_asked_at=None)
-                    elif current["start_asked_at"] is not None and (
-                        machine["state"] == "starting" if not managed else machine.get("pending") == "start"
-                    ):
-                        # HQ can list its reservation before dispatch. Retain the unanswered start.
-                        continue
-                    elif current["start_asked_at"] is not None and (
-                        machine["state"] == "running" or managed and machine["state"] == "starting"
-                    ):
-                        # Only an unanswered start can be a recovered resume: a stop may still list as running.
-                        # Give the start its idle window and spend a new wake, keeping the old guard if none remains.
-                        woke_for = (
-                            current["wake_key"]
-                            if managed
-                            else CM.wake_for(current, CM.facts(c, self.settings, current, at))[0]
-                        )
-                        gone.update(
-                            active_at=at,
-                            heartbeat_at=current["heartbeat_at"] if managed else at,
-                            start_asked_at=None,
-                            failures=0,
-                            next_try_at=None,
-                            stop_until=None,
-                            **({"problem": "", "problem_at": None} if current["problem"].startswith("hq:") else {}),
-                        )
-                        if woke_for is not None:
-                            gone.update(wake_key=woke_for, woke_at=at)
-                    elif managed and machine["state"] == "stopped":
-                        if machine.get("pending") == "start" or CM.start_pending(current, at):
-                            continue
-                        self.finish_burst_launch(c, current, at, failed=True)
-                        gone["start_asked_at"] = None
-                    fields = self.described(machine)
-                    if managed:
-                        fields.update(self.burst_state(c, current, machine, at, gone))
-                    CM.save(c, key, **(fields | gone))
-            # A readable list resolves unanswered creates before another POST is allowed.
-            for worker in c.execute(
-                CM.MACHINE_SQL + " WHERE l.managed=1 AND m.create_asked_at<=?",
-                (at - CM.CREATE_HOLD,),
-            ).fetchall():
-                if worker["bot"] in unsure:
-                    continue
-                self.finish_burst_launch(c, worker, at, failed=True)
-                CM.save(c, worker["bot"], create_asked_at=None)
-            c.execute(
-                "UPDATE cloud_machines SET create_asked_at=NULL WHERE create_asked_at IS NOT NULL "
-                "AND NOT EXISTS (SELECT 1 FROM burst_launches l WHERE l.bot=cloud_machines.bot AND l.managed=1) "
-                "AND bot NOT IN (SELECT value FROM json_each(?))",
-                (CM.json.dumps(sorted(unsure)),),
-            )
-            if learned and self.on_offered is not None and CM.hosted_offered(c, self.settings):
-                c.execute("SAVEPOINT cloud_offered")
-                try:
-                    self.on_offered(c)
-                except Exception:  # the sizes stay; the scheduler's placement sweep still places bots
-                    c.execute("ROLLBACK TO cloud_offered")
-                    CM.log.exception("Placing bots on cloud machines failed")
-                c.execute("RELEASE cloud_offered")
+        apply = partial(self.apply_list, listed=listed, at=at, first=first)
+        if first:  # placing the setup's bots swallows its own errors, so it is never tried on a read snapshot
+            with self.store.transaction() as c:
+                latest = apply(c)
+        else:
+            latest = self.store.write_if_due(apply)
         self.cleanup_deletions(hq, at)
         self.inventory, self.inventory_at = latest, asked
         return listed
+
+    def apply_list(self, c: Any, listed: Any, at: Any, first: Any) -> dict[str, Any]:
+        """Put HQ's list on the rows, and return the machine it names for each key. It writes only what differs, so a
+        list that says nothing new takes no write lock (`Store.write_if_due`)."""
+        CM = _CM()
+        unsure = self.calls.unsure()  # changed while HQ read its list: the next list says
+        if not unsure:
+            self.relist_until = 0
+        # What a create waiting on the list said: an hq: problem with no refusal of its own (a refused create or
+        # start counts a failure), whatever the code and across restarts.
+        waited = "WHERE problem LIKE 'hq:%' AND failures=0"
+        if c.execute(f"SELECT 1 FROM cloud_machines {waited}").fetchone():
+            c.execute(f"UPDATE cloud_machines SET problem='',problem_at=NULL {waited}")
+        # The link can end while HQ answers: its list then offers nothing.
+        listing = bool(listed["sizes"]) and CM.cloud_compute_enabled(c, self.settings)
+        learned = listing and (first or not CM.sizes(c))
+        offer = {k: listed[k] for k in ("sizes", "caps", "providers") if k in listed}
+        stored = CM._stored_json(c, CM.SIZES_KEY)
+        if listing and (not isinstance(stored, dict) or {k: v for k, v in stored.items() if k != "at"} != offer):
+            CM.put_meta(c, CM.SIZES_KEY, CM.json.dumps({**offer, "at": CM.H.now()}))
+        mine = CM.rows(c)
+        by_id = {machine["id"]: machine for machine in listed["machines"]}
+        for intent in c.execute("SELECT * FROM cloud_machine_deletions").fetchall():
+            if not unsure.isdisjoint((intent["bot"], intent["machine_id"])):
+                continue
+            current = mine.get(intent["bot"])
+            if (
+                current
+                and current["machine_id"] == intent["machine_id"]
+                and current["problem"] == "replacing"
+                and (current["stop_until"] or 0) > CM.now()
+            ):
+                continue  # a list read during the first DELETE cannot settle it
+            machine = by_id.get(intent["machine_id"])
+            if not self.settle_delete(c, intent, machine):
+                if (
+                    machine
+                    and current
+                    and current["machine_id"] == intent["machine_id"]
+                    and current["state"] != "deleted"
+                ):
+                    CM.save_changes(c, intent["bot"], **self.described(machine), start_asked_at=None)
+        mine = CM.rows(c)
+        # Per key, a machine that is not dead wins, then the one this row already has. HQ renames a machine a new
+        # one replaces (key ":superseded:"), so it lists one per key; a dead one already counted is never re-read.
+        latest: dict[str, Any] = {}
+        for machine in listed["machines"]:
+            had = latest.get(machine["key"])
+            mine_row: dict[str, Any] = mine.get(machine["key"]) or {}
+            mine_id = mine_row.get("machine_id")
+            if had is None or had["state"] in CM.DEAD and (machine["state"] not in CM.DEAD or machine["id"] == mine_id):
+                latest[machine["key"]] = machine
+        for key, machine in latest.items():
+            current = mine.get(key)
+            if not unsure.isdisjoint((key, machine["id"])):
+                continue
+            if CM.deleting(c, machine["id"]):
+                continue  # a superseded id cannot become another row's machine
+            if current and current["problem"] == "replacing" and (current["stop_until"] or 0) > CM.now():
+                continue  # an HQ list cannot release a replacement's claim fence
+            if current and current["state"] == "deleted" and current["machine_id"] == machine["id"]:
+                continue  # deleted here: live at HQ only until boat confirms
+            if current and (
+                current["machine_id"] in (None, machine["id"])
+                or ((current["state"] in CM.DEAD or current["deleting"]) and machine["id"] != current["machine_id"])
+            ):
+                if current["machine_id"] != machine["id"]:
+                    if current["burst_managed"] and (
+                        current["create_asked_at"] is None or machine.get("managed") is not True
+                    ):
+                        continue
+                    self.adopt(c, current, machine, at)
+                    continue
+                managed = current["burst_managed"]
+                if managed and machine["state"] in CM.DEAD:
+                    self.finish_burst_launch(c, current, at, failed=True)
+                if machine["state"] == "deleted" and current["runner_id"]:
+                    _machine_destroyed(c, current["runner_id"])
+                if CM.burst_key(key) and machine["state"] in CM.DEAD and current["runner_id"]:
+                    CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
+                    CM.save(c, key, last_error=machine["last_error"])
+                    continue
+                gone: dict[str, Any] = (
+                    {"enroll_by": None, "start_asked_at": None} if machine["state"] == "deleted" else {}
+                )
+                if machine["state"] == "failed" or machine["state"] == "deleted" and not current["runner_id"]:
+                    counted = CM.count_enrollment_failure(c, key, machine["id"], machine["last_error"])
+                    if not managed and machine["state"] == "failed" and current["state"] != "failed":
+                        self.plan_failed(c, current, machine, at)
+                    gone.update(CM.temporary_create_retry(counted, machine, at))
+                    gone.update(enroll_by=None, wake_key=None, start_asked_at=None)
+                elif current["start_asked_at"] is not None and (
+                    machine["state"] == "starting" if not managed else machine.get("pending") == "start"
+                ):
+                    # HQ can list its reservation before dispatch. Retain the unanswered start.
+                    continue
+                elif current["start_asked_at"] is not None and (
+                    machine["state"] == "running" or managed and machine["state"] == "starting"
+                ):
+                    # Only an unanswered start can be a recovered resume: a stop may still list as running.
+                    # Give the start its idle window and spend a new wake, keeping the old guard if none remains.
+                    woke_for = (
+                        current["wake_key"]
+                        if managed
+                        else CM.wake_for(current, CM.facts(c, self.settings, current, at))[0]
+                    )
+                    gone.update(
+                        active_at=at,
+                        heartbeat_at=current["heartbeat_at"] if managed else at,
+                        start_asked_at=None,
+                        failures=0,
+                        next_try_at=None,
+                        stop_until=None,
+                        **({"problem": "", "problem_at": None} if current["problem"].startswith("hq:") else {}),
+                    )
+                    if woke_for is not None:
+                        gone.update(wake_key=woke_for, woke_at=at)
+                elif managed and machine["state"] == "stopped":
+                    if machine.get("pending") == "start" or CM.start_pending(current, at):
+                        continue
+                    self.finish_burst_launch(c, current, at, failed=True)
+                    gone["start_asked_at"] = None
+                fields = self.described(machine)
+                if managed:
+                    fields.update(self.burst_state(c, current, machine, at, gone))
+                CM.save_changes(c, key, **(fields | gone))
+        # A readable list resolves unanswered creates before another POST is allowed.
+        for worker in c.execute(
+            CM.MACHINE_SQL + " WHERE l.managed=1 AND m.create_asked_at<=?",
+            (at - CM.CREATE_HOLD,),
+        ).fetchall():
+            if worker["bot"] in unsure:
+                continue
+            self.finish_burst_launch(c, worker, at, failed=True)
+            CM.save(c, worker["bot"], create_asked_at=None)
+        unanswered = (
+            "WHERE create_asked_at IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM burst_launches l WHERE l.bot=cloud_machines.bot AND l.managed=1) "
+            "AND bot NOT IN (SELECT value FROM json_each(?))"
+        )
+        still = (CM.json.dumps(sorted(unsure)),)
+        if c.execute(f"SELECT 1 FROM cloud_machines {unanswered}", still).fetchone():
+            c.execute(f"UPDATE cloud_machines SET create_asked_at=NULL {unanswered}", still)
+        if learned and self.on_offered is not None and CM.hosted_offered(c, self.settings):
+            c.execute("SAVEPOINT cloud_offered")
+            try:
+                self.on_offered(c)
+            except Exception:  # the sizes stay; the scheduler's placement sweep still places bots
+                c.execute("ROLLBACK TO cloud_offered")
+                CM.log.exception("Placing bots on cloud machines failed")
+            c.execute("RELEASE cloud_offered")
+        return latest
 
     def hybrid_refused(self, refused: Any, at: Any) -> bool:
         """Keep a refusal that is about a self-hosted server's own link, address or credit (hybrid_cloud.REASONS).
@@ -1109,6 +1110,8 @@ class Manager:
 
     def deletion_done(self, c: Any, intent: Any):
         """HQ confirms this exact id is gone; never revoke a newer machine's runner or codes."""
+        from . import cloud_machines_bases
+
         CM = _CM()
         if intent["reason"] == "never_enrolled":
             CM.count_enrollment_failure(c, intent["bot"], intent["machine_id"])
@@ -1122,8 +1125,14 @@ class Manager:
                 self.never_enrolled(current, c)
             else:
                 CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
-        if intent["reason"] == "base_removed" and current and current["machine_id"] == intent["machine_id"]:
-            c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (intent["bot"],))
+        # A machine asked for since needs its slot and its code: the Pool's next look decides about that one.
+        if (
+            intent["reason"] == "base_removed"
+            and current
+            and current["machine_id"] == intent["machine_id"]
+            and current["create_asked_at"] is None
+        ):
+            cloud_machines_bases.forget(c, intent["bot"])
         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
 
     def reconcile_delete(self, hq: Any, machine_id: Any):

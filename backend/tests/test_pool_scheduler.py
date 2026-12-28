@@ -262,7 +262,7 @@ def test_drain_preserves_runner_and_standalone_bots(cloud):
     with cloud.store.transaction() as c:
         assert pools.remove(c, pid, src["runner_id"])["draining"]
         assert not placement.candidates(c, "cpo")
-        bases.drain(c, cloud.execution, cloud.at[0])
+        scheduler.balance(c, cloud.execution, cloud.at[0], (), True, drain_only=True)
     balance(cloud)
     assert where(api) == dst["runner_id"] and where(api, "finance") == src["runner_id"]
     with cloud.store.read() as c:
@@ -718,7 +718,7 @@ def test_hundred_bot_wave_avoids_a_low_disk_then_paces_emergency_moves(cloud):
     balance(cloud)
     assert where(api, "cpo") == source["runner_id"]
     with cloud.store.read() as c:
-        assert not bases.wanted(c, cloud.at[0], looks=())
+        assert not scheduler.balance(c, None, cloud.at[0], (), True)
 
 
 def test_a_low_disk_yields_to_running_or_sleeping_cloud_capacity(cloud):

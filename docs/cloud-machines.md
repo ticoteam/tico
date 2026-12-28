@@ -114,9 +114,13 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
-- **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
-  on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. In a Pool, a machine the
-  Pool counts is made whether or not a bot could move to it yet, and queued work moves there once it is up. A new Base starts
+- **Several Bases.** A company's first shared Base comes with its default Pool, unless it has a Pool already, and that
+  Pool moves agents between Bases, adds them and removes them. An agent Tico places on a Base there joins the Pool; in a
+  Pool a person made, people choose its agents. A self-hosted server with no shared Base has no Pool until someone makes
+  one. The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
+  on, each its own HQ machine named "Shared cloud machine 2" and so on. Base 1's machine is made with the first work that
+  needs it. Any other machine a Pool counts is made whether or not a bot could move to it yet, and queued work moves
+  there once it is up. A new Base starts
   with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base. In a named Pool,
   changing them (`PATCH /api/v2/pools/{pool}`) changes every machine that Pool rents, and no other. A removed Base's
   number stays free while the others make up the count, so the numbers may skip one.
@@ -148,18 +152,18 @@ this.
     what its bots bring (their sessions, not its images and caches), and their turn places, without the one each keeps
     for people, would have held those days' busiest hour at 60%. With a floor of 0, the last one goes too once no bot
     lives there. A Pool gives up an empty Base first, then a sleeping one, then the one with the fewest bots, then the
-    highest; Base 1 only goes last, since sign-ins run there. Without Pools the highest Base goes. It is emptied as
-    below. A Base still being emptied when an add is due is kept, with its remaining bots.
-  - **Auto consolidates a sleeping Base** (`consolidated`) in a Pool, on the same 24 hours and one at a time, but without
+    highest; Base 1 only goes last, since sign-ins run there. It is emptied as below, and is not kept when another add
+    comes due meanwhile.
+  - **Auto consolidates a sleeping Base** (`consolidated`), on the same 24 hours and one at a time, but without
     waiting for quiet days: a stopped Base above the floor with no turn, queued work or compute job, that is empty or
     under 15% or 10 GB free, when at least the floor's number of Bases is running and those with room can take every
     bot on it. The fullest goes first. One with a pinned bot or a checkout that was never published stays.
     Work queued for a paused bot does not hold it, and an archived bot still set to run there is let go, not moved.
     Before it is deleted it wakes to save the task checkouts left on its disk, an archived bot's too.
-  - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
+  - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when a Base has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
-    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. In a Pool that is the exact machine
-    that failed, and one its minimum or fixed count asks for stays and is tried again. A create whose answer was lost
+    row is deleted (`create_failed`). No bot is placed on such a Base meanwhile. Only the machine
+    that failed goes, and one its minimum or fixed count asks for stays and is tried again. A create whose answer was lost
     keeps its place until HQ's list says whether the machine exists.
   - **CPU ceilings.** Every create and start, of a Base, a bot's own machine or an overflow machine, first adds up the
     CPUs in use: machines that run, start, stop without HQ having said they stopped, are asked for, or are replaced but not yet gone,
@@ -184,7 +188,7 @@ this.
     waits for a person when its run had already done some work.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
-    turns waited in the last day (in a Pool with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
+    turns waited in the last day (with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days (one moved off a silent or full computer goes home as soon as that computer is well); nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
     Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no

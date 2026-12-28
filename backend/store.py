@@ -1384,6 +1384,37 @@ class Store:
 
                 commit_chain_reads(self, audits)
 
+    def write_if_due(self, work):
+        """`work(c)`'s answer, in a write transaction only when it writes. It runs first on a read snapshot that refuses
+        any write, so a periodic pass with nothing to change never takes the writer, and what decides that is the pass
+        itself. A pass that would write runs again from the start on live rows, so what it does outside the database must
+        bear a second run, and it must let the refusal through."""
+        from . import provenance_clock
+
+        with self.read() as c:
+            reset = False
+            try:
+                c.execute("BEGIN")
+                c.execute("PRAGMA query_only=1")
+                # Reads then answer as they would in the write, and record nothing on another connection.
+                c.write_transaction = True
+                c.provenance_start = provenance_clock.current(c)
+                return work(c)
+            except sqlite3.OperationalError as refused:
+                # One raised in Python carries no code.
+                if (getattr(refused, "sqlite_errorcode", 0) or 0) & 0xFF != sqlite3.SQLITE_READONLY:
+                    raise
+            finally:
+                try:
+                    c.rollback()
+                    c.execute("PRAGMA query_only=0")
+                    reset = True
+                finally:
+                    if not reset:
+                        c.tainted = True  # it may still refuse writes: closed, never lent to the next caller
+        with self.transaction() as c:
+            return work(c)
+
     @contextmanager
     def read_plan_upkeep(self):
         """Upkeep needs a consistent routing snapshot when exits are in use."""

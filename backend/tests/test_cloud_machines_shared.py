@@ -13,6 +13,7 @@ import pytest
 from backend import (
     cloud_access,
     cloud_machines as CM,
+    cloud_machines_bases as bases,
     hubdb_pools,
     maintenance_health,
     performance,
@@ -1547,6 +1548,7 @@ from backend.tests.helpers.cloud_machines_shared import GB, balance, base_comput
 
 
 def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cloud):
+    cloud.hq.caps = {**cloud.hq.caps, "max_cpu": 64}  # a Pool adds a machine only under a listed CPU cap
     # One Base (every company until a person or the autoscaler chooses more): nothing is written for it and no other row is made.
     adopt(cloud, "ops", "shared")
     assert cloud.row("ops")["base"] is None and cloud.row("_shared:2") is None
@@ -1559,7 +1561,7 @@ def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cl
     assert (base2["placement"], base2["size"], base2["always_on"]) == ("shared", cloud.row(CM.SHARED)["size"], 1)
     with cloud.store.transaction() as c:  # a row lost another way is made again at the next look
         c.execute("DELETE FROM cloud_machines WHERE bot='_shared:2'")
-    cloud.tick()
+    cloud.tick(CM.SYNC)
     assert cloud.row("_shared:2")["placement"] == "shared"
 
     one = base_computer(cloud, CM.SHARED, 12)
@@ -1598,7 +1600,7 @@ def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
     with cloud.store.read() as c:
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == two["runner_id"]
     assert [json.loads(e["detail"]) for e in events(cloud, "cloud_machine.base_moved")] == [
-        {"from": CM.SHARED, "to": "_shared:2", "reason": "low_disk"}
+        {"from": CM.SHARED, "to": "_shared:2", "reason": "low_disk", "jobs": 0}
     ]
 
     idle(cloud)  # cpo is free to go now, but Base 1 gave a bot this hour
@@ -1638,12 +1640,15 @@ def test_fewer_bases_empty_the_highest_one_bot_a_look_then_delete_it(cloud):
     balance(cloud)
     assert bases_of(cloud, "finance") == {"finance": CM.SHARED}
     assert cloud.row("_shared:2")["deleting"]
+    with cloud.store.transaction() as c:  # a later Base 2 must not take these for its own
+        c.execute("INSERT INTO cloud_machine_enrollment_failures(machine_id,bot) VALUES('m-old','_shared:2')")
+        CM.put_meta(c, bases.MOVED_KEY + "_shared:2", str(cloud.at[0]))
     cloud.manager.cleanup_deletions(cloud.hq, cloud.at[0])  # HQ confirms: it never knew this machine
-    assert cloud.row("_shared:2")["state"] == "deleted"
+    assert cloud.row("_shared:2") is None
     with cloud.store.read() as c:
         assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (two["runner_id"],)).fetchone()[0]
-    balance(cloud)
-    assert cloud.row("_shared:2") is None
+        assert not c.execute("SELECT 1 FROM cloud_machine_enrollment_failures WHERE bot='_shared:2'").fetchone()
+        assert CM.meta_float(c, bases.MOVED_KEY + "_shared:2") is None
     assert len(events(cloud, "cloud_machine.base_removed")) == 1
 
 
@@ -1683,7 +1688,7 @@ def test_a_removed_base_lets_a_bot_with_an_idle_task_checkout_go_once_its_comput
     """A full Base keeps a bot with a task worktree on its computer; a Base being emptied lets it go. Its computer
     saves and removes the checkout (left behind), the bot's new computer sets it up again, and only then is the old
     machine deleted."""
-    from backend import cloud_machines_bases, worktrees as W
+    from backend import pool_scheduler, worktrees as W
     from backend.models import WorktreeStatus
 
     post(cloud.api, "cloud-machines/shared", {"bases": 2})
@@ -1700,8 +1705,9 @@ def test_a_removed_base_lets_a_bot_with_an_idle_task_checkout_go_once_its_comput
             (link, task["id"], H.now(), two["runner_id"], json.dumps({"owner": "bot:ops", "checkout_state": "ready"})),
         )
         c.execute("UPDATE jobs SET state='canceled'")  # idle: no turn of the task waits
-        assert cloud_machines_bases.movable(c, "_shared:2") == []  # rebalance's rule: it stays put
-        assert cloud_machines_bases.movable(c, "_shared:2", worktrees=False) == ["ops"]
+        full = pool_scheduler.fleet(c, "default", cloud.at[0])["_shared:2"]
+        assert not pool_scheduler.movable(c, full, "low_disk", cloud.at[0])
+        assert [r["bot"] for r in pool_scheduler.movable(c, full, "drain", cloud.at[0])] == ["ops"]
     post(cloud.api, "cloud-machines/shared", {"bases": 1})
     balance(cloud)
     assert bases_of(cloud, "ops") == {"ops": CM.SHARED}

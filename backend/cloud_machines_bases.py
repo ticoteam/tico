@@ -1,23 +1,16 @@
-"""Several shared Bases (`cloud_machines.bases`): a bot moves off a Base that is nearly out of disk onto one with room,
-and the Bases a company stops running are emptied and deleted. Each look moves at most one bot per Base, and only a
-bot that loses nothing by moving: idle and its checkout published. A full Base keeps a bot with a task worktree on its
-computer; a Base being emptied lets it go, and that computer saves the checkout for the bot's new one
-(`worktrees.left_behind`) before it is deleted.
-
-Gently, too (`gentle_rebalance`): a Base filling up gives a bot to one with far more room, and a Base doing twice the
-turn time of another while turns waited gives it the bot that best evens them, one bot per Base every GENTLE_GAP. A
-bot moved gently stays put SETTLED_FOR, and nothing moves gently while a Base is made or emptied, or for GENTLE_GAP
-after the count changed, so a new Base fills by placement first (`cloud_machines.roomiest_base`)."""
+"""What the Pool scheduler (`pool_scheduler.balance`) asks about shared Bases: which agent leaves a computer first and
+what it brings with it, the task checkouts a computer still has to save (`worktrees.left_behind`) before it is deleted,
+how fast agents may move off one, and which gentle moves would even the computers out (`spread`)."""
 
 import json
 from typing import Any
 
 BASE_MOVE_GAP = 3600  # seconds between two moves off the same nearly full Base
 CRITICAL_MOVE_GAP = 5 * 60  # allow a fresh disk report between emergency moves
-MOVED_KEY = "cloud-machine-base-moved:"  # + Base key: when a bot last moved off it for room (`rebalance`)
+MOVED_KEY = "cloud-machine-base-moved:"  # + Base key: when a bot last moved off it for room
 GENTLE_GAP = 6 * 3600  # seconds between two gentle moves off the same Base, and after the count changed
 EVEN_GAP = 30 * 60  # the same where every computer costs the same however its load is spread (`spread`'s `always`)
-GENTLE_KEY = "cloud-machine-base-gentle:"  # + Base key: when a bot last moved off it gently (`gentle_rebalance`)
+GENTLE_KEY = "cloud-machine-base-gentle:"  # + Base key: when a bot last moved off it gently
 SETTLED_KEY = "cloud-machine-base-settled:"  # + bot: when it last moved gently, or onto a new Base
 SETTLED_FOR = 7 * 86400  # a bot moved gently is not moved gently again this long
 SPREAD_BELOW_PCT = 35  # a Base under this much free disk (the runner's own sweep mark) may give a bot gently
@@ -25,45 +18,13 @@ SPREAD_GAP_PCT = 30  # to a roomy Base with at least this many more percentage p
 LOAD_RATIO = 2  # a Base with this many times another's turn time this week, while turns waited, gives it a bot
 TURN_WINDOW = 7 * 86400  # the turn time `turn_minutes` adds up
 WARM_FOR = 15 * 60  # a bot whose last turn ended this recently still has a warm session: it leaves last (`move_order`)
-LOOKS = ("up", "down", "gentle")  # the slower looks `balance` may take (cloud_machines_autoscale, `gentle_rebalance`)
+LOOKS = ("up", "down", "gentle")  # the slower looks `pool_scheduler.balance` may take
 
 
 def _CM() -> Any:
     from . import cloud_machines
 
     return cloud_machines
-
-
-def balance(c: Any, execution: Any, at: Any, looks: Any = LOOKS, *, cloud: bool = True):
-    """One look over the company's shared Bases: room first (`rebalance`), then the count (cloud_machines_autoscale:
-    `up` adds a Base, `down` removes one), then the Bases it no longer runs (`drain`), then the gentle moves."""
-    from . import cloud_machines_autoscale as autoscale, pool_scheduler
-
-    if pool_scheduler.configured(c):
-        return pool_scheduler.balance(c, execution, at, looks, cloud)
-    if not cloud:
-        return
-    rebalance(c, execution, at)
-    # Before `drain`: a Base past the count that an add keeps again is not deleted on this very look.
-    autoscale.scale(c, execution, at, up="up" in looks, down="down" in looks)
-    drain(c, execution, at)
-    if "gentle" in looks:
-        gentle_rebalance(c, execution, at)
-
-
-def wanted(c: Any, at: Any, looks: Any = LOOKS, *, cloud: bool = True):
-    """Whether `balance` with these looks has anything to write: read only, so a look with nothing due opens no write."""
-    from . import cloud_machines_autoscale as autoscale, pool_scheduler
-
-    if pool_scheduler.configured(c):
-        return pool_scheduler.balance(c, None, at, looks, cloud)
-    if not cloud:
-        return False
-    if rebalance(c, None, at) or extra(c):
-        return True
-    if ("up" in looks or "down" in looks) and autoscale.wanted(c, at, up="up" in looks, down="down" in looks):
-        return True
-    return "gentle" in looks and bool(gentle_moves(c, at))
 
 
 def session_bytes(document: Any, bot: Any):
@@ -99,33 +60,6 @@ def move_order(c: Any, bots: Any, document: Any, at: Any):
     """Who leaves a computer first: a bot that is idle before one still warm, then the one whose leaving frees the most
     known bytes, so one move makes the most room and costs the least context. The id only settles a tie."""
     return sorted(bots, key=lambda bot: (warm(c, bot, at), -(session_bytes(document, bot) or 0), bot))
-
-
-def movable(c: Any, key: Any, worktrees: bool = True):
-    """The bots on shared Base `key`'s computer that can move to another Base now, in `move_order`: nothing ties them to it
-    (`compute_pool.stays_put`: no turn out, no live call, no pin, and with `worktrees` no task worktree), no turn queued
-    that could start soon or must start there, and that computer says their checkout is published, so nothing only its
-    disk has is left behind. A queued turn of a bot no claim takes (paused, planned, archived: only active and
-    quarantined bots are claimed), or one under a limit's hold (`held`), is claimed wherever the bot is once it may run; a continuation (`attempt_id`) may have to resume on this computer
-    (execution_claims `continuation_home`)."""
-    CM = _CM()
-    from .store import bot_readiness, readiness_document
-
-    current = CM.row(c, key)
-    if not current or not current["runner_id"]:
-        return []
-    runner = c.execute("SELECT readiness FROM runners_with_state WHERE id=?", (current["runner_id"],)).fetchone()
-    document = readiness_document(runner["readiness"]) if runner else {}
-    found = c.execute(
-        "SELECT a.bot FROM assignments a JOIN cloud_machines p ON p.bot=a.bot AND p.mode='cloud' "
-        "AND p.placement='shared' AND coalesce(p.base,?)=? WHERE a.runner_id=? "
-        "AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND (q.attempt_id IS NOT NULL "
-        "OR (q.held=0 AND EXISTS (SELECT 1 FROM bots b WHERE b.id=q.bot_id AND b.state IN ('active','quarantined'))))) "
-        f"AND {CM.compute_pool.stays_put(worktrees)} ORDER BY a.bot",
-        (CM.SHARED, key, current["runner_id"]),
-    )
-    bots = [r["bot"] for r in found if bot_readiness(document, r["bot"]).get("published") is True]
-    return move_order(c, bots, document, CM.now())
 
 
 def emptying(c: Any, computer: Any):
@@ -187,28 +121,8 @@ def unsaved_due(c: Any, computer: Any):
     return min(found) if found else None
 
 
-def move(c: Any, execution: Any, bot: Any, key: Any, reason: Any):
-    """Put `bot` on shared Base `key` and its computer. A Base with no computer yet takes it at once: the bot's move is
-    then that Base's want, so its machine is made (`bot_want`), and its computer takes the bot when it enrolls. False,
-    with nothing changed, for a Base being deleted, or when its computer cannot take the bot now (`bind`)."""
-    CM = _CM()
-    target = CM.row(c, key)
-    if not target or target["deleting"]:
-        return False
-    was = CM.row(c, bot)["base"] or CM.SHARED
-    c.execute("SAVEPOINT base_move")
-    CM.save(c, bot, base=None if key == CM.SHARED else key)
-    if target["runner_id"] and not CM.bind(c, execution, bot):
-        c.execute("ROLLBACK TO base_move")
-        c.execute("RELEASE base_move")
-        return False
-    c.execute("RELEASE base_move")
-    CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.base_moved", bot, {"from": was, "to": key, "reason": reason})
-    return True
-
-
 def move_due(c: Any, key: str, disk: Any, at: Any) -> bool:
-    """Pace both schedulers from the last successful move, using current disk pressure."""
+    """Pace the scheduler from the last successful move, using current disk pressure."""
     from .cloud_machines_autoscale import critical_disk
 
     last = _CM().meta_float(c, MOVED_KEY + key)
@@ -216,114 +130,9 @@ def move_due(c: Any, key: str, disk: Any, at: Any) -> bool:
     return last is None or at - last >= gap
 
 
-def due(c: Any, at: Any, disks: Any = None):
-    """Nearly full Bases that may give a bot now (`rebalance`)."""
-    CM = _CM()
-    if disks is None:
-        keys = CM.base_keys(CM.bases(c))
-        disks = CM.base_disks(c, keys, at)
-    if len(disks) < 2:
-        return []
-    found = []
-    for key in disks:
-        if not CM.low_disk(disks.get(key)):
-            continue
-        if move_due(c, key, disks[key], at):
-            found.append(key)
-    return found
-
-
-def extra(c: Any):
-    """The shared Bases' rows past the company's count (`bases`): emptied and deleted by `drain`."""
-    CM = _CM()
-    # Base 1 holds the shared settings even at zero. Only numbered rows can be removed.
-    kept = CM.base_keys(CM.bases(c)) or [CM.SHARED]
-    return [
-        r["bot"] for r in c.execute(f"SELECT m.bot FROM cloud_machines m WHERE {CM.BASE_ROW}") if r["bot"] not in kept
-    ]
-
-
-def rebalance(c: Any, execution: Any, at: Any):
-    """A Base nearly out of disk (`low_disk`) gives one movable bot to another Base, at the pace set by `move_due`: a
-    checkout moves by GitHub, so the next look sees the new disks first. A Base not made yet comes first (its disk is
-    fresh: taking the bot makes it), then the one with the most free of those with room to spare (`roomy`)."""
-    CM = _CM()
-    keys = CM.base_keys(CM.bases(c))
-    if len(keys) < 2:
-        return False
-    disks = CM.base_disks(c, keys, at)
-    changed = False
-    for key in due(c, at, disks):
-        unmade = [k for k in keys if k != key and (r := CM.row(c, k)) and not r["runner_id"] and CM.base_open(r)]
-        roomy = sorted((k for k in keys if k != key and CM.roomy(disks[k])), key=lambda k: -disks[k]["free_bytes"])
-        targets = unmade + roomy
-        if not targets:
-            continue
-        for bot in movable(c, key):
-            if execution is None:  # preview without opening a writer for an immovable bot
-                return True
-            if move(c, execution, bot, targets[0], "low_disk"):
-                changed = True
-                CM.put_meta(c, MOVED_KEY + key, str(at))
-                break
-    return changed
-
-
-def drain(c: Any, execution: Any, at: Any):
-    """Empty the Bases the company no longer runs, highest first: a bot with no computer yet just takes the roomiest
-    Base it runs; one on the Base's computer moves once it is movable, one bot a look; a bot out on an overflow computer
-    comes back first. An empty Base's machine is deleted (`intend_delete`, finished by the manager's deletion sweep),
-    and its row once HQ confirms."""
-    CM = _CM()
-    from . import pool_scheduler
-
-    if pool_scheduler.configured(c):
-        return pool_scheduler.balance(c, execution, at, (), CM.cloud_compute_enabled(c), drain_only=True)
-    kept = CM.base_keys(CM.bases(c))
-    for key in sorted(extra(c), key=lambda k: -int(k.removeprefix(CM.SHARED_PREFIX))):
-        current = CM.row(c, key)
-        here = current["runner_id"]
-        for bot in CM.members(c, key):
-            # Not on this Base's computer, nor out on an overflow computer due back to it: nothing of it is here to move.
-            if not c.execute(
-                "SELECT 1 FROM assignments a WHERE a.bot=? AND (a.runner_id=? OR EXISTS "
-                "(SELECT 1 FROM burst_guests g WHERE g.bot=a.bot AND g.base_runner=?))",
-                (bot, here, here),
-            ).fetchone():
-                CM.save(c, bot, base=None if (to := CM.roomiest_base(c, kept, at)) == CM.SHARED else to)
-        for bot in movable(c, key, worktrees=False):
-            if move(c, execution, bot, CM.roomiest_base(c, kept, at), "base_removed"):
-                break
-        if CM.members(c, key) or current["deleting"] or current["create_asked_at"] is not None:
-            continue
-        # A bot still on its computer (put there by hand), a turn still out there, a guest due back to it, or a moved
-        # bot's task checkout its computer has not saved yet waits.
-        if here and (
-            c.execute(
-                "SELECT 1 FROM assignments WHERE runner_id=? UNION ALL "
-                "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') UNION ALL "
-                "SELECT 1 FROM burst_guests WHERE base_runner=? LIMIT 1",
-                (here, here, here),
-            ).fetchone()
-            or unsaved(c, here)
-        ):
-            continue
-        if current["machine_id"] and current["state"] != "deleted":
-            CM.intend_delete(c, current, "base_removed")
-            continue
-        c.execute("DELETE FROM cloud_machine_codes WHERE bot=?", (key,))
-        c.execute("DELETE FROM cloud_machine_enrollment_failures WHERE bot=?", (key,))
-        c.execute(
-            "DELETE FROM registry_metadata WHERE key IN (?,?,?,?)",
-            (MOVED_KEY + key, GENTLE_KEY + key, CM.REPLACES_KEY + key, CM.HELD_KEY + key),
-        )
-        c.execute("DELETE FROM cloud_machines WHERE bot=?", (key,))
-        CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.base_removed", key, {})
-
-
 def turn_minutes(c: Any, bots: Any, at: Any):
     """{bot: minutes} of these bots' turns, on any computer, in the TURN_WINDOW up to `at`; a turn still out counts to
-    `at`. A Base's load is its bots' (`base_load`), so a bot's move counts at once."""
+    `at`. A Base's load is its bots', so a bot's move counts at once."""
     bots = list(bots)
     if not bots:
         return {}
@@ -353,11 +162,6 @@ TURN_MINUTES_SQL = (
 )
 
 
-def base_load(c: Any, key: Any, at: Any):
-    """Minutes of turns this past week (`turn_minutes`) of the bots on shared Base `key`."""
-    return sum(turn_minutes(c, _CM().members(c, key), at).values())
-
-
 def settled(c: Any, bot: Any, at: Any):
     """Whether `bot` moved gently (or onto a new Base) in the last SETTLED_FOR: no gentle move takes it again yet."""
     last = _CM().meta_float(c, SETTLED_KEY + bot)
@@ -381,21 +185,6 @@ def unsettle(c: Any, bot: Any):
     c.execute("DELETE FROM registry_metadata WHERE key=?", (SETTLED_KEY + bot,))
 
 
-def making(c: Any, keys: Any):
-    """Whether one of the company's Bases `keys` is being made (no computer yet, with a bot or a create asked) or
-    deleted, or a Base past the count is being emptied (`extra`)."""
-    CM = _CM()
-    for key in keys:
-        current = CM.row(c, key)
-        if current and (
-            current["deleting"]
-            or not current["runner_id"]
-            and (current["create_asked_at"] is not None or CM.members(c, key))
-        ):
-            return True
-    return bool(extra(c))
-
-
 def _gapped(c: Any, key: Any, at: Any, gap: float = GENTLE_GAP):
     last = _CM().meta_float(c, GENTLE_KEY + key)
     return last is not None and at - last < gap
@@ -403,32 +192,6 @@ def _gapped(c: Any, key: Any, at: Any, gap: float = GENTLE_GAP):
 
 def _pct(disk: Any):
     return 100 * disk["free_bytes"] / disk["total_bytes"]
-
-
-def gentle_moves(c: Any, at: Any):
-    """The gentle moves due now, best first, as (bot, from Base, to Base, reason); read only. `disk_spread`: a Base
-    under SPREAD_BELOW_PCT free gives a bot to a roomy Base with SPREAD_GAP_PCT more points free. `load_spread`: the
-    Base with the most turn time this week, at least LOAD_RATIO times the least busy one's, while turns waited on a Base
-    in the last day (cloud_machines_pressure), gives it the bot whose own turn time leaves them closest without the
-    busier Base becoming the less busy one. Each Base gives one bot per GENTLE_GAP, a bot moves gently once per
-    SETTLED_FOR, and nothing moves while a Base is made or emptied, or for GENTLE_GAP after the count changed."""
-    CM = _CM()
-    keys = CM.base_keys(CM.bases(c))
-    change = CM.bases_change(c)
-    if len(keys) < 2 or (change and at - change["at"] < GENTLE_GAP) or making(c, keys):
-        return []
-    rows = {key: CM.row(c, key) for key in keys}
-    made = [k for k in keys if rows[k] and rows[k]["runner_id"] and CM.base_open(rows[k])]
-    disks = CM.base_disks(c, made, at)
-    return spread(
-        c,
-        at,
-        made,
-        disks,
-        lambda key: [bot for bot in movable(c, key) if not settled(c, bot, at) and not warm(c, bot, at)],
-        lambda key: base_load(c, key, at),
-        "default",
-    )
 
 
 def spread(c, at, made, disks, candidates, load, pid, always=False):
@@ -441,7 +204,7 @@ def spread(c, at, made, disks, candidates, load, pid, always=False):
     found = []
     read = [k for k in made if disks[k]]
     for source in sorted(read, key=lambda k: _pct(disks[k])):
-        # A nearly full Base is `rebalance`'s, at its own pace.
+        # A nearly full Base gives its bots away at its own pace (`move_due`).
         if _pct(disks[source]) >= SPREAD_BELOW_PCT or CM.low_disk(disks[source]) or _gapped(c, source, at):
             continue
         targets = sorted(
@@ -477,11 +240,22 @@ def spread(c, at, made, disks, candidates, load, pid, always=False):
     return found
 
 
-def gentle_rebalance(c: Any, execution: Any, at: Any):
-    """Make the first gentle move that goes through (`gentle_moves`): one a look."""
-    for bot, source, target, reason in gentle_moves(c, at):
-        if move(c, execution, bot, target, reason):
-            _CM().put_meta(c, GENTLE_KEY + source, str(at))
-            settle(c, bot, at)
-            return True
-    return False
+def forget(c: Any, key: Any):
+    """Its Pool gave up Base `key`, and HQ has no machine of it and is making none. A later Base may take its number, so nothing of this
+    one stays for it. Base 1's row stays for the settings it holds, but not for the refusal of a slot nobody wants."""
+    from .cloud_machines_autoscale import SLOT_JOB_KEY
+
+    CM = _CM()
+    c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (key,))
+    marks = (SLOT_JOB_KEY, MOVED_KEY, GENTLE_KEY, CM.REPLACES_KEY, CM.HELD_KEY)
+    c.executemany("DELETE FROM registry_metadata WHERE key=?", [(mark + key,) for mark in marks])
+    c.execute(
+        "DELETE FROM enrollments WHERE code_hash IN (SELECT code_hash FROM cloud_machine_codes WHERE bot=?)", (key,)
+    )
+    for table in ("cloud_machine_codes", "cloud_machine_enrollment_failures"):
+        c.execute(f"DELETE FROM {table} WHERE bot=?", (key,))
+    if key == CM.SHARED:
+        CM.save(c, key, problem="", problem_at=None, next_try_at=None, failures=0, enroll_fails=0)
+        return
+    c.execute("DELETE FROM cloud_machines WHERE bot=?", (key,))
+    CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.base_removed", key, {})

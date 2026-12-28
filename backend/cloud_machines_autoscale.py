@@ -1,45 +1,43 @@
 """Auto-Base scaling: how many shared Bases a company on `auto` (cloud_machines.bases_policy, the default) runs, read
 from its Bases' disks and the pool pressure ledger (cloud_machines_pressure). The manager looks at most every UP_LOOK
-for a Base to add and every DOWN_LOOK for one to remove (cloud_machines_bases.balance), and a look that changes nothing
-writes nothing.
+for a Base to add and every DOWN_LOOK for one to remove (`pool_scheduler.balance`), and a look that changes nothing
+writes nothing. Every company with a shared Base has a Pool that counts it (`hubdb_pools.ensure_default`).
 
-- Add (`up`), one at a time, below `cloud_machines.max_bases` (a Pool: `room_for_base`), with none still being made,
+- Add (`up`), one at a time, while the company has room for it (`room_for_base`), with none still being made,
   UP_COOLDOWN after the last change, and the company open and under its turn stop, when any of:
   - disk: no made Base has room to spare (`roomy`) and one has been nearly full (`low_disk`) for LOW_DISK_FOR
-    unbroken, so the room move (`rebalance`) has nowhere to send a bot;
+    unbroken, so a move for room (`pool_scheduler.balance`) has nowhere to send a bot;
   - disk_critical: no made Base has room to spare (`roomy`) and at least one has been critically low (`critical_disk`:
     under CRITICAL_PCT percent or CRITICAL_BYTES free) for CRITICAL_DISK_FOR unbroken (2 h instead of 6 h). Requiring
     no roomy sibling prevents a single Base with an uncleaned disk from runaway-scaling when other Bases already have
-    plenty of room for `rebalance`;
+    plenty of room to move to;
   - load: turns waited on a full computer (`sat`) SAT_LEAST of the last SAT_HOURS hours' minutes, whether or not
     overflow machines cover for them;
-  - job: in a Pool (`pool_scale`), a compute job has waited for room that only a new machine would have
+  - job: a compute job has waited for room that only a new machine would have
     (`compute_jobs.wants_machine`), whatever the last change but another of FOR_WORK;
-  - work: in a Pool, a bot has work that could start and no computer of the Pool can take it, on the same terms.
+  - work: a bot has work that could start and no computer of the Pool can take it, on the same terms.
   A disk's wait goes on through a missing reading, ends at one with room, and adds a Base only at a fresh low one.
-  In a Pool the new Base is a slot (`cloud_machine_pools`), and the slot is what has it made (`cloud_machines.facts`),
+  The new Base is a slot (`cloud_machine_pools`), and the slot is what has it made (`cloud_machines.facts`),
   so it needs no bot that can move at that moment: queued work moves once it is up. One bot that can move goes at once,
   from the fullest computer (disk, disk_critical) or the busiest (load).
 - Remove (`down`), down to the policy's floor, nothing being made or emptied, DOWN_AFTER_ADD after an add and
   DOWN_COOLDOWN after any change, when each of the last QUIET_DAYS days (with that much ledger kept) had no waiting turn
   and at most QUIET_OVF overflow VM-minutes, and what the Base's bots bring fits on the computers left (`fits_on`).
   A Pool with a floor of 0 gives up its last Base once no bot lives there. `drain` empties and deletes the Base.
-  Without Pools that is the highest Base. A Pool gives up the one that costs its work least (`_least_missed`).
-- Consolidate (`_asleep_for_good`), in a Pool, on the same cooldowns and one Base at a time but with no wait for quiet
+  It gives up the one that costs its work least (`_least_missed`).
+- Consolidate (`_asleep_for_good`), on the same cooldowns and one Base at a time but with no wait for quiet
   days: a Base that sleeps with nothing to do, is empty or nearly out of disk, and whose every bot can move now to a
   running computer with room. Such a Base takes no new work, so it only fills a slot and keeps the Pool on Health.
 - Take back (`create_failed`), at once and whatever the cooldowns: a Base HQ will not make
-  (`cloud_machines.base_open`). In a Pool that is the very slot that failed, wherever it is among them, and the job it
+  (`cloud_machines.base_open`). That is the very slot that failed, wherever it is among them, and the job it
   was added for may ask again later; a slot the floor or a fixed count asks for stays, and is tried again at the pace
   HQ's refusals set. A create whose answer never came is no failure: its slot stays until HQ's list says.
-- Off, in a Pool: no Base, whatever the cooldowns (`pool_scheduler.fleet` marks every one to be emptied).
+- Off: no Base, whatever the cooldowns (`pool_scheduler.fleet` marks every one to be emptied).
 
 The two never meet: adding needs every computer under 25% free (with one low for 6 h or critical for 2 h) or hours of
 waiting turns, while removing waits DOWN_AFTER_ADD after any add and needs 45% free on average and three quiet days.
-Without Pools, a Base still being emptied when an add is due comes back: its bots stay.
 """
 
-import json
 from typing import Any
 
 UP_LOOK = 600  # seconds between two looks for a Base to add
@@ -73,26 +71,11 @@ def _within(buckets: Any, at: Any, hours: int, field: str):
     return sum(b[field] for b in buckets if hour - hours < b["h"] <= hour)
 
 
-def low_disk_since(c: Any):
-    """{Base key: epoch seconds it has been nearly full since}, as last recorded."""
-    value = _CM()._stored_json(c, LOW_DISK_KEY)
-    if not isinstance(value, dict):
-        return {}
-    return {k: float(v) for k, v in value.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-
-
 def tracked(was: Any, disks: Any, test: Any, at: Any):
     """{key: since when its disk has met `test`}, from what was recorded (`was`) and the readings now ({key: disk, or
     None for no reading}). Only a reading with room ends a wait: a computer that reports nothing for a while keeps it."""
     now = {k: was[k] if disk is None else was.get(k, float(at)) for k, disk in disks.items() if k in was or disk}
     return {k: since for k, since in now.items() if disks[k] is None or test(disks[k])}
-
-
-def low_disk_now(c: Any, at: Any):
-    """What `low_disk_since` should say at `at`: each made Base nearly full, since when it was first seen so."""
-    CM = _CM()
-    keys = _made(c, CM.base_keys(CM.bases(c)))
-    return tracked(low_disk_since(c), CM.base_disks(c, keys, at), CM.low_disk, at)
 
 
 def critical_disk(disk: Any) -> bool:
@@ -101,31 +84,6 @@ def critical_disk(disk: Any) -> bool:
         return False
     free, total = disk["free_bytes"], disk["total_bytes"]
     return free * 100 < CRITICAL_PCT * total or free < CRITICAL_BYTES
-
-
-def critical_disk_since(c: Any):
-    """{Base key: epoch seconds it has been critically low on disk since}, as last recorded."""
-    value = _CM()._stored_json(c, CRITICAL_SINCE_KEY)
-    if not isinstance(value, dict):
-        return {}
-    return {k: float(v) for k, v in value.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-
-
-def critical_disk_now(c: Any, at: Any):
-    """What `critical_disk_since` should say at `at`: each made Base critically low, since when it was first seen so."""
-    CM = _CM()
-    keys = _made(c, CM.base_keys(CM.bases(c)))
-    return tracked(critical_disk_since(c), CM.base_disks(c, keys, at), critical_disk, at)
-
-
-def _made(c: Any, keys: Any):
-    CM = _CM()
-    return [k for k in keys if (r := CM.row(c, k)) and r["runner_id"] and not r["deleting"]]
-
-
-def _unmade(c: Any, keys: Any):
-    CM = _CM()
-    return any((r := CM.row(c, k)) is None or not r["runner_id"] and not r["deleting"] for k in keys)
 
 
 def _closed(c: Any):
@@ -145,18 +103,6 @@ def _slots(c: Any, runner_id: Any):
 
     runner = c.execute("SELECT capacity,turns_at_once FROM runners_with_state WHERE id=?", (runner_id,)).fetchone()
     return routine_limit(runner) if runner else 0
-
-
-def up_reason(c: Any, at: Any, since: Any = None, critical_since: Any = None):
-    """`disk`, `disk_critical` or `load` when a Base is due to be added for that reason, else None (the triggers only;
-    `plan` checks the rest). `since` is `low_disk_since` and `critical_since` is `critical_disk_since` as of now."""
-    from . import cloud_machines_pressure as pressure
-
-    CM = _CM()
-    disks = CM.base_disks(c, _made(c, CM.base_keys(CM.bases(c))), at)
-    since = low_disk_since(c) if since is None else since
-    critical_since = critical_disk_since(c) if critical_since is None else critical_since
-    return triggers(disks, since, critical_since, pressure.ledger(c, at), at)
 
 
 def triggers(disks, since, critical_since, buckets, at, fresh=None):
@@ -195,22 +141,6 @@ def quiet(c: Any, at: Any, pid="default"):
     return True
 
 
-def fits(c: Any, at: Any, keys: Any):
-    """Whether the work on Bases `keys` fits on all but the last (`fits_on`)."""
-    from .cloud_machines_bases import moving_bytes
-    from .store import readiness_document
-
-    CM = _CM()
-    rows = [CM.row(c, k) for k in keys]
-    if not all(r and r["runner_id"] for r in rows):
-        return False
-    disks = CM.base_disks(c, keys, at)
-    runners = [r["runner_id"] for r in rows]
-    said = c.execute("SELECT readiness FROM runners_with_state WHERE id=?", (runners[-1],)).fetchone()
-    moving = moving_bytes(readiness_document(said["readiness"]) if said else {}, CM.members(c, keys[-1]))
-    return fits_on(c, at, keys, disks, runners, "default", moving)
-
-
 def fits_on(c, at, keys, disks, runners, pid, moving=None):
     """Whether what is on the last of `keys` fits on the others: their used disk with the `moving` bytes its bots bring
     within FIT_USED of their disks, and the busiest hour of the last QUIET_DAYS within FIT_PEAK of their places for
@@ -233,126 +163,6 @@ def holds_peak(c, at, runners, pid):
     hour = int(at // 3600)
     peak = max((b["peak"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24 * QUIET_DAYS), default=0)
     return peak <= FIT_PEAK * sum(_slots(c, rid) for rid in runners)
-
-
-def create_failed(c: Any, policy: Any, count: int, change: Any):
-    """Whether the highest Base is one Tico added that HQ will not make (`base_open`: it refused the create, it never
-    enrolled, or the company is out of credit). Its bot waits on a machine that is not coming, and every look after
-    sees a Base being made, so nothing scales again: it is taken back at once, whatever the cooldowns, and `drain`
-    sends its bot back and deletes its row. A person's Base stays, with its problem on Health."""
-    CM = _CM()
-    top = CM.row(c, CM.base_keys(count)[-1]) if count > max(1, policy["min"]) else None
-    return bool(
-        top
-        and not top["runner_id"]
-        and top["create_asked_at"] is None
-        and not CM.base_open(top)
-        and change
-        and change["by"] == CM.H.TICO_ACTOR
-        and change["from"] < change["to"] == count
-    )
-
-
-def plan(c: Any, at: Any, up: bool = True, down: bool = True, since: Any = None, critical_since: Any = None):
-    """(count, reason) when the count is due to change now, else None; read only."""
-    from .cloud_machines_bases import extra, making, movable
-
-    CM = _CM()
-    policy = CM.bases_policy(c)
-    if policy["mode"] != "auto":
-        return None
-    count = CM.bases(c)
-    keys = CM.base_keys(count)
-    change = CM.bases_change(c)
-    after = at - change["at"] if change else float("inf")
-    # Only the Base just past the count may be being emptied: adding it back keeps it and the bots still on it.
-    gone, back = extra(c), CM.base_keys(count + 1)[-1]
-    if gone and (gone != [back] or (CM.row(c, back) or {}).get("deleting")):
-        return None
-    if create_failed(c, policy, count, change):
-        return count - 1, "create_failed"
-    if up and count < CM.max_bases(c) and after >= UP_COOLDOWN and not _unmade(c, keys) and not _closed(c):
-        reason = up_reason(c, at, since, critical_since)
-        # A new Base is made with its first bot: with none that can move now (all mid-turn), the next look tries again
-        # rather than leave an empty Base waiting to be made. For `disk_critical`, require a movable bot on a critically
-        # low Base so a roomy Base is never drained while an unmovable critical Base stays untouched.
-        if reason:
-            sources = keys
-            if reason == "disk_critical":
-                disks = CM.base_disks(c, keys, at)
-                sources = [k for k in keys if critical_disk(disks.get(k))]
-            if (gone == [back] and CM.members(c, back)) or any(movable(c, k) for k in sources):
-                return count + 1, reason
-    added = change is not None and change["to"] > change["from"]
-    if (
-        down
-        and count > max(1, policy["min"])
-        and after >= DOWN_COOLDOWN
-        and not (added and after < DOWN_AFTER_ADD)
-        and not making(c, keys)
-        and quiet(c, at)
-        and fits(c, at, keys)
-    ):
-        return count - 1, "quiet"
-    return None
-
-
-def wanted(c: Any, at: Any, up: bool = True, down: bool = True):
-    """Whether `scale` has anything to write: the record of nearly full or critically low Bases moved (on an `up` look),
-    or a change is due. Read only."""
-    since = low_disk_now(c, at) if up else None
-    critical_since = critical_disk_now(c, at) if up else None
-    if up and (since != low_disk_since(c) or critical_since != critical_disk_since(c)):
-        return True
-    return plan(c, at, up, down, since, critical_since) is not None
-
-
-def scale(c: Any, execution: Any, at: Any, up: bool = True, down: bool = True):
-    """Keep the record of nearly full and critically low Bases (on an `up` look) and change the count when `plan` says
-    so. A new Base is given one movable bot at once, from the fullest Base for disk or the busiest for load, so its
-    machine is made now (`cloud_machines_bases.move`). Whether the count changed."""
-    from . import cloud_machines_bases as B
-
-    CM = _CM()
-    since = None
-    critical_since = None
-    if up:
-        since = low_disk_now(c, at)
-        if since != low_disk_since(c):
-            CM.put_meta(c, LOW_DISK_KEY, json.dumps(since, separators=(",", ":")))
-        critical_since = critical_disk_now(c, at)
-        if critical_since != critical_disk_since(c):
-            CM.put_meta(c, CRITICAL_SINCE_KEY, json.dumps(critical_since, separators=(",", ":")))
-    found = plan(c, at, up, down, since, critical_since)
-    if not found:
-        return False
-    count, reason = found
-    was = CM.base_keys(CM.bases(c))
-    CM.auto_set_bases(c, count, reason, at)
-    if count < len(was):
-        return True
-    new = CM.base_keys(count)[-1]
-    disks = CM.base_disks(c, was, at)
-
-    def fullest(key):
-        disk = disks.get(key)
-        return disk["free_bytes"] / disk["total_bytes"] if disk else float("inf")
-
-    if CM.members(c, new):  # a Base still being emptied, kept again with its bots
-        return True
-    sources = [k for k in was if critical_disk(disks.get(k))] if reason == "disk_critical" else was
-    for source in sorted(
-        sources, key=fullest if reason in ("disk", "disk_critical") else lambda k: -B.base_load(c, k, at)
-    ):
-        bots = B.movable(c, source)
-        if reason == "load":  # the busiest bot takes the most load with it
-            minutes = B.turn_minutes(c, bots, at)
-            bots.sort(key=lambda bot: -minutes.get(bot, 0))
-        for bot in bots:
-            if B.move(c, execution, bot, new, "base_added"):
-                B.settle(c, bot, at)
-                return True
-    return True
 
 
 def room_for_base(c, pool):

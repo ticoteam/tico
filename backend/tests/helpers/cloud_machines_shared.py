@@ -2,7 +2,7 @@
 
 import json
 
-from backend import cloud_machines as CM, cloud_machines_bases
+from backend import cloud_machines as CM, cloud_machines_bases as bases, hubdb_pools, pool_scheduler
 from backend.store import H
 from backend.tests.helpers.cloud_machines import adopt, reported
 from backend.tests.helpers.api import assign, runner
@@ -18,6 +18,9 @@ def base_computer(cloud, key, free_gb, published=(), hq=False):
     with cloud.store.transaction() as c:
         CM.ensure_shared(c, key)
         CM.save(c, key, runner_id=computer["runner_id"], machine_id="m-" + key, state="running")
+        slot = c.execute("SELECT pool_id FROM cloud_machine_pools WHERE bot=?", (key,)).fetchone()
+        if pid := slot[0] if slot else default_pool(c):
+            hubdb_pools.add(c, pid, computer["runner_id"], H.TICO_ACTOR)
     if hq:
         cloud.hq.machines["m-" + key] = {
             **{"cost_month_usd": 0.0, "starts_month": 1, "last_error": "", "pending": None, "stopped_at": None},
@@ -27,7 +30,13 @@ def base_computer(cloud, key, free_gb, published=(), hq=False):
     return computer
 
 
+def default_pool(c):
+    found = c.execute("SELECT id FROM compute_pools WHERE id='default'").fetchone()
+    return found and found[0]
+
+
 def disk(cloud, computer, free_gb, published=()):
+    tools = {name: {"installed": True, "state": "idle"} for name in ("fake", "hermes", "claude", "claude-code")}
     with cloud.store.transaction() as c:
         c.execute(
             "UPDATE runner_states SET readiness=? WHERE runner_id=?",
@@ -35,6 +44,8 @@ def disk(cloud, computer, free_gb, published=()):
                 json.dumps(
                     {
                         "schema_version": 1,
+                        "harnesses": tools,
+                        "runtimes": tools,
                         "disk": {"free_bytes": free_gb * GB, "total_bytes": 100 * GB},
                         "bots": {bot: {"ready": True, "published": True} for bot in published},
                     }
@@ -51,11 +62,19 @@ def on_base(cloud, computer, *bots):
         with cloud.store.read() as c:
             now = c.execute("SELECT generation FROM assignments WHERE bot=?", (bot,)).fetchone()
         assign(cloud.api, computer, bot, generation=now[0] if now else 0)
+        with cloud.store.transaction() as c:
+            hubdb_pools.join_base(c, bot, CM.base_of(c, computer["runner_id"]))
 
 
 def balance(cloud):
     with cloud.store.transaction() as c:
-        cloud_machines_bases.balance(c, cloud.execution, cloud.at[0])
+        pool_scheduler.balance(c, cloud.execution, cloud.at[0], bases.LOOKS, True)
+
+
+def wanted(cloud, looks=bases.LOOKS):
+    """Whether that look would change anything, as the manager asks before it opens a write."""
+    with cloud.store.read_transaction() as c:
+        return pool_scheduler.balance(c, None, cloud.at[0], looks, True)
 
 
 def bases_of(cloud, *bots):
