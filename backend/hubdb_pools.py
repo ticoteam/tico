@@ -13,6 +13,10 @@ SUMMARY = """SELECT p.*,
     FROM compute_pools p"""
 
 
+# Set where Tico made the default Pool by itself (`ensure_default`): an agent it puts on a Base there joins that Pool.
+OWN_DEFAULT_KEY = "compute-pool-default-by-tico"
+
+
 def summary(row):
     result = dict(row)
     for key in ("is_default", "always_on", "grow_storage", "burst_enabled"):
@@ -44,6 +48,48 @@ def create(c, name, slug, settings=None):
         (slug if default else str(uuid4()), slug, name, default, burst, now, now),
     )
     return find(c, slug)
+
+
+def ensure_default(c):
+    """The default Pool of a company that has Base 1's row and no Pool yet: it takes over the count, size and pauses the
+    company chose, every machine it already has, and the agents on them. A company with any Pool keeps the ones it has."""
+    from . import cloud_machines as CM
+
+    if c.execute("SELECT 1 FROM compute_pools LIMIT 1").fetchone():
+        return
+    create(c, "Default", "default")
+    CM.put_meta(c, OWN_DEFAULT_KEY, "1")
+    sync_default(c)
+    # Those past the count too: the Pool is what empties them.
+    c.execute(
+        f"""INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id) SELECT bot,'default' FROM cloud_machines m
+        WHERE ({CM.BASE_ROW} OR bot GLOB '_burst:[0-9]*')
+        AND (runner_id IS NOT NULL OR create_asked_at IS NOT NULL OR state NOT IN ('none','deleted'))"""
+    )
+    c.execute(
+        f"""INSERT OR IGNORE INTO compute_pool_members(runner_id,pool_id,tier,added_at,added_by)
+        SELECT r.id,'default',1,?,? FROM cloud_machines m JOIN runners r ON r.id=m.runner_id
+        WHERE r.revoked_at IS NULL AND {CM.BASE_ROW}""",
+        (H.now(), H.TICO_ACTOR),
+    )
+    c.execute(
+        """INSERT OR IGNORE INTO bot_pools(bot,pool_id,updated_at,updated_by)
+        SELECT m.bot,'default',?,? FROM cloud_machines m JOIN bots b ON b.id=m.bot JOIN assignments a ON a.bot=b.id
+        WHERE m.mode='cloud' AND m.placement='shared'""",
+        (H.now(), H.TICO_ACTOR),
+    )
+
+
+def join_base(c, bot, key):
+    """An agent placed on shared Base `key` joins that Base's Pool, unless it has one: only a Pool's own agents borrow its
+    overflow and move off a full or removed Base. In a Pool a person made, or an upgrade filled, who belongs is theirs
+    to say, and an agent in none stays on its own."""
+    c.execute(
+        """INSERT OR IGNORE INTO bot_pools(bot,pool_id,updated_at,updated_by)
+        SELECT ?,pool_id,?,? FROM cloud_machine_pools WHERE bot=? AND pool_id='default'
+        AND EXISTS (SELECT 1 FROM registry_metadata WHERE key=?)""",
+        (bot, H.now(), H.TICO_ACTOR, key, OWN_DEFAULT_KEY),
+    )
 
 
 def update(c, pid, fields):

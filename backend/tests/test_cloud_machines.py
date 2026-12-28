@@ -619,6 +619,61 @@ def test_a_refused_list_leaves_one_event_per_change_and_cloud_being_off_leaves_n
     assert len(events()) == 1
 
 
+def test_a_list_takes_the_writer_only_for_what_it_changes(cloud, monkeypatch):
+    enrolled(cloud)
+    adopt(cloud, "finance")
+    with cloud.store.transaction() as c:  # one that failed, listed so for good
+        CM.save(c, "finance", machine_id="m-finance", state="starting", size="large")
+    cloud.hq.machines["m-finance"] = {**cloud.hq.machines["m1"], "id": "m-finance", "key": "finance", "state": "failed"}
+    writes, real = [], cloud.store.transaction
+    monkeypatch.setattr(cloud.store, "transaction", lambda *a, **k: writes.append(1) or real(*a, **k))
+
+    def sync():
+        """How many writes HQ's list took, a minute on."""
+        writes.clear()
+        cloud.at[0] += 60
+        listed = cloud.manager.sync(cloud.hq, cloud.at[0])
+        assert cloud.manager.inventory["ops"]["id"] == "m1" and cloud.manager.inventory_at == cloud.at[0]
+        assert listed["machines"]
+        return len(writes)
+
+    def changed(**fields):
+        with real() as c:
+            CM.save(c, "ops", **fields)
+
+    assert sync() == 1 and cloud.row("finance")["enroll_fails"] == 1
+    assert sync() == 0 and sync() == 0
+    for told in ({"state": "stopped"}, {"cost_month_usd": 1.5}, {"last_error": "boat_error"}, {"starts_month": 9}):
+        cloud.hq.machines["m1"].update(told)
+        assert sync() == 1
+        assert {k: cloud.row()[k] for k in told} == told
+        assert sync() == 0
+    changed(create_asked_at=cloud.at[0])
+    assert sync() == 1 and cloud.row()["create_asked_at"] is None
+    changed(problem="hq:boat_error", problem_at=H.now(), failures=0)
+    assert sync() == 1 and cloud.row()["problem"] == ""
+    cloud.hq.caps = {"machines": 11}
+    assert sync() == 1
+    with cloud.store.read() as c:
+        assert CM.listed_caps(c) == {"machines": 11}
+    assert sync() == 0
+    offered = []
+    monkeypatch.setattr(cloud.manager, "on_offered", lambda c: offered.append(len(writes)))
+    with real() as c:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.SIZES_KEY,))
+    assert sync() == 1 and offered == [1], "placed once, in the write"
+    with real() as c:
+        CM.intend_delete(c, CM.row(c, "ops"))
+        c.execute("UPDATE cloud_machine_deletions SET next_try_at=?", (cloud.at[0] + 9999,))
+    cloud.hq.machines["m1"]["pending"] = "delete"
+    assert sync() == 0
+    cloud.hq.machines["m1"].update(state="deleted", pending=None)
+    assert sync() == 1 and cloud.row()["state"] == "deleted"
+    with cloud.store.read() as c:
+        assert not c.execute("SELECT 1 FROM cloud_machine_deletions").fetchone()
+    assert sync() == 0
+
+
 def test_a_machine_hq_marked_failed_is_made_again_not_started(cloud):
     adopt(cloud)
     work(cloud)

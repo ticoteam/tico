@@ -38,6 +38,8 @@ def test_backfill_only_shared_machines_and_bots(api):
                 ("_shared:3", "shared", revoked),
             ],
         )
+        for table in ("bot_pools", "compute_pool_members", "cloud_machine_pools", "compute_pools"):
+            c.execute(f"DELETE FROM {table}")  # as before the migration: Bases with no Pool
         migration.up(c)
         migration.up(c)
         assert {r[0] for r in c.execute("SELECT bot FROM cloud_machine_pools WHERE pool_id='default'")} == {
@@ -305,3 +307,57 @@ def test_revoked_byo_and_replaced_base_drain_and_delete_row(cloud):
     balance(cloud)
     assert where(api, "cpo") == peer["runner_id"] and rows() == {peer["runner_id"]: 0}
     assert cloud.hq.calls == before and cloud.row(CM.SHARED)["runner_id"] == fresh["runner_id"]
+
+
+def pools_of(c):
+    return [tuple(r) for r in c.execute("SELECT id,tico_machines_mode,tico_machines_count FROM compute_pools")]
+
+
+def test_the_shared_base_brings_the_default_pool_and_only_work_rents_its_machine(cloud):
+    with cloud.store.read() as c:
+        assert pools_of(c) == []
+    with cloud.store.transaction() as c:
+        for _ in range(2):
+            CM.ensure_shared(c)
+        assert pools_of(c) == [("default", "auto", 1)]
+        assert [tuple(r) for r in c.execute("SELECT * FROM cloud_machine_pools")] == [(CM.SHARED, "default")]
+    for _ in range(3):
+        cloud.tick(3600)
+    assert cloud.hq.actions() == [], "no company pays for a machine it has no work for"
+    adopt(cloud, "ops", "shared")
+    work(cloud)
+    computer = enroll_made(cloud, CM.SHARED)
+    pool = get(cloud.api, "pools/default")
+    assert pool["bots"] == ["ops"] and [m["runner_id"] for m in pool["members"]] == [computer["runner_id"]]
+    assert where(cloud.api) == computer["runner_id"]
+
+
+def test_a_shared_base_from_before_pools_gets_its_pool_at_the_next_look(cloud):
+    computers = {key: base_computer(cloud, key, 60, hq=True) for key in (CM.SHARED, "_shared:2")}
+    adopt(cloud, "ops", "shared")
+    with cloud.store.transaction() as c:
+        c.execute(
+            "INSERT INTO assignments VALUES('ops',?,1,?,'human:ana')", (computers[CM.SHARED]["runner_id"], H.now())
+        )
+        for table in ("bot_pools", "compute_pool_members", "cloud_machine_pools", "compute_pools"):
+            c.execute(f"DELETE FROM {table}")
+        CM.set_bases(c, 2)
+    cloud.tick(61)
+    pool = get(cloud.api, "pools/default")
+    assert (pool["tico_machines_count"], pool["bots"]) == (2, ["ops"])
+    assert {m["runner_id"] for m in pool["members"]} == {r["runner_id"] for r in computers.values()}
+    assert "delete" not in cloud.hq.actions()
+
+
+def test_a_self_hosted_server_with_no_shared_base_has_no_pool_until_one_is_made(api):
+    manager, store = api.app.state.cloud_machines, api.app.state.store
+    runner(api, label="Studio")
+    for _ in range(2):
+        manager.looked.clear()
+        manager.tick()
+    with store.read() as c:
+        assert not CM.rows(c) and pools_of(c) == []
+    pool(api, "Dev")
+    with store.transaction() as c:
+        CM.ensure_shared(c)
+        assert [r[1:] for r in pools_of(c)] == [("off", 0)], "a company with a Pool keeps the ones it has"

@@ -233,6 +233,41 @@ def test_a_job_waits_a_day_from_when_it_was_queued_and_an_ended_one_is_dropped_a
     get(api, "compute/jobs/" + late["id"], expected=404)
 
 
+def test_a_look_takes_the_writer_only_when_a_job_moves_on(api, monkeypatch):
+    (only,) = pool(api, "only")
+    store = api.app.state.store
+    keeper = CJ.Upkeep(store, api.app.state.execution)
+    keeper.since -= CJ.GONE_SECONDS
+    writes, real = [], store.transaction
+    monkeypatch.setattr(store, "transaction", lambda *a, **k: writes.append(1) or real(*a, **k))
+
+    def looked():
+        writes.clear()
+        keeper.one_pass()
+        return len(writes)
+
+    assert looked() == 0
+    running, waiting = ask(api, memory_gb=6), ask(api, memory_gb=6)
+    held = [ask(api, memory_gb=6, token="ben-test") for _ in range(2)]
+    assert (running["state"], waiting["state"], {j["state"] for j in held}) == ("running", "queued", {"queued"})
+    looked()
+    assert looked() == 0 and looked() == 0, "a job that runs well, and others whose reason is said"
+    report(api, only, running, 200)
+    assert looked() == 0
+    change(api, running, state="done", ended_at=H.now())
+    assert looked() == 1 and ended(api, waiting)[0] == "running"
+    long_ago = H.shift(H.now(), seconds=-CJ.QUEUE_HOURS * 3600 - 60)
+    change(api, held[0], queued_at=long_ago)
+    assert looked() == 1 and ended(api, held[0])[0] == "failed"
+    change(api, held[0], ended_at=H.shift(H.now(), seconds=-CJ.KEEP_DAYS * 86400 - 60))
+    assert looked() == 1 and looked() == 0
+    get(api, "compute/jobs/" + held[0]["id"], expected=404)
+    unheard(api, only)
+    assert looked() == 1 and ended(api, waiting)[0] == "queued"
+    looked()
+    assert looked() == 0
+
+
 def test_a_late_reading_still_counts_and_none_is_named(api):
     late, silent = pool(api, "late", "silent")
     with api.app.state.store.transaction() as c:

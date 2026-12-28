@@ -1683,7 +1683,7 @@ def test_a_removed_base_lets_a_bot_with_an_idle_task_checkout_go_once_its_comput
     """A full Base keeps a bot with a task worktree on its computer; a Base being emptied lets it go. Its computer
     saves and removes the checkout (left behind), the bot's new computer sets it up again, and only then is the old
     machine deleted."""
-    from backend import cloud_machines_bases, worktrees as W
+    from backend import pool_scheduler, worktrees as W
     from backend.models import WorktreeStatus
 
     post(cloud.api, "cloud-machines/shared", {"bases": 2})
@@ -1700,8 +1700,9 @@ def test_a_removed_base_lets_a_bot_with_an_idle_task_checkout_go_once_its_comput
             (link, task["id"], H.now(), two["runner_id"], json.dumps({"owner": "bot:ops", "checkout_state": "ready"})),
         )
         c.execute("UPDATE jobs SET state='canceled'")  # idle: no turn of the task waits
-        assert cloud_machines_bases.movable(c, "_shared:2") == []  # rebalance's rule: it stays put
-        assert cloud_machines_bases.movable(c, "_shared:2", worktrees=False) == ["ops"]
+        full = pool_scheduler.fleet(c, "default", cloud.at[0])["_shared:2"]
+        assert not pool_scheduler.movable(c, full, "low_disk", cloud.at[0])
+        assert [r["bot"] for r in pool_scheduler.movable(c, full, "drain", cloud.at[0])] == ["ops"]
     post(cloud.api, "cloud-machines/shared", {"bases": 1})
     balance(cloud)
     assert bases_of(cloud, "ops") == {"ops": CM.SHARED}

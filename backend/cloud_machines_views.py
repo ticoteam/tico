@@ -554,7 +554,7 @@ DRAIN_STUCK_AFTER = 3 * 3600  # a Base still being emptied this long after the c
 
 
 def draining_stuck(c: Any, runner_id: Any, change: Any):
-    """Whether a Base being emptied (`cloud_machines_bases.drain`) needs a look: DRAIN_STUCK_AFTER has passed since
+    """Whether a Base being emptied (`pool_scheduler.drain`) needs a look: DRAIN_STUCK_AFTER has passed since
     the count's last change, or its computer has used up the fast retries of a moved bot's checkout it cannot save
     (worktrees CLEANUP_TRIES)."""
     from .cloud_machines_bases import left_behind_checkouts

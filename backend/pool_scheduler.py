@@ -549,10 +549,6 @@ def drain(c, execution, m, targets, at, cloud, release=False):
     return True
 
 
-def configured(c):
-    return bool(c.execute("SELECT 1 FROM compute_pools").fetchone())
-
-
 def balance(c, execution, at, looks, cloud, drain_only=False):
     """With no executor, preview in a read snapshot so idle ticks never open a write."""
     any_changed = False
