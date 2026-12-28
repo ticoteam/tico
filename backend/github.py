@@ -915,6 +915,7 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
                 detail.pop(SUITE_RUNS, None)
                 detail.pop(SUITE_WORKFLOWS, None)
                 detail.pop(REPLACING_JOBS, None)
+                detail.pop(JOB_SUITES, None)
                 detail.pop(DROPPED_PENDING, None)
                 detail.pop("merge_gate", None)  # a new head was never queued: its gate is not the old head's
                 detail.pop("head_login", None)
@@ -1190,9 +1191,51 @@ def _set_jobs(detail, jobs):
         detail.pop(REPLACING_JOBS, None)
 
 
-def _settle_jobs(checks, jobs, suite_key):
+def _settle_jobs(detail, checks, jobs, suite_key):
     """A REPLACING suite ended: its jobs join the checks by name."""
-    checks.update(jobs.pop(suite_key, None) or {})
+    for name, state in (jobs.pop(suite_key, None) or {}).items():
+        _put_job(detail, checks, name, state, suite_key)
+
+
+# A link's `detail` key: {job key: suite key} for each stored job in a `HELD` state. Two workflows can each have a job of
+# one name, and only the suite tells whose result it is.
+JOB_SUITES = "job_suites"
+HELD = ("failing", "approval", "cancelled")
+
+
+def _held_key(suite_key, name):
+    """Where a job's result stays once another suite's job of the same name takes its plain key."""
+    return f"held:{suite_key or ''}/{name}"
+
+
+def _held_suite(key):
+    return key[5:].partition("/")[0] if key.startswith("held:") else None
+
+
+def _put_job(detail, checks, name, state, suite_key):
+    """Write one job's news. A `HELD` result of another suite's job of that name, or a cancelled one whose suite is not known,
+    moves to its own key (`_held_key`) and still counts: that suite's own job, the run that replaced it
+    (`_drop_replaced`) or a full read takes it out."""
+    from .item_sources.github import MERGE_OK
+
+    whose = detail.setdefault(JOB_SUITES, {})
+    before, suite = checks.get(name), whose.pop(name, None)
+    if before in HELD and (suite or before == "cancelled") and name != MERGE_OK:
+        checks[_held_key(suite, name)] = before
+    if suite_key:  # its own earlier result too, when that is the one just moved
+        checks.pop(_held_key(suite_key, name), None)
+    checks[name] = state
+    if suite_key and state in HELD:
+        whose[name] = suite_key
+
+
+def _set_job_suites(detail, whose):
+    """Keep whose job each stored `HELD` result is, for the checks the link still stores."""
+    kept = {name: suite for name, suite in whose.items() if detail["checks"].get(name) in HELD}
+    if kept:
+        detail[JOB_SUITES] = kept
+    else:
+        detail.pop(JOB_SUITES, None)
 
 
 def _status_key(context):
@@ -1205,7 +1248,7 @@ def _status_key(context):
 
 
 # What a key among a head's checks starts with when it is not a check run's name.
-KEY_KINDS = ("status:", "suite:", "workflow:", "job:", "old:")
+KEY_KINDS = ("status:", "suite:", "workflow:", "job:", "old:", "held:")
 
 
 def _job_key(name):
@@ -1285,6 +1328,9 @@ def _counted(checks, suite_runs=None):
             continue
         if v == REPLACING:
             v = "pending"
+        run = _held_suite(k)
+        if run and checks.get(run) == "cancelled" and split(run)[0] != RUNS.ACTIONS and superseded(run):
+            continue
         if v == "cancelled" and k.startswith("suite:") and superseded(k):
             if split(k)[0] != RUNS.ACTIONS:
                 continue
@@ -1303,8 +1349,8 @@ def _workflow_key(run):
 
 def _drop_replaced(detail, checks, suite_runs, run):
     """Note which workflow the finished `run` is of, and take out of `checks` each cancelled suite with a newer one of
-    the same workflow whose jobs were seen, with the cancelled jobs no other red suite has and, when `run` is that
-    suite's own, late news, its `workflow:` entry."""
+    the same workflow whose jobs were seen, with its held jobs (`_held_key`), its cancelled jobs that no other red suite
+    has and, when `run` is that suite's own, late news, its `workflow:` entry."""
     group = RUNS.group_of(run)
     if not group:
         return
@@ -1321,9 +1367,12 @@ def _drop_replaced(detail, checks, suite_runs, run):
             for other, seen in suite_runs.items():
                 if checks.get(other) in RUNS.RED:
                     names -= set(seen)
+            whose = detail.get(JOB_SUITES) or {}
             for name in names:
-                if checks.get(name) == "cancelled":
+                if checks.get(name) == "cancelled" and whose.get(name, key) == key:
                     del checks[name]
+            for held in [k for k in checks if _held_suite(k) == key]:
+                del checks[held]
 
 
 def _missing_required(checks, required):
@@ -1479,26 +1528,27 @@ CHECKS_KEPT = 100
 
 def _kept(checks, suite_runs=None, required=()):
     """What a link stores of a head's checks: at most CHECKS_KEPT keys, a replacing run still going (`REPLACING`) and
-    every failing one first, then one waiting for approval, pending, cancelled, then a passed one that the base branch
-    requires (`_required`), then the most recently added. A later webhook reads the stored copy back, so keeping the
-    checks that decide the state keeps `_overall` of the copy equal to the head's own state, even when an early failure
-    or a running check is among the older keys. That holds only while at most CHECKS_KEPT of a head's checks have not
+    every failing one first, then one waiting for approval, pending, cancelled, then the most recently added; and beside
+    those, each one that the base branch requires (`_required`), however many others have not passed. A later
+    webhook reads the stored copy back, so keeping the checks that decide the state keeps `_overall` of the copy equal to
+    the head's own state, even when an early failure or a running check is among the older keys. That holds only while at most CHECKS_KEPT of a head's checks have not
     passed: past that some are left out, and `_dropped` notes the worst. A cancelled suite that a newer one superseded
     (`_counted`) goes first: the newer one can be left out too, and the cancelled one would then count again."""
     if len(checks) <= CHECKS_KEPT:
         return dict(checks)
     counted = _counted(checks, suite_runs)
-    keys = [k for k, state in checks.items() if state != "cancelled" or k in counted]
+    keys = [k for k, state in checks.items() if k in counted or state != "cancelled" and not _held_suite(k)]
     # What an older link held (`_own_keys`) stays whatever else arrives: a full read alone takes it out.
     chosen = {k for k in keys if k.startswith("old:")}
     # Left out, a required check would read as one that never ran (`_missing_required`).
     needed = {key for name in required or () for key in (_job_key(name), _status_key(name))}
-    for want in (REPLACING, "failing", "approval", "pending", "cancelled", "required", None):
+    for want in (REPLACING, "failing", "approval", "pending", "cancelled", None):
         for k in reversed(keys):
             if len(chosen) >= CHECKS_KEPT:
                 break
-            if want is None or checks[k] == want or want == "required" and k in needed and checks[k] == "passing":
+            if want is None or checks[k] == want:
                 chosen.add(k)
+    chosen |= needed & set(keys)
     return {k: checks[k] for k in keys if k in chosen}
 
 
@@ -1575,7 +1625,7 @@ def _finish(c, task, link, detail, full, checks):
     counted = _counted(checks, detail.get(SUITE_RUNS))
 
     def shown(key):
-        key = key.removeprefix("old:")
+        key = key.partition("/")[2] if key.startswith("held:") else key.removeprefix("old:")
         if key.startswith("suite:"):
             return key[6:].split("#")[0]
         return key.removeprefix("job:" if key.startswith("job:") else "status:")
@@ -1608,13 +1658,14 @@ def _finish(c, task, link, detail, full, checks):
 
 
 class ReadChecks(dict):
-    """`read_checks`' answer: {check key: state}, and `suite_runs` ({suite key: its check runs' names}, `SUITE_RUNS`)
-    and `jobs` (`REPLACING_JOBS`)."""
+    """`read_checks`' answer: {check key: state}, and `suite_runs` ({suite key: its check runs' names}, `SUITE_RUNS`),
+    `jobs` (`REPLACING_JOBS`) and `job_suites` (`JOB_SUITES`)."""
 
-    def __init__(self, checks, suite_runs, jobs):
+    def __init__(self, checks, suite_runs, jobs, job_suites=None):
         super().__init__(checks)
         self.suite_runs = suite_runs
         self.jobs = jobs
+        self.job_suites = job_suites or {}
 
 
 # A check suite GitHub queued for a head that has had no check run for this long never started: an installed App (a
@@ -1763,22 +1814,25 @@ def read_checks(service, headers, repo, head):
         checks[_suite_key(suite, suite)] = _check_state(suite.get("conclusion") or suite.get("status") or "pending")
     for run in going:  # before its first job too, however long it has been queued
         checks[f"suite:{RUNS.ACTIONS}#{run['suite']}"] = REPLACING
-    suite_runs, jobs = {}, {}
+    suite_runs, jobs, whose = {}, {}, {}
     for run in sorted(runs, key=lambda r: int(r.get("id") or 0)):  # listed newest first; the newest of a name stays
         name = _job_key(run.get("name"))
         state = _check_state(run.get("conclusion") or run.get("status") or "pending")
         suite_id = (run.get("check_suite") or {}).get("id")
-        if suite_id and checks.get(key := _suite_key(run["check_suite"], run)) == REPLACING and state != "approval":
+        key = _suite_key(run["check_suite"], run) if suite_id else None
+        if key and checks.get(key) == REPLACING and state != "approval":
             _hold_job(jobs, key, name, state)
         else:
             checks[name] = state
-        if suite_id and states.get(suite_id) != "cancelled":  # a name would leave it in doubt (`_counted`)
-            _add_suite_run(suite_runs, _suite_key(run["check_suite"], run), name, state)
+            if key:
+                whose[name] = key
+        if key and states.get(suite_id) != "cancelled":  # a name would leave it in doubt (`_counted`)
+            _add_suite_run(suite_runs, key, name, state)
     for status in statuses:
         checks[_status_key(status.get("context"))] = _check_state(
             status.get("state") or "pending", status.get("description")
         )
-    return ReadChecks(checks, suite_runs, jobs) if checks else None
+    return ReadChecks(checks, suite_runs, jobs, whose) if checks else None
 
 
 def _fresh_checks(service, repo, head):
@@ -1875,6 +1929,7 @@ def apply_checks(c, link_id, head, checks, since=None):
     else:
         suite_runs = detail.get(SUITE_RUNS) or {}
     jobs = getattr(checks, "jobs", detail.get(REPLACING_JOBS) or {})
+    whose = getattr(checks, "job_suites", detail.get(JOB_SUITES) or {})
     required = _required(c, link)
     state, kept = _overall(checks, suite_runs, required), _kept(checks, suite_runs, required)
     dropped, dropped_pending = _dropped(checks, kept, suite_runs), _dropped_pending(checks, kept, suite_runs)
@@ -1895,12 +1950,14 @@ def apply_checks(c, link_id, head, checks, since=None):
         and bool(detail.get(DROPPED_PENDING)) == dropped_pending
         and (detail.get(SUITE_RUNS) or {}) == suite_runs
         and (detail.get(REPLACING_JOBS) or {}) == jobs
+        and (detail.get(JOB_SUITES) or {}) == {k: v for k, v in whose.items() if kept.get(k) in HELD}
         and detail.get("merge_gate") == _merge_gate(checks)
         and (detail.get(OWN_KEYS) or not full)
         and not held
     ):
         return state
     detail["checks"] = kept
+    _set_job_suites(detail, whose)
     if full:
         detail[OWN_KEYS] = True
     detail["merge_gate"] = _merge_gate(checks)
@@ -2034,16 +2091,19 @@ def pr_signal(c, event, payload):
             # Approval is unfinished too: approved and then green is a finish like pending then green.
             left_pending = checks.get(name) in ("pending", "approval") and state not in ("pending", "approval")
             own = (signal.get("check_suite") or {}) if event == "check_run" else {}
+            own_key = _suite_key(own, signal) if own.get("id") else None
             jobs = detail.get(REPLACING_JOBS) or {}
-            if own.get("id") and checks.get(_suite_key(own, signal)) == REPLACING and state != "approval":
-                _hold_job(jobs, _suite_key(own, signal), name, state)
-                if checks.get(name) == "approval":
+            if own_key and checks.get(own_key) == REPLACING and state != "approval":
+                _hold_job(jobs, own_key, name, state)
+                if checks.get(name) == "approval" and (detail.get(JOB_SUITES) or {}).get(name) == own_key:
                     del checks[name]  # approved: the job goes on
+            elif event == "check_run":
+                _put_job(detail, checks, name, state, own_key)
             elif checks.get(name) != REPLACING:
                 checks[name] = state
             elif state != "pending":
                 checks[name] = state
-                _settle_jobs(checks, jobs, name)
+                _settle_jobs(detail, checks, jobs, name)
             if (
                 own
                 and own.get("status") != "completed"
@@ -2069,6 +2129,7 @@ def pr_signal(c, event, payload):
             dropped = _worst(detail.get("checks_dropped"), _dropped(checks, kept, suite_runs))
             pending = bool(detail.get(DROPPED_PENDING)) or _dropped_pending(checks, kept, suite_runs)
             detail["checks"] = kept
+            _set_job_suites(detail, detail.get(JOB_SUITES) or {})
             detail["merge_gate"] = _merge_gate(checks)
             _set_jobs(detail, jobs)
             _set_dropped(detail, dropped, pending)

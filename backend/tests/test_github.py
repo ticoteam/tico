@@ -973,7 +973,7 @@ def test_an_older_link_keeps_what_has_not_passed_until_a_read_settles_whose_it_i
         refresh(answer)
         assert (link()['checks'], said_passed()) == (waits, [])
     now = {key_of[kind](name): waits, key_of[other[0]](other[1]): 'passing', SUITE_2: 'passing', 'docs': 'passing'}
-    refresh(lambda *_: G.ReadChecks(now, {}, {}))
+    refresh(lambda *_: G.ReadChecks(now, {}, {}, {key_of[kind](name): SUITE_2} if kind == 'job' else {}))
     assert (link()['checks'], json.loads(link()['detail'])['checks'], said_passed()) == (waits, now, [])
     passes(kind, name)
     assert link()['checks'] == 'passing'
@@ -1016,10 +1016,11 @@ def full_link(api, monkeypatch):
     hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}, base={'ref': 'main', 'sha': 'b' * 40}))
     link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
 
-    finishes, queue = [], G.queue_checks_done
+    finishes, items, queue = [], [], G.queue_checks_done
 
     def queued(c, task, head, result, item, armed):
         finishes.append(result)
+        items.append(item)
         queue(c, task, head, result, item, armed)
 
     monkeypatch.setattr(G, 'queue_checks_done', queued)
@@ -1029,9 +1030,23 @@ def full_link(api, monkeypatch):
         with api.app.state.store.transaction() as c:
             GS.save_and_settle(c, 'ticoteam/tico', 412, rules, GS.version_now())
 
-    def read(checks, suite_runs=None):
+    def read(checks, suite_runs=None, suite=2):  # `suite`: the one a read found the jobs that have not passed in
+        whose = {k: f'suite:github-actions#{suite}' for k, v in checks.items() if v in G.HELD}
         with api.app.state.store.transaction() as c:
-            G.apply_checks(c, link_id, 'a' * 40, G.ReadChecks(checks, suite_runs or {}, {}))
+            G.apply_checks(c, link_id, 'a' * 40, G.ReadChecks(checks, suite_runs or {}, {}, whose))
+
+    def refresh(answer):
+        """The background read, with `answer` for what GitHub gives it."""
+        monkeypatch.setattr(G, '_fresh_checks', answer)
+        store = api.app.state.store
+        with store.transaction() as c:
+            c.execute(
+                'INSERT OR IGNORE INTO repositories(id,full_name,enabled,reachable) VALUES(?,?,1,1)',
+                ('r', 'ticoteam/tico'),
+            )
+            c.execute('UPDATE task_links SET updated_at=? WHERE id=?', (H.shift(H.now(), hours=-1), link_id))
+        G._pending_reads.clear()
+        G.refresh_pending_checks(SimpleNamespace(store=store, row=lambda c: {'org': 'ticoteam'}))
 
     def detail(**changed):
         with api.app.state.store.transaction() as c:
@@ -1043,7 +1058,9 @@ def full_link(api, monkeypatch):
         said = [line.split(': ', 1)[1].split()[0].strip(',') for line in _burst(api, task['id'])]
         return get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks'], said
 
-    return SimpleNamespace(read=read, detail=detail, seen=seen, require=require, finishes=finishes)
+    return SimpleNamespace(
+        read=read, detail=detail, seen=seen, require=require, finishes=finishes, items=items, refresh=refresh
+    )
 
 
 MANY = {f'job {n}': 'passing' for n in range(G.CHECKS_KEPT)}
@@ -1072,7 +1089,7 @@ def test_a_cancelled_check_s_own_pass_finishes_a_head_whose_required_check_did_n
         _run(api, 'lint', 2, 'completed', 'success', suite_status='completed')
         assert (full_link.seen(), full_link.finishes) == (('passing', ['passed']), ['cancelled', 'pass'])
     stored = full_link.detail()['checks']
-    assert (len(stored), stored['docs']) == (G.CHECKS_KEPT, 'passing')
+    assert (len(stored), stored['docs']) == (G.CHECKS_KEPT + 1, 'passing')  # kept beside the others
     for checks in (stored, {'lint': 'passing', 'docs': 'passing', **MANY}):
         full_link.read(checks)
         assert (full_link.seen()[0], full_link.finishes) == ('passing', ['cancelled', 'pass'])
@@ -1129,6 +1146,156 @@ def test_a_superseded_cancelled_suite_does_not_hold_a_link_that_stores_a_part_of
     _workflow(api, 3, 'success', name='docs')
     assert full_link.seen() == ('passing', ['passed'])
     assert 'checks_dropped' not in full_link.detail()
+
+
+def _passes(api, name, suite):
+    _run(api, name, suite, 'completed', 'success', suite_status='completed')
+
+
+@pytest.mark.parametrize('docs', ['passing', 'skipped', None])
+def test_a_required_pass_is_kept_beside_as_many_unresolved_checks_as_a_link_stores(api, full_link, docs):
+    """99 jobs still going and a cancelled one fill the stored copy. The required check that had passed stays too, so
+    their own passes finish the head once with no other read; one that never ran, or was skipped, still holds it."""
+    full_link.require('docs')
+    going = dict.fromkeys(list(MANY)[1:], 'pending')
+    full_link.read({**({'docs': docs} if docs else {}), 'lint': 'cancelled', **going})
+    assert full_link.seen() == ('pending', [])
+    for name in going:
+        _passes(api, name, 2)
+    assert (full_link.seen()[0], full_link.finishes) == ('cancelled', ['cancelled'])
+    for _ in range(2):
+        _passes(api, 'lint', 2)
+        said = ('passing', ['cancelled', 'pass']) if docs == 'passing' else ('pending', ['cancelled'])
+        assert (full_link.seen()[0], full_link.finishes) == said
+
+
+def test_a_cancelled_check_beyond_a_full_link_is_not_hidden_by_a_kept_required_pass(api, full_link):
+    full_link.require('docs')
+    full_link.read({'docs': 'passing', 'lint': 'cancelled', **dict.fromkeys(MANY, 'pending')})
+    for name in MANY:
+        _passes(api, name, 2)
+    _passes(api, 'lint', 2)
+    assert (full_link.detail()['checks']['docs'], full_link.seen()[0], full_link.finishes) == (
+        'passing',
+        'cancelled',
+        [],
+    )
+    full_link.read({'docs': 'passing', 'lint': 'passing', **MANY})
+    assert (full_link.seen()[0], full_link.finishes) == ('passing', ['pass'])
+
+
+def _refused(*_):
+    raise G.GitHubRefused('GitHub answered HTTP 502')
+
+
+@pytest.mark.parametrize('result', ['cancelled', 'failure'])
+@pytest.mark.parametrize('by_read', [False, True], ids=['its own pass', 'a full read'])
+def test_another_workflow_s_job_of_the_same_name_never_clears_a_cancelled_one(api, full_link, result, by_read):
+    """Workflows A (suite 1) and B (suite 2) each have a job `lint`. B's pass, delivered again or after A's result is
+    delivered again, does not answer for A's; A's own pass or a full read does, and the head then passes once."""
+    full_link.require('lint', 'docs')
+    _passes(api, 'docs', 3)
+    red = 'failing' if result == 'failure' else 'cancelled'
+    for _ in range(2):
+        _run(api, 'lint', 1, 'completed', result, suite_status='completed')
+        for _ in range(2):
+            _passes(api, 'lint', 2)
+            assert (full_link.seen()[0], full_link.finishes) == (red, [])
+    for answer in (_refused, lambda *_: None):
+        full_link.refresh(answer)
+        assert (full_link.seen()[0], full_link.finishes) == (red, [])
+    if by_read:
+        full_link.refresh(lambda *_: G.ReadChecks({'lint': 'passing', 'docs': 'passing'}, {}, {}))
+    for _ in range(2):
+        _passes(api, 'lint', 1)
+        _passes(api, 'lint', 2)
+    assert full_link.seen()[0] == 'passing'
+    # A failed job's pass alone tells no one: its suite's end does.
+    assert full_link.finishes == (['pass'] if by_read or result == 'cancelled' else [])
+
+
+def test_a_cancelled_job_cleared_does_not_hide_another_workflow_s_failure_of_that_name(api, full_link):
+    _run(api, 'lint', 2, 'completed', 'failure', suite_status='completed')
+    _run(api, 'lint', 1, 'completed', 'cancelled', suite_status='completed')
+    _passes(api, 'lint', 1)
+    assert (full_link.seen()[0], full_link.finishes) == ('failing', [])
+
+
+def test_a_cancelled_job_held_beside_another_of_its_name_is_told_by_that_name(api, full_link):
+    _run(api, 'lint', 1, 'completed', 'cancelled', suite_status='completed')
+    _passes(api, 'lint', 2)
+    _suite(api, 'github-actions', 'completed', 'success', id=2)
+    assert [': cancelled, not failed (lint); ' in item for item in full_link.items] == [True]
+
+
+def test_a_cancelled_job_whose_workflow_is_not_known_waits_for_a_full_read(api, full_link):
+    full_link.read({'lint': 'cancelled', 'docs': 'passing'})
+    full_link.detail(job_suites={})
+    for suite in (1, 2):
+        _passes(api, 'lint', suite)
+        assert (full_link.seen(), full_link.finishes) == (('cancelled', ['cancelled']), ['cancelled'])
+    full_link.refresh(lambda *_: G.ReadChecks({'lint': 'passing', 'docs': 'passing'}, {}, {}))
+    assert (full_link.seen()[0], full_link.finishes) == ('passing', ['cancelled', 'pass'])
+
+
+def test_a_replacing_run_that_ends_leaves_another_workflow_s_cancelled_job_of_that_name(api, full_link):
+    full_link.read({'lint': 'cancelled', 'docs': 'passing', SUITE_2: G.REPLACING}, suite=1)
+    _passes(api, 'lint', 2)
+    _suite(api, 'github-actions', 'completed', 'success', id=2)
+    assert full_link.seen()[0] == 'cancelled'
+    _passes(api, 'lint', 1)
+    assert (full_link.seen()[0], full_link.finishes) == ('passing', ['cancelled', 'pass'])
+
+
+def test_a_replacing_run_s_job_leaves_another_workflow_s_approval_of_that_name(api, full_link):
+    for suite, seen in [(1, 'approval'), (2, 'pending')]:  # 2: its own job, approved, goes on
+        full_link.read({'lint': 'approval', 'docs': 'passing', SUITE_2: G.REPLACING}, suite=suite)
+        _run(api, 'lint', 2, 'in_progress')
+        assert full_link.seen()[0] == seen
+
+
+def test_a_read_that_only_tells_whose_a_cancelled_job_is_lets_its_own_pass_clear_it(api, full_link):
+    checks = {'lint': 'cancelled', 'docs': 'passing'}
+    full_link.read(checks)
+    full_link.detail(job_suites={})
+    full_link.read(checks)
+    _passes(api, 'lint', 2)
+    assert (full_link.seen()[0], full_link.finishes) == ('passing', ['cancelled', 'pass'])
+    full_link.read(checks)
+    hook(api, 'pull_request', pr_event('synchronize', head={'sha': 'b' * 40}))
+    assert G.JOB_SUITES not in full_link.detail()
+
+
+def test_a_replaced_run_leaves_another_workflow_s_cancelled_job_of_that_name(api, full_link):
+    """Runs 1 and 2 are of one workflow and run 3 of another; only run 1's cancelled `lint` goes with run 1."""
+    for suite in (1, 3):
+        _run(api, 'lint', suite, 'completed', 'cancelled', suite_status='completed')
+    _passes(api, 'test', 2)
+    _suite(api, 'github-actions', 'completed', 'cancelled', id=1)
+    _suite(api, 'github-actions', 'completed', 'success', id=2)
+    _workflow(api, 1, 'cancelled')
+    _workflow(api, 2, 'success')
+    assert full_link.seen()[0] == 'cancelled'
+    _passes(api, 'lint', 3)
+    assert (full_link.seen()[0], full_link.finishes[-1]) == ('passing', 'pass')
+
+
+def test_another_app_s_newer_run_still_answers_for_its_cancelled_one(api, full_link):
+    """A service other than GitHub Actions: its newer suite with the same job replaces the cancelled one."""
+    checks = {'suite:circleci#1': 'cancelled', 'suite:circleci#2': 'passing', 'test': 'passing'}
+    held = {**checks, G._held_key('suite:circleci#1', 'test'): 'cancelled'}
+    names = {key: ['test'] for key in checks if key != 'test'}
+    assert G._overall(held, names) == 'passing'
+    for state in ('cancelled', 'failing'):
+        assert G._overall(G._kept({**dict.fromkeys(held, state), **checks, **MANY}, names)) == 'passing'
+    assert G._overall(held) == 'cancelled'
+
+
+def test_tico_s_own_gate_is_never_held_as_a_check(api, full_link):
+    _passes(api, 'docs', 2)
+    _merge_ok(api, 'failure', suite=8)
+    _merge_ok(api, 'success', suite=9)
+    assert full_link.seen()[0] == 'passing'
 
 
 def test_an_older_link_s_cancelled_check_outlasts_more_news_than_a_link_stores():
@@ -1212,6 +1379,7 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Re-read CI', 'body': 'x', 'links': [PR]})
     hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
     link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+    assert read(2).job_suites == {'test': SUITE_2}
     with api.app.state.store.transaction() as c:
         assert G.apply_checks(c, link_id, 'a' * 40, read(2)) == 'cancelled'  # another workflow: CI never ran
         assert G.apply_checks(c, link_id, 'a' * 40, read(1)) == 'passing'  # CI re-run in a newer suite
