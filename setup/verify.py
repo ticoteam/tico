@@ -24,6 +24,7 @@ class Check:
     ok: bool
     detail: str
     hint: str = ""
+    checked: bool = True  # False: nothing could say yet, which is neither fine nor a failure
 
 
 def check_dns(domain: str, records, resolvers) -> Check:
@@ -54,7 +55,7 @@ def check_tls(domain: str, connect: Callable | None = None) -> Check:
     except ssl.SSLCertVerificationError as e:
         return Check("HTTPS certificate", False, f"certificate is not valid: {e.verify_message}", hint_cert)
     except ssl.SSLError as e:  # "tlsv1 alert internal error": Caddy is up but has no certificate yet
-        return Check("HTTPS certificate", False, f"TLS handshake failed ({getattr(e, "reason", None) or e})", hint_cert)
+        return Check("HTTPS certificate", False, f"TLS handshake failed ({getattr(e, 'reason', None) or e})", hint_cert)
     except OSError as e:
         return Check(
             "HTTPS certificate",
@@ -220,8 +221,8 @@ def check_signin(domain: str, provider: str, client_id: str, get=_get, issuer: s
     return Check("Sign-in redirect", True, f"redirects to {u.hostname} with redirect_uri {want_uri}")
 
 
-def check_service(r: Shell, service: str, label: str) -> Check:
-    d = contract.REMOTE_DIR
+def check_service(r: Shell, service: str, label: str, folder: str = "") -> Check:
+    d = shlex.quote(folder or contract.REMOTE_DIR)
     svc = shlex.quote(service)
     res = r.run(
         f"cd {d} && (docker compose ps --format json {svc} 2>/dev/null || sudo -n docker compose ps --format json {svc})"
@@ -236,6 +237,8 @@ def check_service(r: Shell, service: str, label: str) -> Check:
     if rows and all(x.get("State") == "running" and x.get("Health", "healthy") in ("healthy", "") for x in rows):
         return Check(label, True, "running" + (", healthy" if rows[0].get("Health") == "healthy" else ""))
     state = rows[0].get("State", "not found") if rows else "not found"
+    if state == "running" and (health := rows[0].get("Health")):
+        state = f"running, but its health is {health}"
     return Check(
         label,
         False,
@@ -322,11 +325,17 @@ def check_runner_container(r: Shell, label: str = "") -> Check:
     return Check("Runner container", True, status)
 
 
-def _when(value):
+def when(value):
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def is_online(computer: dict, now: datetime) -> bool:
+    """Whether the server heard from this computer recently enough (contract.ONLINE_SECONDS)."""
+    seen = when(computer.get("last_seen_at"))
+    return bool(seen and (now - seen).total_seconds() <= contract.ONLINE_SECONDS)
 
 
 def check_computer_online(url: str, token: str, label: str, get=None) -> Check | None:
@@ -357,10 +366,8 @@ def check_computer_online(url: str, token: str, label: str, get=None) -> Check |
             f"no computer labelled {label!r} yet",
             "Give it a minute after the container starts, then run `python3 -m setup doctor --runner`.",
         )
-    now = _when(body.get("server_time")) or datetime.now(timezone.utc)
-    online = any(
-        (seen := _when(x.get("last_seen_at"))) and (now - seen).total_seconds() <= contract.ONLINE_SECONDS for x in mine
-    )
+    now = when(body.get("server_time")) or datetime.now(timezone.utc)
+    online = any(is_online(x, now) for x in mine)
     return Check(
         "Computer in Tico",
         online,

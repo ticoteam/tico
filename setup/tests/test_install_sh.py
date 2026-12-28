@@ -24,6 +24,8 @@ sys_path = str(SCRIPTS)
 
 
 FAKE_WIZARD = '''import os, pathlib, sys
+if "--help" in sys.argv:
+    sys.exit(0)
 d = pathlib.Path(os.environ["TICO_INSTALL_DIR"])
 with (d / "wizard-args.txt").open("a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
@@ -50,6 +52,7 @@ def rel(tmp_path_factory):
     src = tmp_path_factory.mktemp("src")
     (src / "scripts").mkdir()
     shutil.copy(SCRIPTS / "install.sh", src / "scripts" / "install.sh")
+    shutil.copy(SCRIPTS / "tico-setup", src / "scripts" / "tico-setup")
     (src / "infra" / "windows").mkdir(parents=True)
     shutil.copy(SCRIPTS.parent / "infra" / "windows" / "install-wsl.ps1", src / "infra" / "windows" / "install-wsl.ps1")
     (src / "docker").mkdir()
@@ -372,11 +375,31 @@ def test_a_refused_pull_says_to_log_out_of_ghcr_and_only_a_failed_start_points_a
     assert r.returncode == 6 and "Run 'sudo docker logout ghcr.io'" in r.stderr, r.stderr
 
 
+def test_a_local_install_offers_doctor_only_once_it_can_start(stack):
+    """Docker alone is enough to install, so a computer can hold no Python the setup commands run on."""
+    as_user(stack, "Linux", "0")
+    stubs, ready = stack["stubs"], stack["tmp"] / "python-installed"
+    for name in ("python3", *(f"python3.{n}" for n in range(10, 20))):
+        (stubs / name).write_text(f'#!/bin/sh\n[ -e "{ready}" ] || exit 1\n')
+        (stubs / name).chmod(0o755)
+    for name in ("apt-get", "dnf", "yum"):
+        (stubs / name).write_text("#!/bin/sh\nexit 1\n")
+        (stubs / name).chmod(0o755)
+    r = install(stack, *LOCAL)
+    assert r.returncode == 0, r.stdout + r.stderr  # Tico runs without it
+    assert "install Python 3.10 or newer, then: cd" in r.stdout and "Check it any time" not in r.stdout
+    shutil.rmtree(stack["dir"])
+    (stubs / "apt-get").write_text(f'#!/bin/sh\ncase "$*" in *install*python3*) touch "{ready}";; esac\n')
+    r = install(stack, *LOCAL)
+    assert r.returncode == 0 and "Check it any time: cd" in r.stdout, r.stdout + r.stderr
+
+
 def test_a_dir_with_a_space_installs_locally_is_quoted_and_refused_for_the_wizard_and_shell_text(stack):
     folder = stack["tmp"] / "Application Support" / "tico"
     r = install(stack, *LOCAL, "--dir", str(folder))
     assert r.returncode == 0, r.stdout + r.stderr
     assert f'Recover the sign-in token: cd "{folder}" && docker compose exec server cat' in r.stdout
+    assert f'cd "{folder}" && ./scripts/tico-setup doctor' in r.stdout
     # An older TICO_TAG is moved to this release by pin_tag, every other line kept.
     env = folder / ".env"
     env.write_text(env.read_text().replace("TICO_TAG=v0.6.452", "TICO_TAG=v0.6.451"))

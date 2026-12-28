@@ -44,6 +44,20 @@ class CaptureIO(IO):
         return "\n".join(self.lines)
 
 
+class AnswerIO(CaptureIO):
+    """A terminal that answers `confirm` from a list, as IO.confirm reads a line."""
+
+    def __init__(self, confirms=(), answers=()):
+        super().__init__(interactive=True, answers=answers)
+        self.confirms, self.asked = list(confirms), []
+
+    def confirm(self, question, default=True):
+        self.asked.append(question)
+        self.shown = self.text  # what the person had read when asked
+        v = (self.confirms.pop(0) if self.confirms else "").strip().lower()
+        return default if not v else v.startswith("y")
+
+
 class FakeShell:
     """Answers commands by substring; records everything it was asked."""
 

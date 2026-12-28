@@ -3,4 +3,13 @@
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # scripts/install.sh keeps the wizard's answers beside the install, so `doctor` finds them whoever runs it.
 if [ -z "${TICO_SETUP_HOME:-}" ] && [ -d "$root/.setup" ]; then export TICO_SETUP_HOME="$root/.setup"; fi
-cd "$root" && exec python3 -m setup "$@"
+cd "$root" || exit 1
+# `python3` can be older than setup needs while a newer one is installed under its own name, as on a Mac or Amazon Linux.
+for name in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+  python="$(command -v "$name")" || continue
+  # Without Apple's developer tools this one only opens a window that offers to install them.
+  if [ "$python" = /usr/bin/python3 ] && [ "$(uname -s)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then continue; fi
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then exec "$python" -m setup "$@"; fi
+done
+echo "tico-setup needs Python 3.10 or newer, and this computer has none. Install it (on a Mac: brew install python), then run this again." >&2
+exit 5
