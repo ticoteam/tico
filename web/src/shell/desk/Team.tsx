@@ -4,7 +4,6 @@ import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
-import { Pill } from '@/kit/Pill';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { Tooltip } from '@/kit/Tooltip';
 import { ReadFault, type FailedRead } from '@/pagekinds';
@@ -229,7 +228,7 @@ function Mate({ mate, hl, style }: { mate: MenuMate; hl: boolean; style: CSSProp
         <Avatar decorative kind={mate.kind} name={mate.name} initials={mate.short} hue={mate.hue} size={22} live={working} />
       </span>
       <span className="desk-name">{mate.name}</span>
-      {mate.paused && <Pill flag>Paused</Pill>}
+      {mate.paused && <span className="pill pill-flag">Paused</span>}
     </Link>
   );
 }

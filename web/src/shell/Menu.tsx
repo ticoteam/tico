@@ -5,7 +5,6 @@ import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { FlowMark } from '@/kit/FlowMark';
 import { ContextMenu, Menu as Drop, MenuGroup, MenuItem, MenuRule } from '@/kit/Menu';
-import { Pill } from '@/kit/Pill';
 import { usePref } from '@/prefs';
 import { recentMates, SECTIONS, sectionOf, TEAM_SEEN_PREF, TEAM_SORT_PREF, type Section, type TeamSort } from './desk/model';
 import { revealTeam } from './orgTree';
@@ -494,7 +493,7 @@ export function Menu(p: MenuProps) {
               <Face m={n.mate} size={22} />
               <span className="tree-name">{n.mate.name}</span>
               {n.label ? <span className="tree-label">{n.label}</span> : null}
-              {n.mate.paused && <Pill flag>Paused</Pill>}
+              {n.mate.paused && <span className="pill pill-flag">Paused</span>}
             </Link>,
           )}
           {more}
@@ -580,7 +579,7 @@ export function Menu(p: MenuProps) {
                           <Link className="tree-row" to={to(m.to)} activeProps={ACTIVE} title={m.name}>
                             <Face m={m} size={22} />
                             <span className="tree-name">{m.name}</span>
-                            {m.paused && <Pill flag>Paused</Pill>}
+                            {m.paused && <span className="pill pill-flag">Paused</span>}
                           </Link>
                         </div>
                       ))}

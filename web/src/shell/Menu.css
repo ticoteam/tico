@@ -57,7 +57,6 @@
 .tree-line .tree-row>.tree-name:has(+.tree-label){flex:0 1 auto}
 /* short of room, the label gives way faster than the name */
 .tree-label{margin-left:auto;padding-left:var(--s-2);flex:0 3 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-xs)}
-.tree-row>.pill{flex:none}
 .tree-n{display:inline-flex;align-items:center;gap:var(--s-0);flex:none;color:var(--muted);font-size:var(--t-xs);font-weight:var(--w-text);font-variant-numeric:tabular-nums}
 .tree-n .ico{width:12px;height:12px;color:var(--faint)}
 .tree-fold{height:30px;flex:none;display:flex;align-items:center;gap:var(--s-0);padding:0 var(--s-1) 0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;font:inherit;color:inherit;cursor:pointer}
