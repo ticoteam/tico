@@ -5,7 +5,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import bot_settings as BS
 from backend import model_subscriptions as MS
-from backend import claude_login, login_holds, providers, views, wait_reasons
+from backend import claude_login, execution, login_holds, providers, views, wait_reasons
 from backend import subscription_refresh as refresh
 from backend.auth import Identity
 from backend.models import Claim
@@ -835,6 +835,118 @@ def test_each_queued_turn_shows_its_own_wait_beside_an_older_turn_its_plan_holds
         assert shown["queued"] == sum(r["queued"] for r in shown["queue_reasons"])
         counts = {r["reason"]: r["queued"] for r in shown["queue_reasons"]}
         assert counts["payer_wait"] == 1 and counts["bot_limit"] >= 1, counts
+
+
+def test_a_queued_turn_its_plan_holds_says_so_behind_an_older_turn_that_is_not_refused(api):
+    """Nothing is recorded for the agent when its oldest queued turn is held on purpose (its task is snoozed) or can
+    start. A later turn waiting on its own plan still says so, on its task and in its chat."""
+    from backend import queue_refusals
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    free = add(api)["id"]
+    held = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {
+        "claude": {"kind": "plan", "subscription_id": free},
+        "codex": {"kind": "key", "subscription_id": held},
+    }
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    oldest = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])
+    asked = post(api, f"tasks/{check['id']}/comments", {"text": "@ops please look at the totals first"})["comment"]
+    store = api.app.state.store
+    reset = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
+    with store.transaction() as c:
+        login_holds.record(
+            c, "", login_holds.subscription_login(held), "codex", H.now(), reset=reset, error="usage limit"
+        )
+        first = c.execute(
+            "SELECT j.id, j.message_id FROM jobs j JOIN messages m ON m.id=j.message_id "
+            "WHERE json_extract(m.refs,'$.task')=? AND j.state='queued'",
+            (oldest["id"],),
+        ).fetchone()
+        c.execute("UPDATE jobs SET created_at=? WHERE id=?", (H.shift(H.now(), minutes=-40), first["id"]))
+        c.execute("UPDATE messages SET sender_id=? WHERE id=?", (H.TICO_ACTOR, first["message_id"]))
+        root = c.execute(
+            "SELECT coalesce(root_id,id) FROM conversations WHERE id=?", (asked["conversation_id"],)
+        ).fetchone()[0]
+
+    def says_its_plan():
+        with store.transaction() as c:
+            queue_refusals.observe(c, store.settings)
+            assert queue_refusals.state(c, "ops") == {}, "the scheduler has no refusal to record"
+        waits = "Waiting: " + wait_reasons.say("payer_wait")[0]
+        assert get(api, f"tasks/{check['id']}")["waiting_for"] == waits
+        [row] = get(api, f"threads/{root}/bot-status")["bots"]
+        assert (row["state"], row["code"]) == ("cant_reply", "payer_wait"), row
+
+    says_its_plan()
+    with store.transaction() as c:
+        H.task_snooze(c, "human:ana", oldest["id"], "Decide on the plan first.")
+        # A job that exists anyway, as a deferred delivery's deadline does: the snooze took back the engine's wakes.
+        c.execute("UPDATE jobs SET state='queued' WHERE id=?", (first["id"],))
+        assert (
+            next(
+                w
+                for j, w in execution.queued_reasons(c, store.settings, box["runner_id"], "ops")
+                if j["id"] == first["id"]
+            )
+            == "task_wait"
+        )
+    says_its_plan()
+
+
+def test_two_turns_waiting_on_two_logins_each_name_their_own_reset(api):
+    """The agent's Claude login and the Codex login its check runs on are both at their limit: the same reason for both
+    turns, but each task and chat names its own login, never the other turn's reset."""
+    from backend import queue_refusals
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    # A pick for a third tool: the claim then judges each turn by its own login, not the agent's for all of them.
+    put(api, "bots/ops/subscriptions", {"subscriptions": {"antigravity": {"kind": "pool", "person": "ana"}}})
+    report(api, box, ["ops"], codex=True)
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    waiting = {
+        "Claude Code": post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."}),
+        "Codex": post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"]),
+    }
+    store, rooms = api.app.state.store, {}
+    for name, task in waiting.items():
+        rooms[name] = post(api, f"tasks/{task['id']}/comments", {"text": "@ops please start"})["comment"][
+            "conversation_id"
+        ]
+    with store.transaction() as c:
+        now = datetime.now(timezone.utc)
+        for hours, runtime in ((3, "claude"), (5, "codex")):
+            login_holds.record(
+                c,
+                box["runner_id"],
+                "",
+                runtime,
+                H.now(),
+                reset=(now + timedelta(hours=hours)).isoformat(),
+                error="usage limit",
+            )
+        queue_refusals.observe(c, store.settings)
+        assert queue_refusals.state(c, "ops")["reason"] == "cooling_off"
+        roots = {
+            name: c.execute("SELECT coalesce(root_id,id) FROM conversations WHERE id=?", (room,)).fetchone()[0]
+            for name, room in rooms.items()
+        }
+    resets = set()
+    for name, task in waiting.items():
+        assert f"It hit its {name} usage limit" in get(api, f"tasks/{task['id']}")["waiting_for"]
+        [row] = [r for r in get(api, f"threads/{roots[name]}/bot-status")["bots"] if r["actor"].startswith("bot:")]
+        assert row["code"] == "cooling_off" and f"It hit its {name} usage limit" in row["detail"], row
+        resets.add(row["until"])
+    assert len(resets) == 2, resets
 
 
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):

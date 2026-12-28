@@ -977,18 +977,13 @@ def queued_label(
     asks = job is not None and settings is not None  # else the label is about new work, not one queued run
 
     @cache
-    def seen() -> dict[str, Any]:
-        return cast("dict[str, Any]", queue_refusals.state(c, bot))
-
-    @cache
-    def own_reason(login_held: bool) -> str:
-        """Why the claim passes over this very run, '' when it does not. `seen` is about the bot's oldest held run and
-        `login_held` about its default model's login, and this run can wait for neither: the claim is asked when one of
-        the two could be mistaken for its own reason."""
-        found = seen()
-        if asks and found.get("job") != job["id"] and (found or login_held):
-            found = cast("dict[str, Any]", queue_refusals.ask_job(c, settings, bot, job["id"], found))
-        return str(found.get("reason") or "")
+    def refusal(login_held: bool) -> dict[str, Any]:
+        """What the claim passes over this very run for, {} when it does not; for new work, the bot's recorded refusal.
+        `login_held`: the bot's own login is at its limit, which a run queued since the claim's last look can wait on."""
+        found = queue_refusals.state(c, bot)
+        if asks and login_held and found.get("job") != job["id"]:
+            return cast("dict[str, Any]", queue_refusals.ask_job(c, settings, bot, job["id"], found))
+        return cast("dict[str, Any]", queue_refusals.of_job(c, settings, bot, job["id"], found) if asks else found)
 
     draining = c.execute("SELECT 1 FROM bot_control WHERE bot=? AND draining=1", (bot,)).fetchone()
     from . import company_pause
@@ -1021,15 +1016,17 @@ def queued_label(
             + (cast("dict[str, Any]", location["machine"] or {}).get("label") or "a registered computer")
             + " to stay awake"
         )
-    elif (kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,))) and (not asks or own_reason(True) == kind):
+    elif (kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,))) and not asks:
         # Its login waits out a usage limit (the claim's cooling_off), which holds.SAVED leaves out.
         label = "Saved — waiting: " + holds.words(c, bot, kind, job)
-    elif own_reason(bool(kind)) == "payer_wait":
-        # Its Paid by plan can't take this very turn now. The claim's last look (`seen`) can be about other, private
-        # work of this bot: its plan, reset and turns are said only on that job's own label.
-        own = job is not None and seen().get("job") == job["id"]
+    elif (wait := refusal(bool(kind))).get("reason") == "payer_wait" or (
+        asks and wait.get("reason") == holds.USAGE_LIMIT
+    ):
+        # Its Paid by plan, or the login it signs in with, can't take this very turn now. The recorded refusal can be
+        # about other, private work of this bot: its plan, reset and turns are said only on that job's own label.
+        own = job is not None and wait.get("job") == job["id"]
         label = "Saved — waiting: " + (
-            (own and str(queue_refusals.limit_words(seen().get("payer")))) or wait_reasons.say("payer_wait")[0]  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.limit_words
+            (own and str(queue_refusals.limit_words(wait.get("payer")))) or wait_reasons.say(wait["reason"])[0]  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.limit_words
         )
     elif settings and org_turns.admission(c)['at_stop']:  # pyright: ignore[reportUnknownMemberType] - untyped org_turns.admission
         # Admission only: queued labels must not classify every bot's readiness and spend on each chat/status poll.
