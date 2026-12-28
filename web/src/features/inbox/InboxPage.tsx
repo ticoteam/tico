@@ -1,16 +1,14 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { refusalFor } from '@/actions';
-import { meQuery, threadLost, useNaming } from '@/data';
-import { askOf, decisionShownQuery, emailOf, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
-import { pipelinesQuery } from '@/features/tasks/routing';
+import { threadLost, useNaming } from '@/data';
 import { MenuThreads } from '@/features/threads/exports';
 import { asksOf, catchUpQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
-import { Menu as Drop, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
+import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows, useHeld } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
@@ -20,20 +18,17 @@ import { PageHead, ReadFault } from '@/pagekinds';
 import { readPref, writePref } from '@/prefs';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
-import { isDocumentApproval } from './InboxCard';
-import { InboxDeck, SnoozeButton } from './InboxDeck';
+import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
 import { groupMatchingThreads } from './matchingThreads';
-import { MobileCloseTaskDialog, MobileDetailsDialog, mobileUsesReplyBar } from './MobileInboxItem';
-import { PassMenu } from './PassMenu';
 import { prefetchCard } from './prefetch';
-import { countText, inboxKeys, inboxQuery, inboxRulesQuery, readRules, refreshInbox, rereadInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxKeys, inboxQuery, inboxRulesQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
 import { Sources } from './Sources';
-import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, pin, readAfterReply, snooze, snoozeChoices, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
+import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
 /** The next page is read once the card shown is this close to the last one loaded. */
@@ -89,13 +84,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
-  const [detailsFor, setDetailsFor] = useState<string | null>(null);
-  const [closeTaskFor, setCloseTaskFor] = useState<string | null>(null);
-  const [movingTask, setMovingTask] = useState(false);
-  const [mobileDock, setMobileDock] = useState<HTMLDivElement | null>(null);
-  const mobileDockRef = useCallback((el: HTMLDivElement | null) => {
-    setMobileDock((prev) => (prev === el ? prev : el));
-  }, []);
   const [railOpen, setRailOpen] = useState(() => readPref<boolean>('inbox.queue.rail', true));
   const [externalFill, setExternalFill] = useState<{ key: string; id: number; text: string } | null>(null);
   const fillSeq = useRef(0);
@@ -539,135 +527,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const of = Math.max(section === 'main' ? left - folded : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
-  const mobileSimple = cards && section === 'main' && !everyThread && !isSendBatchAnchor;
-  const mobileReply = mobileSimple ? mobileUsesReplyBar(current, activeSegment) : true;
-  const mobileThreadReply =
-    mobileSimple &&
-    mobileReply &&
-    activeSegment === 'source' &&
-    !!pages &&
-    current?.lane === 'threads' &&
-    !!current.thread_id;
-  const me = useQuery({ ...meQuery, enabled: mobileThreadReply }).data?.id;
-  const showMobileThreadActions = mobileThreadReply && !!me;
-  const passedBackThread = showMobileThreadActions && !!current.passed_from?.waiting;
-  const threadActsRef = useRef<HTMLDivElement>(null);
-  const threadActsKey = showMobileThreadActions && current ? pendingKey(current) : null;
-  useLayoutEffect(() => {
-    const el = threadActsKey ? threadActsRef.current : null;
-    if (!el) return;
-    const root = document.documentElement;
-    const sync = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height);
-      if (h > 0) root.style.setProperty('--ibx-mob-acts-h', `${h}px`);
-    };
-    sync();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
-    ro?.observe(el);
-    return () => {
-      ro?.disconnect();
-      root.style.removeProperty('--ibx-mob-acts-h');
-    };
-  }, [threadActsKey]);
-  const detailsOpen = !!current && detailsFor === current.item_ref;
-  const setDetailsOpen = (open: boolean) => setDetailsFor(open && current ? current.item_ref : null);
-  const closeTaskOpen = !!current && closeTaskFor === current.item_ref;
-  const setCloseTaskOpen = (open: boolean) => setCloseTaskFor(open && current ? current.item_ref : null);
-
-  // Task metadata for mobile More menu actions (Move forward, Mark done, Close task with existing permissions).
-  const currentInline = mobileSimple && current ? inlineOf(current) : null;
-  const currentAsked = currentInline === 'ask' ? current?.requirement_id : undefined;
-  const currentDetail = useQuery({
-    ...taskDetailQuery(current?.task_id),
-    enabled: mobileSimple && current?.lane === 'tasks' && !!current.task_id,
-  }).data;
-  const currentAsk = currentAsked && currentDetail ? askOf(currentDetail, currentAsked) : null;
-  const currentSend = emailOf(currentAsk);
-  const currentDocReview = !!(currentAsk && isDocumentApproval(currentAsk));
-  const currentIsOutbound = !!currentAsk?.shows?.some((s) => s.startsWith('outbound:'));
-  const currentShown = useQuery({
-    ...decisionShownQuery(current?.task_id ?? '', currentAsked ?? '', currentDetail?.version ?? 0, currentSend, currentIsOutbound),
-    enabled: mobileSimple && !!currentDetail && !!currentAsk && !currentDocReview,
-  });
-  const currentPipelineId = current?.pipeline_id ?? currentDetail?.pipeline_id;
-  const currentPipelinesResult = useQuery({ ...pipelinesQuery, enabled: mobileSimple && !!currentPipelineId });
-  const currentStages = currentPipelineId ? currentPipelinesResult.data?.find((p) => p.id === currentPipelineId)?.stages : undefined;
-  const currentPipelinesReady = !currentPipelineId || currentPipelineId === 'general' || !currentPipelinesResult.isPending;
-  const currentCanMove =
-    mobileSimple &&
-    currentInline === 'ask' &&
-    !!currentDetail &&
-    currentDetail.status === 'open' &&
-    !!(currentDetail.can_close || currentDetail.mover) &&
-    !!currentAsk &&
-    !currentSend &&
-    (currentDocReview || (currentShown.data?.complete === true && currentShown.data?.stage === true));
-  const currentHasNext =
-    !!currentDetail &&
-    (currentStages
-      ? !!stepsOf(currentStages, currentDetail).next
-      : !!currentDetail.next && currentDetail.pipeline_id !== 'general' && currentDetail.next.name.toLowerCase() !== 'done');
-  const currentCanClose =
-    mobileSimple &&
-    !!current &&
-    current.lane === 'tasks' &&
-    !!currentDetail &&
-    currentDetail.status === 'open' &&
-    currentDetail.can_close &&
-    (currentInline === 'ask'
-      ? !currentSend && (currentDocReview || (currentShown.data?.complete === true && currentShown.data?.stage === true))
-      : currentInline === null);
-
-  const moveCurrentTask = async (to: 'next' | 'done') => {
-    if (!current || !currentDetail || movingTask) return;
-    setMovingTask(true);
-    const onlyThisAskOrOwner = (currentDetail.to_leave ?? []).every(
-      (r) => r.met || r.kind === 'owner_done' || r.requirement_id === currentAsked,
-    );
-    const why = !onlyThisAskOrOwner
-      ? undefined
-      : to === 'next'
-        ? 'Moved forward from Inbox'
-        : 'Marked done from Inbox';
-    let res;
-    try {
-      res = await moveTaskApi(currentDetail.id, to, why);
-    } catch (e) {
-      toast(refusalFor(e, 'Not saved'));
-      return;
-    } finally {
-      setMovingTask(false);
-    }
-    if ('held' in res) {
-      toast({ text: res.held.text || 'Held by a company rule' });
-      return;
-    }
-    if (!res.moved) {
-      void rereadInbox();
-      return;
-    }
-    if (to === 'done') {
-      const undoVersion = res.version ?? res.task?.version;
-      toast({
-        text: 'Marked done',
-        action: {
-          label: 'Undo',
-          run: () =>
-            void moveTaskApi(currentDetail.id, 'reopen', 'Undid mark done', true, undoVersion).then(
-              () => void rereadInbox(),
-              (e) => void toast(refusalFor(e, 'Not saved')),
-            ),
-        },
-      });
-    } else {
-      toast({ text: 'Moved forward' });
-    }
-    void answeredHere(triage, current, true);
-  };
-
   // nothing left to answer on a phone: no reply box, so the bar's own box (Message Tico) is back in its place
   const bare = cards && !!pages && !current && !isFetchingNextPage;
-  const reply = !everyThread && !isSendBatchAnchor && !bare && (!mobileSimple || mobileReply) && (
+  const reply = !everyThread && !isSendBatchAnchor && !bare && (
     <ReplyBar
       item={pages ? current : undefined}
       segment={activeSegment}
@@ -735,7 +597,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   return (
     <main
       ref={mainRef}
-      className={mobileSimple ? 'pane page pk ibx is-mob-simple' : 'pane page pk ibx'}
+      className="pane page pk ibx"
       aria-label="Inbox"
       onPointerDownCapture={() => (by.current = 'pointer')}
     >
@@ -785,38 +647,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         actions={!cards && !everyThread && lane === 'all' ? <Sources onChanged={acceptNewOrder} /> : undefined}
         more={
           <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
-            {mobileSimple && current && (
-              <>
-                <MenuItem label="View details" icon="file" onSelect={() => setDetailsOpen(true)} />
-                <MenuItem label="Delegate" icon="person" onSelect={() => setPassOpen(true)} />
-                {(current.lane !== 'tasks' || current.snoozable) && (
-                  <MenuSub label="Snooze" icon="clock">
-                    {snoozeChoices().map((s, i) => (
-                      // Compute deadline on selection so an idle menu never sends a past timestamp.
-                      <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(triage, current, snoozeChoices()[i]!.until)} />
-                    ))}
-                  </MenuSub>
-                )}
-                {currentCanMove && currentPipelinesReady && currentHasNext && (
-                  <MenuItem label="Move forward" icon="arrow" disabled={movingTask} onSelect={() => void moveCurrentTask('next')} />
-                )}
-                {currentCanMove && (
-                  <MenuItem label="Mark done" icon="check" disabled={movingTask} onSelect={() => void moveCurrentTask('done')} />
-                )}
-                {current.lane === 'mail' && (
-                  <MenuItem label="Archive" icon="archive" onSelect={() => markRead(triage, current, true)} />
-                )}
-                {current.lane === 'threads' && (
-                  <MenuItem label="Mark read" icon="check" onSelect={() => markRead(triage, current, false)} />
-                )}
-                <MenuItem label="Hide similar" icon="filter" onSelect={() => void teachRule(current, 'hide')} />
-                {current.pinned && <MenuItem label="Unpin" icon="close" onSelect={() => void pin(current, false)} />}
-                {currentCanClose && (
-                  <MenuItem label="Close task" icon="close" onSelect={() => setCloseTaskOpen(true)} />
-                )}
-                <MenuRule />
-              </>
-            )}
             {cards && <MenuItem label="Inbox rules" icon="rules" onSelect={() => setRulesOpen(true)} />}
             {cards && !everyThread && lane === 'all' && (
               <MenuItem label="Sources" icon="sliders" onSelect={() => setSourcesOpen(true)} />
@@ -937,8 +767,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                   onUseInEmail={useInEmail}
                   onTeachHide={section === 'main' ? (it) => void teachRule(it, 'hide') : undefined}
                   reply={cards ? undefined : reply}
-                  mobileSimple={mobileSimple}
-                  mobileDock={mobileSimple && !mobileReply ? mobileDock : undefined}
                   onSwipeCommit={() => (by.current = 'swipe')}
                 />
               )}
@@ -954,56 +782,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           )}
         </div>
       </div>
-      {cards && (
-        <>
-          {mobileSimple && !mobileReply ? (
-            <div ref={mobileDockRef} className="ibx-mob-dock-host" />
-          ) : (
-            <>
-              {showMobileThreadActions && current && (
-                <div
-                  key={pendingKey(current)}
-                  ref={threadActsRef}
-                  className="ibx-mob-thread-acts"
-                  role="group"
-                  aria-label="Thread actions"
-                >
-                  <SnoozeButton t={triage} item={current} />
-                  <Button
-                    variant={passedBackThread ? 'plain' : 'primary'}
-                    icon="check"
-                    onClick={() => markRead(triage, current, false)}
-                  >
-                    Mark read
-                  </Button>
-                </div>
-              )}
-              {reply}
-            </>
-          )}
-        </>
-      )}
-      {mobileSimple && current && (
-        <>
-          <MobileDetailsDialog item={current} open={detailsOpen} onOpenChange={setDetailsOpen} />
-          <MobileCloseTaskDialog
-            item={current}
-            detail={currentDetail}
-            triage={triage}
-            open={closeTaskOpen}
-            onOpenChange={setCloseTaskOpen}
-          />
-          <PassMenu
-            key={`mob-pass:${current.item_ref}`}
-            item={current}
-            triage={triage}
-            open={passOpen}
-            onOpenChange={setPassOpen}
-            asDialog
-            onPassed={() => setSegment('team')}
-          />
-        </>
-      )}
+      {cards && reply}
       {cards && !everyThread && lane === 'all' && (
         <Sources open={sourcesOpen} onOpenChange={setSourcesOpen} asDialog onChanged={acceptNewOrder} />
       )}

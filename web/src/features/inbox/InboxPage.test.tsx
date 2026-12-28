@@ -515,4 +515,24 @@ describe('the Inbox page', () => {
     fireEvent.keyDown(window, { key: 'z' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
   });
+
+  it('on phones, renders the unified card and action row, pins the reply bar outside the scroll area, and hides it when Snoozed is empty', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      answer = page([item(1, 0.9)]);
+      draw();
+      expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+      expect(screen.getByTestId('inbox-acts:thread:t1')).toBeTruthy();
+      expect(document.querySelector('.ibx-main .ibx-foot')).toBeNull();
+      expect(document.querySelector('.ibx > .ibx-foot')).toBeTruthy();
+
+      cleanup();
+      answer = page([], { section: 'snoozed' });
+      draw({ section: 'snoozed' });
+      expect(await screen.findByText('Nothing waiting on you')).toBeTruthy();
+      expect(document.querySelector('.ibx-foot')).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
+  });
 });
