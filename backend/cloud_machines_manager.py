@@ -1125,7 +1125,13 @@ class Manager:
                 self.never_enrolled(current, c)
             else:
                 CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
-        if intent["reason"] == "base_removed" and current and current["machine_id"] == intent["machine_id"]:
+        # A machine asked for since needs its slot and its code: the Pool's next look decides about that one.
+        if (
+            intent["reason"] == "base_removed"
+            and current
+            and current["machine_id"] == intent["machine_id"]
+            and current["create_asked_at"] is None
+        ):
             cloud_machines_bases.forget(c, intent["bot"])
         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
 

@@ -1392,19 +1392,26 @@ class Store:
         from . import provenance_clock
 
         with self.read() as c:
-            c.execute("BEGIN")
-            c.execute("PRAGMA query_only=1")
+            reset = False
             try:
+                c.execute("BEGIN")
+                c.execute("PRAGMA query_only=1")
                 # Reads then answer as they would in the write, and record nothing on another connection.
                 c.write_transaction = True
                 c.provenance_start = provenance_clock.current(c)
                 return work(c)
             except sqlite3.OperationalError as refused:
-                if refused.sqlite_errorcode & 0xFF != sqlite3.SQLITE_READONLY:
+                # One raised in Python carries no code.
+                if (getattr(refused, "sqlite_errorcode", 0) or 0) & 0xFF != sqlite3.SQLITE_READONLY:
                     raise
             finally:
-                c.rollback()
-                c.execute("PRAGMA query_only=0")
+                try:
+                    c.rollback()
+                    c.execute("PRAGMA query_only=0")
+                    reset = True
+                finally:
+                    if not reset:
+                        c.tainted = True  # it may still refuse writes: closed, never lent to the next caller
         with self.transaction() as c:
             return work(c)
 

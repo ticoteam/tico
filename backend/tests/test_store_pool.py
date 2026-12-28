@@ -1023,3 +1023,32 @@ def test_a_pass_takes_the_writer_only_when_it_writes_and_runs_whole_on_live_rows
         c.execute("UPDATE t SET x=3")
     with s.read() as c:
         assert c.execute("SELECT x FROM t").fetchone()[0] == 3 and not c.write_transaction
+
+
+def test_a_pass_whose_connection_cannot_be_reset_never_lends_it_out_read_only(tmp_path):
+    s = store(tmp_path)
+    borrowed = []
+
+    def stuck(c):
+        borrowed.append(c)
+        real = c.execute
+
+        def execute(statement, *args):
+            if statement == "PRAGMA query_only=0":
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(statement, *args)
+
+        c.execute = execute
+
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        s.write_if_due(stuck)
+    assert borrowed[0].tainted and borrowed[0] not in s.pool
+    with s.read() as c:
+        c.execute("UPDATE t SET x=2")
+        c.commit()
+
+    def raised(c):  # an error with no SQLite code is the pass's own, never read as a refused write
+        raise sqlite3.OperationalError("made up")
+
+    with pytest.raises(sqlite3.OperationalError, match="made up"):
+        s.write_if_due(raised)

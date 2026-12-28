@@ -57,7 +57,7 @@ def ensure_default(c):
 
     if c.execute("SELECT 1 FROM compute_pools LIMIT 1").fetchone():
         return
-    create(c, "Default", "default")
+    create(c, "Default", "default", getattr(c, "settings", None))
     CM.put_meta(c, OWN_DEFAULT_KEY, "1")
     sync_default(c)
     # Those past the count too: the Pool is what empties them.

@@ -361,3 +361,58 @@ def test_a_self_hosted_server_with_no_shared_base_has_no_pool_until_one_is_made(
     with store.transaction() as c:
         CM.ensure_shared(c)
         assert [r[1:] for r in pools_of(c)] == [("off", 0)], "a company with a Pool keeps the ones it has"
+
+
+def test_the_default_pool_tico_makes_borrows_machines_on_a_hosted_server(api, monkeypatch):
+    """`hosted` is all that says so on a server with no Tico Cloud company of its own."""
+    for hosted, borrows in (("", 0), ("own", 1), ("invited", 1)):
+        monkeypatch.setattr(api.app.state.store.settings, "hosted", hosted)
+        with api.app.state.store.transaction() as c:
+            CM.ensure_shared(c)
+            assert c.execute("SELECT burst_enabled FROM compute_pools WHERE id='default'").fetchone()[0] == borrows
+            for table in ("cloud_machine_pools", "compute_pools"):
+                c.execute(f"DELETE FROM {table}")
+
+
+def codes(c, bot=CM.SHARED):
+    return c.execute(
+        "SELECT count(*) FROM enrollments e JOIN cloud_machine_codes m USING(code_hash) WHERE m.bot=?", (bot,)
+    ).fetchone()[0]
+
+
+def test_base_1_is_made_again_once_wanted_after_its_machines_never_connected(cloud):
+    adopt(cloud, "ops", "shared")
+    work(cloud)
+    for _ in range(CM.ENROLL_TRIES * 2):
+        cloud.tick(CM.ENROLL_MINUTES * 60 + CM.ENROLL_GRACE)
+        cloud.tick(CM.SYNC)
+    spent = cloud.row(CM.SHARED)
+    assert (spent["enroll_fails"], spent["problem"]) == (CM.ENROLL_TRIES, "no_enroll")
+    with cloud.store.transaction() as c:
+        CM.mint(c, CM.SHARED, cloud.execution.auth.owner_id(c))
+
+    post(cloud.api, "cloud-machines/shared", {"bases": 0})
+    for _ in range(2):
+        balance(cloud)
+    with cloud.store.read() as c:
+        assert not c.execute("SELECT 1 FROM cloud_machine_pools").fetchone()
+        assert not codes(c) and not c.execute("SELECT 1 FROM cloud_machine_codes").fetchone()
+        assert not c.execute("SELECT 1 FROM cloud_machine_enrollment_failures").fetchone()
+    given_up = cloud.row(CM.SHARED)
+    assert (given_up["enroll_fails"], given_up["problem"]) == (0, "")
+
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    enroll_made(cloud, CM.SHARED)
+    assert cloud.row(CM.SHARED)["runner_id"]
+
+
+def test_a_removed_base_asked_for_again_keeps_the_code_of_the_machine_being_made(cloud):
+    base_computer(cloud, CM.SHARED, 60, hq=True)
+    with cloud.store.transaction() as c:
+        CM.intend_delete(c, CM.row(c, CM.SHARED), "base_removed")
+        CM.mint(c, CM.SHARED, cloud.execution.auth.owner_id(c))
+        CM.save(c, CM.SHARED, create_asked_at=cloud.at[0])
+        intent = c.execute("SELECT * FROM cloud_machine_deletions").fetchone()
+        cloud.manager.deletion_done(c, intent)
+        assert codes(c) == 1 and CM.base_slots(c) == [CM.SHARED]
