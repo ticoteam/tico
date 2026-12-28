@@ -956,6 +956,69 @@ def test_two_turns_waiting_on_two_logins_each_name_their_own_reset(api):
     assert len(resets) == 2, resets
 
 
+def test_a_task_says_paused_only_when_the_agents_limit_holds_its_own_turn(api):
+    """The agent's Claude plan is at its usage limit and its Codex plan has room. A queued check on Codex and the task
+    its running turn is on are not Paused; a task whose turn waits on the Claude plan is. Whether Tico wakes the agent
+    or picks it for a stage still follows the agent's own limit."""
+    from backend import task_wakes, waiting_on
+    from backend.tests.helpers.check_models import parent_turn
+
+    setup(api)
+    box, _, running = parent_turn(api)
+    company(api)
+    plan = add(api)["id"]
+    key = add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+    picks = {
+        "claude": {"kind": "plan", "subscription_id": plan},
+        "codex": {"kind": "key", "subscription_id": key},
+    }
+    put(api, "bots/ops/subscriptions", {"subscriptions": picks})
+    report(api, box, ["ops"], codex=True)
+    going = post(api, "tasks", {"owner": "ops", "title": "Write the summary", "body": "Write it."})["id"]
+    assert claim(api, box, "ops")["task"]["id"] == going
+    review = {"owner": "ops", "title": "Review the import", "body": "Review it.", "check_model": "codex"}
+    check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"]
+    held = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})["id"]
+    store = api.app.state.store
+    with store.transaction() as c:
+        BS.write(c, "ops", {**BS.read(c, "ops"), "turns_at_once": 1})
+
+    def shown():
+        """{task: its status line, and whose turn it says}, the same on its board card and in its own Details."""
+        listed = {t["id"]: t for t in get(api, "tasks?brief=true")["tasks"]}
+        out = {}
+        for tid in (check, held, going):
+            task = get(api, f"tasks/{tid}")
+            task = task.get("task", task)
+            out[tid] = (task["status_line"], task["turn"]["state"])
+            assert (listed[tid]["status_line"], listed[tid]["turn"]["state"]) == out[tid]
+            assert any("usage limit" in w["line"] for w in task["waits"]) == (out[tid][1] == "paused"), task["waits"]
+        return out
+
+    before = shown()
+    assert before == {check: ("up_next", "bot"), held: ("up_next", "bot"), going: ("starting", "bot")}
+    with store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", H.now(), error="usage limit reached")
+    assert shown() == {**before, held: ("paused", "paused")}
+    with store.read() as c:
+        assert task_wakes.cannot_run(c, "bot:ops") == task_wakes.USAGE_LIMIT
+        assert [w.state for w in waiting_on.waiting_on(c, check)] == [waiting_on.PAUSED], "what the engine reads"
+
+    # Anything else that stops the agent still shows on a task the limit does not hold.
+    with store.transaction() as c:
+        kept = c.execute("SELECT onboarding_state FROM bot_config WHERE bot='ops'").fetchone()[0]
+        c.execute("UPDATE bot_config SET onboarding_state='needs_setup' WHERE bot='ops'")
+    task = get(api, f"tasks/{check}")
+    assert task_wakes.ONBOARDING in task.get("task", task)["turn"]["line"]
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET onboarding_state=? WHERE bot='ops'", (kept,))
+
+    # The check's own plan reaches its limit too: now it is held.
+    with store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(key), "codex", H.now(), error="usage limit reached")
+    assert shown()[check] == ("paused", "paused")
+
+
 def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch):
     from backend import execution, start_places
 

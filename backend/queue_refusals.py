@@ -186,6 +186,67 @@ def _turn(c, settings, runner, bot, followed, job, loads=None):
     return E.check_models.apply(followed, check), None
 
 
+# A bot's queued jobs, each with the task it is for.
+TASK_JOBS_SQL = (
+    f"SELECT j.id, {H.MESSAGE_TASK_SQL} AS task FROM jobs j JOIN messages m ON m.id=j.message_id "
+    "JOIN conversations cv ON cv.id=m.conversation_id WHERE j.bot_id=? AND j.state='queued' AND j.held=0 "
+    "ORDER BY j.created_at, j.id"
+)
+
+
+def limit_holds(c, bot, task):
+    """Whether the usage limit that stops `bot` (task_wakes.USAGE_LIMIT) holds its work on `task`: False only when a turn
+    is queued there that signs in with another plan or login, which has room. With no Paid by of its own, the bot's
+    login at its limit holds its whole queue (claim_refusal). Each bot's queue is read once a snapshot."""
+    from .batch_work import report, storage_error
+    from .read_cache import value
+
+    if not E.agent_subscriptions.loaded_picks(c, bot):
+        return True
+
+    def queued():
+        out = {}
+        for row in c.execute(TASK_JOBS_SQL, (bot,)):
+            out.setdefault(row['task'], []).append(row['id'])
+        return out
+
+    jobs = value(c, ('queue_refusals.task_jobs', bot), queued, shared=True).get(task, [])
+    try:
+        return all(_limited(c, bot, job) for job in jobs)
+    except Exception as exc:
+        if storage_error(exc):
+            raise
+        report('task usage limit check', task, exc)  # the page still renders, with the agent's own answer
+        return True
+
+
+def _limited(c, bot, job):
+    """Whether the plan or login this one queued job would run on is held now. Its place in line is not asked: a turn
+    behind the agent's running ones still waits for its own plan. Read without Settings, as holds._usage_limit does."""
+    from . import claim_loads
+    from .read_cache import one, value
+    from .shared_bots import follow
+
+    place = one(c, E.PLACE_SQL, (bot,))
+    runner = one(c, E.RUNNER_SQL, (place['runner_id'],)) if place else None
+    config = one(c, E.CLAIM_CONFIG_SQL, (bot,))
+    if not runner or not config:
+        return True
+    loads = value(
+        c,
+        ('queue_refusals.limit_loads', bot),
+        lambda: claim_loads.read(c, None, {runner['id']: runner}, [bot]),
+        shared=True,
+    )
+    followed = follow(c, bot, H._json(config['config'], {}) or {})
+    config, payment = _turn(c, None, runner, bot, followed, job, loads)
+    if payment:
+        return not payment.subscription and not payment.full  # full: it waits for a running turn, not for a reset
+    if E.gateway_waits(c, None, runner, config, loads, bot=bot):
+        return bool(E.gateway_wait(c, runner['id'], bot, loads))
+    return bool(E.login_refusal(c, None, runner['id'], bot, config, job, loads=loads))
+
+
 def limit_words(payer):
     """ "It hit its Antigravity usage limit (resets Nov 26, 17:40 UTC)" from a recorded {'plan', 'until'}, or
     the full-plan wait from {'busy'}, or ""."""

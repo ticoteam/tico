@@ -527,7 +527,26 @@ def cannot_run(conn: "sqlite3.Connection", actor: str | None, seen: dict[str, st
     return cause
 
 
-def _cause(conn: "sqlite3.Connection", bot: str) -> str | None:
+def shown_cause(
+    conn: "sqlite3.Connection", task_id: str, actor: str | None, seen: dict[str, str | None] | None = None
+) -> str | None:
+    """`cannot_run` as this one task shows it. A usage limit is the login's that the agent's next turn would use, and
+    the agent's turn on this task can be running already, or be queued on another plan or model (a check): the task then
+    shows what else stops the agent, or None. Only for what a reader is shown: whether to wake the agent or give it
+    work stays `cannot_run`'s."""
+    cause = cannot_run(conn, actor, seen)
+    if cause != USAGE_LIMIT:
+        return cause
+    from . import queue_refusals, task_reads
+
+    bot = str(_h().actor_id(actor))
+    if not task_reads.live_runs(conn, {task_id: bot}) and cast("Any", queue_refusals).limit_holds(conn, bot, task_id):
+        return cause
+    return _cause(conn, bot, usage_limit=False)
+
+
+def _cause(conn: "sqlite3.Connection", bot: str, usage_limit: bool = True) -> str | None:
+    """`cannot_run` for one bot; without `usage_limit`, what else stops it."""
     from . import (
         bot_settings,
         cloud_access,
@@ -549,7 +568,8 @@ def _cause(conn: "sqlite3.Connection", bot: str) -> str | None:
         return STATE_CAUSES.get(state, f"is {state}")
     # A hold that stops the bot: its own pause or quarantine, the company's pause, a locked Tico Cloud company, its
     # failed runs, its run budget, or its login's usage limit (backend/holds.py, the claim's own answer).
-    if kind := holds.why(conn, bot, kinds=holds.STOPS):
+    stops = holds.STOPS if usage_limit else tuple(kind for kind in holds.STOPS if kind != holds.USAGE_LIMIT)
+    if kind := holds.why(conn, bot, kinds=stops):
         return HOLD_CAUSES[kind]
     # These modules are untyped: what they return is Any here.
     cloud: Any = cloud_access
