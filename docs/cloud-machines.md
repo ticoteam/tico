@@ -563,8 +563,8 @@ at most 54 characters. The script:
 
 `base` refuses a computer that is already enrolled (every machine made from it would be that one runner) and a
 checkout that is not on a release tag. It builds the venv and the release's Rust runner as `user` (the same steps as
-`scripts/setup-runner.sh`), makes the user `tico-job`, writes the sudoers files, turns on lingering so the user's systemd starts at boot, writes
-the marker and enables the boot service.
+`scripts/setup-runner.sh`), makes the user `tico-job`, writes the sudoers files, turns on lingering so the user's systemd
+starts at boot, writes the marker and enables the boot service.
 
 ### Point HQ at the new snapshot (a person's step)
 
