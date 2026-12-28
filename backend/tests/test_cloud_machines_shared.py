@@ -2119,6 +2119,37 @@ def test_work_a_full_disk_holds_is_said_so_everywhere_and_is_no_tico_bug(cloud):
     assert "1 job: _shared is low on disk space (4.0 GB, 4% free). Free space or add a computer" in queue, queue
 
 
+def test_a_long_reason_for_older_work_never_cuts_the_full_disk_out_of_health(cloud):
+    """Health clips an agent's row. The disk, which its button is about, is read before work held for its checkouts,
+    even with every computer's name as long as a name may be."""
+    adopt(cloud, "ops", "shared")
+    machine = base_computer(cloud, CM.SHARED, 20, ("ops",))
+    homes = [runner(cloud.api, label=letter * 100)["runner_id"] for letter in "ab"]
+    with cloud.store.transaction() as c:
+        assert CM.bind(c, cloud.execution, "ops")
+        c.execute("UPDATE runners SET label=? WHERE id=?", ("m" * 100, machine["runner_id"]))
+        task = H.task_create(c, "human:ana", "Split over two computers", "", "bot:ops", private=False, lint=False)
+        H.task_create(c, "human:ana", "Held by the disk alone", "", "bot:ops", private=False, lint=False)
+        for rid in homes:
+            c.execute(
+                "INSERT INTO task_links(id,task_id,kind,url,title,state,added_by,created_at,computer_id,detail) "
+                "VALUES(?,?,'worktree',?,'work','present','bot:ops',?,?,'{}')",
+                (H.new_id(), task["id"], f"file:///work/{rid}", H.now(), rid),
+            )
+        c.execute("UPDATE jobs SET created_at=? WHERE state='queued'", (H.shift(H.now(), minutes=-16),))
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE state='queued' AND message_id IN "
+            "(SELECT id FROM messages WHERE conversation_id=?)",
+            (H.shift(H.now(), hours=-4), task["conversation_id"]),
+        )
+    disk(cloud, machine, 4, ("ops",))
+    [row] = [row for row in get(cloud.api, "health")["stuck"] if row["slug"] == "ops"]
+    assert [group["reason"] for group in row["queue_reasons"]] == ["worktree_conflict", "disk_full"], row
+    told = f"1 job: {'m' * 100} is low on disk space (4.0 GB, 4% free). Free space or add a computer"
+    assert told in row["why"], row["why"]
+    assert "Task worktrees are split" in row["why"]
+
+
 def test_the_full_computers_read_together_are_those_the_claim_holds_for_their_disk(cloud):
     """Health reads the full computers in one batch (CM.disk_held): each is one the claim itself holds for its disk,
     never one held for a stop, a deletion, a restart at another size or a missing lease, nor one it does not hold."""

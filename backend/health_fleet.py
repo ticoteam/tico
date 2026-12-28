@@ -1384,7 +1384,8 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                         home=", ".join(name for _, name in saved_homes(row, item["reason"])),
                     )[0]
                 )
-                for item in queue_reasons
+                # The disk first: the row's button is about it, and `why` is clipped below.
+                for item in sorted(queue_reasons, key=lambda item: item["reason"] != "disk_full")
             )
         if move:
             fix = {
