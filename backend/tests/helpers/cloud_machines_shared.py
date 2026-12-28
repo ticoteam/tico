@@ -72,19 +72,23 @@ def balance(cloud):
         pool_scheduler.balance(c, cloud.execution, cloud.at[0], LOOKS, True)
 
 
-class Undo(Exception):
+class Refused(Exception):
     pass
 
 
 def wanted(cloud, looks=LOOKS):
-    """Whether that look would change anything: it runs whole, and is then undone."""
+    """Whether that look would write: its run on the snapshot was refused one, and the run that would is stopped."""
+
+    def look(c):
+        if not c.execute("PRAGMA query_only").fetchone()[0]:
+            raise Refused
+        pool_scheduler.balance(c, cloud.execution, cloud.at[0], looks, True)
+
     try:
-        with cloud.store.transaction() as c:
-            before = c.total_changes
-            pool_scheduler.balance(c, cloud.execution, cloud.at[0], looks, True)
-            raise Undo(c.total_changes > before)
-    except Undo as undone:
-        return undone.args[0]
+        cloud.store.write_if_due(look)
+    except Refused:
+        return True
+    return False
 
 
 def bases_of(cloud, *bots):
