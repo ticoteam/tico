@@ -103,7 +103,8 @@ Open the link in your browser: Tico's setup chat opens.
 
 If something does not work, `cd /opt/tico && sudo ./scripts/tico-setup doctor` (`cd ~/tico && ./scripts/tico-setup doctor`
 on a Mac) checks Docker, the server, whether each computer is connected and whether each agent has something to run on: a
-computer that is online, with its model signed in. It prints a fix for each failure. It needs Python 3 on the computer.
+computer that is online, with its model signed in. It prints a fix for each failure. It needs Python 3.10 or newer:
+the installer adds it on Linux, and on a Mac `brew install python` does.
 
 - `--no-runner` installs the server alone. Bots run once you add a computer in **Settings > Computers > Add computer**.
 - Tico Support is on: the **?** chat reaches Tico's free setup and configuration help, and sends only what you submit

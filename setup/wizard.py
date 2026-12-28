@@ -1494,7 +1494,7 @@ def show(io: IO, checks: list[verify.Check]) -> None:
 
 def _doctor_local(args, io: IO, deps: Deps, install: local.Install) -> int:
     io.say(f"tico setup doctor for {install.url}")
-    checks, token = local.run_all(install, deps.local_shell())
+    checks = local.run_all(install, deps.local_shell())
     show(io, checks)
     if all(c.ok for c in checks):
         return 0
@@ -1509,7 +1509,6 @@ def _doctor_local(args, io: IO, deps: Deps, install: local.Install) -> int:
         "tico setup doctor (local install)",
         checks,
         domains=support.domains_of(install.owner_email),
-        secrets=[token],
         names=[install.team, *called],
         version=support.bundle_version(),
         args=args,

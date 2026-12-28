@@ -2,8 +2,13 @@
 like Tico, with Docker stubbed."""
 
 import json
+import shlex
+import shutil
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +18,7 @@ from setup.tests import fakes
 from setup.tests.fakes import AnswerIO, FakeShell
 from setup.tests.helpers.wizard import go
 
+ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "owner-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 NOW = "2026-12-23T21:00:00Z"
 ONLINE = {"id": "c1", "label": "Server computer", "last_seen_at": "2026-12-23T20:59:40Z", "revoked_at": None}
@@ -36,21 +42,19 @@ SIGNED_OUT = {
 }
 
 
-@pytest.fixture
-def install(tmp_path):
-    """A local install in a folder with a space, as --dir allows, and the server it runs."""
-    answers = {
-        "/healthz": (200, {"ok": True}),
-        contract.COMPUTERS_PATH: (200, {"machines": [ONLINE, REMOVED], "server_time": NOW}),
-        contract.AGENTS_RUN_PATH: (200, {"agents": [READY]}),
-    }
+def serve(answers, seen):
+    """An HTTP server on loopback that gives `answers` ({path: (status, body or the Location of a redirect)}) and keeps
+    each request's path and Authorization in `seen`."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            status, body = answers[self.path]
-            if self.path != "/healthz" and self.headers.get("Authorization") != "Bearer " + TOKEN:
+            seen.append((self.path, self.headers.get("Authorization")))
+            status, body = answers.get(self.path, (404, {"detail": "Not Found"}))
+            if self.path.startswith("/api/") and self.headers.get("Authorization") != "Bearer " + TOKEN:
                 status, body = 401, {"error": {"code": "identity", "detail": "Sign in to Tico"}}
             self.send_response(status)
+            if isinstance(body, str):
+                self.send_header("Location", body)
             self.end_headers()
             self.wfile.write(json.dumps(body).encode())
 
@@ -59,21 +63,71 @@ def install(tmp_path):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class ContainerShell(FakeShell):
+    """Docker stubbed, except that what doctor runs in the server's container really runs, against `inside` (the
+    container's own port 8765) and with its token file."""
+
+    def __init__(self, replies, inside, token_file):
+        super().__init__(replies)
+        self.inside, self.token_file = inside, token_file
+
+    def run(self, cmd, input=None):
+        if " exec -T server " not in cmd:
+            return super().run(cmd, input)
+        self.calls.append((cmd, input))
+        argv = shlex.split(cmd.split(" exec -T server ", 1)[1])
+        assert argv[0] == "python3"
+        put = {
+            contract.LOCAL_OWNER_TOKEN: str(self.token_file),
+            f"http://127.0.0.1:{contract.SERVER_PORT}": f"http://127.0.0.1:{self.inside.server_port}",
+        }
+        p = subprocess.run([sys.executable, *(put.get(a, a) for a in argv[1:])], capture_output=True, text=True)
+        return Result(p.returncode, p.stdout, p.stderr)
+
+
+@pytest.fixture
+def install(tmp_path):
+    """A local install in a folder with a space, as --dir allows: what its server answers inside the container, and what
+    answers on the port it is published on."""
+    answers = {
+        contract.COMPUTERS_PATH: (200, {"machines": [ONLINE, REMOVED], "server_time": NOW}),
+        contract.AGENTS_RUN_PATH: (200, {"agents": [READY]}),
+    }
+    published = {contract.HEALTH_PATH: (200, {"ok": True, "service": "tico"})}
+    asked_inside, asked_outside = [], []
+    inside, server = serve(answers, asked_inside), serve(published, asked_outside)
     root = tmp_path / "my tico"
     root.mkdir()
     (root / ".bundle-version").write_text("v0.9.0\n")
     (root / ".env").write_text(
         f'TICO_TEAM_NAME="Acme"\nTICO_OWNER_EMAIL=ana@acme.example\nTICO_PORT={server.server_port}\n'
     )
-    shell = FakeShell(
+    token_file = tmp_path / "local-owner.token"
+    token_file.write_text(TOKEN + "\n")
+    shell = ContainerShell(
         {
             "ps --format json": Result(0, '{"State": "running", "Health": "healthy"}\n'),
-            "local-owner.token": Result(0, TOKEN + "\n"),
-        }
+            "compose port server": Result(0, f"127.0.0.1:{server.server_port}\n"),
+        },
+        inside,
+        token_file,
     )
-    yield {"root": root, "answers": answers, "shell": shell, "server": server}
-    server.shutdown()
-    server.server_close()
+    yield {
+        "root": root,
+        "answers": answers,
+        "published": published,
+        "asked_inside": asked_inside,
+        "asked_outside": asked_outside,
+        "shell": shell,
+        "server": server,
+        "token_file": token_file,
+    }
+    for each in (inside, server):
+        each.shutdown()
+        each.server_close()
 
 
 def doctor_deps(install):
@@ -94,7 +148,7 @@ def test_a_healthy_local_install_passes_without_a_domain(install):
     commands = install["shell"].cmds()
     assert TOKEN not in out and not any(TOKEN in c for c in commands)
     in_folder = [c for c in commands if "docker compose" in c]
-    assert len(in_folder) == 2 and all(c.startswith(f"cd '{install['root']}' && ") for c in in_folder)
+    assert len(in_folder) == 3 and all(c.startswith(f"cd '{install['root']}' && ") for c in in_folder)
 
 
 def test_a_silent_computer_and_a_signed_out_agent_each_fail_with_their_fix(install):
@@ -151,7 +205,7 @@ def test_docker_that_is_not_running_is_named_as_the_cause(install):
 
 
 def test_a_refused_owner_token_is_a_failure_and_not_an_empty_list(install):
-    install["shell"].replies["local-owner.token"] = Result(0, "another-token\n")
+    install["token_file"].write_text("another-token\n")
     code, out = doctor(install)
     assert code == 1
     assert "Sign in to Tico" in out and "[ok] Computer" not in out
@@ -204,3 +258,60 @@ def test_a_server_older_than_the_agents_answer_leaves_them_unchecked(install):
     code, out = doctor(install)
     assert code == 0 and "[ok] Computer Server computer" in out
     assert "[not checked] Agents: this server's release cannot say yet" in out
+
+
+def test_the_owner_token_never_leaves_the_servers_container(install):
+    """Whatever listens on the port the install names, or a redirect points at, is never handed it."""
+    code, out = doctor(install)
+    assert code == 0, out
+    assert ("Bearer " + TOKEN) in [sign_in for _, sign_in in install["asked_inside"]]
+    elsewhere = f"http://127.0.0.1:{install['server'].server_port}/taken"
+    install["answers"][contract.COMPUTERS_PATH] = (302, elsewhere)
+    code, out = doctor(install)
+    assert code == 1 and "[FAIL] Computers: the server did not say (HTTP 302)" in out
+    assert {sign_in for _, sign_in in install["asked_outside"]} == {None}
+    assert "/taken" not in [path for path, _ in install["asked_outside"]]
+
+
+@pytest.mark.parametrize("answer", [(200, {"ok": True}), (302, "/elsewhere")])
+def test_another_program_on_the_port_is_not_taken_for_the_server(install, answer):
+    install["published"][contract.HEALTH_PATH] = answer
+    install["published"]["/elsewhere"] = (200, {"ok": True, "service": "tico"})
+    code, out = doctor(install)
+    assert code == 1 and "[FAIL] Local server" in out and install["asked_inside"] == []
+
+
+def test_a_port_changed_in_the_env_and_not_applied_is_named(install):
+    env = install["root"] / ".env"
+    env.write_text(env.read_text().replace(f"TICO_PORT={install['server'].server_port}", "TICO_PORT=1"))
+    code, out = doctor(install)
+    assert code == 1
+    assert f"[FAIL] Local server: it is on port {install['server'].server_port}, and .env says 1" in out
+
+
+def test_a_server_with_no_owner_token_says_so(install):
+    install["token_file"].unlink()
+    code, out = doctor(install)
+    assert code == 1 and "[FAIL] Owner sign-in: the server has no owner token" in out
+
+
+@pytest.mark.parametrize("found", ["python3.12", None])
+def test_the_command_starts_on_any_supported_python_and_says_when_there_is_none(tmp_path, found):
+    """An old `python3` first on PATH, as on a Mac, beside a newer one under its own name or none at all."""
+    root, stubs = tmp_path / "tico", tmp_path / "bin"
+    (root / "scripts").mkdir(parents=True)
+    stubs.mkdir()
+    shutil.copy(ROOT / "scripts" / "tico-setup", root / "scripts" / "tico-setup")
+    for tool in ("bash", "dirname", "uname"):
+        (stubs / tool).symlink_to(shutil.which(tool))
+    made = {"python3": 1, **({found: 0} if found else {})}
+    for name, refused in made.items():
+        (stubs / name).write_text(f'#!/bin/sh\n[ "$1" = -c ] && exit {refused}\necho "{name} $*"\n')
+        (stubs / name).chmod(0o755)
+    r = subprocess.run(
+        [root / "scripts" / "tico-setup", "doctor"], env={"PATH": str(stubs)}, capture_output=True, text=True
+    )
+    if found:
+        assert (r.returncode, r.stdout) == (0, "python3.12 -m setup doctor\n")
+    else:
+        assert r.returncode == 5 and r.stdout == "" and "needs Python 3.10 or newer" in r.stderr

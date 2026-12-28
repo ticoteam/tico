@@ -638,6 +638,9 @@ run_wizard() {
   fi
 }
 
+# Whether `tico-setup doctor` runs here, asked of the command itself.
+doctor_starts() { as_root "$DIR/scripts/tico-setup" doctor --help >/dev/null 2>&1; }
+
 # The quick start: a server on this computer only. The server sees no domain and no TICO_AUTH_PROXY, so it serves
 # 127.0.0.1 and the owner signs in with a token from the data volume.
 run_local() {
@@ -687,7 +690,17 @@ run_local() {
     say "This install has no computer to run bots on yet: in the app, Settings > Computers > Add computer."
     say "Then connect $plans."
   fi
-  say "Check it any time: cd \"$DIR\" && ${DOCKER_HINT%docker}./scripts/tico-setup doctor"
+  # Docker is all the quick start needs, so this computer may hold no Python that doctor starts on. The team install adds
+  # it the same way; a Mac has no package manager of its own to ask.
+  if [ -z "$MAC" ]; then
+    for package in python3 python3.12 python3.11; do
+      if doctor_starts; then break; fi
+      pkg_install "$package" >/dev/null 2>&1 || true
+    done
+  fi
+  check="cd \"$DIR\" && ${DOCKER_HINT%docker}./scripts/tico-setup doctor"
+  if doctor_starts; then say "Check it any time: $check"
+  else say "To check it any time, install Python 3.10 or newer${MAC:+ (brew install python)}, then: $check"; fi
   say "Add a domain and sign-in for your humans later: docs/install.md, \"Add a domain and sign-in later\"."
 }
 

@@ -152,10 +152,36 @@ def own_harness(c, bot, runtime):
     return harness if runtime and runtime_of(harness) == runtime else ""
 
 
+def _held_back(c, bot, found):
+    """can_run's yes for `bot`, checked against its computer's own report on it, as the claim does (execution_claims):
+    what to change in it when the computer cannot start the bot's turns ({} when it can). can_run answers for a model
+    the bot may move to, so it leaves out what that report says of the bot as it is set now."""
+    label = found["computer"]["label"] or "its computer"
+    if not found["reported"]:
+        return {"can_run": None, "problem": f"{label} has not reported on this agent as it is set now"}
+    if found["bot_ready"]:
+        return {}
+    from . import agent_subscriptions
+
+    row = read_cache.one(c, PLACED_SQL, (bot,))
+    report = read_cache.readiness(c, row["id"], row["readiness"])["bots"][bot]
+    if (
+        report.get("repository_present") is True
+        and report.get("configuration_valid") is True
+        and agent_subscriptions.loaded_picks(c, bot)
+    ):
+        return {}  # The plan chosen for it signs each turn in, so only its checkout and its settings hold it.
+    return {
+        "can_run": False,
+        "problem": "; ".join(map(str, found["bot_problems"])) or f"{label} says it is not ready",
+        "fix": f"See the agent's Computer tab, and check that {label} can reach its repository",
+    }
+
+
 def agents(c, settings, readable):
     """Whether each active agent `readable` allows has something to run on, for `tico-setup doctor`: can_run on the
-    runtime and model it is set to. An agent with no provider to run on cannot run; one an external agent runs is left
-    out, as no computer check applies to it."""
+    runtime and model it is set to, and its computer's report that it can start there. An agent with no provider to run
+    on cannot run; one an external agent runs is left out, as no computer check applies to it."""
     record, out = providers.load(c, settings), []
     for row in c.execute("SELECT id,display_name,slug FROM bots WHERE state='active' ORDER BY slug").fetchall():
         bot = row["id"]
@@ -172,6 +198,8 @@ def agents(c, settings, readable):
                 "problem": "No AI provider is chosen yet",
                 "fix": "Connect one in Settings > Providers",
             }
+        elif found["can_run"] is True:
+            found |= _held_back(c, bot, found)
         out.append(
             {
                 "bot": bot,
