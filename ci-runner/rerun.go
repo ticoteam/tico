@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -29,8 +30,9 @@ type Reruns struct {
 	Log  *slog.Logger
 	Wait time.Duration // between looks at a run that still goes on
 
-	seen sync.Map // runner names: each has one job, and GitHub can say twice that it ended
-	runs sync.Map // runs that are waited for
+	mu   sync.Mutex
+	seen map[string]time.Time // runner names, and when: each has one job, and GitHub can say twice that it ended
+	runs sync.Map             // runs that are waited for
 }
 
 // lost is what GitHub writes on a job whose machine was stopped or stopped answering. The last two were seen
@@ -43,6 +45,10 @@ var lost = []string{
 	"Process completed with exit code 143.",
 }
 
+// timedOut is what GitHub writes on a job that ran past its timeout-minutes. It stops the job as a person would, so the
+// job also says one of the lines above, but its machine was there all along.
+const timedOut = "exceeded the maximum execution time"
+
 const (
 	mostAttempts = 3
 	longestRun   = 6 * time.Hour
@@ -53,7 +59,7 @@ func (r *Reruns) Ended(ctx context.Context, job *scaleset.JobCompleted) {
 	if job.EventName != "pull_request" || job.RunnerName == "" || slices.Contains([]string{"succeeded", "canceled", "skipped"}, job.Result) {
 		return
 	}
-	if _, again := r.seen.LoadOrStore(job.RunnerName, true); again {
+	if !r.first(job.RunnerName) {
 		return
 	}
 	repo := "/repos/" + job.OwnerName + "/" + job.RepositoryName
@@ -78,7 +84,25 @@ func (r *Reruns) Ended(ctx context.Context, job *scaleset.JobCompleted) {
 	}
 }
 
-// machineLost gives the run's attempt that lost this machine, or 0 when the job failed by itself.
+// first says whether this runner's end is news. It forgets the ends that are older than longestRun, so a listener that
+// runs for months does not keep them all. An end told again after that still starts nothing twice, because the run's
+// attempt is compared before it is started.
+func (r *Reruns) first(runner string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	maps.DeleteFunc(r.seen, func(_ string, at time.Time) bool { return now.Sub(at) > longestRun })
+	if _, again := r.seen[runner]; again {
+		return false
+	}
+	if r.seen == nil {
+		r.seen = map[string]time.Time{}
+	}
+	r.seen[runner] = now
+	return true
+}
+
+// machineLost gives the run's attempt that lost this machine, or 0 when the job failed by itself or ran out of time.
 func (r *Reruns) machineLost(ctx context.Context, repo string, run int64, runner string) (int, error) {
 	for page := 1; page <= 10; page++ {
 		var got struct {
@@ -101,14 +125,16 @@ func (r *Reruns) machineLost(ctx context.Context, repo string, run int64, runner
 			if err := r.call(ctx, http.MethodGet, fmt.Sprintf("%s/check-runs/%d/annotations?per_page=100", repo, job.ID), &notes); err != nil {
 				return 0, err
 			}
+			attempt := 0
 			for _, note := range notes {
-				for _, words := range lost {
-					if strings.Contains(note.Message, words) {
-						return job.Attempt, nil
-					}
+				if strings.Contains(note.Message, timedOut) {
+					return 0, nil
+				}
+				if slices.ContainsFunc(lost, func(words string) bool { return strings.Contains(note.Message, words) }) {
+					attempt = job.Attempt
 				}
 			}
-			return 0, nil
+			return attempt, nil
 		}
 		if len(got.Jobs) < 100 {
 			break
