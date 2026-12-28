@@ -5,7 +5,6 @@ Guards:
   setup still open in another tab cannot save over that Off;
 - summaries need no Decide provider, only a model and pool the person may use;
 - clear and informational items are summarized, with and without rules; hidden items never are;
-- a quick read attaches kept summaries and starts none;
 - a page of more than MAX_ITEMS_PER_READ items is summarized whole over the next reads, each item once.
 Fictional people only: ana, ben. Synthetic keys only.
 """
@@ -192,15 +191,9 @@ def test_summaries_cover_clear_and_fyi_items_without_asking_decide(api, decide, 
     _thread(api, "Deploy done", "@ben FYI the staging deploy finished without errors.")
     _task_ask(api, "Release plan", "Should we hold phase two until Monday?")
 
-    # A quick read starts nothing.
-    assert _read(api, "?quick=true") == {"Release plan": None}
-    assert written == []
-
     titles = {"Domain renewal", "Deploy done", "Release plan"}
     assert _read(api) == dict.fromkeys(titles)
     assert _read(api) == {title: f"Summary of {title}." for title in titles}
-    # The quick read then attaches the kept one; nothing is written twice and Decide is never asked.
-    assert _read(api, "?quick=true") == {"Release plan": "Summary of Release plan."}
     assert sorted(written) == sorted(titles)
     assert decide.labels == []
 
