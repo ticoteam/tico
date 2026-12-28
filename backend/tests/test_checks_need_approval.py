@@ -304,7 +304,7 @@ def test_the_pr_link_reads_a_waiting_run_as_approval_and_finishes_the_head_once_
     assert _link_detail(c, task_id)["checks"]["build"] == "approval"
     said = {"sha": "h7", "context": "ci/jenkins", "description": "Build not triggered: approval required"}
     G.pr_signal(c, "status", {**said, "state": "pending", "repository": repo})
-    assert _link_detail(c, task_id)["checks"]["ci/jenkins"] == "approval"
+    assert _link_detail(c, task_id)["checks"]["status:ci/jenkins"] == "approval"
     G.pr_signal(
         c, "check_run", {"check_run": {**waiting, "status": "completed", "conclusion": "success"}, "repository": repo}
     )

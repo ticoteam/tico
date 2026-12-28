@@ -319,6 +319,37 @@ def test_a_newer_run_that_ends_while_the_checks_are_read_still_counts(conclusion
     assert G._overall(read, read.suite_runs) == link
 
 
+@pytest.mark.parametrize("ends", ["cancelled", "skipped"])
+@pytest.mark.parametrize("asked", [2, 3])
+def test_a_newer_run_that_is_cancelled_while_the_checks_are_read_clears_no_failure(ends, asked):
+    """GitHub's workflow runs say the newer run is going, then, while the checks are listed, it ends without a result."""
+
+    def reader():
+        gh = also_failed(Actions(), "success")
+        gh.jobs[-1]["conclusion"] = "success"
+        gh.workflow(10, "failure", {"plan": "failure"})
+        gh.workflow(11, None, {})
+        listed, calls = gh._call, []
+
+        def call(method, path, **kw):
+            runs = path.endswith("/actions/runs")
+            calls.extend([path] if not runs and "/actions/runs" in str(calls) else [])
+            if len(calls) == asked:
+                gh.workflow(11, ends, {"plan": ends})
+            answer = listed(method, path, **kw)
+            if runs:
+                calls.append(path)
+                answer.body = {"workflow_runs": list(gh.runs)}
+            return answer
+
+        gh._call = call
+        return gh
+
+    assert F._checks_state(G.AppGitHub(reader()).read_checks(REPO, HEAD)) == "failure"
+    read = G.read_checks(reader(), {}, REPO, HEAD)
+    assert G._overall(read, read.suite_runs) == "failing"
+
+
 def test_a_newer_run_that_ends_right_after_the_runs_are_listed_gives_the_link_its_result():
     gh = stalled_then(conclusion=None, jobs={"plan": "success"})
     listed = gh._call

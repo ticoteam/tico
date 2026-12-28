@@ -802,8 +802,36 @@ def test_a_replacing_run_still_going_holds_its_failed_job_on_the_link(api):
     _suite(api, 'github-actions', 'completed', 'failure', id=2)
     assert state() == 'failing'  # the passed job `integration` does not cover the failed status of that name
     assert _burst(api, task['id']) == [
-        f"Checks finished on tico#412: failed (github-actions, lint, integration) {PR}/checks at {'a' * 12}"
+        f"Checks finished on tico#412: failed (github-actions, integration, lint) {PR}/checks at {'a' * 12}"
     ]
+
+
+def test_a_job_and_a_commit_status_of_one_name_never_answer_for_each_other(api):
+    """A job's webhook delivered after its suite ended leaves a failed status of the same name failed, and back. A link
+    stored when both shared one name lets the status's next news replace what it had there."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Two called lint', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+
+    def status(state):
+        body = {'context': 'lint', 'state': state, 'sha': 'a' * 40}
+        hook(api, 'status', {**body, 'repository': {'full_name': 'ticoteam/tico'}})
+        return get(api, 'tasks/' + task['id'] + '/links')['links'][0]
+
+    link = status('pending')
+    with api.app.state.store.transaction() as c:
+        detail = json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['id'],)).fetchone()[0])
+        detail['checks'] = {'lint': 'pending'}
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['id']))
+    assert status('success')['checks'] == 'passing'
+    assert G._overall({'status:lint': 'passing'}, required=['lint']) == 'passing'  # a status can be a required check
+    assert G._overall({'status:lint': 'passing'}, required=['test']) == 'pending'
+    _run(api, 'lint', 2, 'in_progress')
+    _suite(api, 'github-actions', 'completed', 'success', id=2)
+    status('failure')
+    _run(api, 'lint', 2, 'completed', 'success', suite_status='completed')
+    assert get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks'] == 'failing'
+    assert status('success')['checks'] == 'passing'
 
 
 def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):

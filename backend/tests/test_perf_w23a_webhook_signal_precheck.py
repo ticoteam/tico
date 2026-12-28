@@ -156,7 +156,7 @@ def test_a_signal_about_nothing_kept_opens_no_write_transaction(hooks):
         ("check_run", check_run(), "unit"),
         ("check_suite", suite(), None),
         ("workflow_run", workflow(), "workflow:CI"),
-        ("status", status(), "ci/lint"),
+        ("status", status(), "status:ci/lint"),
     ],
     ids=["run-number", "run-head", "suite-head", "workflow-head", "status-head"],
 )
@@ -174,7 +174,7 @@ def test_a_repository_matches_whatever_its_case(hooks):
     for n, (event, payload) in enumerate([("check_run", check_run(numbers=[7])), ("status", status())]):
         answer, opened, _ = hooks(event, payload, f"case-{n}", repo="acme/APP")
         assert (answer["tasks"], opened) == (1, 1)
-    assert set(checks(hooks.store, task)) == {"unit", "ci/lint"}
+    assert set(checks(hooks.store, task)) == {"unit", "status:ci/lint"}
 
 
 def test_a_check_on_a_tracked_pull_request_no_link_matches_is_saved(hooks):
@@ -207,4 +207,4 @@ def test_a_delivery_answered_before_its_pull_request_was_linked_counts_when_sent
     assert hooks("status", status(), "again") == ({"ok": True, "tasks": 0}, 0, 0)
     task = link(hooks.store)
     assert hooks("status", status(), "again") == ({"ok": True, "tasks": 1}, 1, 1)
-    assert checks(hooks.store, task) == {"ci/lint": "passing"}
+    assert checks(hooks.store, task) == {"status:ci/lint": "passing"}
