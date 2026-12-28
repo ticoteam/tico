@@ -744,6 +744,58 @@ def test_a_run_cancelled_by_its_concurrency_group_is_not_a_failed_check(api):
     assert link['checks'] == 'cancelled'
 
 
+@pytest.mark.parametrize('late', [False, True])
+def test_a_replaced_run_takes_its_own_cancelled_jobs_with_it(api, late):
+    """The cancelled run had a job the newer one does not: once the newer run's workflow is known, nothing of the old
+    one is left, whichever run's end GitHub delivers first, and more jobs than a suite keeps names for included."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Replace CI', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    for n in range(G.SUITE_RUN_NAMES):
+        _run(api, f'build {n}', 1, 'completed', 'success')
+    _run(api, 'full-tests', 1, 'completed', 'cancelled')
+    _suite(api, 'github-actions', 'completed', 'cancelled', id=1)
+    _run(api, 'smoke', 2, 'completed', 'success')
+    _suite(api, 'github-actions', 'completed', 'success', id=2)
+    for suite, conclusion in [(1, 'cancelled'), (2, 'success')][:: -1 if late else 1]:
+        _workflow(api, suite, conclusion)
+    link = get(api, 'tasks/' + task['id'] + '/links')['links'][0]
+    assert link['checks'] == 'passing'
+
+
+def test_a_replacing_run_still_going_holds_its_failed_job_on_the_link(api):
+    """A read found suite 2 replacing a red run and still going (`REPLACING`): the webhooks of its jobs, a failed one
+    too, leave the link pending until the suite itself ends; another workflow's failure still shows."""
+    _app(api)
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Run CI again', 'body': 'x', 'links': [PR]})
+    hook(api, 'pull_request', pr_event('opened', head={'sha': 'a' * 40}))
+    link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
+
+    def state():
+        return get(api, 'tasks/' + task['id'] + '/links')['links'][0]['checks']
+
+    with api.app.state.store.transaction() as c:
+        read = G.ReadChecks({'suite:github-actions#2': G.REPLACING, 'lint': 'pending'}, {})
+        assert G.apply_checks(c, link_id, 'a' * 40, read) == 'pending'
+    for n in range(G.SUITE_RUN_NAMES):
+        _run(api, f'build {n}', 2, 'completed', 'success')
+    _run(api, 'integration', 2, 'in_progress')
+    _run(api, 'lint', 2, 'completed', 'failure')
+    assert state() == 'pending'
+    _run(api, 'docs', 3, 'completed', 'failure')
+    assert state() == 'failing'
+    _run(api, 'docs', 3, 'completed', 'success')
+    _suite(api, 'github-actions', 'completed', 'success', id=3)
+    assert state() == 'pending'
+    _run(api, 'integration', 2, 'completed', 'success')
+    assert state() == 'pending'
+    _suite(api, 'github-actions', 'completed', 'failure', id=2)
+    assert state() == 'failing'
+    assert _burst(api, task['id']) == [
+        f"Checks finished on tico#412: failed (github-actions, lint) {PR}/checks at {'a' * 12}"
+    ]
+
+
 def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
     """The background re-read (`read_checks`, `apply_checks`) leaves a cancelled suite out only when a newer suite is a
     run of the same workflow, whatever its jobs are called."""

@@ -44,6 +44,14 @@ def wants_read(checks: Iterable[Row], suite: object) -> bool:
     return any(c.get(HELD) or c.get("app") == RUN or (c.get("suite") != suite and red([c])) for c in checks)
 
 
+def unfinished_as_pending(checks: Iterable[Row]) -> list[Row]:
+    """Metadata `checks` with each red check of a replacing run that is still going (a `RUN` row stands for it) read as
+    pending: that run answers for the commit only once it has finished. Every other run's red checks stay red."""
+    rows = list(checks)
+    going = {c.get("suite") for c in rows if c.get("app") == RUN}
+    return [{**c, "state": "pending"} if c.get("suite") in going and red([c]) else c for c in rows]
+
+
 def group_of(run: Row) -> str | None:
     """What a workflow run is a run of: its workflow, event and branch. None when GitHub did not say."""
     if not run.get("check_suite_id") or not run.get("workflow_id"):
@@ -57,8 +65,8 @@ def replaced(runs: Iterable[Row]) -> tuple[set[int], list[Row]]:
     old one starts again). Runs of one workflow for another event or branch are apart: a push run's failure is not
     answered by a pull request run. A newer run that judged nothing (cancelled, every job skipped as on a draft, or
     never started) replaces no failure; one whose jobs were all skipped still replaces a cancelled run, which judged
-    nothing either. The pending row holds the commit between two jobs of the newer run, when every job
-    made so far has passed."""
+    nothing either. The pending row holds the commit until the newer run ends: between two of its jobs, and when one has
+    failed already (`unfinished_as_pending`)."""
     groups: dict[str, list[Row]] = {}
     for run in runs:
         key = group_of(run)

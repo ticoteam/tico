@@ -97,12 +97,32 @@ def stalled_then(suite=2, conclusion="success", jobs=GREEN, **kw):
     return gh
 
 
+def also_failed(gh, conclusion="failure"):
+    gh.workflow(9, conclusion, {"docs": "failure"}, workflow=9)
+    return gh
+
+
 CASES = {
     "a newer run passed": (stalled_then(), PASSED, "passing"),
     "a newer run is going, and all its jobs so far passed": (
         stalled_then(conclusion=None, jobs={"plan": "success"}),
         RUNNING,
         "pending",
+    ),
+    "a newer run is going, and one of its jobs failed": (
+        stalled_then(conclusion=None, jobs={"plan": "success", "lint": "failure", "integration": None}),
+        RUNNING,
+        "pending",
+    ),
+    "a newer run is going with a failed job, and another workflow failed": (
+        also_failed(stalled_then(conclusion=None, jobs={"plan": "success", "lint": "failure"})),
+        (R.NOT_MET, B, "Checks failed on acme/app#1: docs"),
+        "failing",
+    ),
+    "a first run is going, and one of its jobs failed": (
+        also_failed(Actions(), None),
+        (R.NOT_MET, B, "Checks failed on acme/app#1: docs"),
+        "failing",
     ),
     "a newer run failed elsewhere": (
         stalled_then(conclusion="failure", jobs={"plan": "success", "lint": "failure"}),
@@ -225,6 +245,20 @@ def test_webhooks_of_a_newer_run_ask_for_the_read_that_clears_the_older_one(c):
     assert checks_line(c, task_id) == PASSED
 
 
+def test_a_job_that_fails_in_a_newer_run_waits_for_that_run_to_finish(c):
+    """The webhook of the failed job comes after the read that saw the newer run going."""
+    engineering(c)
+    task_id = new(c, 1)
+    gh = stalled_then(conclusion=None, jobs={"plan": "success", "integration": None})
+    save(c, gh)
+    gh.workflow(2, None, {"plan": "success", "integration": None, "lint": "failure"})
+    F.webhook(c, "check_run", {"check_run": {**gh.jobs[-1], "head_sha": HEAD}, "repository": {"full_name": REPO}})
+    assert checks_line(c, task_id) == RUNNING
+    gh.workflow(2, "failure", {"plan": "success", "integration": "success", "lint": "failure"})
+    save(c, gh)
+    assert checks_line(c, task_id) == (R.NOT_MET, B, "Checks failed on acme/app#1: lint")
+
+
 CANCELLED = {"checks": "cancelled"}
 
 
@@ -233,7 +267,9 @@ CANCELLED = {"checks": "cancelled"}
     [
         (1, False, PASSED, "passing"),  # the concurrency group's duplicate
         (2, False, (R.NOT_MET, B), "cancelled"),  # another workflow: the cancelled one never ran
-        (2, True, PASSED, "passing"),  # no leave to read workflows: the job's name is all there is
+        # No leave to read workflows: every run counts, also where the name says it was replaced.
+        (2, True, (R.NOT_MET, B), "cancelled"),
+        (1, True, (R.NOT_MET, B), "cancelled"),
     ],
 )
 def test_a_cancelled_run_is_replaced_by_its_workflow_not_by_a_job_name(c, workflow, refuse, line, state):
@@ -272,26 +308,34 @@ def test_a_run_queued_for_long_with_no_job_still_holds_the_link(c):
     assert G._overall(read, read.suite_runs) == "pending"
 
 
-@pytest.mark.parametrize("missed", [False, True])
-def test_the_background_read_clears_a_failed_link_a_newer_run_answered(company, missed):
-    """PR 7478's link: suite 1 failing beside suite 2 passing, no check pending, so it was never read again. Also when
-    every webhook of suite 2 was missed."""
+SUITES = {"suite:github-actions#1": "failing", "suite:github-actions#2": "passing"}
+
+
+@pytest.mark.parametrize(
+    ("state", "checks"),
+    [
+        ("failing", {**SUITES, "plan": "failing"}),
+        ("failing", {"suite:github-actions#1": "failing", "plan": "failing"}),  # every webhook of suite 2 was missed
+        # The replaced suite is gone, but not the name of a job only it had.
+        ("cancelled", {"suite:github-actions#2": "passing", "full-tests": "cancelled"}),
+    ],
+)
+def test_the_background_read_clears_a_red_link_a_newer_run_answered(company, state, checks):
+    """PR 7478's link: suite 1 failing beside suite 2 passing, no check pending, so it was never read again."""
     gh = stalled_then()
     gh.store = company
     with company.transaction() as c:
         X.bot(c, "builder")
         task_id = X.new_task(c, "bot:builder", "Fix it")["id"]
         c.execute("INSERT INTO repositories(id,full_name,enabled,reachable) VALUES(?,?,1,1)", (H.new_id(), REPO))
-        checks = {"suite:github-actions#1": "failing", "suite:github-actions#2": "passing", "plan": "failing"}
-        if missed:
-            del checks["suite:github-actions#2"]
         c.execute(
             "INSERT INTO task_links (id, task_id, kind, url, repo, number, state, checks, source, item_type, item_key, "
             "detail, created_at, updated_at) VALUES (?,?,'pr','https://github.com/acme/app/pull/1','acme/app',1,'open',"
-            "'failing','github','pr','acme/app#1',?,?,?)",
+            "?,'github','pr','acme/app#1',?,?,?)",
             (
                 H.new_id(),
                 task_id,
+                state,
                 json.dumps({"head_sha": HEAD, "checks": checks}),
                 H.now(),
                 H.shift(H.now(), hours=-1),

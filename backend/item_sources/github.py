@@ -29,7 +29,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .. import item_metadata as IM
 from .. import merge_order as MO
@@ -358,8 +358,9 @@ def _checks_state(checks: list[Row], required: object = ALONE) -> str:
     and every check the base branch requires (`required`) is there, pending while one is not (PR 6218: GitHub started
     no PR checks run and CodeRabbit alone passed) or while the rules are unread (`required` None); skipped when every
     one was skipped (or neutral): nothing ran and passed, so that is not passing. none when there are none. Tico's own
-    check runs (`tico`) never count. `required` left out (ALONE) judges the checks alone."""
-    states = [str(check.get("state") or "") for check in checks if not check.get("tico")]
+    check runs (`tico`) never count. A replacing run still going is pending, whatever its jobs said so far
+    (`github_runs.unfinished_as_pending`). `required` left out (ALONE) judges the checks alone."""
+    states = [str(check.get("state") or "") for check in RUNS.unfinished_as_pending(checks) if not check.get("tico")]
     if not states:
         return "none"
     if "failure" in states:
@@ -389,15 +390,15 @@ def check_key(check: Row) -> str:
     return ("suite\0" + str(suite) if suite else "app\0" + str(check.get("app") or "")) + "\0" + name
 
 
-def latest_checks(checks: list[Row], actions: Literal["hold", "keep", "drop"] = "hold") -> list[Row]:
+def latest_checks(checks: list[Row], *, hold: bool = True) -> list[Row]:
     """One row per check (`check_key`), the newest run of each by its GitHub id (ids only grow); a row with an equal or
     unknown id replaces the one before it. First-seen order is kept. A cancelled run is left out when a newer run of
     the same name and App exists in another suite: a concurrency group cancels the older duplicate of a workflow run,
     and the newer one is the check (Nov 12 stress run, I38). Only a cancel is superseded so: a red run in one suite is
     never hidden here behind another suite's newer run, which can be another workflow's. GitHub Actions gives two
-    workflows one App, so there a name proves nothing: such a cancelled run is held as pending (`actions` "hold") until
-    a full read, which knows the workflows, leaves out what a newer run replaced (`github_runs.replaced`) and keeps the
-    rest ("keep"), or goes by the name when the App may not read them ("drop")."""
+    workflows one App, so there a name proves nothing: such a cancelled run is held as pending until a full
+    read, which keeps it (`hold` False) and leaves out only what a newer run of its workflow replaced
+    (`github_runs.replaced`)."""
     out: dict[str, Row] = {}
     for check in checks:
         key = check_key(check)
@@ -413,8 +414,8 @@ def latest_checks(checks: list[Row], actions: Literal["hold", "keep", "drop"] = 
         app, name = str(check.get("app") or ""), str(check.get("name") or "Checks")
         if check.get("state") != "cancelled" or int(check.get("id") or 0) >= newest[(app, name)]:
             rows.append(check)
-        elif app == RUNS.ACTIONS and actions != "drop":
-            rows.append(check if actions == "keep" else {**check, "state": "pending", RUNS.HELD: True})
+        elif app == RUNS.ACTIONS:
+            rows.append({**check, "state": "pending", RUNS.HELD: True} if hold else check)
     return rows
 
 
@@ -1567,7 +1568,7 @@ def queue(conn: "sqlite3.Connection", task: Row, by: str) -> list[Row]:
 def failing_names(metadata: Row, state: str = "failure") -> str:
     """The names of the checks that failed (or, with `state`, were cancelled) on a PR's newest commit, Tico's own left
     out, each once."""
-    checks: list[Row] = metadata.get("checks") or []
+    checks = RUNS.unfinished_as_pending(metadata.get("checks") or [])
     names = [str(c.get("name")) for c in checks if c.get("state") == state and not c.get("tico")]
     return ", ".join(dict.fromkeys(names)) or "a check"
 
