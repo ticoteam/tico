@@ -1,19 +1,14 @@
-"""The Inbox lifecycle's promises, each the replay of a path a TLA+ model of it (Lifecycle, Decide, Folds) once found
+"""The Inbox lifecycle's promises, each the replay of a path a TLA+ model of it (Lifecycle, Decide) once found
 broken: a person's @ or DM is never hidden, cleared or dropped for age; a snooze wakes into the list; a pin keeps a
 root listed; an undo sticks at its version; auto-clear clears only what Decide was asked about, under the rules it was
-asked under; the count agrees with the list; the daily tidy leaves one copy of a duplicate. Fictional people only:
-ana, ben, cara; finance (a bot)."""
+asked under; the count agrees with the list. Fictional people only: ana, ben, cara; finance (a bot)."""
 
 import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from clients import judge as J
-
-from backend import decide_groups as DG
 from backend import inbox_cache as C
-from backend import inbox_daily_tidy as DT
 from backend import inbox_threads as IT
 from backend import inbox_tidy as T
 from backend import judge
@@ -234,49 +229,6 @@ def test_count_agrees_with_list_after_a_same_input_message(api, decide):
     assert not C.CACHE.moved(BEN, "Hide digests.", {"thread:" + tid: version(api, tid)}), (
         "the count builds in full once, not on every read"
     )
-
-
-class TidyDecide:
-    model, provider = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER
-
-    def __init__(self):
-        self.says = {}
-
-    def __call__(self, state, questions, label=None):
-        parts = DG.split(state, questions)
-        items = [(one, mine) for _, one, mine in parts] if parts else [(state, {q: q for q in questions})]
-        answers = {}
-        for one, mine in items:
-            title = one["item"].get("title") or one["item"].get("subject")
-            pick, sure = self.says.get(title, ("keep", 0.9))
-            answers[mine["verdict"]] = {"choice": pick, "confidence": sure}
-        return {
-            "model": self.model,
-            "provider": self.provider,
-            "usage": {"input_tokens": 1},
-            "ms": 1,
-            "answers": answers,
-        }
-
-
-# 10. The daily tidy never clears both copies: a duplicate whose kept copy it clears as past stays.
-def test_daily_tidy_leaves_one_copy(api, monkeypatch):
-    C.CACHE.clear()
-    with api.app.state.store.transaction() as c:
-        for (pid,) in c.execute("SELECT id FROM humans").fetchall():
-            if "human:" + pid != ANA:
-                DT.set_on(c, "human:" + pid, False)
-    fake = TidyDecide()
-    monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: fake)
-    setup_attempt(api, "finance")
-    old = members_thread(api, title="Rent is due")
-    say(api, old, "@ana Rent is due.", actor="bot:finance")
-    new = members_thread(api, title="Rent is due today")
-    say(api, new, "@ana Rent is due today.", actor="bot:finance")
-    fake.says = {"Rent is due": ("duplicate", 0.95), "Rent is due today": ("past", 0.95)}
-    DT.sweep(api.app.state.store, api.app.state.auth, most=50)
-    assert (mark_of(api, ANA, "thread:" + new) or {}).get("state") == "done"
-    assert (mark_of(api, ANA, "thread:" + old) or {}).get("state") is None
 
 
 # 4c. A woken snooze takes a place whatever the cap on roots one bot alone raised.

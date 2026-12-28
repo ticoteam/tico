@@ -7,9 +7,9 @@ read but cannot change names who can, and a page only owners and admins may open
 
 ## On a computer
 
-- **Title bar**: your company (its gear opens **Settings**), Back and Forward, **Search** in the middle, where you are
+- **Title bar**: the Tico logo, which opens **Home**, your company (its gear opens **Settings**), Back and Forward, **Search** in the middle, where you are
   (the trail, with your recent views) and your face, which opens your menu (you, Sign out).
-- **Rail**, on the left: the **Inbox** with what waits on you, the **Assistant** with your threads under it (+ starts
+- **Rail**, on the left: **Home** (`/fleet`), the **Inbox** with what waits on you, the **Assistant** with your threads under it (+ starts
   one, Archived brings one back), **Tasks**, then the sections **Alignment**, **Automations**, **Calendar**,
   **Library** and **Company**, then **Team** (the org chart, or Recent first; its header has Message and Call), and
   **Help** at the foot.
@@ -41,6 +41,7 @@ Help, and the company and you (Settings is there).
 |---|---|
 | Give work or review a result | **Tasks** → **+** (New task); a pipeline's ⋯ → **Archived** holds its Snoozed, Done and Closed tasks |
 | See what waits on you | **Inbox** (`/inbox`): tasks, threads and mail in one feed; `?section=snoozed` opens Snoozed |
+| See who reports to whom and how goals are going | **Home** (`/fleet`): the first row of the rail, or the Tico logo; on a phone, **≡** → **Home** ([Home](org-chart.md#home)) |
 | Ask for anything | The **Assistant** (`/`, ⌘J); it hands Agent Ops, the Librarian and the other built-ins what needs them ([The Assistant](assistant.md)) |
 | Talk to a bot or a person | **Team** → their row: their chat beside their page (`/team/<who>`) |
 | Talk to a bot about one task | The task's own thread: open the task from the bot's page ([Sessions](sessions.md)) |

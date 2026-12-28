@@ -24,12 +24,11 @@ Sections, first match wins:
 - `hidden`: it is mail from the person's own address or from a mailbox the company runs and connected, a shared or
   agent inbox (`own_sender`, backend/modules/channels/mail/inbox_mail.py `own_senders`); never a teammate's own address;
 - `hidden`: it is mail with no new message for MAIL_QUIET_DAYS (`quiet_mail`);
-- `hidden`: it is about the same matter as a card in the main list (`folded_into`, backend/inbox_folds.py);
 - `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
 - `main`: anything else.
-Neither of the last two hides a `protected` item: a person's open @ of the reader or a DM from a person they have not
+The last never hides a `protected` item: a person's open @ of the reader or a DM from a person they have not
 read (`person_waits`), or one the reader's mark holds (`held`). Every cleaner skips a protected item too
-(backend/inbox.py `auto_clear`, backend/inbox_tidy.py, backend/inbox_daily_tidy.py).
+(backend/inbox.py `auto_clear`, backend/inbox_tidy.py).
 Within a section: score, highest first, then oldest first, then by `item_ref`.
 """
 
@@ -70,7 +69,6 @@ class Item:
     p_needs_me: float | None = None
     priority: float | None = None
     p_hide: float | None = None
-    folded_into: str = ""  # the main-list card it is a duplicate of
 
 
 @dataclass(frozen=True)
@@ -194,7 +192,7 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
         return "hidden"
     if quiet_mail(item, now, mark):
         return "hidden"
-    if (item.folded_into or (item.p_hide is not None and item.p_hide >= HIDE_AT)) and not protected(item, mark, now):
+    if item.p_hide is not None and item.p_hide >= HIDE_AT and not protected(item, mark, now):
         return "hidden"
     return "main"
 

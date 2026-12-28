@@ -201,17 +201,6 @@ export const setAssistantAskFirst = defineAction({
   target: () => setting('assistant_ask_first'),
 });
 
-export const setAssistantInboxTidy = defineAction({
-  id: 'settings.assistantInboxTidy',
-  title: 'Change whether your Assistant tidies your Inbox daily',
-  kind: 'change',
-  input: z.strictObject({ on: z.boolean() }),
-  tico: false,
-  run: (_ctx, { on }) => saveMyAssistant({ inbox_tidy: on }),
-  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
-  target: () => setting('assistant_inbox_tidy'),
-});
-
 /** Signing out waits this long at most for the server to stop ringing this browser. */
 const PUSH_END_MS = 1500;
 

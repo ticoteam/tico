@@ -359,12 +359,14 @@ def _turn(
     ask: bool = False,
     seen: dict[str, str | None] | None = None,
     about: str | None = None,
+    shown: bool = False,
 ) -> Wait:
     """The wait for something `who` has to do: a person's turn, a bot's turn, or Paused when that bot cannot run. A
-    Paused wait's line is the cause as a sentence: "Builder has no computer"."""
+    Paused wait's line is the cause as a sentence: "Builder has no computer". `shown`: see `of`."""
     if not who or is_human(who):
         return Wait(PERSON, who, line, requirement_id, since, ask=ask, about=about)
-    cause = task_wakes.cannot_run(conn, who, seen) or task_wakes.task_cause(conn, row["id"], who)
+    stopped = task_wakes.shown_cause(conn, row["id"], who, seen) if shown else task_wakes.cannot_run(conn, who, seen)
+    cause = stopped or task_wakes.task_cause(conn, row["id"], who)
     if cause:
         from . import holds
 
@@ -546,10 +548,12 @@ def of(
     row: Row,
     seen: dict[str, str | None] | None = None,
     standings: Sequence[R.Standing] | None = None,
+    shown: bool = False,
 ) -> list[Wait]:
     """`waiting_on` for a task already read with `task_engine.task()`. `seen` keeps "can this bot run" for one pass
     over many tasks; without it, the snapshot keeps them (`_seen`). `standings` saves reading them again when the
-    caller has them.
+    caller has them. `shown`: for a reader, so an agent's usage limit is Paused only on a task whose own turn it holds
+    (task_wakes.shown_cause); the engine's passes, which wake and pick by the agent, leave it out.
     One person's Needs you reads only `candidates`: a new way this names a person must be added there."""
     seen = _seen(conn) if seen is None else seen
     stage = row["stage"]
@@ -617,7 +621,7 @@ def of(
             # A PR that conflicts before Merge is the bot's that built it, whoever has the stage (pr_conflicts). While
             # the stage waits on a person's answer it is held for them: nobody's turn, and their ask says so (`needs`).
             if not pr_conflicts.held(standing):
-                out.append(_turn(conn, row, standing.on or has, line, None, since, False, seen))
+                out.append(_turn(conn, row, standing.on or has, line, None, since, False, seen, shown=shown))
             continue
         if standing.state == R.WAITING and merge_order.is_order(requirement):
             # It goes after a task that has not merged: that task's, like a filed task; nobody is woken (merge_order).
@@ -654,7 +658,7 @@ def of(
                     continue
                 readable = [who for who in everyone if not E.not_shared(conn, row, who)]
                 for who in readable or [None]:
-                    asked = _turn(conn, row, who, line, requirement["id"], since, True, seen)
+                    asked = _turn(conn, row, who, line, requirement["id"], since, True, seen, shown=shown)
                     out.append(replace(asked, shared=True) if who and asked.state == PERSON else asked)
                 continue
             named = standing.on or person_for(conn, row)
@@ -667,7 +671,7 @@ def of(
                 line = _share_line(conn, (named,))
                 out.append(Wait(PERSON, person_for(conn, row), line, requirement["id"], since, share=(named,)))
                 continue
-            out.append(_turn(conn, row, named, line, requirement["id"], since, True, seen))
+            out.append(_turn(conn, row, named, line, requirement["id"], since, True, seen, shown=shown))
         elif by_hand or asked:
             continue  # in a by-hand stage nobody is chased for what is not met
         elif standing.fix and is_bot(has):
@@ -678,7 +682,7 @@ def of(
             if on_filed(requirement["id"], since):
                 continue
             # Not met: whoever has the task's work has this too.
-            out.append(_turn(conn, row, has, line, requirement["id"], since, False, seen, standing.about))
+            out.append(_turn(conn, row, has, line, requirement["id"], since, False, seen, standing.about, shown))
     # A task blocked by one it depends on waits on that alone (below): no room in the next stage is read for it.
     blockers = task_depends.blockers(conn, str(row["id"]))
     if by_hand and not unmet and not blockers and E.not_held_by_hand(conn, row):
@@ -1045,15 +1049,15 @@ def prime(
     return returned
 
 
-def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> dict[str, list[Wait]]:
-    """`waiting_on` for each task of a list, by task id."""
+def waiting_on_many(conn: "sqlite3.Connection", task_ids: Iterable[str], shown: bool = False) -> dict[str, list[Wait]]:
+    """`waiting_on` for each task of a list, by task id. `shown`: see `of`."""
     ids = list(task_ids)
     read = prime(conn, ids, slim=True)
     seen = _seen(conn)  # "can this bot run", once for the whole list
     out: dict[str, list[Wait]] = {}
     for task_id in ids:
         row = read[task_id] if task_id in read else E.task(conn, task_id)
-        out[task_id] = of(conn, row, seen) if row else []
+        out[task_id] = of(conn, row, seen, shown=shown) if row else []
     return out
 
 

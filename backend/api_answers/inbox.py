@@ -40,11 +40,9 @@ class InboxRewrite(TypedDict):
 @answer
 class InboxRewriteConfig(TypedDict):
     enabled: bool
-    """False is off, whatever `summarize_all` says"""
+    """False is off; true summarizes every eligible main-list item"""
     model: str
     pool: str
-    summarize_all: NotRequired[bool]
-    """While enabled, true summarizes every eligible main-list item; absent (or false) only the unclear ones"""
 
 
 InboxRewriteOutcome = Literal["kept", "abstain", "rejected", "no_result"]
@@ -134,13 +132,11 @@ class InboxItem(TypedDict):
     passed_from: NotRequired[InboxPassedFrom]
     """On a delegate's Threads card: who passed this item and whether they are waiting in With others"""
     hidden_by: NotRequired[str]
-    """On a Hidden item: factual cue for why the person's Hide rules matched this item, "Same as <card>" for a fold,
-    or a fixed rule's ("You wrote last", "No new mail in 30 days")"""
-    folded_into: NotRequired[str]
-    """On a Hidden item that is a duplicate: the `item_ref` of the main-list card it is folded under (Pin brings it back)"""
+    """On a Hidden item: factual cue for why the person's Hide rules matched this item, or a fixed rule's
+    ("You wrote last", "No new mail in 30 days")"""
     rewrite: NotRequired[InboxRewrite]
-    """Optional grounded one-shot summary, when opted in: of unclear free-text asks, or of every eligible item with
-    `summarize_all` (then `ask` is a plain statement when nothing is asked of you)"""
+    """Optional grounded one-shot summary of an eligible free-text item, when opted in (`ask` is a plain statement when
+    nothing is asked of you)"""
 
 
 @answer
@@ -206,24 +202,6 @@ class InboxMarkResult(TypedDict):
     until: str | None
     pinned: bool
     item_version: str | None
-
-
-@answer
-class InboxTidiedItem(TypedDict):
-    item_ref: str
-    lane: Lane
-    title: str
-    reason: str  # one line: why the tidy cleared it
-    state: Literal["snoozed", "done"]
-    until: str | None
-
-
-@answer
-class InboxTidied(TypedDict):
-    """The daily Inbox tidy's last run (backend/inbox_daily_tidy.py): when, and the items whose mark it still holds"""
-
-    at: str | None
-    items: list[InboxTidiedItem]
 
 
 @answer

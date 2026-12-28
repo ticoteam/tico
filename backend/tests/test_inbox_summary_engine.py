@@ -1,13 +1,11 @@
-"""Summarize all (`rewrite.summarize_all`) in the Inbox rewrite engine, over HTTP writers.
+"""Inbox summary engine over HTTP writers.
 
 Guards:
-- the flag is kept only when true, and settings without it keep the digest their kept rows were stored under;
-- every readable free-text item is summarized (clear asks, updates, requests to someone else) from the summary prompt,
-  while unclear-only keeps its own prompt, eligibility and source shape, and no result crosses between the modes;
+- every readable free-text item is summarized (clear asks, updates, requests to someone else) from the summary prompt;
+- config digest preserves persisted `s3` summary cache keys;
 - items past the per-read cap are reached on later reads, each asked about once, never more than the cap in flight;
 - structured approvals, secrets, stale versions and unreadable text stay out;
 - a summary names the human who raised the item only by a short display name, never an email, secret or id.
-The same modes on personal plan runners are in test_inbox_rewrite_jobs.py.
 Fictional people only: ana, ben, cara. Synthetic keys only.
 """
 
@@ -27,8 +25,8 @@ from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401 - autou
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
 SYNTHETIC_ANTHROPIC_KEY = "sk-ant-api03-synthetic-test-key-000000000000"
-UNCLEAR = {"enabled": True, "model": "tico-low-1.0", "pool": "default"}
-ALL = {**UNCLEAR, "summarize_all": True}
+ON = {"enabled": True, "model": "tico-low-1.0", "pool": "default"}
+OFF = {**ON, "enabled": False}
 HANDOFF = "@shipping-owner run status and ship if approved. Next time ping @coordinator instead of @ben."
 
 
@@ -74,17 +72,17 @@ def _ben(api, c):
     return api.app.state.auth.identity_for_actor(c, BEN)
 
 
-def _attach(api, cfg, cands, *, clarity=None, ask=True):
+def _attach(api, cfg, cands, *, ask=True):
     state = api.app.state
     with state.store.read() as c:
         return RW.attach_and_schedule(
-            state.store, c, state.auth, _ben(api, c), BEN, cfg, cands, clarity or {}, ask=ask, vault=state.vault
+            state.store, c, state.auth, _ben(api, c), BEN, cfg, cands, ask=ask, vault=state.vault
         )
 
 
-def _source(api, cand, cfg):
+def _source(api, cand):
     with api.app.state.store.read() as c:
-        found = RW.read_source(c, api.app.state.auth, _ben(api, c), RW._for_mode(cand, cfg))
+        found = RW.read_source(c, api.app.state.auth, _ben(api, c), cand)
     return found[0] if found else None
 
 
@@ -98,16 +96,15 @@ def test_summary_names_only_a_visible_requester_without_exposing_email_or_secret
             c.execute("UPDATE humans SET name=? WHERE id='ana'", (name,))
 
     rename("Ana Lima")
-    assert _source(api, cand, ALL)["messages"][0]["name"] == "Ana Lima"
-    assert "name" not in _source(api, cand, UNCLEAR)["messages"][0]
+    assert _source(api, cand)["messages"][0]["name"] == "Ana Lima"
     for private in ("ana@acme.example", "human:ana", SYNTHETIC_ANTHROPIC_KEY, ""):
         rename(private)
-        assert "name" not in _source(api, cand, ALL)["messages"][0]
+        assert "name" not in _source(api, cand)["messages"][0]
 
     rename("Ana Lima")
     for visible_as in ("", "human:someone"):
         monkeypatch.setattr(teammate_access.Known, "name", lambda _self, _actor, _root, value=visible_as: value)
-        assert "name" not in _source(api, cand, ALL)["messages"][0]
+        assert "name" not in _source(api, cand)["messages"][0]
 
 
 def _writer(monkeypatch, answer):
@@ -127,52 +124,32 @@ def _writer(monkeypatch, answer):
     return calls
 
 
-def test_summarize_all_is_kept_only_when_true_and_legacy_digest_is_stable():
-    assert RW.default_config() == {"enabled": False, "model": "tico-low-1.0", "pool": "default"}
-    for absent in ({}, {"summarize_all": False}, {"summarize_all": None}, {"summarize_all": "true"}):
-        assert RW.normalize_config({**UNCLEAR, **absent}) == UNCLEAR
-    assert RW.normalize_config(ALL) == ALL
-    assert RW.normalize_config({**ALL, "enabled": False}) == {**ALL, "enabled": False}
-
-    # Rows kept before the mode existed were stored under exactly this digest.
-    assert RW.config_digest(UNCLEAR) == RW._digest(UNCLEAR)
-    assert RW.config_digest(ALL) != RW.config_digest(UNCLEAR)
-    assert RW.system_prompt(UNCLEAR) == RW.SYSTEM_PROMPT
-    assert RW.system_prompt(ALL) == RW.SUMMARY_PROMPT != RW.SYSTEM_PROMPT
+def test_normalize_config_and_persisted_s3_digest_stability():
+    assert RW.default_config() == OFF
+    for extra in ({}, {"summarize_all": True}, {"summarize_all": False}, {"summarize_all": None}):
+        assert RW.normalize_config({**ON, **extra}) == ON
+    assert RW.config_digest(ON) == RW._digest({**ON, "summarize_all": RW.SUMMARY_PROMPT_VERSION})
+    assert RW.system_prompt(ON) == RW.SUMMARY_PROMPT
 
 
-def test_all_mode_summarizes_clear_update_and_other_addressed_items_without_crossing_modes(api, monkeypatch):
+def test_summaries_cover_clear_update_and_other_addressed_items(api, monkeypatch):
     clear = _thread(api, "Renewal", "@ben approve the $100 renewal?")
     update = _thread(api, "Deploy", "@ben FYI the deploy finished and all checks passed.")
     handoff = _thread(api, "Freight", HANDOFF)
     cands = [clear, update, handoff]
     calls = _writer(monkeypatch, lambda title: {"ask": f"{title} is settled."})
 
-    _save(api, ALL)
-    assert _attach(api, ALL, cands) == {}
+    _save(api, ON)
+    assert _attach(api, ON, cands) == {}
     assert RW.idle(10)
     assert sorted(calls) == sorted((RW.SUMMARY_PROMPT, cand.title) for cand in cands)
     summaries = {cand.item_ref: {"ask": f"{cand.title} is settled."} for cand in cands}
-    assert _attach(api, ALL, cands, ask=False) == summaries
-
-    # Unclear-only shows none of those summaries, asks only about unclear items, and still skips someone else's ask.
-    calls.clear()
-    _save(api, UNCLEAR)
-    clarity = {clear.item_ref: "buried", update.item_ref: "clear", handoff.item_ref: "buried"}
-    assert _attach(api, UNCLEAR, cands, clarity=clarity) == {}
-    assert RW.idle(10)
-    assert calls == [(RW.SYSTEM_PROMPT, "Renewal")]
-    assert set(_attach(api, UNCLEAR, cands, clarity=clarity, ask=False)) == {clear.item_ref}
-
-    # Back in all mode the unclear-only answer is not shown as a summary, and a stale config attaches nothing.
-    assert _attach(api, ALL, cands, ask=False) == {}
-    _save(api, ALL)
-    assert set(_attach(api, ALL, cands, ask=False)) == {update.item_ref, handoff.item_ref}
+    assert _attach(api, ON, cands, ask=False) == summaries
 
 
-def test_all_mode_reaches_items_past_the_cap_and_asks_about_each_once(api, monkeypatch):
+def test_summaries_reach_items_past_the_cap_and_ask_about_each_once(api, monkeypatch):
     cands = [_thread(api, f"Update {i:02d}", f"@ben FYI step {i} finished.") for i in range(45)]
-    _save(api, ALL)
+    _save(api, ON)
     gate = threading.Event()
 
     def answer(title):
@@ -182,8 +159,8 @@ def test_all_mode_reaches_items_past_the_cap_and_asks_about_each_once(api, monke
     calls = _writer(monkeypatch, answer)
     try:
         # Reads while the first jobs are still in flight never pass the per-person cap or ask twice.
-        assert _attach(api, ALL, cands) == {}
-        assert _attach(api, ALL, cands) == {}
+        assert _attach(api, ON, cands) == {}
+        assert _attach(api, ON, cands) == {}
         assert RW._pending_for(BEN) == RW.MAX_ITEMS_PER_READ
     finally:
         gate.set()
@@ -191,57 +168,53 @@ def test_all_mode_reaches_items_past_the_cap_and_asks_about_each_once(api, monke
     assert len(calls) == RW.MAX_ITEMS_PER_READ
 
     # Kept and refused items at the top spend nothing, so each read moves on until the page is covered.
-    assert len(_attach(api, ALL, cands)) == RW.MAX_ITEMS_PER_READ - 1
+    assert len(_attach(api, ON, cands)) == RW.MAX_ITEMS_PER_READ - 1
     assert RW.idle(10)
     assert len(calls) == 2 * RW.MAX_ITEMS_PER_READ
-    _attach(api, ALL, cands)
+    _attach(api, ON, cands)
     assert RW.idle(10)
     assert sorted(title for _, title in calls) == [cand.title for cand in cands]
-    assert set(_attach(api, ALL, cands)) == {cand.item_ref for cand in cands[1:]}
+    assert set(_attach(api, ON, cands)) == {cand.item_ref for cand in cands[1:]}
     assert RW.idle(10)
     assert len(calls) == len(cands)
 
 
-def test_mode_change_in_flight_discards_the_summary(api, monkeypatch):
+def test_disable_in_flight_discards_the_summary(api, monkeypatch):
     cand = _thread(api, "Deploy", "@ben FYI the deploy finished.")
-    _save(api, ALL)
+    _save(api, ON)
 
     def answer(title):
-        _save(api, UNCLEAR)
+        _save(api, OFF)
         return {"ask": "The deploy finished."}
 
     calls = _writer(monkeypatch, answer)
-    _attach(api, ALL, [cand])
+    _attach(api, ON, [cand])
     assert RW.idle(10)
     assert len(calls) == 1
     with api.app.state.store.read() as c:
         assert c.execute("SELECT 1 FROM inbox_rewrites").fetchall() == []
 
 
-def test_all_mode_reads_more_text_marks_what_is_missing_and_stays_bounded(api):
-    # A fact mid-message is cut from the unclear-only excerpt and kept whole for a summary.
+def test_summary_source_stays_bounded_and_marks_omitted_and_truncated(api):
     middle = _thread(api, "Cap", f"@ben {'background ' * 40}the cap is $40k. {'trailing ' * 60}")
-    assert "$40k" not in json.dumps(_source(api, middle, UNCLEAR))
-    whole = _source(api, middle, ALL)
+    whole = _source(api, middle)
     assert "$40k" in whole["messages"][0]["text"]
     assert "truncated" not in whole["messages"][0] and "omitted" not in whole
 
-    # More direct follow-ups than fit: unclear-only abstains; a summary keeps the focus and the newest.
     many = _thread(api, "Steps", HANDOFF, *(f"@ben confirm step {i}?" for i in range(9)))
-    assert _source(api, many, UNCLEAR) is None
-    bounded = _source(api, many, ALL)
+    bounded = _source(api, many)
     assert bounded["omitted"] is True
-    assert len(bounded["messages"]) == RW.SUMMARY_MAX_MESSAGES
+    assert len(bounded["messages"]) == RW.MAX_MESSAGES
     assert bounded["messages"][0]["focus"] is True
     assert "step 8" in bounded["messages"][-1]["text"]
 
     long = _thread(api, "Long", *(f"@ben {'word ' * 1000}" for _ in range(6)))
-    source = _source(api, long, ALL)
+    source = _source(api, long)
     assert all(m["truncated"] for m in source["messages"]) and source["omitted"] is True
-    assert sum(len(m["text"]) for m in source["messages"]) <= RW.SUMMARY_MAX_SOURCE_CHARS
+    assert sum(len(m["text"]) for m in source["messages"]) <= RW.MAX_SOURCE_CHARS
 
 
-def test_all_mode_keeps_structured_secret_and_stale_items_out(api):
+def test_summaries_keep_structured_secret_and_stale_items_out(api):
     state = api.app.state
     with state.store.transaction() as c:
         bound = H.task_create(c, ANA, "Send client email", "Email body", ANA, lint=False)
@@ -271,14 +244,12 @@ def test_all_mode_keeps_structured_secret_and_stale_items_out(api):
             requirement_id=str(structured["requirement_id"]),
         )
         memo = inbox._candidate_of(c, cards["Pricing memo"])
-    assert _source(api, forged, ALL) is None
-    assert _source(api, memo, ALL)["ask"] == "Keep the legacy discount?"
+    assert _source(api, forged) is None
+    assert _source(api, memo)["ask"] == "Keep the legacy discount?"
 
-    # The wider excerpt is scanned as a whole: a secret the unclear-only window never reached still blocks the item.
     leaked = _thread(api, "Token", f"key {SYNTHETIC_ANTHROPIC_KEY}", *(f"@ben note {i}" for i in range(5)), focus=5)
-    assert _source(api, leaked, UNCLEAR) is not None
-    assert _source(api, leaked, ALL) is None
+    assert _source(api, leaked) is None
 
     stale = _thread(api, "Moved on", "@ben FYI the deploy finished.")
     say(api, stale.item_ref.partition(":")[2], "@ben it was rolled back.", actor=ANA)
-    assert _source(api, stale, ALL) is None
+    assert _source(api, stale) is None

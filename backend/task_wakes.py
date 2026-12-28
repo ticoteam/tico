@@ -464,6 +464,11 @@ RUNS_FAILING = "keeps failing its runs"
 RUNAWAY = "was stopped for starting too many runs"
 USAGE_LIMIT = "is at its usage limit"
 LOGIN = "has a login to reconnect"
+# One task's turn, held by the plan it is paid by for another reason than a usage limit (`shown_cause`). The plan's name
+# is a person's own label, so neither says it.
+PAYER_WAIT = "can't use its Paid by plan for this turn now"
+PAYER_UPDATE = "can't use its Paid by plan for this turn until its computer is updated"
+PAYER_CAUSES = {"payer_wait": PAYER_WAIT, "payer_update": PAYER_UPDATE}
 COMPANY_PAUSED = "The company is paused"
 CLOUD_LOCKED = "Tico Cloud is locked"
 OUT_OF_CREDIT = "Tico Cloud is out of credit"
@@ -497,6 +502,7 @@ def cause_line(conn: "sqlite3.Connection", actor: str | None, cause: str) -> str
 
 # Where a person sees, or fixes, what keeps a bot from running: a page of the app, for a link beside the line.
 COMPUTERS_PAGE = "#/settings/computers"
+PROVIDERS_PAGE = "#/settings/providers"
 BILLING_PAGE = "#/settings/billing"
 CAUSE_PAGES = {
     NO_COMPUTER: COMPUTERS_PAGE,
@@ -504,11 +510,13 @@ CAUSE_PAGES = {
     CLOUD_FAILED: COMPUTERS_PAGE,
     OUT_OF_CREDIT: BILLING_PAGE,
     CLOUD_LOCKED: BILLING_PAGE,
+    PAYER_WAIT: PROVIDERS_PAGE,
+    PAYER_UPDATE: COMPUTERS_PAGE,
 }
 
 
 def cause_href(cause: str | None) -> str | None:
-    """The page for a cause from `cannot_run` (CAUSE_PAGES), or None."""
+    """The page for a cause from `cannot_run` or `shown_cause` (CAUSE_PAGES), or None."""
     return CAUSE_PAGES.get(cause or "")
 
 
@@ -527,7 +535,29 @@ def cannot_run(conn: "sqlite3.Connection", actor: str | None, seen: dict[str, st
     return cause
 
 
-def _cause(conn: "sqlite3.Connection", bot: str) -> str | None:
+def shown_cause(
+    conn: "sqlite3.Connection", task_id: str, actor: str | None, seen: dict[str, str | None] | None = None
+) -> str | None:
+    """`cannot_run` as this one task shows it. A usage limit is the login's that the agent's next turn would use, and
+    the agent's turn on this task can be running already, or be queued on another plan or model (a check): the task then
+    shows what else stops the agent or that turn, or None. Only for what a reader is shown: whether to wake the agent
+    or give it work stays `cannot_run`'s."""
+    cause = cannot_run(conn, actor, seen)
+    if cause != USAGE_LIMIT:
+        return cause
+    from . import queue_refusals, task_reads
+
+    bot = str(_h().actor_id(actor))
+    held: str | None = None
+    if not task_reads.live_runs(conn, {task_id: bot}):
+        held = cast("Any", queue_refusals).task_hold(conn, bot, task_id)
+    if held == "cooling_off":
+        return cause
+    return _cause(conn, bot, usage_limit=False) or PAYER_CAUSES.get(held or "")
+
+
+def _cause(conn: "sqlite3.Connection", bot: str, usage_limit: bool = True) -> str | None:
+    """`cannot_run` for one bot; without `usage_limit`, what else stops it."""
     from . import (
         bot_settings,
         cloud_access,
@@ -549,7 +579,8 @@ def _cause(conn: "sqlite3.Connection", bot: str) -> str | None:
         return STATE_CAUSES.get(state, f"is {state}")
     # A hold that stops the bot: its own pause or quarantine, the company's pause, a locked Tico Cloud company, its
     # failed runs, its run budget, or its login's usage limit (backend/holds.py, the claim's own answer).
-    if kind := holds.why(conn, bot, kinds=holds.STOPS):
+    stops = holds.STOPS if usage_limit else tuple(kind for kind in holds.STOPS if kind != holds.USAGE_LIMIT)
+    if kind := holds.why(conn, bot, kinds=stops):
         return HOLD_CAUSES[kind]
     # These modules are untyped: what they return is Any here.
     cloud: Any = cloud_access

@@ -20,8 +20,6 @@ import type {
   InboxSource,
   InboxSources,
   InboxSourcesBody,
-  InboxTidied,
-  InboxTidiedItem,
 } from '@/api/schema';
 import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
@@ -41,8 +39,6 @@ export type {
   InboxSource,
   InboxSources,
   InboxSourcesBody,
-  InboxTidied,
-  InboxTidiedItem,
 };
 export type InboxSourceMode = InboxSource['mode'];
 /** A page of the Inbox with `read_seq`: its read's number in the order this browser started reads. The rules it carries
@@ -66,9 +62,8 @@ export type InboxRewriteModelChoice = InboxRewriteChoice & {
   runtime?: string;
 };
 
-/** The person's summary setting. While enabled, `summarize_all` true summarizes every eligible item, and absent or false
-    only the unclear ones. Not enabled is off, whatever `summarize_all` says. */
-export type InboxRewriteConfig = ApiInboxRewriteConfig & { summarize_all?: boolean };
+/** The person's summary setting: enabled summarizes every eligible main-list item; false is off. */
+export type InboxRewriteConfig = ApiInboxRewriteConfig;
 
 export type InboxRulesRead = Omit<InboxRules, 'rewrite' | 'rewrite_models'> & {
   rewrite: InboxRewriteConfig;
@@ -101,7 +96,6 @@ export const inboxKeys = {
   quick: (lane: Lane, section: Section) => ['inbox-quick', lane, section] as const,
   rules: ['inbox', 'rules'] as const,
   sources: ['inbox', 'sources'] as const,
-  tidied: ['inbox', 'tidied'] as const,
 };
 
 /** One page size: the deck draws one card at a time, the list a screenful. */
@@ -159,12 +153,6 @@ export const inboxQuickQuery = (lane: Lane, section: Section) =>
 export const inboxCountQuery = queryOptions({
   queryKey: inboxKeys.count,
   queryFn: ({ signal }): Promise<InboxCount> => operation('GET /api/v2/inbox/count', {}, { signal }),
-});
-
-/** What the daily Inbox tidy last cleared and still holds (backend/inbox_daily_tidy.py), each with its reason. */
-export const inboxTidiedQuery = queryOptions({
-  queryKey: inboxKeys.tidied,
-  queryFn: ({ signal }): Promise<InboxTidied> => operation('GET /api/v2/inbox/tidied', {}, { signal }),
 });
 
 /** External feeds and channels that can feed this person's Inbox. */

@@ -282,9 +282,9 @@ def my_assistant_settings(request: Request, deps: Injected):
 
 
 def _my_assistant(c, actor):
-    from . import assistant, inbox_daily_tidy
+    from . import assistant
 
-    return {"ask_first": assistant.ask_first_for(c, actor), "inbox_tidy": inbox_daily_tidy.on_for(c, actor)}
+    return {"ask_first": assistant.ask_first_for(c, actor)}
 
 
 @session_router.put(
@@ -304,15 +304,11 @@ def set_my_assistant_settings(request: Request, body: M.MyAssistantSettingsUpdat
     deps.auth.domain(who)
     _own_person_session(who)
     if body.ask_first is None and body.inbox_tidy is None:
-        raise Problem("validation", "Give ask_first, inbox_tidy or both", 422)
+        raise Problem("validation", "Give ask_first", 422)
 
     def run(c):
-        from . import inbox_daily_tidy
-
         if body.ask_first is not None:
             assistant.set_ask_first(c, who.actor, body.ask_first)
-        if body.inbox_tidy is not None:
-            inbox_daily_tidy.set_on(c, who.actor, body.inbox_tidy)
         return _my_assistant(c, who.actor)
 
     return deps.mutate(request, body, run)
