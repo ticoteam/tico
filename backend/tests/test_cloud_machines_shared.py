@@ -2100,9 +2100,23 @@ def test_work_a_full_disk_holds_is_said_so_everywhere_and_is_no_tico_bug(cloud):
     disk(cloud, machine, 4, ("ops",))
     queue, turns, bugs, wait, label = said()
     words = "is almost out of disk space: it starts new work once it has room"
-    assert words in queue and words in label and words in wait["detail"] and wait["code"] == "disk_full"
+    assert "is low on disk space (4.0 GB, 4% free). Free space or add a computer" in queue
+    assert words in label and words in wait["detail"] and wait["code"] == "disk_full"
     assert [(w["reason"], w["code"], w["count"]) for w in turns] == [("disk space", "disk_full", 1)]
     assert "queue_idle" not in bugs
+
+    # Beside work held for another reason, the jobs the disk holds still say so with the same figures.
+    with cloud.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Wait for a decision", "", "bot:ops", private=False, lint=False)
+        notice = H._wake(c, H.task(c, task["id"]), "bot:ops", "A related task moved.", {"wake": "update"})
+        H.task_snooze(c, "human:ana", task["id"], "Approve the plan first.")
+        c.execute(
+            "UPDATE jobs SET state='queued',created_at=? WHERE message_id=?",
+            (H.shift(H.now(), hours=-4), notice["id"]),
+        )
+    queue = said()[0]
+    assert "1 job: waiting for a snooze to end" in queue, queue
+    assert "1 job: _shared is low on disk space (4.0 GB, 4% free). Free space or add a computer" in queue, queue
 
 
 def test_the_full_computers_read_together_are_those_the_claim_holds_for_their_disk(cloud):
@@ -2175,4 +2189,5 @@ def test_the_full_computers_read_together_are_those_the_claim_holds_for_their_di
         assert {name for name in rid if CM.held(c, rid[name]) == CM.DISK_HELD} == {
             name for name in rid if rid[name] in together
         }
-        assert CM.disk_held(c, []) == set()
+        assert together[rid["pool full by its newest sample"]]["free_bytes"] == 4 * GB  # the reading that holds it
+        assert CM.disk_held(c, []) == {}

@@ -126,7 +126,8 @@ def disk_busy(row):
 
 
 def full_disks(c, runner_ids):
-    """The computers among these that take no new turn because their disk is almost full (cloud_machines.disk_held).
+    """{runner_id: disk reading} for the computers among these that take no new turn because their disk is almost full
+    (cloud_machines.disk_held).
     The claim says so to the computer, not of a bot's job: whatever tells a person why work waits asks here."""
     from .cloud_machines import disk_held
 

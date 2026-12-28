@@ -2946,8 +2946,8 @@ def claim_status(c, runner_id):
 
 
 def disk_held(c, runner_ids):
-    """The computers among `runner_ids` whose `claim_status` is DISK_HELD, in the same few reads however many there are
-    and however many are full."""
+    """{runner_id: disk reading} for the computers among `runner_ids` whose `claim_status` is DISK_HELD, in the same few
+    reads however many there are and however many are full."""
     ids = json.dumps(sorted(runner_ids))
     machines = dict.fromkeys(runner_ids)
     for row in c.execute(
@@ -2958,7 +2958,7 @@ def disk_held(c, runner_ids):
         machines[row["runner_id"]] = row  # the first row of a computer last, as claim_status takes it
     disks = {rid: disk for rid, disk in computer_disks(c, machines).items() if out_of_disk(disk)}
     if not disks:
-        return set()
+        return {}
     ids = json.dumps(sorted(disks))
     deleting = {
         r[0]
@@ -2981,7 +2981,7 @@ def disk_held(c, runner_ids):
     def why(rid):
         return _claim_hold(c, machines[rid], rid in deleting, leases=lambda: rid in leasing, disk=lambda: disks[rid])
 
-    return {rid for rid in disks if why(rid) == DISK_HELD}
+    return {rid: disk for rid, disk in disks.items() if why(rid) == DISK_HELD}
 
 
 def _claim_hold(c, found, intent, *, leases, disk):

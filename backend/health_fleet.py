@@ -822,7 +822,7 @@ def _waiting(
     from .cloud_machines import GOING, STALE, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     @cache
-    def full_disks() -> set[Any]:  # one read for every computer, and only when a queue has no other reason
+    def full_disks() -> dict[Any, Any]:  # one read for every computer, and only when a queue has no other reason
         return cast(Any, start_places).full_disks(c, online_ids)
 
     on_cloud = cast(Any, homes)(c)
@@ -1001,6 +1001,7 @@ def _waiting(
                 else refused or ("disk_full" if idle and where[0] in full_disks() else "slow")
             )
             if reason == "disk_full":
+                row["disk_hold"] = full_disks()[where[0]]
                 for group in row["queue_reasons"]:
                     group["reason"] = "disk_full" if group["reason"] == "slow" else group["reason"]
             # A job its task's snooze holds waits on purpose: it starts when the snooze ends (Run now and Wake end it).
@@ -1196,6 +1197,10 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
                     found[rid] = home["label"]
         return list(found.items())[:3]
 
+    def disk_words(row: Any) -> str:
+        disk = row["disk_hold"]
+        return HE.wait_reasons.low_disk(row["computer"] or "", disk["free_bytes"], disk["total_bytes"])
+
     def home_fix(homes: Any):
         """Open <computer> when one computer holds the work, else Settings > Computers."""
         if len(homes) == 1:
@@ -1343,6 +1348,9 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
             homes = list(group.get("worktree_homes") or ())
             found = cast(Any, one)(c, "SELECT label FROM runners WHERE id=?", (homes[0],)) if len(homes) == 1 else None
             fix = home_fix([(homes[0], found["label"])]) if found else HE._fix(*HE.COMPUTERS)
+        elif reason == "disk_full":
+            text = disk_words(row)
+            fix = HE._fix(*HE.COMPUTERS)
         elif reason == "slow" or not reason:
             text = f"Not started after {HE.QUEUE_MINUTES} min"
             fix = HE._fix(*HE.RUNS)
@@ -1361,6 +1369,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
             words = {
                 "task_wait": "waiting for a snooze to end",
                 "slow": "ready to start",
+                **({"disk_full": disk_words(row)} if row.get("disk_hold") else {}),
             }
             text = "; ".join(
                 HE._plural(item["queued"], "job")
