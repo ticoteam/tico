@@ -1,10 +1,9 @@
-"""Inbox Rules summary modes (`rewrite.summarize_all`): Summarize all, only unclear items, or off.
+"""Inbox Rules summary settings (`rewrite.enabled`): On (summarizes every eligible main-list item) or Off.
 
 Guards:
-- `rewrite_unset` says a person never chose a mode: a rules save keeps it so, a first explicit Off ends it, and a setup
-  still open in another tab cannot save over that Off;
-- the mode survives saves that do not name it and an off/on toggle, and a client unaware of it cannot save over it;
-- Summarize all needs no Decide provider, but still only a model and pool the person may use;
+- `rewrite_unset` says a person never chose a setting: a rules save keeps it so, a first explicit Off ends it, and a
+  setup still open in another tab cannot save over that Off;
+- summaries need no Decide provider, only a model and pool the person may use;
 - clear and informational items are summarized, with and without rules; hidden items never are;
 - a quick read attaches kept summaries and starts none;
 - a page of more than MAX_ITEMS_PER_READ items is summarized whole over the next reads, each item once.
@@ -28,12 +27,11 @@ from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401 - autou
 
 ANA, BEN = "human:ana", "human:ben"
 OFF = {"enabled": False, "model": "tico-low-1.0", "pool": "default"}
-UNCLEAR = {**OFF, "enabled": True}
-ALL = {**UNCLEAR, "summarize_all": True}
+ON = {**OFF, "enabled": True}
 
 
 class LabelledDecide(FakeDecide):
-    """FakeDecide that keeps each call's label, and grades every item `clear` when clarity is asked."""
+    """FakeDecide that keeps each call's label."""
 
     def __init__(self):
         super().__init__()
@@ -41,11 +39,7 @@ class LabelledDecide(FakeDecide):
 
     def __call__(self, state, questions, label=None):
         self.labels.append(label)
-        result = super().__call__(state, questions, label)
-        for name in questions:
-            if "clarity" in name:
-                result["answers"][name] = {"choice": "clear", "confidence": 0.95}
-        return result
+        return super().__call__(state, questions, label)
 
 
 @pytest.fixture
@@ -136,23 +130,28 @@ def test_rewrite_unset_until_a_first_explicit_choice_even_off(api):
 
 def test_first_setup_cannot_overwrite_an_off_chosen_in_another_tab(api, monkeypatch):
     _gateway(api, monkeypatch)
-    setup = {"rewrite": ALL, "expected_rewrite": OFF, "expected_rewrite_unset": True}
+    setup = {"rewrite": ON, "expected_rewrite": OFF, "expected_rewrite_unset": True}
     # A rules save elsewhere is not a choice, so a setup opened before it still saves.
     _save(api, {"rules": "Hide ads.", "expected_rewrite_unset": True})
     _save(api, {"rewrite": OFF, "expected_rewrite": OFF, "expected_rewrite_unset": True})
 
     # The config still equals the one the other tab read; only the unset marker tells that Off was chosen since.
-    for stale in (setup, {"rewrite": ALL, "expected_rewrite_unset": True}):
+    for stale in (setup, {"rewrite": ON, "expected_rewrite_unset": True}):
         assert _save(api, {**stale, "rules": "Hide receipts."}, expected=409)["error"]["code"] == "revision"
     kept = get(api, "inbox/rules", token="ben-test")
     assert (kept["rules"], kept["rewrite"]) == ("Hide ads.", OFF) and "rewrite_unset" not in kept
 
-    # Reopened, the tab saves; so does a client that does not send the marker.
-    assert _save(api, {**setup, "expected_rewrite_unset": False})["rewrite"] == ALL
-    assert _save(api, {"rewrite": {**OFF, "summarize_all": False}, "expected_rewrite": ALL})["rewrite"] == OFF
+    # Reopened, the tab saves; legacy `summarize_all` field is accepted as a no-op in both rewrite and expected_rewrite.
+    assert _save(api, {**setup, "expected_rewrite_unset": False})["rewrite"] == ON
+    assert (
+        _save(api, {"rewrite": {**OFF, "summarize_all": False}, "expected_rewrite": {**ON, "summarize_all": True}})[
+            "rewrite"
+        ]
+        == OFF
+    )
 
 
-def test_off_saved_before_or_with_a_mode_is_not_unset(api):
+def test_off_saved_before_or_with_legacy_summarize_all_is_not_unset(api):
     for rewrite in (OFF, {**OFF, "summarize_all": True}):
         with api.app.state.store.transaction() as c:
             c.execute(
@@ -160,49 +159,10 @@ def test_off_saved_before_or_with_a_mode_is_not_unset(api):
                 (BEN, "inbox.rules", json.dumps({"text": "", "previous": None, "rewrite": rewrite}), H.now()),
             )
         shown = get(api, "inbox/rules", token="ben-test")
-        assert shown["rewrite"] == rewrite and "rewrite_unset" not in shown
+        assert shown["rewrite"] == OFF and "rewrite_unset" not in shown
 
 
-def test_summary_mode_survives_other_saves_and_toggles(api, monkeypatch):
-    _gateway(api, monkeypatch)
-    assert _save(api, {"rewrite": {"enabled": True, "summarize_all": True}})["rewrite"] == ALL
-
-    # A rules save and a write from a client that does not name the mode both keep it.
-    assert _save(api, {"rules": "Hide newsletters."})["rewrite"] == ALL
-    assert _save(api, {"rewrite": UNCLEAR})["rewrite"] == ALL
-    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == ALL
-
-    # Off is `enabled` false; turning it on again returns to the mode it had.
-    assert _save(api, {"rewrite": {"enabled": False}})["rewrite"] == {**OFF, "summarize_all": True}
-    assert _save(api, {"rewrite": {"enabled": True}})["rewrite"] == ALL
-
-    # Only an explicit false goes back to unclear items, in the shape saved before the mode existed.
-    assert _save(api, {"rewrite": {"summarize_all": False}})["rewrite"] == UNCLEAR
-    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == UNCLEAR
-    assert get(api, "inbox/rules", token="ana-test")["rewrite"] == OFF
-
-
-def test_stale_expected_rewrite_cannot_overwrite_summarize_all(api, monkeypatch):
-    _gateway(api, monkeypatch)
-    _save(api, {"rewrite": {"enabled": True}})
-    _save(api, {"rewrite": {"summarize_all": True}, "expected_rewrite": UNCLEAR})
-
-    for stale in (UNCLEAR, {**UNCLEAR, "summarize_all": False}):
-        refused = _save(
-            api,
-            {"rules": "Hide ads.", "rewrite": {"enabled": False}, "expected_rewrite": stale},
-            expected=409,
-        )
-        assert refused["error"]["code"] == "revision"
-    kept = get(api, "inbox/rules", token="ben-test")
-    assert (kept["rules"], kept["rewrite"]) == ("", ALL)
-
-    # The current config is accepted, and a tab still holding Summarize all is then the stale one.
-    assert _save(api, {"rewrite": {"summarize_all": False}, "expected_rewrite": ALL})["rewrite"] == UNCLEAR
-    _save(api, {"rewrite": {"enabled": False}, "expected_rewrite": ALL}, expected=409)
-
-
-def test_summarize_all_works_without_decide_on_an_allowed_pool_only(api, written):
+def test_summaries_work_without_decide_on_an_allowed_pool_only(api, written):
     post(
         api,
         "model-subscriptions",
@@ -210,10 +170,9 @@ def test_summarize_all_works_without_decide_on_an_allowed_pool_only(api, written
         token="ben-test",
     )
     own = {"enabled": True, "model": "claude-haiku-5-5", "pool": BEN}
-    assert _save(api, {"rewrite": own}, expected=422)["error"]["code"] == "rewrite"
-    _save(api, {"rewrite": ALL}, expected=422)
-    put(api, "inbox/rules", {"rewrite": {**own, "summarize_all": True}}, token="cara-test", expected=403)
-    assert _save(api, {"rewrite": {**own, "summarize_all": True}})["rewrite"] == {**own, "summarize_all": True}
+    _save(api, {"rewrite": ON}, expected=422)
+    put(api, "inbox/rules", {"rewrite": own}, token="cara-test", expected=403)
+    assert _save(api, {"rewrite": own})["rewrite"] == own
 
     _thread(api, "Lease renewal", "@ben can you approve the $200 lease renewal?")
     _read(api)
@@ -226,9 +185,9 @@ def test_summarize_all_works_without_decide_on_an_allowed_pool_only(api, written
     assert _read(api)["Office move"] == "Summary of Office move."
 
 
-def test_summarize_all_covers_clear_and_fyi_items_without_asking_decide(api, decide, written, monkeypatch):
+def test_summaries_cover_clear_and_fyi_items_without_asking_decide(api, decide, written, monkeypatch):
     _gateway(api, monkeypatch)
-    _save(api, {"rewrite": {"enabled": True, "summarize_all": True}})
+    _save(api, {"rewrite": {"enabled": True}})
     _thread(api, "Domain renewal", "@ben approve the $200 domain renewal?")
     _thread(api, "Deploy done", "@ben FYI the staging deploy finished without errors.")
     _task_ask(api, "Release plan", "Should we hold phase two until Monday?")
@@ -246,32 +205,31 @@ def test_summarize_all_covers_clear_and_fyi_items_without_asking_decide(api, dec
     assert decide.labels == []
 
 
-def test_summarize_all_with_rules_keeps_their_ranking_and_skips_hidden_items(api, decide, written, monkeypatch):
+def test_summaries_with_rules_keep_ranking_and_skip_hidden_items(api, decide, written, monkeypatch):
     _gateway(api, monkeypatch)
     decide.hidden = {"Weekly newsletter"}
     _save(api, {"rules": "Hide newsletters."})
     _task_ask(api, "Weekly newsletter", "Review weekly digest?")
     _thread(api, "Domain renewal", "@ben approve the $200 domain renewal?")
     _thread(api, "Deploy done", "@ben FYI the staging deploy finished without errors.")
-    # The rules' answers are kept before the mode is on, so its first read already knows what is hidden.
+    # The rules' answers are kept before summaries are on, so the first read already knows what is hidden.
     _read(api)
     shown = _read(api)
     assert set(shown) == {"Domain renewal", "Deploy done"}
 
-    _save(api, {"rewrite": {"enabled": True, "summarize_all": True}})
+    _save(api, {"rewrite": {"enabled": True}})
     _read(api)
     after = _read(api)
     assert list(after) == list(shown)
     assert after == {title: f"Summary of {title}." for title in shown}
     assert _read(api, "?section=hidden") == {"Weekly newsletter": None}
     assert sorted(written) == sorted(shown)
-    # Ranking still asks Decide the opted-in questions.
-    assert C.CLARITY_LABEL in decide.labels
+    assert decide.labels == [C.LABEL]
 
 
-def test_summarize_all_reaches_items_past_the_per_read_cap(api, decide, written, monkeypatch):
+def test_summaries_reach_items_past_the_per_read_cap(api, decide, written, monkeypatch):
     _gateway(api, monkeypatch)
-    _save(api, {"rewrite": {"enabled": True, "summarize_all": True}})
+    _save(api, {"rewrite": {"enabled": True}})
     titles = [f"Update {i:02d}" for i in range(RW.MAX_ITEMS_PER_READ + 3)]
     for title in titles:
         _thread(api, title, f"@ben FYI {title.lower()} is done.")

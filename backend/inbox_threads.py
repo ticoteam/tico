@@ -1334,36 +1334,29 @@ def items(
             found["focus_message_id"], at_thread, focus_seq, focus_clean = focus[rid]
             if at_thread != rid:
                 found["reply_thread_id"] = at_thread
-            clarity_text = focus_clean
             # Top-level @ in a mentions-mode channel: later main-channel messages are unrelated chatter.
-            if rid in channel_mentions and at_thread == rid:
-                later_replies = []
-            else:
-                later_replies = [
-                    ("reader" if w == me else "other", body)
-                    for s, mid_, w, body in recent.get(at_thread, ())
-                    if (s, mid_) > (focus_seq, found["focus_message_id"])
-                ]
+            has_later_replies = False
+            if not (rid in channel_mentions and at_thread == rid):
+                has_later_replies = any(
+                    (s, mid_) > (focus_seq, found["focus_message_id"]) for s, mid_, _, _ in recent.get(at_thread, ())
+                )
             if (
-                not later_replies
+                not has_later_replies
                 and at_thread == rid
                 and found["focus_message_id"] == preview_id == msg_id
                 and preview_wrote.startswith("human:")
                 and sender
             ):
-                # Only the current root request can be compared using the full text already read for clarity.
+                # Only the current root request can be compared using the full text of the focus message.
                 found["_matchable"] = True
-        else:
-            clarity_text = preview_clean
-            later_replies = [
-                ("reader" if w == me else "other", body)
-                for s, mid_, w, body in recent.get(rid, ())
-                if (s, mid_) > (preview_seq, preview_id)
-            ]
-        if clarity_text.strip():
-            found["_clarity_text"] = clarity_text
-        if later_replies:
-            found["_clarity_replies"] = later_replies
+                if focus_clean.strip():
+                    found["_match_text"] = focus_clean
+        first_line = next((part.strip() for part in str(preview_clean or "").splitlines() if part.strip()), "")
+        if first_line:
+            from . import inbox_rewrite
+
+            if inbox_rewrite.prefix_has_secret(first_line, LINE_MAX):
+                found["_line_secret"] = True
         return found
 
     out = [

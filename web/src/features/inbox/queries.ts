@@ -66,9 +66,8 @@ export type InboxRewriteModelChoice = InboxRewriteChoice & {
   runtime?: string;
 };
 
-/** The person's summary setting. While enabled, `summarize_all` true summarizes every eligible item, and absent or false
-    only the unclear ones. Not enabled is off, whatever `summarize_all` says. */
-export type InboxRewriteConfig = ApiInboxRewriteConfig & { summarize_all?: boolean };
+/** The person's summary setting: enabled summarizes every eligible main-list item; false is off. */
+export type InboxRewriteConfig = ApiInboxRewriteConfig;
 
 export type InboxRulesRead = Omit<InboxRules, 'rewrite' | 'rewrite_models'> & {
   rewrite: InboxRewriteConfig;

@@ -40,11 +40,9 @@ class InboxRewrite(TypedDict):
 @answer
 class InboxRewriteConfig(TypedDict):
     enabled: bool
-    """False is off, whatever `summarize_all` says"""
+    """False is off; true summarizes every eligible main-list item"""
     model: str
     pool: str
-    summarize_all: NotRequired[bool]
-    """While enabled, true summarizes every eligible main-list item; absent (or false) only the unclear ones"""
 
 
 InboxRewriteOutcome = Literal["kept", "abstain", "rejected", "no_result"]
@@ -139,8 +137,8 @@ class InboxItem(TypedDict):
     folded_into: NotRequired[str]
     """On a Hidden item that is a duplicate: the `item_ref` of the main-list card it is folded under (Pin brings it back)"""
     rewrite: NotRequired[InboxRewrite]
-    """Optional grounded one-shot summary, when opted in: of unclear free-text asks, or of every eligible item with
-    `summarize_all` (then `ask` is a plain statement when nothing is asked of you)"""
+    """Optional grounded one-shot summary of an eligible free-text item, when opted in (`ask` is a plain statement when
+    nothing is asked of you)"""
 
 
 @answer
