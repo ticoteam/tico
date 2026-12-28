@@ -410,7 +410,7 @@ def _failed(address, exc):
 
 def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False, warm_only=False):
     """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read. With `warm_only` no
-    token is resolved (a quick read or a count never waits on Google): a cold mailbox's entry holds what is known of it
+    token is resolved (a count never waits on Google): a cold mailbox's entry holds what is known of it
     last, `stale` saying whether to read it again now, or is None."""
     if refresh:
         invalidate(addr)

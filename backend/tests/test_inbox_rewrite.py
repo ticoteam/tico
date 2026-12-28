@@ -1,20 +1,15 @@
-"""Per-viewer opt-in Inbox ask rewrites (backend/inbox_rewrite.py) and opt-in Jev clarity variant.
+"""Per-viewer opt-in Inbox ask summaries (backend/inbox_rewrite.py).
 
 Guards:
 - defaults off (`tico-low-1.0` on `default` pool), partial updates preserve omitted text/settings, per-viewer isolation;
 - dynamic valid `rewrite_pools` and `rewrite_models` (with per-model `pools` compatibility), strict pool isolation
   (Default, own personal, and owner/admin unowned company keys only; never teammates' keys even for admins), stale
   settings and disable/reset handling;
-- `questions/inbox-rank.json` stays `@3` (exact 3-question wire/cache behavior for opted-out, persisted `@3` rows
-  preserved across opted-in pruning), opt-in dynamically adds optional `clarity` under `inbox-rank@3+clarity` without
-  cold start or retries when omitted, including `quick` and `count`;
-- opt-in with empty rules runs asynchronously without altering `ranked_by`, order, hiding, or counts;
 - real pool + model routing (Gateway `tico-low-1.0` vs personal/company vault API key pool), zero silent substitutions;
 - structured approvals (holds, Confirm cards, bound OKs with `shows`/`ok_grants`) and mail are never rewritten;
 - secrets in source or reply abstain/discard; LLM `{"abstain": true}` discards and negative-caches;
 - pre/post-inference version, permission, and config rechecks discard stale/revoked results;
-- source reads and scheduling (including async `on_verdict` and `trigger_one`) are scoped to requested lane/page and
-  strictly bounded to `MAX_ITEMS_PER_READ`, while enabled users still receive real rewrites without delay.
+- source reads and scheduling are scoped to the requested lane/page and strictly bounded to `MAX_ITEMS_PER_READ`.
 Fictional people only: ana, ben, cara. Synthetic keys only.
 """
 
