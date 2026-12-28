@@ -774,10 +774,10 @@ def savepoint(conn: "sqlite3.Connection") -> Generator[None]:
 
 # ----------------------------------------------------------------------------- reads
 def task_waits(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> "dict[str, list[W.Wait]]":
-    """What each task waits on, headline first, by task id."""
+    """What each task waits on as its readers are shown it (waiting_on.of `shown`), headline first, by task id."""
     from . import waiting_on as W
 
-    return W.waiting_on_many(conn, task_ids)
+    return W.waiting_on_many(conn, task_ids, shown=True)
 
 
 def _may(
@@ -1260,7 +1260,7 @@ def task_view(
     # A task this one filed may be private to people who can read this one: its title is not theirs to see, here or
     # in the line that says what this task waits on, nor its id, nor why it was closed (waiting_on.unnamed).
     # So may any other task a wait or a standing names (one it depends on, one it merges after), as task_reads.brief.
-    raw_waits = W.of(conn, row, standings=standings) if live else []
+    raw_waits = W.of(conn, row, standings=standings, shown=True) if live else []
     hidden = hidden_named(conn, row, viewer, [x.about for x in (*raw_waits, *standings)], visible_sql)
     shown: Callable[[str], bool] = lambda task_id: task_id not in hidden
     said_waits = W.with_shots(conn, task_id, raw_waits)  # with paid shots to reconcile, keys and names: Details
