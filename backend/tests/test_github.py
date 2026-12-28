@@ -874,7 +874,9 @@ def test_a_commit_status_named_like_another_status_s_key_leaves_that_status_alon
     state, stored = status('lint', 'success')
     assert (state, stored['lint'], stored['status:lint']) == ('failing', 'failing', 'passing')
     link_id = get(api, 'tasks/' + task['id'] + '/links')['links'][0]['id']
-    with api.app.state.store.transaction() as c:  # a link stored before, whose job `test` is not among its suite's names
+    with (
+        api.app.state.store.transaction() as c
+    ):  # a link stored before, whose job `test` is not among its suite's names
         old = json.dumps({'head_sha': 'a' * 40, 'checks': {'test': 'failing', 'suite:github-actions#2': 'passing'}})
         c.execute('UPDATE task_links SET detail=? WHERE id=?', (old, link_id))
     state, stored = status('test', 'success')
