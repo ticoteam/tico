@@ -441,14 +441,15 @@ tico compute stop <job>
 - The command starts in a copy of the `--files` folder, which is also its `$HOME`. Up to 10 MB of files in `$OUT`
   come back with `tico compute get`. Larger data moves by the command's own links.
 - With no room on any computer the job waits, for up to a day, and `tico compute show` says for what. Jobs take at most
-  half of a computer's memory.
+  half of a computer's memory, or half of what turns and jobs share there where that is less: 31% of the memory of a
+  Tico machine with Docker. What a `--docker` job asks for also has to fit in Docker's own 28%.
 - One paused Tico machine with the room is woken for a waiting job. After 15 minutes without room anywhere, a Pool whose
   **Tico machines** are on **Automatic** adds one, if a new machine would have the room: one per job at most. A Pool on
   **Off** or **Fixed** adds none, and a computer whose CPU is only busy is waited for.
 - One computer runs at most four jobs, one of them with `--docker`. One agent or person runs at most three at once, one
   of them with `--docker`, and whoever has the fewest running goes first.
 - `--docker` sends the job to a computer that keeps Docker under a memory limit of its own, with its daemon's containers
-  in `tico-docker.slice`. A Tico machine whose image does not set that limit yet takes them too, one at a time, with
+  in `tico-docker.slice`. A Tico machine where that limit is not in place yet takes them too, one at a time, with
   nothing capping what its containers use. Where no computer of the Pool does either, the job waits and says so.
   Compose projects are named `tico-<job>`: Tico removes them, and anything labelled `tico.job=<job>`, when the job
   ends. Anything else the job leaves in Docker closes that computer to Docker jobs, with a **Docker jobs** warning in

@@ -153,6 +153,29 @@ def test_a_job_that_needs_docker_goes_only_where_docker_works(api):
     assert ask(api)["computer"] == "plain"
 
 
+@pytest.mark.parametrize(
+    "size_docker, needs, adds",
+    [
+        (True, {"memory_gb": 4.4}, True),
+        (True, {"memory_gb": 4.5}, False),  # over half of what Docker leaves turns and jobs
+        (True, {"memory_gb": 4, "docker": True}, True),
+        (True, {"memory_gb": 4.1, "docker": True}, False),  # over what its containers may use
+        (False, {"memory_gb": 7}, True),  # no Docker there to leave memory for
+    ],
+)
+def test_no_machine_is_paid_for_that_would_refuse_the_job(api, monkeypatch, size_docker, needs, adds):
+    from runner_support import cloud_machine
+
+    assert f"MemoryMax={CJ.DOCKER_SHARE:.0%}\n" in cloud_machine.DOCKER_SLICE_TEXT
+    size = {"name": "large", "memory_gb": 16, "disk_gb": 100, "docker": size_docker}
+    monkeypatch.setattr(CJ, "size_of", lambda sizes, name: size)
+    pool(api)
+    job = ask(api, **needs)
+    change(api, job, short_at=H.shift(H.now(), seconds=-CJ.STUCK_SECONDS - 60))
+    with api.app.state.store.transaction() as c:
+        assert CJ.wants_machine(c, CJ.pools.find(c, "default")) == (job["id"] if adds else None)
+
+
 def test_a_low_or_old_computer_gets_none(api):
     low, old = pool(api, "low", "old")
     sample(api, low, free_disk=20)

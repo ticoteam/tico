@@ -70,6 +70,10 @@ QUEUE_HOURS = 24
 STUCK_SECONDS = 15 * 60
 BOOT_SECONDS = 10 * 60  # a machine woken less than this ago and not heard from yet is on its way
 SEEN_MEMORY = 0.9  # of a size's memory; its computer reports a little less than the size says
+# What Docker's containers may use together on a Tico machine (runner_support/cloud_machine.py DOCKER_SHARE), and what
+# that leaves turns and jobs (runner-rs/src/turn_limits.rs `work_slice`).
+DOCKER_SHARE = 0.28
+WORK_SHARE = 0.9 - DOCKER_SHARE
 FRESH_DISK = 0.7  # of a new Tico machine's disk; the rest is its system, checkouts and what must stay free
 UNKNOWN = "unknown outcome — inspect before retrying"
 OVER_DISK = "used more disk than it asked for; ask for more with --disk"
@@ -387,15 +391,15 @@ def wants_machine(c, pool):
     provider = cluster.wanted(c, CM.SHARED)[0]
     name = pool["tico_machines_size"] if provider == cluster.BOAT else cluster.size_for(c, provider)
     size = size_of(CM.sizes(c, provider), name)
-    memory, disk = memory_of(size) / 2, (size.get("disk_gb") or 0) * GB * FRESH_DISK
+    seen, disk = memory_of(size), (size.get("disk_gb") or 0) * GB * FRESH_DISK
     # HQ says which sizes run Docker, so a Pool with no Base yet can have its first. One already up shows it too.
-    docker = size.get("docker") is True or (
-        any(j["docker"] for j in jobs)
-        and any(m["tier"] and takes_docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values())
+    docker = size.get("docker") is True or any(
+        m["tier"] and takes_docker(m) for m in pool_scheduler.fleet(c, pool["id"], CM.now()).values()
     )
-    fit = (
-        j for j in jobs if j["memory_gb"] * GB <= memory and j["disk_gb"] * GB <= disk and (docker or not j["docker"])
-    )
+    # The limits `unfit` holds the new machine to once it reports them: a job over them would wait there as it does here.
+    plain = seen * WORK_SHARE / 2 if docker else seen / 2
+    most = {False: plain, True: min(plain, seen * DOCKER_SHARE) if docker else 0}
+    fit = (j for j in jobs if j["memory_gb"] * GB <= most[bool(j["docker"])] and j["disk_gb"] * GB <= disk)
     return next((j["id"] for j in fit), None)
 
 

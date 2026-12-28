@@ -37,18 +37,22 @@ def started_with(monkeypatch, env=None):
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(release_update, "move_at_start", lambda: None)
     moved = []
-    monkeypatch.setattr(cloud_machine, "move_at_start", lambda: moved.append(True))
+    monkeypatch.setattr(cloud_machine, "move_at_start", lambda: moved.append("boot unit"))
+    monkeypatch.setattr(cloud_machine, "ensure_docker_slice_if_needed", lambda: moved.append("docker slice"))
     monkeypatch.setattr(engine, "prepare", lambda root, env: (Path("/stand-in/tico-runner"), ""))
     seen = {}
     real = engine.exec_binary
-    monkeypatch.setattr(engine, "exec_binary", lambda argv: real(argv, execv=lambda b, a, env: seen.update(env)))
+    monkeypatch.setattr(
+        engine, "exec_binary", lambda argv: real(argv, execv=lambda b, a, env: seen.update(env, moved=list(moved)))
+    )
     monkeypatch.setattr(sys, "argv", ["runner_support", "run"])
     monkeypatch.delitem(sys.modules, "runner_support.__main__", raising=False)  # as a fresh `python -m` finds it
     try:
         runpy.run_module("runner_support", run_name="__main__", alter_sys=True)
     except SystemExit:
         pass
-    assert moved == [True]  # a cloud machine's boot unit moves at every runner start (cloud_machine.move_at_start)
+    # Both run at every runner start and before the Rust runner, which sizes its turns by the Docker slice it finds.
+    assert seen.pop("moved") == ["boot unit", "docker slice"]
     return seen
 
 
