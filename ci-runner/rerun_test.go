@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,12 +10,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/actions/scaleset"
 )
 
 func TestOnlyALostMachinesRunIsStartedAgain(t *testing.T) {
 	const reclaimed = `[{"message":"The runner has received a shutdown signal. This can happen when"}]`
+	const overtime = `[{"message":"The operation was canceled."},{"message":"The job running on runner tico-1 has exceeded the maximum execution time of 25 minutes."}]`
 	for name, c := range map[string]struct {
 		event, from, result, notes, conclusion string
 		lostIn, attempt, newest                int
@@ -23,6 +27,7 @@ func TestOnlyALostMachinesRunIsStartedAgain(t *testing.T) {
 		"the machine was reclaimed":  {"pull_request", "acme/app", "failed", reclaimed, "failure", 1, 1, 7, true},
 		"AWS gave notice first":      {"pull_request", "acme/app", "failed", `[{"message":"The operation was canceled."}]`, "failure", 1, 1, 7, true},
 		"the machine was turned off": {"pull_request", "acme/app", "failed", `[{"message":"Process completed with exit code 143."}]`, "failure", 1, 1, 7, true},
+		"the job ran out of time":    {"pull_request", "acme/app", "failed", overtime, "failure", 1, 1, 7, false},
 		"the tests failed":           {"pull_request", "acme/app", "failed", `[{"message":"Process completed with exit code 1."}]`, "failure", 1, 1, 7, false},
 		"the job passed":             {"pull_request", "acme/app", "succeeded", reclaimed, "failure", 1, 1, 7, false},
 		"the run was cancelled":      {"pull_request", "acme/app", "failed", reclaimed, "cancelled", 1, 1, 7, false},
@@ -75,6 +80,34 @@ func TestOnlyALostMachinesRunIsStartedAgain(t *testing.T) {
 			t.Errorf("%s: started again: %v, after %v", name, again, asked)
 		}
 	}
+}
+
+func TestAnEndIsLookedIntoOnceAndForgottenLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		looks := 0
+		reruns := &Reruns{Log: slog.New(slog.DiscardHandler), Auth: func(context.Context) (string, error) {
+			looks++
+			return "", errors.New("no key") // each look asks three times, and never reaches GitHub
+		}}
+		ended := func(runner string, want int) {
+			t.Helper()
+			looks = 0
+			reruns.Ended(t.Context(), &scaleset.JobCompleted{Result: "failed", RunnerName: runner, JobMessageBase: scaleset.JobMessageBase{EventName: "pull_request"}})
+			if looks != want {
+				t.Errorf("%s: asked %d times, not %d", runner, looks, want)
+			}
+		}
+		for n := range 100 {
+			ended(fmt.Sprintf("tico-%d", n), 3)
+		}
+		time.Sleep(longestRun)
+		ended("tico-0", 0)
+		time.Sleep(time.Second)
+		ended("tico-new", 3)
+		if len(reruns.seen) != 1 {
+			t.Errorf("%d runners are remembered after their time, not 1", len(reruns.seen))
+		}
+	})
 }
 
 func TestTheAppsTokenIsKept(t *testing.T) {
