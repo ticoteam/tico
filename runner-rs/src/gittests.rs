@@ -1352,7 +1352,7 @@ async fn no_session_worktree_is_made_under_5_gb_free_but_one_already_made_is_use
 }
 
 #[tokio::test]
-async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is_unsaved() {
+async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
     let tmp = Tmp::new();
     let (bare, _seed) = remote(&tmp.0, "bot-qa");
     let projects = tmp.0.join("projects");
@@ -1372,8 +1372,24 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
     sh(&main, &["commit", "-qm", "ignore"]);
     sh(&main, &["push", "-q", "origin", "HEAD:main"]);
     let env = turn_env(&tmp.0, &[]);
+    let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+    let lanes = sessions::Lanes::new(std::sync::Arc::new(crate::repositories::Repositories::new(
+        &tmp.0, &tmp.0, client,
+    )));
+    let state = crate::state::State::open(&tmp.0.join("state")).unwrap();
     let make = |task: &str| sessions::path_for(&projects, "qa", task);
-    for task in ["clean", "built", "changed", "ahead", "draft", "detached"] {
+    let tasks = [
+        "clean",
+        "built",
+        "changed",
+        "ahead",
+        "draft",
+        "detached",
+        "done",
+        "done-changed",
+        "running",
+    ];
+    for task in tasks {
         assert_eq!(
             sessions::ensure(&main, &make(task), task, &env)
                 .await
@@ -1382,17 +1398,20 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
             ""
         );
     }
-    // Pushed and clean, or holding only a build folder: they go, branch and all.
+    // Build output is never kept.
     std::fs::create_dir_all(make("built").join("node_modules/pkg")).unwrap();
     std::fs::write(make("built").join("node_modules/pkg/index.js"), "x").unwrap();
-    // A change, a commit no remote has, or a file a turn kept out of Git: they stay.
-    std::fs::write(make("changed").join("AGENT.md"), "# edited\n").unwrap();
+    // A change, a commit no remote has, or a file a turn kept out of Git comes back with the task's next turn.
+    for task in ["changed", "done-changed"] {
+        std::fs::write(make(task).join("AGENT.md"), "# edited\n").unwrap();
+    }
     std::fs::write(make("ahead").join("work.md"), "w\n").unwrap();
     sh(&make("ahead"), &["add", "work.md"]);
     sh(&make("ahead"), &["commit", "-qm", "unpushed"]);
     std::fs::create_dir_all(make("draft").join("notes")).unwrap();
     std::fs::write(make("draft").join("notes/plan.md"), "half done\n").unwrap();
-    // Its branch holds a commit no remote has while HEAD sits, detached, on what origin has: it stays.
+    let ahead = sh(&make("ahead"), &["rev-parse", "HEAD"]);
+    // HEAD is not on the task's branch, where the next turn would start: it stays.
     std::fs::write(make("detached").join("work.md"), "w\n").unwrap();
     sh(&make("detached"), &["add", "work.md"]);
     sh(
@@ -1406,32 +1425,66 @@ async fn a_low_disk_takes_an_open_tasks_idle_worktree_only_when_nothing_in_it_is
     for (task, goes) in [
         ("clean", true),
         ("built", true),
-        ("changed", false),
-        ("ahead", false),
-        ("draft", false),
+        ("changed", true),
+        ("ahead", true),
+        ("draft", true),
         ("detached", false),
+        ("done", true),
+        ("done-changed", true),
     ] {
-        assert_eq!(
-            sessions::remove_idle(&main, &make(task), task, &env).await,
-            goes,
-            "{task}"
+        let done = task.starts_with("done");
+        let path = make(task);
+        let freed = sessions::evict_one(
+            &lanes, &state, &main, &path, "qa", task, done, &projects, &env,
         );
+        assert_eq!(freed.await.is_some(), goes, "{task}");
         assert_eq!(make(task).exists(), !goes, "{task}");
         let branch = sh(
             &main,
             &["branch", "--list", &format!("tico-session/{task}")],
         );
-        assert_eq!(branch.is_empty(), goes, "{task}");
+        // Only a finished task with nothing unsaved leaves no branch behind.
+        assert_eq!(branch.is_empty(), task == "done", "{task}");
     }
-    // The next turn on the task makes it again.
-    assert_eq!(
-        sessions::ensure(&main, &make("clean"), "clean", &env)
-            .await
-            .unwrap()
-            .1,
-        ""
+    let saved = sh(
+        &main,
+        &["show", "refs/tico/session-wip/done-changed:AGENT.md"],
     );
-    assert!(make("clean").join("AGENT.md").is_file());
+    assert_eq!(saved, "# edited");
+    // The next turn on the task makes it again, with its work.
+    for (task, file, text) in [
+        ("clean", "AGENT.md", None),
+        ("changed", "AGENT.md", Some("# edited\n")),
+        ("ahead", "work.md", Some("w\n")),
+        ("draft", "notes/plan.md", Some("half done\n")),
+    ] {
+        let made = sessions::ensure(&main, &make(task), task, &env).await;
+        assert_eq!(made.unwrap().1, "", "{task}");
+        let found = std::fs::read_to_string(make(task).join(file)).unwrap();
+        assert!(text.is_none_or(|text| text == found), "{task}: {found}");
+    }
+    assert_eq!(sh(&make("ahead"), &["rev-parse", "HEAD"]), ahead);
+
+    // A command a turn left running in it may still write: it stays until that ends.
+    #[cfg(target_os = "linux")]
+    {
+        let path = make("running");
+        let mut command = std::process::Command::new("sleep")
+            .arg("60")
+            .current_dir(&path)
+            .spawn()
+            .unwrap();
+        let evict = || {
+            sessions::evict_one(
+                &lanes, &state, &main, &path, "qa", "running", false, &projects, &env,
+            )
+        };
+        let held = evict().await;
+        command.kill().unwrap();
+        command.wait().unwrap();
+        assert_eq!(held, None);
+        assert!(evict().await.is_some());
+    }
 }
 
 #[tokio::test]
@@ -1469,7 +1522,7 @@ async fn an_idle_worktree_stays_when_a_turn_claims_its_task_while_git_is_busy() 
     // Another Git step holds the checkout; the removal waits for it with its first checks passed.
     let busy = lanes.git_lock(&main).lock_owned().await;
     let removal = sessions::evict_one(
-        &lanes, &state, &main, &raced, "qa", "raced", &projects, &env,
+        &lanes, &state, &main, &raced, "qa", "raced", false, &projects, &env,
     );
     tokio::pin!(removal);
     tokio::select! {
@@ -1486,8 +1539,10 @@ async fn an_idle_worktree_stays_when_a_turn_claims_its_task_while_git_is_busy() 
     assert_eq!(removal.await, None);
     assert!(raced.join("AGENT.md").is_file());
     // With no turn on it, an idle one goes and its size is counted.
-    let freed =
-        sessions::evict_one(&lanes, &state, &main, &idle, "qa", "idle", &projects, &env).await;
+    let freed = sessions::evict_one(
+        &lanes, &state, &main, &idle, "qa", "idle", false, &projects, &env,
+    )
+    .await;
     assert!(freed.is_some_and(|b| b > 0), "{freed:?}");
     assert!(!idle.exists());
 }

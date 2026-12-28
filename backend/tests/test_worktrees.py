@@ -1213,7 +1213,7 @@ def test_human_pending_link_stops_repeating_restore_after_checkout_progress(prep
     assert second.json()['worktree_actions'] == []
 
 
-def test_a_computer_reads_the_status_only_of_tasks_it_ran_that_bots_session_for(prepared):
+def test_a_computer_reads_only_its_sessions_tasks_and_finished_ones_of_bots_assigned_to_it(prepared):
     api, tid, other = prepared
     path = 'runners/me/session-tasks'
     with api.app_state.store.transaction() as c:
@@ -1239,18 +1239,25 @@ def test_a_computer_reads_the_status_only_of_tasks_it_ran_that_bots_session_for(
                 (aid, job, runner, 'synthetic-' + aid, H.now(), H.now(), lane),
             )
         end(c, tid, 'done'), end(c, other, 'done')
+        unfinished = H.task_create(c, 'human:ana', 'More work', 'Implement more', 'bot:cmo')['id']
     asked = {
         'sessions': [
             {'bot': 'cmo', 'task': tid},
             {'bot': 'cpo', 'task': tid},
             {'bot': 'cmo', 'task': other},
+            {'bot': 'cpo', 'task': other},
+            {'bot': 'cmo', 'task': unfinished},
             {'bot': 'cmo', 'task': 'no-such-task'},
         ]
     }
     response = post(api, path, asked, 'runner-test')
     assert response.status_code == 200, response.text
-    # Another bot's lane, another computer's turn and an unknown task are left out, not refused.
-    assert [(r['bot'], r['task'], r['status']) for r in response.json()['sessions']] == [('cmo', tid, 'done')]
+    # A finished task this computer has no turn for is answered for its own bot only, and says no more than that. A bot
+    # not assigned here, an open task with no turn here and an unknown task are left out, not refused.
+    ran, finished = response.json()['sessions']
+    assert (ran['bot'], ran['task'], ran['status'], ran['owner']) == ('cmo', tid, 'done', 'bot:cmo')
+    assert ran['last_turn_at']
+    assert finished == {'bot': 'cmo', 'task': other, 'status': 'done', 'owner': '', 'last_turn_at': ''}
     assert post(api, path, asked, 'bot-test').status_code == 403
     assert post(api, path, {'sessions': [{'bot': 'cmo', 'task': tid}] * 501}, 'runner-test').status_code == 422
 
