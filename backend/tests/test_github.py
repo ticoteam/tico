@@ -762,13 +762,14 @@ def test_a_fresh_read_ties_a_cancelled_suite_to_its_workflow_by_its_runs(api):
                 ]
             },
             '/status': {'statuses': []},
+            '/actions/runs': {'workflow_runs': []},  # GitHub names no workflow: the runs' names decide
         }
 
         def call(method, path, headers=None, params=None):
             body = next(v for k, v in answers.items() if path.endswith(k))
             return SimpleNamespace(status_code=200, json=lambda: body)
 
-        return G.read_checks(SimpleNamespace(_call=call), {}, 'ticoteam/tico', 'a' * 40)
+        return G.read_checks(SimpleNamespace(_call=call, mint=lambda *a: ('t', None)), {}, 'ticoteam/tico', 'a' * 40)
 
     _app(api)
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Re-read CI', 'body': 'x', 'links': [PR]})

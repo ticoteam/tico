@@ -1503,7 +1503,10 @@ late. Nothing depends on the exact 10 seconds.
 - **How checks are read.** Each check run and commit status at the PR's newest commit. A check run is its name inside
   its check suite: two workflows or two Apps that both name a run `checks` are two checks, and a red one fails the PR
   whichever GitHub lists first. A re-run stays in its suite, so only its newest run counts (a re-run that goes green
-  passes; one that goes red fails). When every check is skipped or neutral, the task's Checks pass requirement is met.
+  passes; one that goes red fails). A second GitHub Actions run of the same workflow at the same commit (same event and
+  branch) replaces the first, whatever the first said: while it runs the checks are running, and its result is the
+  result. Tico reads GitHub's workflow runs to know which workflow each is, so a red run is never hidden behind another
+  workflow, nor behind a newer run that was cancelled, skipped or never started. When every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge

@@ -37,6 +37,7 @@ from .. import source_actions as SA
 from .. import task_calls as TC
 from . import github_facts as GF
 from . import github_release as GR
+from . import github_runs as RUNS
 
 if TYPE_CHECKING:
     import sqlite3
@@ -393,7 +394,8 @@ def latest_checks(checks: list[Row]) -> list[Row]:
     unknown id replaces the one before it. First-seen order is kept. A cancelled run is left out when a newer run of
     the same name and App exists in another suite: a concurrency group cancels the older duplicate of a workflow run,
     and the newer one is the check (Nov 12 stress run, I38). Only a cancel is superseded so: a red run in one suite is
-    never hidden behind another suite's newer run."""
+    never hidden here behind another suite's newer run, which can be another workflow's. A full read knows the workflows
+    and leaves out a run that a newer one replaced (`github_runs.replaced`)."""
     out: dict[str, Row] = {}
     for check in checks:
         key = check_key(check)
@@ -1018,6 +1020,13 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
             checks = latest_checks(old + [check])  # this one check changes; a newer run already saved stays
             if save_and_settle(conn, repo, number, {"checks": checks}, version):
                 out.append(pr_ref(repo, number))
+            if event == "check_run" and RUNS.run_again(checks):
+                IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
+    elif event == "workflow_run":
+        # A finished run changes no check here: it asks for the full read that says which runs it replaced.
+        for number in _open_at_head(conn, repo, str(_obj(payload.get("workflow_run")).get("head_sha") or "")):
+            if RUNS.wants_read((pr(conn, repo, number) or {}).get("checks") or []):
+                IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event == "release":
         release: Row = payload.get("release") or {}
         if payload.get("action") in ("published", "released", "prereleased") and not release.get("draft"):

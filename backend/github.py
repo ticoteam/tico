@@ -54,6 +54,7 @@ from .deps import Injected
 from .store import Problem
 from . import bot_settings as BS
 from . import pr_identity as PR
+from .item_sources import github_runs as RUNS
 
 PATH = "/api/v2/github/webhook"  # under /api/v2: the runner hostname routes only that prefix
 PR_LINK = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)/?$", re.IGNORECASE)
@@ -1488,11 +1489,46 @@ class ReadChecks(dict):
 STUCK_SUITE_MINUTES = 10
 
 
+def _workflow_runs(service, repo, head):
+    """The GitHub Actions workflow runs on `head`, or [] when the App may not read them (an installation that has not
+    accepted Actions: read): every check then counts. Any other failure raises, so the caller keeps what it had."""
+    try:
+        token, _ = service.mint([repo], {"actions": "read", "metadata": "read"})
+    except Problem as problem:
+        if problem.code != "github_app_permissions":
+            raise
+        return []
+    found = []
+    for page in range(1, 11):
+        response = service._call(
+            "GET",
+            f"/repos/{quote(repo, safe='/')}/actions/runs",
+            headers={"Authorization": "Bearer " + token},
+            params={"head_sha": head, "per_page": 100, "page": page},
+        )
+        if response.status_code != 200:
+            raise GitHubRefused(f"GitHub answered HTTP {response.status_code}")
+        got = response.json().get("workflow_runs") or []
+        found.extend(got)
+        if len(got) < 100:
+            break
+    return found
+
+
+def _run_again(detail):
+    """Whether a link's stored copy has a red Actions suite beside another one: a newer run may have replaced it, which
+    only a fresh read (`read_checks`) can tell."""
+    prefix = f"suite:{RUNS.ACTIONS}#"
+    checks = detail.get("checks") or {}
+    return RUNS.in_doubt((key[len(prefix) :], state) for key, state in checks.items() if key.startswith(prefix))
+
+
 def read_checks(service, headers, repo, head):
     """The checks on `head` as GitHub has them now, keyed as `pr_signal` keys them: each check run (the latest per name),
     each commit status (the latest per context) and each check suite, except a suite not completed with no check run
     that has sat `STUCK_SUITE_MINUTES`, which is not pending (a completed one keeps its conclusion, failed or not). None when GitHub's answer is incomplete or there is nothing on the head
-    (a fresh read never turns a head with no checks green)."""
+    (a fresh read never turns a head with no checks green). A workflow run that a newer run of the same workflow replaced
+    is left out, with its suite (`github_runs.replaced`)."""
     base = f"/repos/{quote(repo, safe='/')}/commits/{quote(head, safe='')}"
 
     def pages(path, field):
@@ -1514,6 +1550,15 @@ def read_checks(service, headers, repo, head):
     )
     if suites is None or runs is None or statuses is None:
         return None
+    states = {
+        s.get("id"): _check_state(s.get("conclusion") or s.get("status") or "pending")
+        for s in suites
+        if (s.get("app") or {}).get("slug") == RUNS.ACTIONS
+    }
+    if RUNS.in_doubt(states.items()):
+        gone, _ = RUNS.replaced(_workflow_runs(service, repo, head))
+        suites = [s for s in suites if s.get("id") not in gone]
+        runs = [r for r in runs if (r.get("check_suite") or {}).get("id") not in gone]
     stuck_before = H.parse_ts(H.shift(H.now(), minutes=-STUCK_SUITE_MINUTES))
     checks = {}
     for suite in suites:
@@ -1558,7 +1603,8 @@ def refresh_pending_checks(service):
     the webhook from finishing the head, and its failed-check hand-off never came (Nov 8, PR 3055). A check waiting
     for approval is unfinished the same way: the read keeps it at approval while it waits, and a missed webhook after
     the approval cannot leave it there. A link whose stored
-    copy dropped a non-passing check (`checks_dropped`) is read the same way, so the copy's green cannot stand. Reads outside the write, and applies
+    copy dropped a non-passing check (`checks_dropped`) is read the same way, so the copy's green cannot stand. So is a
+    red link that a newer run of the same workflow may have answered (`_run_again`). Reads outside the write, and applies
     a read only to a link nothing wrote while it ran (a webhook's newer check stands); the longest-quiet links first.
     Returns the ids of pending links that left pending."""
     with service.store.read() as c:
@@ -1574,7 +1620,12 @@ def refresh_pending_checks(service):
                 "WHERE l.kind='pr' AND l.state='open' AND (l.checks IN ('pending','approval') "
                 "OR json_extract(l.detail,'$.checks_dropped') IS NOT NULL "
                 "OR l.checks='failing' AND EXISTS (SELECT 1 FROM json_each(l.detail,'$.checks') "
-                "WHERE value IN ('pending','approval'))) "
+                "WHERE value IN ('pending','approval')) "
+                # `_run_again`, in SQL.
+                "OR l.checks IN ('failing','cancelled') AND EXISTS (SELECT 1 FROM json_each(l.detail,'$.checks') red "
+                "JOIN json_each(l.detail,'$.checks') other ON other.key<>red.key "
+                "WHERE red.value IN ('failing','cancelled') AND red.key LIKE 'suite:github-actions#%' "
+                "AND other.key LIKE 'suite:github-actions#%')) "
                 "AND l.number IS NOT NULL AND r.reachable=1 "
                 f"AND lower(l.repo) LIKE ? AND t.status IN ({marks}) AND coalesce(l.updated_at,l.created_at)<? "
                 "ORDER BY coalesce(l.updated_at,l.created_at),l.id LIMIT 200",
@@ -1975,7 +2026,8 @@ def refresh_task_prs(service, task_id):
                         # no webhook (Dev 646), and a dropped check's own webhook cannot say the others are green. So is
                         # a failing link that still holds a running check: this refresh moves the link's updated_at, so
                         # task reads every few minutes would keep refresh_pending_checks from ever reading it (PR 3055).
-                        # A check waiting for approval is read the same way, for the same reason.
+                        # A check waiting for approval is read the same way, for the same reason, and so is a red
+                        # workflow run that a newer run may have replaced (`_run_again`).
                         checks = None
                         stored = H._json(link.get("detail"), {}) or {}
                         dropped = stored.get("checks_dropped")
@@ -1985,6 +2037,7 @@ def refresh_task_prs(service, task_id):
                                 link.get("checks") in ("pending", "approval")
                                 or dropped
                                 or _still_going(stored, "approval")
+                                or _run_again(stored)
                             )
                             and pr.get("state") == "open"
                         ):
@@ -2753,7 +2806,7 @@ def _item_metadata(c, github_app, event, payload):
     logged and the 5-minute re-read brings it, and what else the webhook does still happens."""
     from .item_sources import github as GS
 
-    if event not in ("pull_request", "pull_request_review", "check_run", "status", "release"):
+    if event not in ("pull_request", "pull_request_review", "check_run", "status", "release", "workflow_run"):
         return []
     app = github_app.row(c) if github_app is not None else None
     c.execute("SAVEPOINT item_metadata")
@@ -3122,7 +3175,8 @@ class AppGitHub:
     def read_checks(self, repo, sha):
         """Every check run (`filter=latest`: GitHub's newest run of each name in each check suite) and commit status on
         `sha`, one row per check (`item_sources.github.latest_checks`). Two runs with one name in two suites (two
-        workflows, or two Apps) are two checks; a red one is never hidden behind a green one of the same name."""
+        workflows, or two Apps) are two checks; a red one is never hidden behind a green one of the same name. Only a
+        newer run of the same workflow replaces a run (`github_runs.replaced`)."""
         from .item_sources import github as GS
 
         slug = ""
@@ -3140,7 +3194,11 @@ class AppGitHub:
                 break
         for status in self._get(repo, base + "/status", permissions, {"per_page": 100}).json().get("statuses") or []:
             checks.append(GS.status_check(status))
-        return GS.latest_checks(checks)
+        checks = GS.latest_checks(checks)
+        if RUNS.in_doubt(RUNS.suites_of(checks)):
+            gone, going = RUNS.replaced(_workflow_runs(self.service, repo, sha))
+            checks = [c for c in checks if c["app"] != RUNS.ACTIONS or c["suite"] not in gone] + going
+        return checks
 
     def read_releases(self, repo):
         response = self._get(repo, "/releases", {"contents": "read", "metadata": "read"}, {"per_page": 100}, (200, 404))

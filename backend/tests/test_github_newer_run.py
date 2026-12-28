@@ -1,0 +1,238 @@
+"""A newer run of the same GitHub Actions workflow at the same commit is the one that counts (task 8942, PR 7478): both
+in the metadata Checks pass reads and in the state a task's pull request link shows."""
+
+import json
+
+import pytest
+
+from backend import github as G
+from backend import task_engine as E
+from backend import task_requirements as R
+from backend.item_sources import github as F
+from backend.store import H, Problem
+from backend.tests.helpers import engine as X
+from backend.tests.helpers.github_facts_merge_queue import REPO, B, engineering, new
+
+HEAD = "a" * 40
+FAILED = (R.NOT_MET, B, "Checks failed on acme/app#1: plan, checks")
+RUNNING = (R.WAITING, "github", "Checks running")
+PASSED = (R.MET, None, "Checks pass")
+
+
+class Actions:
+    """GitHub's answers for one commit, through the App's client: each workflow run is one check suite, and check runs
+    are listed newest first."""
+
+    def __init__(self, store=None):
+        self.store, self.runs, self.jobs, self.asked = store, [], [], []
+        self.refuse = self.down = False
+
+    def workflow(self, suite, conclusion, jobs, workflow=1, event="pull_request", started=None):
+        """One workflow run (`conclusion` None: still going) and its jobs {name: conclusion}."""
+        self.runs = [r for r in self.runs if r["check_suite_id"] != suite]
+        self.jobs = [j for j in self.jobs if j["check_suite"]["id"] != suite]
+        status = "completed" if conclusion else "in_progress"
+        self.runs.append(
+            {
+                "id": suite * 10,
+                "name": "PR checks",
+                "workflow_id": workflow,
+                "check_suite_id": suite,
+                "event": event,
+                "head_branch": "fix",
+                "status": status,
+                "conclusion": conclusion,
+                "run_started_at": started or f"2026-12-28T13:{suite:02d}:00Z",
+            }
+        )
+        for at, (name, result) in enumerate(jobs.items()):
+            self.jobs.append(
+                {
+                    "id": suite * 100 + at,
+                    "name": name,
+                    "status": "completed" if result else "in_progress",
+                    "conclusion": result,
+                    "app": {"slug": "github-actions"},
+                    "check_suite": {"id": suite},
+                }
+            )
+
+    def row(self, c=None):
+        return {"slug": "tico-app", "org": "acme"}
+
+    def mint(self, repos, permissions):
+        if self.refuse and "actions" in permissions:
+            raise Problem("github_app_permissions", "Actions is not accepted", 403)
+        return "token", None
+
+    def _call(self, method, path, headers=None, params=None):
+        self.asked.append(path)
+        if path.endswith("/actions/runs"):
+            assert params["head_sha"] == HEAD
+            return Answer({"workflow_runs": self.runs}, 502 if self.down else 200)
+        if path.endswith("/check-runs"):
+            return Answer({"check_runs": sorted(self.jobs, key=lambda j: -j["id"])})
+        if path.endswith("/check-suites"):
+            app = {"slug": "github-actions"}
+            return Answer({"check_suites": [{**r, "id": r["check_suite_id"], "app": app} for r in self.runs]})
+        return Answer({"statuses": []})
+
+
+class Answer:
+    def __init__(self, body, status=200):
+        self.body, self.status_code = body, status
+
+    def json(self):
+        return self.body
+
+
+STALLED = {"plan": "failure", "checks": "failure", "web build": "skipped"}
+GREEN = {"plan": "success", "checks": "success", "web build": "success"}
+
+
+def stalled_then(suite=2, conclusion="success", jobs=GREEN, **kw):
+    gh = Actions()
+    gh.workflow(1, "failure", STALLED)
+    gh.workflow(suite, conclusion, jobs, **kw)
+    return gh
+
+
+CASES = {
+    "a newer run passed": (stalled_then(), PASSED, "passing"),
+    "a newer run is going, and all its jobs so far passed": (
+        stalled_then(conclusion=None, jobs={"plan": "success"}),
+        RUNNING,
+        "pending",
+    ),
+    "a newer run failed elsewhere": (
+        stalled_then(conclusion="failure", jobs={"plan": "success", "lint": "failure"}),
+        (R.NOT_MET, B, "Checks failed on acme/app#1: lint"),
+        "failing",
+    ),
+    "another workflow with the same job names passed": (stalled_then(workflow=2), FAILED, "failing"),
+    "the same workflow passed for a push": (stalled_then(event="push"), FAILED, "failing"),
+    "a newer run was cancelled": (stalled_then(conclusion="cancelled", jobs={"plan": "cancelled"}), FAILED, "failing"),
+    "a newer run skipped every job, as on a draft": (
+        stalled_then(conclusion="skipped", jobs=dict.fromkeys(STALLED, "skipped")),
+        FAILED,
+        "failing",
+    ),
+    "a newer run never started": (stalled_then(conclusion="startup_failure", jobs={}), FAILED, "failing"),
+    "the red run was started again after the green one": (
+        stalled_then(started="2026-12-28T12:00:00Z"),
+        FAILED,
+        "failing",
+    ),
+}
+
+
+@pytest.fixture
+def c(company):
+    with company.transaction() as conn:
+        yield conn
+
+
+def checks_line(c, task_id):
+    s = next(s for s in R.standings(c, E.task(c, task_id)) if s.requirement["condition"] == "checks_pass")
+    return (s.state, s.on, s.line)
+
+
+def save(c, gh):
+    checks = G.AppGitHub(gh).read_checks(REPO, HEAD)
+    F.save_pr(c, REPO, 1, {"state": "open", "head_sha": HEAD, "checks": checks}, F.version_now())
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_the_newest_run_of_each_workflow_decides_checks_pass_and_the_link(c, case):
+    gh, line, state = CASES[case]
+    engineering(c)
+    task_id = new(c, 1)
+    save(c, gh)
+    got = checks_line(c, task_id)
+    if line == FAILED:  # which names come first is GitHub's order
+        assert got[:2] == FAILED[:2] and "plan" in got[2] and "checks" in got[2]
+    else:
+        assert got == line
+    read = G.read_checks(gh, {}, REPO, HEAD)
+    assert G._overall(read, read.suite_runs) == state
+    if state == "passing":
+        assert {read[name] for name in GREEN} == {"passing"}  # never the replaced run's results by name
+
+
+def test_without_leave_to_read_workflow_runs_every_run_counts_and_an_outage_changes_nothing(c):
+    gh = stalled_then()
+    gh.refuse = True
+    assert F._checks_state(G.AppGitHub(gh).read_checks(REPO, HEAD)) == "failure"
+    gh.refuse, gh.down = False, True
+    for read in (lambda: G.AppGitHub(gh).read_checks(REPO, HEAD), lambda: G.read_checks(gh, {}, REPO, HEAD)):
+        with pytest.raises(G.GitHubRefused):  # the caller keeps what it had
+            read()
+
+
+def test_workflow_runs_are_read_only_when_a_red_run_stands_beside_another():
+    gh = Actions()
+    gh.workflow(1, "failure", STALLED)
+    G.AppGitHub(gh).read_checks(REPO, HEAD)
+    G.read_checks(gh, {}, REPO, HEAD)
+    assert not [path for path in gh.asked if path.endswith("/actions/runs")]
+
+
+def test_webhooks_of_a_newer_run_ask_for_the_read_that_clears_the_older_one(c):
+    engineering(c)
+    task_id = new(c, 1)
+    gh = Actions()
+    gh.workflow(1, "failure", STALLED)
+    save(c, gh)
+
+    def due():
+        return F.due_reads(c, H.now()) == [(REPO, 1)]
+
+    def hook(event, body):
+        F.webhook(c, event, {event: {"head_sha": HEAD, **body}, "repository": {"full_name": REPO}}, "tico-app")
+
+    hook("workflow_run", {"check_suite_id": 1})
+    assert not due()  # one run, red: a read would say the same
+    gh.workflow(2, None, {"plan": None})
+    hook("check_run", next(j for j in gh.jobs if j["check_suite"]["id"] == 2))
+    assert due()
+    save(c, gh)
+    assert checks_line(c, task_id) == RUNNING and not due()
+    gh.workflow(2, "success", GREEN)
+    for job in gh.jobs:
+        if job["check_suite"]["id"] == 2:
+            hook("check_run", job)
+    assert checks_line(c, task_id) == RUNNING and not due()  # the run itself has not finished
+    hook("workflow_run", {"check_suite_id": 2})
+    assert due()
+    save(c, gh)
+    assert checks_line(c, task_id) == PASSED
+
+
+def test_the_background_read_clears_a_failed_link_a_newer_run_answered(company):
+    """PR 7478's link: suite 1 failing beside suite 2 passing, no check pending, so it was never read again."""
+    gh = stalled_then()
+    gh.store = company
+    with company.transaction() as c:
+        X.bot(c, "builder")
+        task_id = X.new_task(c, "bot:builder", "Fix it")["id"]
+        c.execute("INSERT INTO repositories(id,full_name,enabled,reachable) VALUES(?,?,1,1)", (H.new_id(), REPO))
+        checks = {"suite:github-actions#1": "failing", "suite:github-actions#2": "passing", "plan": "failing"}
+        c.execute(
+            "INSERT INTO task_links (id, task_id, kind, url, repo, number, state, checks, source, item_type, item_key, "
+            "detail, created_at, updated_at) VALUES (?,?,'pr','https://github.com/acme/app/pull/1','acme/app',1,'open',"
+            "'failing','github','pr','acme/app#1',?,?,?)",
+            (
+                H.new_id(),
+                task_id,
+                json.dumps({"head_sha": HEAD, "checks": checks}),
+                H.now(),
+                H.shift(H.now(), hours=-1),
+            ),
+        )
+    G._pending_reads.clear()
+    G.refresh_pending_checks(gh)
+    with company.transaction() as c:
+        state, detail = c.execute("SELECT checks,detail FROM task_links WHERE task_id=?", (task_id,)).fetchone()
+    assert state == "passing"
+    assert "suite:github-actions#1" not in json.loads(detail)["checks"]
+    assert f"{HEAD}:pass" in json.loads(detail)["checks_done"]
