@@ -76,11 +76,16 @@ class GitHub(Protocol):
         is GitHub's reason and `failing_check` / `failing_check_url` the check that failed in the queue, when one did."""
         ...
 
-    def read_checks(self, repo: str, sha: str, known: Sequence[Row] = ()) -> list[Row]:
+    def read_checks(self, repo: str, sha: str) -> list[Row]:
         """The check runs and statuses on a commit: [{name, app, state: pending|success|skipped|failure, url, tico,
         suite, id}], one per check (`latest_checks`: a re-run's newest run only). `tico` is true for Tico's own check
-        runs, which Checks pass ignores. `suite` is a run's check suite id and `id` its run (or status) id. `known` are
-        the saved rows of workflow runs going at `sha` (`github_runs.RUN`): each stays until GitHub's own list has it."""
+        runs, which Checks pass ignores. `suite` is a run's check suite id and `id` its run (or status) id."""
+        ...
+
+    def read_gate_checks(self, repo: str, sha: str, saved: Sequence[Row] = ()) -> list[Row]:
+        """`read_checks` for a task's Checks pass: without what a newer run of the same GitHub Actions workflow
+        replaced, and with a row for each run whose result is not verified (`github_runs.RUN`). `saved` are the checks
+        Tico has at `sha`: one that did not pass stays until a verified result accounts for it."""
         ...
 
     def read_releases(self, repo: str) -> list[Row]:
@@ -1031,9 +1036,10 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
     elif event == "workflow_run":
         run = _obj(payload.get("workflow_run"))
         for number in run_news(conn, payload):
-            if run.get("status") is not None and not RUNS.ended(run):
+            if run.get("status") is not None:
                 old = (pr(conn, repo, number) or {}).get("checks") or []
-                if save_and_settle(conn, repo, number, {"checks": RUNS.with_going(old, run, _h().now())}, version):
+                checks = RUNS.with_news(old, run)
+                if checks != old and save_and_settle(conn, repo, number, {"checks": checks}, version):
                     out.append(pr_ref(repo, number))
             IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     elif event == "release":
@@ -1092,16 +1098,16 @@ def due_reads(conn: "sqlite3.Connection", now: str, limit: int = REREAD_BATCH) -
 
 def read_pr(github: GitHub, repo: str, number: int, saved: Row | None = None) -> Row | None:
     """What GitHub says of one PR now, with the checks at its head while it is open: metadata for `save_pr`. None when
-    the PR is gone. Raises when GitHub could not be asked. `saved` is the metadata Tico has: the workflow runs it holds as
-    going at this head stay so until GitHub's lists know of them."""
+    the PR is gone. Raises when GitHub could not be asked. `saved` is the metadata Tico has: a check of this
+    head that had not passed there stays until a verified result accounts for it (`GitHub.read_gate_checks`)."""
     found = github.read_pr(repo, number)
     if found is None:
         return None
     metadata = dict(found)
     if metadata.get("state") == "open" and metadata.get("head_sha"):
         same = saved is not None and saved.get("head_sha") == metadata["head_sha"]
-        known = [c for c in (saved or {}).get("checks") or [] if same and c.get("app") == RUNS.RUN]
-        metadata["checks"] = github.read_checks(repo, str(metadata["head_sha"]), known)
+        old: list[Row] = (saved or {}).get("checks") or [] if same else []
+        metadata["checks"] = github.read_gate_checks(repo, str(metadata["head_sha"]), old)
     return metadata
 
 

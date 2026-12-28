@@ -2919,8 +2919,8 @@ ACTIONS_LISTED = 1000  # rows read of one of GitHub's Actions lists; a longer on
 
 def _actions(service, repo, path, field, per_page, **params):
     """Every row of one of GitHub's Actions lists, or None when the App may not read it (an installation that has not
-    accepted Actions: read, or GitHub's 403). Any other failure, a rate limit too, raises, so the caller keeps what it
-    had."""
+    accepted Actions: read, or GitHub's 403 or 404). Any other failure, a rate limit too, raises, so the caller keeps
+    what it had."""
     from .github_app import rate_limited
 
     try:
@@ -2937,7 +2937,7 @@ def _actions(service, repo, path, field, per_page, **params):
             headers={"Authorization": "Bearer " + token},
             params={**params, "per_page": per_page, "page": page},
         )
-        if response.status_code == 403 and not rate_limited(response):
+        if response.status_code == 404 or (response.status_code == 403 and not rate_limited(response)):
             return None
         if response.status_code != 200:
             raise GitHubRefused(f"GitHub answered HTTP {response.status_code}")
@@ -2949,70 +2949,117 @@ def _actions(service, repo, path, field, per_page, **params):
 
 
 def _workflow_runs(service, repo, head):
-    """The GitHub Actions workflow runs on `head`, or None when the App may not read them: the checks are then judged
-    without them."""
-    return _actions(service, repo, "", "workflow_runs", 100, head_sha=head)
+    """The GitHub Actions workflow runs on `head`; none when the App may not read them, so nothing is replaced."""
+    return _actions(service, repo, "", "workflow_runs", 100, head_sha=head) or []
 
 
 def _attempt_jobs(service, repo, run):
-    """The jobs of the attempt a workflow run is on, as its row says. Forty a page: GitHub answers 502 to a hundred of a
-    run started again."""
-    path = f"/{int(run['id'])}/attempts/{int(run.get('run_attempt') or 1)}/jobs"
-    return _actions(service, repo, path, "jobs", 40) or []
+    """The jobs of the attempt a workflow run is on, as its row says, or None when GitHub does not give them. Forty a
+    page: GitHub answers 502 to a hundred of a run started again."""
+    path = f"/{int(run['id'])}/attempts/{RUNS.attempt(run)}/jobs"
+    return _actions(service, repo, path, "jobs", 40)
 
 
-def _settled(service, repo, sha, listed, known=()):
-    """A commit's checks (`listed()`) as its workflow runs explain them, all of one moment: without the suites a newer run
-    replaced, with a pending row for each run going again (`github_runs.replaced`). GitHub's lists are not one snapshot.
-    When a run ran more than once, the checks are listed again after the runs, and the runs again after those, until the
-    runs say the same on both sides. A check that had not passed and is gone from the later list is kept unless its run
-    accounts for it, and a run that failed counts as failed also when its jobs are not listed (`_unlisted`). Without leave
-    to read the runs, every check listed counts."""
+def _settled(service, repo, sha, listed, saved=()):
+    """A commit's checks (`listed()`) for the task's Checks pass, by one rule: a check or run seen not to have passed
+    stays until a verified result of the same check, or of its workflow, accounts for it. `saved` are the checks Tico has
+    at `sha`; what an earlier list of this read said counts like them.
+
+    GitHub's lists are not one snapshot. When a run ran more than once, the checks are listed again after the runs, and
+    the runs again after those, until the runs say the same on both sides. Without leave to read the runs nothing is
+    replaced, and a run going again waits for its finish webhook and its new checks (`github_runs.accounted`)."""
     from .item_sources import github as GS
 
-    def proof(run):
-        return RUNS.proven(run, _attempt_jobs(service, repo, run), checks)
+    given = {}
 
-    checks = listed()
-    runs = _workflow_runs(service, repo, sha)
-    if runs is None:
-        return checks
-    seen = {}
+    def jobs_of(run):
+        key = run["id"], RUNS.attempt(run)
+        if key not in given:
+            given[key] = _attempt_jobs(service, repo, run)
+        return given[key]
+
+    checks, runs, seen = listed(), _workflow_runs(service, repo, sha), RUNS.not_passed(saved)
     for _ in range(4):
         if not RUNS.moment(runs):
             break
-        seen.update({GS.check_key(c): c for c in checks if c["state"] not in ("success", "skipped")})
-        checks, before, runs = listed(), runs, _workflow_runs(service, repo, sha) or []
+        seen += RUNS.not_passed(checks)
+        checks, before, runs = listed(), runs, _workflow_runs(service, repo, sha)
         if RUNS.moment(runs) == RUNS.moment(before):
             break
     else:
         raise GitHubRefused(f"GitHub's workflow runs on {repo} kept changing")  # the caller keeps what it had
-    now = H.now()
-    gone, going = RUNS.replaced(runs, proof, now)
-    going += RUNS.unconfirmed(known, runs, H.shift(now, minutes=-RUNS.KNOWN_MINUTES))
-    listed_keys, ended = {GS.check_key(c) for c in checks}, {r["check_suite_id"] for r in runs if RUNS.ended(r)}
-    checks += [c for key, c in seen.items() if key not in listed_keys and c["suite"] not in ended]
-    checks = [c for c in checks if c["app"] != RUNS.ACTIONS or c["suite"] not in gone]
+    newest = {GS.check_key(c): int(c["id"] or 0) for c in checks}
+    seen = [c for c in seen if int(c["id"] or 0) > newest.get(GS.check_key(c), -1)]
+    checks = GS.latest_checks(checks + seen, hold=False)
     for run in runs:
-        if run["check_suite_id"] not in gone:
-            checks = _unlisted(service, repo, run, checks)
-    return checks + going
+        if RUNS.final(run) and any(c in seen for c in RUNS.own_checks(checks, run)):
+            checks = _explained(run, jobs_of(run) or [], checks, seen)
+    gone, going = RUNS.replaced(runs, lambda run: RUNS.proven(run, jobs_of(run) or [], checks))
+    rows = {row["suite"]: row for row in going}
+    waiting = {suite for row in going for suite in row["over"]}
+    for run in runs:
+        suite, own = run["check_suite_id"], RUNS.own_checks(checks, run)
+        if suite in gone:
+            red = RUNS.not_passed(own)
+            if red:
+                # What came after the attempt that was replaced is of a newer one, which the list of runs does not show
+                # yet. Without its jobs, what came after the checks of the run that replaced it.
+                by = jobs_of(run) or RUNS.own_checks(checks, {"check_suite_id": gone[suite]})
+                last = max((c["id"] for c in by), default=0)
+                red = [c for c in red if c["id"] > last]
+            checks = [c for c in checks if c["app"] != RUNS.ACTIONS or c["suite"] != suite] + red
+        elif suite not in waiting and run.get("conclusion") in RUNS.LOST and RUNS.ended(run) and not RUNS.red(own):
+            jobs = jobs_of(run)
+            if not jobs and RUNS.own_checks(RUNS.not_passed(saved), run):
+                jobs = None  # a check of it was seen not to pass: it had jobs
+            red, row = _unlisted(run, jobs, own)
+            keys = {GS.check_key(c) for c in red}
+            checks = [c for c in checks if GS.check_key(c) not in keys] + red
+            rows.update({suite: row} if row else {})
+    by_id = {run["id"]: run for run in runs}
+    for row in saved:
+        if row.get("app") != RUNS.RUN:
+            continue
+        run = by_id.get(row["run"])
+        if run and row["suite"] in gone and RUNS.attempt(run) >= row["attempt"]:
+            continue
+        run = RUNS.latest(row, run)
+        if not RUNS.accounted(row, run, jobs_of(run) if RUNS.final(run) else None, checks):
+            rows[row["suite"]] = RUNS.joined(row, run, rows.get(row["suite"]))
+    return checks + list(rows.values())
 
 
-def _unlisted(service, repo, run, checks):
-    """`checks` with the result of a workflow run that did not pass and has no red check among them: its red jobs, or a
-    pending row when newer checks of its suite say that it was started again. A run with no red job adds nothing."""
+def _job_checks(run, jobs):
+    """The jobs of a workflow run's attempt as metadata checks: a job's id is its check run's."""
     from .item_sources import github as GS
 
-    own = [c for c in checks if c["app"] == RUNS.ACTIONS and c["suite"] == run["check_suite_id"]]
-    if run.get("conclusion") not in RUNS.LOST or not RUNS.ended(run) or RUNS.red(own):
-        return checks
-    jobs = _attempt_jobs(service, repo, run)
-    if jobs and any(c["id"] > max(j["id"] for j in jobs) for c in own):
-        return [*checks, RUNS.going_row(run, H.now())]
     app = {"app": {"slug": RUNS.ACTIONS}, "check_suite": {"id": run["check_suite_id"]}}
-    red = {GS.check_key(c): c for c in (GS.run_check({**job, **app}, None) for job in jobs) if RUNS.red([c])}
-    return [c for c in checks if GS.check_key(c) not in red] + list(red.values())
+    return [GS.run_check({**job, **app}, None) for job in jobs]
+
+
+def _explained(run, jobs, checks, seen):
+    """`checks` with those of a finished run that GitHub's last list lacks (`seen`) as its attempt's `jobs` say: the
+    job's own result, and none for a check of an attempt before, once this one's result is verified."""
+    told = {c["id"]: c for c in _job_checks(run, jobs)}
+    left = {c["id"] for c in RUNS.own_checks(checks, run) if c in seen}
+    checks = [told.get(c["id"], c) if c["id"] in left and c in seen else c for c in checks]
+    if not RUNS.proven(run, jobs, checks):
+        return checks
+    own, last = RUNS.own_checks(checks, run), max(told)
+    return [c for c in checks if c not in own or c["id"] not in left or c["id"] in told or c["id"] > last]
+
+
+def _unlisted(run, jobs, own):
+    """What stands for a workflow run that did not pass and has no red check among its `own`: its red jobs, and a row
+    for the run when newer checks of its suite say that it was started again, or when its jobs are not known (None).
+    Neither for a run without a job, as an invalid workflow file makes."""
+    if jobs is None:
+        return [], RUNS.run_row(run)
+    last = max((job["id"] for job in jobs), default=None)
+    if last and any(c["id"] > last for c in own):
+        next_one = {**run, "run_attempt": RUNS.attempt(run) + 1, "status": "queued", "conclusion": None}
+        return [], RUNS.run_row(next_one, last)
+    return RUNS.not_passed(_job_checks(run, jobs)), None
 
 
 class AppGitHub:
@@ -3221,12 +3268,10 @@ class AppGitHub:
             logging.getLogger("tico.github").info("No checks line read for %s", repo)
         return None
 
-    def read_checks(self, repo, sha, known=()):
+    def read_checks(self, repo, sha):
         """Every check run (`filter=latest`: GitHub's newest run of each name in each check suite) and commit status on
         `sha`, one row per check (`item_sources.github.latest_checks`). Two runs with one name in two suites (two
-        workflows, or two Apps) are two checks; a red one is never hidden behind a green one of the same name. Only a
-        newer run of the same workflow replaces a run (`github_runs.replaced`), and a run going again is pending.
-        `known`: the saved rows of runs still going at `sha`."""
+        workflows, or two Apps) are two checks; a red one is never hidden behind a green one of the same name."""
         from .item_sources import github as GS
 
         slug = ""
@@ -3235,20 +3280,21 @@ class AppGitHub:
             slug = str(row["slug"] or "")
         permissions = {"checks": "read", "statuses": "read", "metadata": "read"}
         base = f"/commits/{quote(sha, safe='')}"
+        checks = []
+        for page in range(1, 11):
+            params = {"per_page": 100, "page": page, "filter": "latest"}
+            runs = self._get(repo, base + "/check-runs", permissions, params).json().get("check_runs") or []
+            checks.extend(GS.run_check(run, slug) for run in runs)
+            if len(runs) < 100:
+                break
+        for status in self._get(repo, base + "/status", permissions, {"per_page": 100}).json().get("statuses") or []:
+            checks.append(GS.status_check(status))
+        return GS.latest_checks(checks, hold=False)
 
-        def listed():
-            checks = []
-            for page in range(1, 11):
-                params = {"per_page": 100, "page": page, "filter": "latest"}
-                runs = self._get(repo, base + "/check-runs", permissions, params).json().get("check_runs") or []
-                checks.extend(GS.run_check(run, slug) for run in runs)
-                if len(runs) < 100:
-                    break
-            statuses = self._get(repo, base + "/status", permissions, {"per_page": 100}).json().get("statuses") or []
-            checks.extend(GS.status_check(status) for status in statuses)
-            return GS.latest_checks(checks, hold=False)
-
-        return _settled(self.service, repo, sha, listed, known)
+    def read_gate_checks(self, repo, sha, saved=()):
+        """`read_checks` as the task's Checks pass judges them, by the commit's workflow runs too: only a verified newer
+        run of the same workflow replaces a run, and a run going again is pending (`_settled`)."""
+        return _settled(self.service, repo, sha, lambda: self.read_checks(repo, sha), saved)
 
     def read_releases(self, repo):
         response = self._get(repo, "/releases", {"contents": "read", "metadata": "read"}, {"per_page": 100}, (200, 404))
