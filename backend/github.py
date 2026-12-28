@@ -1640,10 +1640,10 @@ def _attempt_jobs(service, repo, run):
 def _settled(service, repo, sha, listed, rows=lambda found: found):
     """A commit's checks (`listed()`), with the check suites a newer workflow run replaced and those runs still going
     (`github_runs.replaced`), all three of one moment. `rows` gives such checks as metadata rows
-    (`item_sources.github.run_check`). When a run was replaced, the checks are listed again after the workflow runs, and the runs again after those,
-    until the runs say the same on both sides: a newer run that ended, or a finished one started again under the same
-    id, changes what the checks hold. A finished run replaces another only when its own jobs are the checks listed
-    (`github_runs.proven`). None when `listed` gave none."""
+    (`item_sources.github.run_check`). When a run was replaced, the checks are listed again after the workflow runs, and
+    the runs again after those, until the runs say the same on both sides: a newer run that ended, or a finished one
+    started again under the same id, changes what the checks hold. A finished run replaces another only when its own jobs
+    are the checks listed (`github_runs.proven`). None when `listed` gave none."""
 
     def listed_runs():
         return _workflow_runs(service, repo, sha) or []  # refused: every run counts
