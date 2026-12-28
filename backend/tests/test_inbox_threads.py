@@ -1038,7 +1038,7 @@ def test_the_same_long_ask_from_one_person_in_two_threads_points_the_second_card
     assert second["matching_thread_ref"] == first["item_ref"]
     assert "matching_thread_ref" not in next(i for i in cards if i["thread_id"] == other)
     assert "matching_thread_ref" not in next(i for i in body["items"] if i["thread_id"] == different)
-    assert "_matchable" not in json.dumps(body) and "_clarity_text" not in json.dumps(body)
+    assert "_matchable" not in json.dumps(body) and "_match_text" not in json.dumps(body)
     say(api, one, "Already signed.", actor="human:ben")
     assert all("matching_thread_ref" not in card for card in lane(api)[0].values())
 
@@ -1419,12 +1419,11 @@ def test_mentions_mode_pipeline_task_keeps_later_replies_and_board_pipeline_for_
         by_tid = {cd["thread_id"]: cd for cd in cards}
         tcard = by_tid[task_root]
         assert tcard["item_version"] == str(asked["seq"])
-        assert tcard["_clarity_replies"] == [("other", "Live in production since 03:30 UTC.")]
-        assert "_clarity_replies" not in by_tid[ch], "Slack top-level chatter stays excluded"
+        assert not tcard.get("_matchable")
 
-        rank_in = inbox.score_input(tcard, set(), include_clarity=True, include_board=True)
+        rank_in = inbox.score_input(tcard, set(), include_board=True)
         assert rank_in["pipeline"] == "Releases"
-        assert rank_in["replies"] == [{"from": "other", "text": "Live in production since 03:30 UTC."}]
+        assert "replies" not in rank_in
         assert "pipeline" not in inbox.score_input(tcard, set()), "folds/tidy input stays unchanged"
         assert "pipeline" not in inbox.score_input(by_tid[gen_root], set(), include_board=True), (
             "General is not a board"
@@ -1457,53 +1456,6 @@ def test_extra_on_tasks_mentions_mode_root_matches_readable_version_and_marks_do
         token="ana-test",
     )
     assert task_root not in lane(api)[0]
-
-
-def test_non_mention_pipeline_reply_invalidates_cached_hide_in_inbox_count(api, monkeypatch):
-    """Astra S1: a non-mention reply on a mentions-mode pipeline task thread changes its clarity input without moving
-    `item_version` (the mark version). `GET /api/v2/inbox/count` must still see the rank-version change and stop
-    reapplying the stale cached Hide."""
-    setup_attempt(api, "finance")
-    post(api, "pipelines/releases", {"name": "Releases", "prefix": "R", "stages": [{"id": "check", "name": "Check"}]})
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", "Hotfix 1.5", "Details.", "bot:finance", pipeline="releases", lint=False)
-        c.execute(
-            "INSERT OR REPLACE INTO preferences(actor,key,value,updated_at) VALUES ('human:ana',?,?,?)",
-            (inbox.RULES_PREF, json.dumps({"text": "Hide resolved updates", "rewrite": {"enabled": True}}), H.now()),
-        )
-    task_root = made["conversation_id"]
-    asked = say(api, task_root, "@ana approve hotfix 1.5?", actor="bot:finance")
-    say(api, task_root, "Resolved and live.", actor="bot:finance")
-
-    monkeypatch.setattr(inbox_cache, "engine_for", lambda *a, **k: object())
-
-    def fake_rank(store, person, rules, wanted, engine, **kw):
-        verdicts = {}
-        for w in wanted:
-            key = inbox_cache.key_of(
-                person, rules, w.item_ref, w.state, include_clarity=bool(kw.get("include_clarity"))
-            )
-            replies = " ".join(r["text"] for r in w.state.get("replies") or ())
-            v = (
-                inbox_cache.Verdict(0.2, 0.1, 0.95)
-                if "Still need" not in replies
-                else inbox_cache.Verdict(2.5, 0.9, 0.05)
-            )
-            inbox_cache.CACHE.lookup(key, True, item_version=w.cache_version or w.item_version)
-            inbox_cache.CACHE.land(key, v)
-            verdicts[w.item_ref] = v
-        return inbox_cache.Ranking(verdicts, "rules", False)
-
-    monkeypatch.setattr(inbox_cache, "rank", fake_rank)
-    first_list = get(api, "inbox?lane=threads", token="ana-test")
-    assert first_list["counts"]["lanes"]["threads"] == 0 and first_list["counts"]["hidden"] == 1
-    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == 0
-
-    say(api, task_root, "Still need your approval on rollback.", actor="bot:finance")
-    count = get(api, "inbox/count", token="ana-test")
-    assert count["lanes"]["threads"] == 1 and count["hidden"] == 0, "stale Hide must not survive a new task reply"
-    listed = {i["thread_id"]: i for i in get(api, "inbox?lane=threads", token="ana-test")["items"]}
-    assert listed[task_root]["item_version"] == str(asked["seq"]), "mark version stays at the @"
 
 
 def test_woken_snooze_on_mentions_mode_slack_channel_ignores_unrelated_channel_chatter(api):

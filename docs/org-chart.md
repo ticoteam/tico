@@ -16,12 +16,7 @@ Your unread messages in a one-to-one DM with a teammate show as a count on that 
 A paused bot shows a pause icon and **Paused** badge in **Settings > Agents** and beside its Team chart node. The whole chart node is dimmed. Click the badge or node to open the bot's page.
 When bots' names start with the same words (the "Head of" in **Head of Product** and **Head of Sales**), those words are
 muted, and on a narrow sidebar they drop out whole so each row keeps the part that tells it apart. Hover a bot to see its
-whole name. A bot still onboarding has a small amber gear beside its name (**Onboarding**).
-A **Recruiting** seat, a role with no bot yet ([A bot's stages](onboarding.md#a-bots-stages)), is a row with the role's title
-and a **Recruiting** mark where its reporting line puts it: under its bot or human, or under the seat it reports to (a chosen
-chart lays out roles under roles, `reports_to: seat:<id>`). Hover it for its job description. Under a bot you may not see
-it hangs from the next row up, and it is left out of the recently-opened list.
-The sidebar reads seats from `seats` on `GET /api/humans`, the same rows as `seats` on `GET /api/v2/org`.
+whole name.
 Explicitly marked helper bots stay apart; the built-in bots are in the General group. Only the chart moves: nobody's `reports_to` and
 nobody's access changes, and `tico team show` still gives each bot the `reports_to` it has.
 Assigning a mailbox to a bot does not make it a helper: it stays on Team and Goals under its manager, or at the top
@@ -41,6 +36,60 @@ The chart shows each original bot in its assigned group. Personal branches appea
 labeled **Your branch**, including in the recent-history view and mobile team switcher. Owners and admins use the
 bot's branch picker or Settings to inspect other people's branches; permission to manage a branch does not add it
 to their own chart. Branches keep their own reporting relationships and work.
+
+## Home
+
+**Home** (`/fleet`) shows who reports to whom and how each teammate's goals are going. On a computer, open it from the
+first row of the rail or the Tico logo in the title bar. On a phone, tap **≡**, then **Home**.
+
+This page is not a teammate's Home, which is that person's or bot's public thread ([Threads](threads.md)).
+
+Home shows the people and agents on the chart, without the Assistant and archived agents. Under each manager, people
+come first, then agents, each by name.
+
+**Views.** Home opens on **Org** and **Graph**.
+
+- **Org** groups by teammate. **Goals** groups by goal, with each goal's subgoals under it. The company's own goals
+  show only in **Goals**.
+- **Graph** draws cards. **Table** lists the same teammates or goals as rows that unfold.
+
+**Moving around the graph.** If anyone reports to you, Home starts on your card with your direct reports under it. If
+nobody does, it starts at the top of the chart. Select the count on a card, such as **3 reports**, to see that
+teammate's reports. The count on the card at the top does nothing, as its reports already show. The names above that
+card are the managers over it: select any of them to go straight there. **All people** (**All goals** in Goals) goes
+back to the top.
+
+**What a card shows.** The teammate's name, team and live goals (not done or dropped ones). A card with reports also has
+their count and one dot for each direct report. A card without reports shows the teammate's latest update, if there is
+one. Select a goal to see its status, owner, note and open tasks.
+
+| Goal colour | Means |
+|---|---|
+| Green | On track |
+| Yellow | At risk |
+| Red | Off track |
+| Gray | No check-in |
+
+A report's dot takes the colour that most needs attention among that report's own goals: red, then yellow, then gray,
+then green. An empty dot, only an outline, means the report has no live goals. It says nothing about the
+people under them.
+
+**Finding someone.** **At risk** keeps teammates with a yellow or red goal, or in Goals the yellow and red goals.
+**Search** matches names, teams, goals and latest updates. In Graph the matches show side by side. Table keeps the
+managers or parent goals above each match.
+
+**What you can do there.**
+
+| To | On a computer | On a phone |
+|---|---|---|
+| Add an agent | **Add agent** at the top, in Org | The same |
+| Add a goal | **Add goal** at the top, in Goals | The same, or the target button under a teammate |
+| Open a teammate's plan | The file button on their row in Table | The file button under them, in Graph or Table |
+| Message a teammate | Their name or report dot, or the message button in Table | Their name, report dot or message button; the chat opens over Home |
+| Assign a task to an agent | **+** on the agent's row in Table, when there is a task pipeline you can use | The same |
+
+You can add goals for yourself and anyone below you; the owner can add them for anyone and for the company. The file
+button shows only when the teammate has a plan you can open. People have no **+**: it assigns tasks to agents only.
 
 ## The order of reports
 
@@ -72,8 +121,7 @@ direct reports' ([Updates](using-tico.md#updates)).
 The **+** beside **Team** opens **Add teammate**: a **New agent** made from scratch (its name, role and computer), **Invite a
 person**, or **Cloud agents** ([Adding a bot later](onboarding.md#adding-a-bot-later)). To add someone to a specific group,
 choose **Add teammate** from that group's **⋯** menu. The menu also has **Rules** and, for people who manage the group,
-**Access**. Open seats (`tico seat create`, or a cloud agent's request) show on the chart under their manager with a
-**Recruiting** mark.
+**Access**.
 
 A group has no page of its own. When a group shows as a row of its own, its arrow unfolds or folds it. On a computer,
 clicking the group's name opens the group's menu; on a phone, tapping the name unfolds or folds the group, and a long

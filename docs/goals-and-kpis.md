@@ -104,6 +104,8 @@ again, and it is shown only to people who may read the goal's bot.
 
 ## The Goals page
 
+[Home](org-chart.md#home) is another way to see how goals are going, by teammate or by goal.
+
 The goals tree is the main column. Nobody chats with a goals bot directly. To change one of your goals, ask your
 [Assistant](assistant.md#goals-read-back): it writes the change back to you in your chat and saves only on your tap on its Confirm card. Colour, done or dropped and archive stay clicks on this page, not read back. A bot's
 suggestions come to you as proposals under **Needs you**. You confirm or reject each one on its card. For a wording, flag or Why suggestion, you can also confirm it from a read-back in your [Assistant](assistant.md#goals-read-back) chat, and it leaves **Needs you**. A no in that chat turns it down, unless it is a Why line. The tree is drawn again when a change is saved.

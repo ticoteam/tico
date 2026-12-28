@@ -14,9 +14,7 @@ Each item gets a section and a score (backend/inbox_rank.py) from the item, the 
 (backend/inbox_cache.py): `main`, `hidden` (their rules hid it) or `snoozed`. A read asks about the first
 inbox_cache.TOP items of the main list and waits a moment for them (`scoring` while some are still asked; the
 person's open Inbox reads again when they land); `ranked_by` says whether the rules were applied: `rules`,
-`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked). While
-the rules are applied, a thread or mail about the same matter as a task or thread in the main list is folded under it
-into Hidden (backend/inbox_folds.py).
+`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked).
 
     GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
     GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
@@ -55,7 +53,6 @@ from . import gateway_connection
 from . import gateway_tiers
 from . import inbox_marks
 from . import inbox_cache
-from . import inbox_folds
 from . import inbox_rewrite
 from . import inbox_tidy
 from . import inbox_rank as rank_
@@ -244,6 +241,7 @@ def _hold_details(c: Any, auth: Any, who: Any, holds: list[dict[str, Any]]) -> d
         text = _MD_LINK.sub(r"\1", str(view.get("text") or ""))
         out[hid] = {
             "preview": _clip(text, HOLD_PREVIEW),
+            "line_secret": inbox_rewrite.prefix_has_secret(text, HOLD_PREVIEW),
             "to": [str(n) for n in (view.get("to") or [])],
         }
     return out
@@ -403,7 +401,8 @@ def _confirm_cards(c: Any, auth: Any, who: Any, waits: list[dict[str, Any]]) -> 
             title = _clip(f"{summary} · {subject}", 200)
         else:
             title = summary
-        line = _clip(whys.get(wid) or described)
+        raw_line = whys.get(wid) or described
+        line = _clip(raw_line)
         # Its message's sender (assistant.speaker); a card with none is its proposer's, the Assistant's for "assistant".
         proposer = str(card.get("proposer") or "assistant")
         if proposer == "assistant":
@@ -413,7 +412,12 @@ def _confirm_cards(c: Any, auth: Any, who: Any, waits: list[dict[str, Any]]) -> 
         if proposer and not proposer.startswith("bot:"):
             proposer = "bot:" + proposer
         sender = said_by.get(str(card.get("message_id") or "")) or proposer
-        out[wid] = {"title": title, "line": "" if line == title else line, "sender": sender or None}
+        out[wid] = {
+            "title": title,
+            "line": "" if line == title else line,
+            "line_secret": inbox_rewrite.prefix_has_secret(raw_line, LINE_MAX),
+            "sender": sender or None,
+        }
     return out
 
 
@@ -480,16 +484,10 @@ def tasks_lane(
     resolved_names: dict[str, str] = {}
     stage_names: dict[str, str] = {}
     pipeline_names: dict[str, str] = {}
-    bound_ask_rids: set[str] = set()
-    private_ask_line = ""
     if not count_only:
-        from . import task_asks
-
-        private_ask_line = task_asks.PRIVATE_LINE
         actors_needed: set[str] = set()
         stage_ids: set[str] = set()
         pipeline_ids: set[str] = set()
-        ask_rids: set[str] = set()
         for it in waits:
             ask: dict[str, Any] = it.get("ask") or {}
             sender = (
@@ -505,8 +503,6 @@ def tasks_lane(
                 stage_ids.add(str(sid))
             if pid := task_brief.get("pipeline_id"):
                 pipeline_ids.add(str(pid))
-            if it.get("kind") == "ask" and it.get("requirement_id"):
-                ask_rids.add(str(it["requirement_id"]))
         for h in holds:
             if h.get("author"):
                 actors_needed.add(str(h["author"]))
@@ -523,14 +519,6 @@ def tasks_lane(
                 for row in c.execute(f"SELECT id, name FROM pipelines WHERE id IN ({marks})", part):
                     if row["name"]:
                         pipeline_names[str(row["id"])] = str(row["name"])
-        if ask_rids and H._has_table(c, "ok_grants"):
-            for part in H.chunks(sorted(ask_rids)):
-                for row in c.execute(
-                    "SELECT DISTINCT requirement_id FROM ok_grants "
-                    "WHERE requirement_id IN (SELECT value FROM json_each(?))",
-                    (json.dumps(part),),
-                ):
-                    bound_ask_rids.add(str(row[0]))
     out: list[dict[str, Any]] = []
     for it in waits:
         task: dict[str, Any] = it.get("task") or {}
@@ -540,22 +528,7 @@ def tasks_lane(
         from_name = resolved_names.get(str(sender), "") if (sender and not count_only) else ""
         stage_name = stage_names.get(str(task.get("stage_id") or "")) if not count_only else None
         pipeline_name = pipeline_names.get(str(task.get("pipeline_id") or "")) if not count_only else None
-        clarity_text = ""
-        if not count_only and it["kind"] == "ask":
-            rid = str(it.get("requirement_id") or "")
-            ask_info: dict[str, Any] = ask if isinstance(ask, dict) else {}
-            raw_line = ask_info.get("line") if ask_info.get("line") is not None else it.get("line")
-            if (
-                rid
-                and rid not in bound_ask_rids
-                and not ask_info.get("shows")
-                and ask_info.get("kind") != "page"
-                and not ask_info.get("for_action")
-                and ask_info.get("line") != private_ask_line
-                and it.get("line") != private_ask_line
-                and raw_line
-            ):
-                clarity_text = str(raw_line)
+        line_secret = bool(ok["line_secret"]) if ok else inbox_rewrite.prefix_has_secret(it.get("line"), LINE_MAX)
         out.append(
             {
                 "item_ref": _ref(it),
@@ -566,7 +539,7 @@ def tasks_lane(
                 "requirement_id": it.get("requirement_id"),
                 "title": ok["title"] if ok else _clip(task.get("title") or it.get("about") or it.get("line"), 200),
                 "line": ok["line"] if ok else _clip(it.get("line")),
-                **({"_clarity_text": clarity_text} if clarity_text.strip() else {}),
+                **({"_line_secret": True} if line_secret else {}),
                 "sender": sender,
                 **({"_from": from_name} if from_name else {}),
                 "created_at": str(it.get("since") or ""),
@@ -600,6 +573,7 @@ def tasks_lane(
                 "hold_id": str(h["id"]),
                 "title": title,
                 "line": "" if title == line else line,
+                **({"_line_secret": True} if h.get("line_secret") else {}),
                 "sender": author,
                 **({"_from": from_name} if from_name else {}),
                 "created_at": str(h.get("created_at") or ""),
@@ -655,7 +629,6 @@ class Built:
         )
         self.unscored_base = rank_.UNSCORED
         self.verdicts: dict[str, inbox_cache.Verdict] = {}
-        self.folds: dict[str, str] = {}  # duplicate's ref -> the main-list card it folds under (inbox_folds)
         # Agent-raised threads quiet for inbox_tidy.AGENT_QUIET_DAYS: left out of this read, marked Done after it
         self.quiet: dict[str, str] = {}
         # Optional grounded one-shot ask rewrites keyed by item_ref (inbox_rewrite): never alters order or counts.
@@ -849,7 +822,7 @@ def _ranked(
 
 
 def _protected(built: Built, pairs: list[tuple[rank_.Item, rank_.Mark | None]]) -> set[str]:
-    """The refs a pin or `rank_.protected` keeps where they are: no cap on bots' roots and no fold takes them out."""
+    """The refs a pin or `rank_.protected` keeps where they are: no cap on bots' roots takes them out."""
     return {
         item.item_ref for item, mark in pairs if built.pins.get(item.item_ref) or rank_.protected(item, mark, built.now)
     }
@@ -870,62 +843,18 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
 
 
 def _rerank(built: Built) -> None:
-    """Order the Inbox again with Decide's answers and the folds on the items they are about."""
+    """Order the Inbox again with Decide's answers on the items they are about."""
     pairs = []
     for item, mark in built.pairs:
         found = built.verdicts.get(item.item_ref)
         if found is not None:
             item = dataclasses.replace(item, p_needs_me=found.needs_me, priority=found.priority, p_hide=found.hide)
-        into = built.folds.get(item.item_ref)
-        if into:
-            item = dataclasses.replace(item, folded_into=into)
         pairs.append((item, mark))
     built.ranked = _ranked(built, pairs, unscored_base=built.unscored_base)
 
 
-def _fold(built: Built, answers: dict[str, inbox_folds.Fold]) -> None:
-    """Fold the main list's duplicates (inbox_folds.folds) into Hidden under their cards."""
-    main = {cd["item_ref"] for cd, r in _visible(built) if r.section == "main"}
-    built.folds = inbox_folds.folds(answers, main, inbox_folds.threshold())
-    if built.folds:
-        built.order = inbox_cache.digest((built.order, sorted(built.folds.items())))[:ORDER_CHARS]
-        _rerank(built)
-
-
-def fold(store: Any, auth: Any, who: Any, person: str, built: Built, engine: Any) -> None:
-    """Fold the main list's duplicates with the answers kept, asking Decide about the rest (inbox_folds.find)."""
-    main = [cd for cd, r in _visible(built) if r.section == "main"]
-    planned = inbox_folds.plan(main, {ref for ref, pinned in built.pins.items() if pinned})
-    inbox_folds.forget(person, {cd["item_ref"] for cd in main} - {cd["item_ref"] for cd, _w, _s in planned})
-    if not planned:
-        return
-    with store.read() as c:
-        teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in main) else set()
-    asks = [
-        inbox_folds.ask_of(person, cd, winners, same, lambda one: score_input(one, teammates))
-        for cd, winners, same in planned
-    ]
-    _fold(built, inbox_folds.find(store, person, asks, engine, check=fold_check(store, auth, who, person)))
-
-
-def fold_check(store: Any, auth: Any, who: Any, person: str) -> inbox_folds.Check:
-    """The last look a queued run of fold asks takes before it is sent: none once the person cleared their rules (folds
-    ride on them), else which of them the person may still read, the item and every option."""
-
-    def check(asks: list[inbox_folds.Ask]) -> set[str]:
-        with store.read() as c:
-            if not rules_of(c, person)["rules"].strip():
-                return set()
-            found = readable(c, auth, who, {ref for one in asks for ref in (one.item_ref, *one.options.values())})
-        return {one.item_ref for one in asks if {one.item_ref, *one.options.values()} <= found}
-
-    return check
-
-
 TEXT_CHARS = inbox_cache.TEXT_CHARS
 ORDER_CHARS = 12
-CLARITY_ITEM_JSON_MAX = 10_000
-CLARITY_ENVELOPE_RESERVE = 28_000
 
 
 def _teammates(c: Any) -> set[str]:
@@ -934,166 +863,15 @@ def _teammates(c: Any) -> set[str]:
     }
 
 
-def _clarity_item_budget(rules_chars: int = 0) -> int:
-    """Per-item serialized JSON cap that guarantees a single item fits within `clients.judge`'s call limits while
-    leaving room for `decide_groups` batching on normal-sized items."""
-    from clients import judge as J
-
-    state_cap = int(J.MAX_STATE_CHARS)
-    call_cap = int(J.MAX_CALL_CHARS)
-    rules_room = (rules_chars + 256) if rules_chars > 0 else min(CLARITY_ENVELOPE_RESERVE, state_cap // 3)
-    q_room = 6_000 if call_cap >= 12_000 else max(512, call_cap // 2)
-    hard_cap = min(state_cap - rules_room, call_cap - rules_room - q_room)
-    return max(256, min(CLARITY_ITEM_JSON_MAX, hard_cap))
-
-
-def _clarity_eligible(cd: dict[str, Any]) -> bool:
-    """Fail-closed check for cards allowed to carry wider free-text clarity context into Decide."""
-    lane = cd.get("lane")
-    kind = cd.get("kind")
-    if lane == "threads" and kind == "thread":
-        return True
-    if lane == "tasks" and kind == "ask":
-        from . import task_asks
-
-        raw_wait = cd.get("_wait")
-        wait: dict[str, Any] = cast(dict[str, Any], raw_wait) if isinstance(raw_wait, dict) else {}
-        raw_ask = wait.get("ask")
-        ask: dict[str, Any] = cast(dict[str, Any], raw_ask) if isinstance(raw_ask, dict) else {}
-        if (
-            ask.get("shows")
-            or ask.get("kind") == "page"
-            or ask.get("for_action")
-            or ask.get("line") == task_asks.PRIVATE_LINE
-            or wait.get("line") == task_asks.PRIVATE_LINE
-        ):
-            return False
-        return bool(cd.get("_clarity_text"))
-    return False
-
-
-def _clarity_item(cd: dict[str, Any], base: dict[str, Any], *, rules_chars: int = 0) -> dict[str, Any]:
-    """Attach full viewer-readable focus text and visible later replies for opt-in clarity grading, strictly bounded
-    to `clients.judge` serialized limits and checked for secrets before widening."""
-    from clients import judge as J
-
-    if not _clarity_eligible(cd):
-        return base
-    raw_text = str(cd.get("_clarity_text") or "").strip()
-    clean_replies: list[tuple[str, str]] = []
-    for entry in cd.get("_clarity_replies") or ():
-        if isinstance(entry, (tuple, list)) and len(entry) == 2:
-            role = "reader" if str(entry[0]) == "reader" else "other"
-            body = str(entry[1] or "").strip()
-            if body:
-                clean_replies.append((role, body))
-
-    def safe_fallback() -> dict[str, Any]:
-        preview = str(base.get("text") or "")
-        margin = LINE_MAX + inbox_rewrite.SECRET_SCAN_MARGIN
-        if cd.get("lane") == "threads":
-            first = next((p.strip() for p in raw_text.splitlines() if p.strip()), "")
-            preview_window = first[:margin]
-        else:
-            preview_window = " ".join(raw_text[: margin * 2].split())[:margin]
-        if inbox_rewrite.contains_secret(preview) or inbox_rewrite.contains_secret(preview_window):
-            return {**base, "text": ""}
-        return base
-
-    if not raw_text and not clean_replies:
-        return safe_fallback()
-    if not raw_text:
-        raw_text = str(base.get("text") or "")
-
-    item_budget = _clarity_item_budget(rules_chars)
-    candidate: dict[str, Any] = {**base, "text": raw_text}
-    if clean_replies:
-        candidate["replies"] = [{"from": role, "text": body} for role, body in clean_replies]
-    if int(J.chars(candidate)) <= item_budget:
-        if inbox_rewrite.contains_secret(raw_text) or any(
-            inbox_rewrite.contains_secret(body) for _, body in clean_replies
-        ):
-            return safe_fallback()
-        return candidate
-
-    # Exceptional oversize fallback: reuse inbox_rewrite._excerpt (start ~30% + question tail ~70% + secret margins),
-    # preserving short visible replies intact while guaranteeing serialized fit within item_budget.
-    base_json = int(J.chars({**base, "text": ""}))
-    avail_json = max(128, item_budget - base_json)
-    reply_json_cap = max(128, avail_json - min(int(J.chars(raw_text)) + 32, (avail_json * 3) // 4))
-    built_replies: list[dict[str, str]] = []
-    reply_scans: list[str] = []
-    if clean_replies:
-        full_replies = [{"from": role, "text": body} for role, body in clean_replies]
-        if int(J.chars({"replies": full_replies})) <= reply_json_cap:
-            built_replies = full_replies
-            reply_scans = [body for _, body in clean_replies]
-        else:
-            rev_kept: list[dict[str, str]] = []
-            rev_scans: list[str] = []
-            used = len('{"replies":[]}')
-            for idx, (role, body) in enumerate(reversed(clean_replies)):
-                left_n = len(clean_replies) - idx
-                rem = reply_json_cap - used
-                overhead = len(f'{{"from":"{role}","text":""}},')
-                if rem <= overhead + 16:
-                    break
-                per_cap = max(32, (rem - overhead * left_n) // left_n)
-                target = min(len(body), max(32, min(rem - overhead, per_cap)))
-                ex_body, _, ex_scan = inbox_rewrite._excerpt(body, target)
-                entry = {"from": role, "text": ex_body}
-                entry_chars = int(J.chars(entry)) + 1
-                if used + entry_chars > reply_json_cap:
-                    shrink = max(
-                        16, int(min(len(ex_body), target) * ((rem - overhead) / max(1, entry_chars - overhead)) * 0.85)
-                    )
-                    ex_body, _, ex_scan = inbox_rewrite._excerpt(body, shrink)
-                    entry = {"from": role, "text": ex_body}
-                    entry_chars = int(J.chars(entry)) + 1
-                if ex_body and used + entry_chars <= reply_json_cap:
-                    rev_kept.append(entry)
-                    rev_scans.extend((ex_body, ex_scan))
-                    used += entry_chars
-            built_replies = list(reversed(rev_kept))
-            reply_scans = rev_scans
-
-    skeleton: dict[str, Any] = {**base, "text": ""}
-    if built_replies:
-        skeleton["replies"] = built_replies
-    skeleton_json = int(J.chars(skeleton))
-    focus_json_room = max(64, item_budget - skeleton_json)
-    focus_chars = min(len(raw_text), focus_json_room)
-    focus_text, focus_scan = "", ""
-    for _ in range(4):
-        focus_text, _, focus_scan = inbox_rewrite._excerpt(raw_text, focus_chars)
-        candidate = {**skeleton, "text": focus_text}
-        actual = int(J.chars(candidate))
-        if actual <= item_budget:
-            break
-        focus_chars = max(
-            32, int(min(len(focus_text), focus_chars) * (focus_json_room / max(1, actual - skeleton_json)) * 0.85)
-        )
-    if int(J.chars(candidate)) > item_budget:
-        focus_text, _, focus_scan = inbox_rewrite._excerpt(raw_text, max(16, avail_json // 12))
-        reply_scans = []
-        candidate = {**base, "text": focus_text}
-    if any(inbox_rewrite.contains_secret(s) for s in (focus_text, focus_scan, *reply_scans)):
-        return safe_fallback()
-    return candidate
-
-
 def score_input(
     cd: dict[str, Any],
     teammates: set[str],
     *,
-    include_clarity: bool = False,
-    rules_chars: int = 0,
     include_board: bool = False,
 ) -> dict[str, Any]:
-    """What Decide reads of one item (inbox_cache): only what does not change with the clock. Opted-out viewers, folds,
-    daily tidy, mail (stored metadata alone), and structured approvals never carry full bodies; opt-in clarity grading
-    (`include_clarity=True`) widens eligible free-text threads and unbound free-text task asks to the viewer-readable
-    focus message plus visible later replies, secret-checked and bounded to Decide's serialized limits."""
+    """What Decide reads of one item (inbox_cache): only what does not change with the clock. Mail sends stored
+    metadata alone (never a body); tasks and threads send clipped text, plus board name when ranking
+    (`include_board=True`)."""
     lane = cd["lane"]
     if lane == "mail":
         name, address = parseaddr(str(cd.get("sender") or ""))
@@ -1111,21 +889,25 @@ def score_input(
     labels = [str(cd.get("kind") or "")]
     if lane == "threads":
         labels += [str(cd.get("audience") or "")] + [k for k in ("mention", "direct") if cd.get(k)]
-    base = {
+    raw_line = str(cd.get("line") or "")
+    text = (
+        ""
+        if cd.get("_line_secret") or inbox_rewrite.prefix_has_secret(raw_line, TEXT_CHARS)
+        else _clip(raw_line, TEXT_CHARS)
+    )
+    base: dict[str, Any] = {
         "lane": lane,
         "from": str(cd.get("_from") or cd.get("sender") or ""),
         "title": _clip(cd.get("title"), 200),
         "labels": [x for x in labels if x],
-        "text": _clip(cd.get("line"), TEXT_CHARS),
+        "text": text,
     }
     if include_board:
         pid = str(cd.get("pipeline_id") or cd.get("_pipeline_id") or "")
         pname = str(cd.get("pipeline_name") or cd.get("_pipeline_name") or "").strip()
         if pid and pid != H.GENERAL_PIPELINE and pname:
             base["pipeline"] = _clip(pname, 200)
-    if not include_clarity:
-        return base
-    return _clarity_item(cd, base, rules_chars=rules_chars)
+    return base
 
 
 def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
@@ -1151,19 +933,15 @@ def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
 
 
 def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Check:
-    """The last look a queued ask takes before it is sent (inbox_cache._job): its key's rules and active variant label
-    are still the person's (cleared or changed rules ask nothing more unless opt-in clarity rewrites are enabled), and
-    the person may still read its item."""
+    """The last look a queued ask takes before it is sent (inbox_cache._job): its key's rules are still the person's
+    (cleared or changed rules ask nothing more), and the person may still read its item."""
 
     def check(keys: list[inbox_cache.Key]) -> set[inbox_cache.Key]:
         with store.read() as c:
-            saved = rules_of(c, person)
-            rules = saved["rules"]
-            rewrite_on = bool(saved["rewrite"]["enabled"])
-            if not rules.strip() and (not rewrite_on or saved["rewrite"].get("summarize_all")):
-                return set()  # Summarize all needs no clarity answers, so with no rules nothing is left to ask
-            expected_label = inbox_cache.label_for(rewrite_on)
-            current = [k for k in keys if k[1] == inbox_cache.digest(rules) and k[2] == expected_label]
+            rules = rules_of(c, person)["rules"]
+            if not rules.strip():
+                return set()
+            current = [k for k in keys if k[1] == inbox_cache.digest(rules) and k[2] == inbox_cache.LABEL]
             found = readable(c, auth, who, {k[3] for k in current}) if current else set()
         return {k for k in current if k[3] in found}
 
@@ -1274,7 +1052,7 @@ def rank_versions(built: Built) -> dict[str, str]:
     return {ref: rank_version(cd) for ref, cd in built.by_ref.items()}
 
 
-def wanted(c: Any, built: Built, *, include_clarity: bool = False, rules_chars: int = 0) -> list[inbox_cache.Wanted]:
+def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
     """Up to inbox_cache.TOP main-list visible items, round-robin interleaved across lanes in Stage-3 order (ordered by
     each lane's highest-ranked item) so the #1 overall item stays first and a large Threads backlog cannot starve Mail
     or Tasks from being ranked/hidden by Decide. The roots past the bot cap (inbox_threads.left_out) are asked too: once
@@ -1294,25 +1072,16 @@ def wanted(c: Any, built: Built, *, include_clarity: bool = False, rules_chars: 
         if len(top) >= inbox_cache.TOP:
             break
     teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
-    out: list[inbox_cache.Wanted] = []
-    for cd in top:
-        base_state = score_input(cd, teammates, include_board=True)
-        state = (
-            score_input(cd, teammates, include_clarity=True, rules_chars=rules_chars, include_board=True)
-            if include_clarity
-            else base_state
+    return [
+        inbox_cache.Wanted(
+            cd["item_ref"],
+            cd["lane"] == "mail",
+            score_input(cd, teammates, include_board=True),
+            item_version=str(cd.get("item_version") or ""),
+            cache_version=rank_version(cd),
         )
-        out.append(
-            inbox_cache.Wanted(
-                cd["item_ref"],
-                cd["lane"] == "mail",
-                state,
-                item_version=str(cd.get("item_version") or ""),
-                fallback_state=base_state if include_clarity and state != base_state else None,
-                cache_version=rank_version(cd),
-            )
-        )
-    return out
+        for cd in top
+    ]
 
 
 def counts(built: Built, lane: str = "all") -> dict[str, Any]:
@@ -1417,7 +1186,6 @@ def _public(
     cd: dict[str, Any],
     r: rank_.Ranked,
     pinned: bool,
-    into_title: str = "",
     now: datetime | None = None,
     rewrite: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -1429,9 +1197,6 @@ def _public(
         out["hidden_by"] = QUIET_MAIL_CUE
     elif r.section == "hidden" and r.item.mine_last:
         out["hidden_by"] = MINE_LAST_CUE
-    elif r.section == "hidden" and r.item.folded_into:
-        out["hidden_by"] = _clip("Same as " + (into_title or "a card in your Inbox"), 120)
-        out["folded_into"] = r.item.folded_into
     elif r.section == "hidden":
         out["hidden_by"] = _hidden_by(cd)
     if cd["lane"] == "tasks":
@@ -1464,7 +1229,7 @@ def _matching_key(cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> tuple[st
     with the same pair is the same ask sent to another thread. The pair stays in memory and never reaches the answer."""
     if pinned or r.section != "main" or not cd.get("_matchable") or cd.get("passed_from"):
         return None
-    text = cd.get("_clarity_text")
+    text = cd.get("_match_text")
     sender = cd.get("sender")
     if not isinstance(text, str) or not isinstance(sender, str) or not sender.startswith("human:"):
         return None
@@ -1483,17 +1248,8 @@ def _render_page(
     budget = PAGE_BYTES
     first_refs: dict[tuple[str, str], str] = {}
     for cd, r in shown:
-        into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
         pinned = built.pins.get(cd["item_ref"], False)
-        item = _public(
-            c,
-            cd,
-            r,
-            pinned,
-            str((into or {}).get("title") or ""),
-            built.now,
-            built.rewrites.get(cd["item_ref"]),
-        )
+        item = _public(c, cd, r, pinned, built.now, built.rewrites.get(cd["item_ref"]))
         key = _matching_key(cd, r, pinned)
         first = first_refs.get(key) if key else None
         if first:
@@ -1723,37 +1479,19 @@ def _select_rewrite_candidates(
     c: Any,
     shown: list[tuple[dict[str, Any], rank_.Ranked]],
     *,
-    clarity_by_ref: dict[str, str | None] | None = None,
-    reuse: dict[str, inbox_rewrite.Candidate] | None = None,
-    limit: int = inbox_rewrite.MAX_ITEMS_PER_READ,
-) -> tuple[list[inbox_rewrite.Candidate], list[dict[str, Any]]]:
-    """Select at most `limit` eligible main-list candidates from the requested page slice before expensive checks."""
+    limit: int = inbox_rewrite.SUMMARY_MAX_CANDIDATES,
+) -> list[inbox_rewrite.Candidate]:
+    """Select at most `limit` eligible main-list candidates from the requested page slice."""
     cands: list[inbox_rewrite.Candidate] = []
-    cards: list[dict[str, Any]] = []
     for cd, r in shown:
         if len(cands) >= limit:
             break
         if r.section != "main":
             continue
-        ref = str(cd["item_ref"])
-        if clarity_by_ref is not None and clarity_by_ref.get(ref) not in inbox_rewrite.CLARITY_ELIGIBLE:
-            continue
-        cand = reuse.get(ref) if reuse is not None else None
-        if cand is None:
-            cand = _candidate_of(c, cd)
-        if cand is None:
-            continue
-        cands.append(cand)
-        cards.append(cd)
-    return cands, cards
-
-
-def _rewrite_modes(cfg: dict[str, Any], section: str, lane: str) -> tuple[bool, bool]:
-    """(unclear_page, summarize_page): which rewrite mode this page is read in, at most one of them. Summarize all
-    takes every eligible card and never Decide's clarity; neither applies when off, outside main or on mail alone."""
-    on = bool(cfg["enabled"]) and section == "main" and lane != "mail"
-    every = bool(cfg.get("summarize_all"))
-    return on and not every, on and every
+        cand = _candidate_of(c, cd)
+        if cand is not None:
+            cands.append(cand)
+    return cands
 
 
 def _summaries(
@@ -1768,10 +1506,9 @@ def _summaries(
     ask: bool,
     vault: Any,
 ) -> dict[str, dict[str, str]]:
-    """Summarize all: the page's kept summaries. Every eligible card on the page is passed, past MAX_ITEMS_PER_READ too:
-    attach_and_schedule bounds the new jobs, so the later cards get theirs on the next reads."""
-    cands, _ = _select_rewrite_candidates(c, shown, limit=len(shown))
-    return inbox_rewrite.attach_and_schedule(store, c, auth, who, me, cfg, cands, {}, ask=ask, vault=vault)
+    """The page's kept summaries. Every eligible card on the page is passed; attach_and_schedule bounds the new jobs."""
+    cands = _select_rewrite_candidates(c, shown, limit=len(shown))
+    return inbox_rewrite.attach_and_schedule(store, c, auth, who, me, cfg, cands, ask=ask, vault=vault)
 
 
 @router.get(
@@ -1815,19 +1552,12 @@ def get_inbox(
         return _quick(store, auth, who, me, lane, section, size, vault=vault)
     with flight.part("mail_fetch"):
         prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
-    asked_clarity: list[inbox_cache.Wanted] = []
-    pre_cands: list[inbox_rewrite.Candidate] = []
-    cand_by_ref: dict[str, inbox_rewrite.Candidate] = {}
-    page_rows: list[tuple[dict[str, Any], rank_.Ranked]] = []
-    shown_rows: list[tuple[dict[str, Any], rank_.Ranked]] = []
-    page_reset = False
     with store.read_transaction() as c:
         rules = rules_of(c, me)
         has_rules = bool(rules["rules"].strip())
         rewrite_cfg = rules["rewrite"]
-        rewrite_on = bool(rewrite_cfg["enabled"])
-        rewrite_page, summarize_page = _rewrite_modes(rewrite_cfg, section, lane)
-        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_page) else None
+        summarize_page = bool(rewrite_cfg["enabled"]) and section == "main" and lane != "mail"
+        engine = inbox_cache.engine_for(store, c, me) if has_rules else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
         # Inbox's, whatever lane this page shows (the count's too).
@@ -1840,40 +1570,14 @@ def get_inbox(
             refresh=refresh,
             prefetched_mail=mail,
         )
-        if rewrite_page and engine is not None and not (has_rules and cursor):
-            page_rows, shown_rows, page_reset = _page_rows(built, section, cursor, size, lane)
-            pre_cands, pre_cards = _select_rewrite_candidates(c, shown_rows)
-            cand_by_ref = {cand.item_ref: cand for cand in pre_cands}
-        else:
-            pre_cards = []
-        asked = (
-            wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules["rules"])))
-            if (has_rules and engine is not None)
-            else []
-        )
-        if not has_rules and rewrite_page and engine is not None and pre_cards:
-            asked_clarity = [
-                inbox_cache.Wanted(
-                    cd["item_ref"],
-                    False,
-                    score_input(cd, set(), include_clarity=True),
-                    item_version=cand.item_version,
-                    cache_version=rank_version(cd),
-                )
-                for cand, cd in zip(pre_cands, pre_cards, strict=True)
-            ]
-        if not asked and not asked_clarity:
+        asked = wanted(c, built) if (has_rules and engine is not None) else []
+        if not asked:
             if has_rules:
-                apply(
-                    built,
-                    inbox_cache.rank(store, me, rules["rules"], [], engine, c=c, include_clarity=rewrite_on),
-                )
+                apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
             if summarize_page:
                 rows, final_shown, reset = _page_rows(built, section, cursor, size, lane)
                 built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, final_shown, ask=True, vault=vault)
                 shown = _render_page(c, built, rows, final_shown, reset)
-            elif not has_rules and rewrite_page and engine is not None:
-                shown = _render_page(c, built, page_rows, shown_rows, page_reset)
             else:
                 shown = page(c, built, section, cursor, size, lane)
     # The quiet agent threads this read left out are marked Done now, outside the read (inbox_tidy).
@@ -1882,100 +1586,14 @@ def get_inbox(
         # Outside the read: the wait for Decide's answers holds no connection.
         check = still_asked(store, auth, who, me)
         clear = auto_clear(store, auth, who, me, built)
-        protected_refs = _protected(built, built.pairs)
-        rewrite_budget = inbox_rewrite.ReadBudget(inbox_rewrite.MAX_ITEMS_PER_READ)
-
-        def on_verdict(key: inbox_cache.Key, verdict: inbox_cache.Verdict, asked_ver: str) -> None:
-            clear(key, verdict, asked_ver)
-            if (
-                rewrite_page
-                and (verdict.hide < rank_.HIDE_AT or key[3] in protected_refs)
-                and (cand := cand_by_ref.get(key[3])) is not None
-            ):
-                inbox_rewrite.trigger_one(
-                    store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault, budget=rewrite_budget
-                )
-
         with flight.part("decide_wait"):
-            ranking = inbox_cache.rank(
-                store,
-                me,
-                rules["rules"],
-                asked,
-                engine,
-                check=check,
-                on_verdict=on_verdict,
-                include_clarity=rewrite_on,
-            )
+            ranking = inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear)
         apply(built, ranking)
-        fold(store, auth, who, me, built, engine)
-        clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
         with store.read_transaction() as c:
             rows, final_shown, reset = _page_rows(built, section, cursor, size, lane)
             if summarize_page:
                 built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, final_shown, ask=True, vault=vault)
-            elif rewrite_page and clarity_by_ref:
-                page_cands, _ = _select_rewrite_candidates(
-                    c, final_shown, clarity_by_ref=clarity_by_ref, reuse=cand_by_ref
-                )
-                built.rewrites = inbox_rewrite.attach_and_schedule(
-                    store,
-                    c,
-                    auth,
-                    who,
-                    me,
-                    rewrite_cfg,
-                    page_cands,
-                    clarity_by_ref,
-                    ask=True,
-                    vault=vault,
-                    budget=rewrite_budget,
-                )
             shown = _render_page(c, built, rows, final_shown, reset)
-    elif asked_clarity:
-        # Opt-in rewrites with empty rules: ask Decide for clarity asynchronously (wait=0) without altering ranking,
-        # hiding, folds, auto-clear, or counts.
-        check = still_asked(store, auth, who, me)
-        rewrite_budget = inbox_rewrite.ReadBudget(inbox_rewrite.MAX_ITEMS_PER_READ)
-
-        def on_clarity(key: inbox_cache.Key, verdict: inbox_cache.Verdict, _asked_ver: str) -> None:
-            if (cand := cand_by_ref.get(key[3])) is not None:
-                inbox_rewrite.trigger_one(
-                    store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault, budget=rewrite_budget
-                )
-
-        clarity_ranking = inbox_cache.rank(
-            store,
-            me,
-            "",
-            asked_clarity,
-            engine,
-            wait=0.0,
-            check=check,
-            on_verdict=on_clarity,
-            allow_empty_rules=True,
-            include_clarity=True,
-        )
-        clarity_by_ref = {ref: v.clarity for ref, v in clarity_ranking.verdicts.items()}
-        with store.read_transaction() as c:
-            if clarity_by_ref:
-                eligible_cands = [
-                    cand for cand in pre_cands if clarity_by_ref.get(cand.item_ref) in inbox_rewrite.CLARITY_ELIGIBLE
-                ]
-                built.rewrites = inbox_rewrite.attach_and_schedule(
-                    store,
-                    c,
-                    auth,
-                    who,
-                    me,
-                    rewrite_cfg,
-                    eligible_cands,
-                    clarity_by_ref,
-                    ask=True,
-                    vault=vault,
-                    budget=rewrite_budget,
-                )
-            shown = _render_page(c, built, page_rows, shown_rows, page_reset)
     return _answer(store, who, built, shown, section, lane, rules)
 
 
@@ -1984,8 +1602,7 @@ def _quick(
 ) -> dict[str, Any]:
     """The first page of a quick read, for the Inbox to draw while the full read runs: the Tasks lane and the mail
     read lately, ordered and hidden by the answers Decide already gave for each item as it is now (the full read's own
-    keys, asking nothing, waiting on nothing). An item an answer kept would fold under another is left to the full
-    read, which knows whether that card still shows. No Threads lane (its walk is most of a full read's time) and no
+    keys, asking nothing, waiting on nothing). No Threads lane (its walk is most of a full read's time) and no
     Google call, so it may list fewer items than the full read and its `counts` count only what it read. Always
     `quick`, with no `next_cursor`."""
     from . import channel_hooks
@@ -1995,83 +1612,14 @@ def _quick(
         rules = rules_of(c, me)
         has_rules = bool(rules["rules"].strip())
         rewrite_cfg = rules["rewrite"]
-        rewrite_on = bool(rewrite_cfg["enabled"])
-        rewrite_page, summarize_page = _rewrite_modes(rewrite_cfg, section, lane)
-        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_page) else None
+        summarize_page = bool(rewrite_cfg["enabled"]) and section == "main" and lane != "mail"
+        engine = inbox_cache.engine_for(store, c, me) if has_rules else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
         if has_rules:
-            asked = (
-                wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules["rules"])))
-                if engine is not None
-                else []
-            )
-            apply(
-                built,
-                inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False, c=c, include_clarity=rewrite_on),
-            )
-            clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
-            if engine is not None:
-                versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-                at = inbox_folds.threshold()
-                kept = _protected(built, built.pairs)
-                folding = {
-                    ref
-                    for ref, f in inbox_folds.cached(me, versions).items()
-                    if f.into and f.p >= at and ref not in kept
-                }
-                if folding:
-                    built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
-            rows, shown_rows, reset = _page_rows(built, section, None, size, lane)
-            if rewrite_page and clarity_by_ref:
-                page_cands, _ = _select_rewrite_candidates(c, shown_rows, clarity_by_ref=clarity_by_ref)
-                built.rewrites = inbox_rewrite.attach_and_schedule(
-                    store, c, auth, who, me, rewrite_cfg, page_cands, clarity_by_ref, ask=False, vault=vault
-                )
-        else:
-            rows, shown_rows, reset = _page_rows(built, section, None, size, lane)
-            if rewrite_page and engine is not None:
-                page_cands, page_cards = _select_rewrite_candidates(c, shown_rows)
-                if page_cards:
-                    asked_clarity = [
-                        inbox_cache.Wanted(
-                            cd["item_ref"],
-                            False,
-                            score_input(cd, set(), include_clarity=True),
-                            item_version=cand.item_version,
-                        )
-                        for cand, cd in zip(page_cands, page_cards, strict=True)
-                    ]
-                    cached = inbox_cache.rank(
-                        store,
-                        me,
-                        "",
-                        asked_clarity,
-                        engine,
-                        ask=False,
-                        c=c,
-                        allow_empty_rules=True,
-                        include_clarity=True,
-                    )
-                    clarity_by_ref = {ref: v.clarity for ref, v in cached.verdicts.items()}
-                    if clarity_by_ref:
-                        eligible_cands = [
-                            cand
-                            for cand in page_cands
-                            if clarity_by_ref.get(cand.item_ref) in inbox_rewrite.CLARITY_ELIGIBLE
-                        ]
-                        built.rewrites = inbox_rewrite.attach_and_schedule(
-                            store,
-                            c,
-                            auth,
-                            who,
-                            me,
-                            rewrite_cfg,
-                            eligible_cands,
-                            clarity_by_ref,
-                            ask=False,
-                            vault=vault,
-                        )
+            asked = wanted(c, built) if engine is not None else []
+            apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False, c=c))
+        rows, shown_rows, reset = _page_rows(built, section, None, size, lane)
         if summarize_page:
             built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, shown_rows, ask=False, vault=vault)
         shown = _render_page(c, built, rows, shown_rows, reset)
@@ -2124,9 +1672,7 @@ class _CountFlight:
 _COUNT_INFLIGHT: dict[tuple[Any, ...], _CountFlight] = {}
 
 
-def _build_count(
-    c: Any, auth: Any, who: Any, store: Any, me: str, rules: str, engine: Any, mail: Any, rewrite_on: bool
-) -> Built:
+def _build_count(c: Any, auth: Any, who: Any, store: Any, me: str, rules: str, engine: Any, mail: Any) -> Built:
     """The person's Inbox as a count reads it; with rules, placed by the verdicts kept in inbox_cache, asking nothing.
 
     When a message came since a read wanted an answered item, the answers are matched by Decide's input, as the list
@@ -2144,16 +1690,14 @@ def _build_count(
     built = build(c, auth, who, store, count_only=True, prefetched_mail=mail, need_cards=need_cards if on else None)
     if not on:
         return built
-    versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
     rv = rank_versions(built)
     moved = inbox_cache.CACHE.moved(me, rules, rv)
     if moved:
-        asked = wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules)))[: inbox_cache.TOP]
+        asked = wanted(c, built)[: inbox_cache.TOP]
         whole = threads | {ref for ref in moved if built.by_ref[ref]["lane"] == "mail"}
-        inbox_cache.want(me, rules, [w for w in asked if w.item_ref in whole], include_clarity=rewrite_on)
+        inbox_cache.want(me, rules, [w for w in asked if w.item_ref in whole])
         inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked})
     apply(built, inbox_cache.rank_cached(me, rules, rv, engine))
-    _fold(built, inbox_folds.cached(me, versions))
     return built
 
 
@@ -2165,7 +1709,6 @@ def _count_cache_key(
     rules: str,
     has_engine: bool,
     *,
-    rewrite_on: bool = False,
     prefetched_mail: dict[str, Any] | None = None,
 ) -> tuple[Any, ...] | None:
     from . import channel_hooks, inbox_pass, needs_cache, needs_share, visibility
@@ -2216,9 +1759,7 @@ def _count_cache_key(
         holds_row[0] if holds_row else "",
         inbox_cache.digest(rules) if rules.strip() else "",
         has_engine,
-        rewrite_on if has_engine else False,
         inbox_cache.CACHE.version if has_engine else 0,
-        inbox_folds.CACHE.version if has_engine else 0,
         tuple(sorted(modes.items())),
         mail_sig,
         COUNT_SHOWN,
@@ -2247,14 +1788,10 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
         leader_flight: _CountFlight | None = None
         key: tuple[Any, ...] | None = None
         with store.read_transaction() as c:
-            saved = rules_of(c, me)
-            rules = saved["rules"]
-            rewrite_on = bool(saved["rewrite"]["enabled"])
+            rules = rules_of(c, me)["rules"]
             engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
             mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
-            key = _count_cache_key(
-                c, who, store, me, rules, engine is not None, rewrite_on=rewrite_on, prefetched_mail=mail
-            )
+            key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
             now = time.monotonic()
             if key is not None:
                 with _COUNT_LOCK:
@@ -2272,7 +1809,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
                         _COUNT_INFLIGHT[key] = leader_flight
             if wait_on is None:
                 try:
-                    built = _build_count(c, auth, who, store, me, rules, engine, mail, rewrite_on)
+                    built = _build_count(c, auth, who, store, me, rules, engine, mail)
                     answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
                     if key is not None and leader_flight is not None:
                         cached = {**answer, "lanes": dict(cast(dict[str, Any], answer["lanes"]))}
@@ -2371,7 +1908,7 @@ class InboxRewritePatch(Contract):
     enabled: bool | None = None
     model: str | None = Field(default=None, max_length=120)
     pool: str | None = Field(default=None, max_length=120)
-    # While enabled: true summarizes every eligible item, false only the unclear ones. Omitted keeps the saved mode.
+    # Deprecated no-op kept so rolling clients sending `summarize_all` never 422.
     summarize_all: bool | None = None
 
 
@@ -2379,7 +1916,7 @@ class InboxRewriteExpected(Contract):
     enabled: bool
     model: str = Field(max_length=120)
     pool: str = Field(max_length=120)
-    # Omitted means false, so a client that does not know Summarize all conflicts instead of saving over it.
+    # Deprecated no-op kept so rolling clients sending `summarize_all` never 422.
     summarize_all: bool | None = None
 
 
@@ -2416,12 +1953,11 @@ def _stored_rewrite(cfg: dict[str, Any]) -> dict[str, Any]:
     **api_v2(
         "Inbox",
         "setInboxRules",
-        "Save your Inbox Rules and/or opt-in ask rewrite settings (`rewrite`). Partial updates preserve omitted "
-        "`rules` text or omitted `rewrite` fields. With `rewrite.enabled`, `rewrite.summarize_all` true summarizes "
-        "every eligible item and false only the unclear ones; `enabled` false is off and keeps the mode. The text "
-        "replaced by a rules update is kept (`previous_rules`), so Revert is saving it again; `changed` is false when "
-        "neither text nor rewrite settings changed (a first `rewrite` choice is a change, off included); `hiding`, "
-        "`hiding_off`, `rewrite`, `rewrite_unset`, `rewrite_models` and `rewrite_pools` as getInboxRules",
+        "Save your Inbox Rules and/or opt-in summary settings (`rewrite`). Partial updates preserve omitted `rules` "
+        "text or omitted `rewrite` fields. The text replaced by a rules update is kept (`previous_rules`), so Revert "
+        "is saving it again; `changed` is false when neither text nor rewrite settings changed (a first `rewrite` "
+        "choice is a change, off included); `hiding`, `hiding_off`, `rewrite`, `rewrite_unset`, `rewrite_models` and "
+        "`rewrite_pools` as getInboxRules",
         answers.InboxRulesSaved,
     ),
 )
@@ -2452,7 +1988,6 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                 or body.expected_rewrite.enabled != before_rewrite["enabled"]
                 or exp_model != before_rewrite["model"]
                 or exp_pool != before_rewrite["pool"]
-                or bool(body.expected_rewrite.summarize_all) != bool(before_rewrite.get("summarize_all"))
             )
         if rewrite_stale:
             raise Problem(
@@ -2466,8 +2001,6 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             next_rewrite = dict(before_rewrite)
         else:
             next_enabled = before_rewrite["enabled"] if body.rewrite.enabled is None else bool(body.rewrite.enabled)
-            asked_all = body.rewrite.summarize_all
-            next_all = bool(before_rewrite.get("summarize_all")) if asked_all is None else asked_all
             raw_model = before_rewrite["model"] if body.rewrite.model is None else body.rewrite.model
             raw_pool = before_rewrite["pool"] if body.rewrite.pool is None else body.rewrite.pool
             norm_model = str(gateway_tiers.new_id(raw_model.strip())) if raw_model.strip() else ""
@@ -2486,22 +2019,11 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                 )
             else:
                 norm_model = norm_model or inbox_rewrite.DEFAULT_MODEL
-            if next_enabled and not next_all:
-                # Only the unclear mode reads Decide's clarity; Summarize all runs on the chosen model alone.
-                from . import judge
-
-                if not judge.live(judge.primary_engine(deps.store.settings, deps.store), c, deps.store.settings):
-                    raise Problem(
-                        "rewrite",
-                        "Summarizing only unclear items requires Decide to be configured "
-                        "(connect Tico AI Gateway, or set a TypeSafe key or TICO_DECIDE_PROVIDER)",
-                        422,
-                    )
             next_rewrite = {"enabled": next_enabled, "model": norm_model, "pool": norm_pool}
-            if next_all:
-                next_rewrite["summarize_all"] = True
         # Choosing the default (off) for the first time is still a choice to keep; a patch that names no field is not.
-        chose_rewrite = body.rewrite is not None and bool(body.rewrite.model_dump(exclude_none=True))
+        chose_rewrite = body.rewrite is not None and bool(
+            body.rewrite.model_dump(exclude_none=True, exclude={"summarize_all"})
+        )
         still_unset = cur["rewrite_unset"] and not chose_rewrite
         rewrite_changed = next_rewrite != before_rewrite or (cur["rewrite_unset"] and chose_rewrite)
         changed = text_changed or rewrite_changed
@@ -2531,7 +2053,6 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                         "enabled": next_rewrite["enabled"],
                         "model": next_rewrite["model"],
                         "pool": next_rewrite["pool"],
-                        "summarize_all": bool(next_rewrite.get("summarize_all")),
                     },
                 )
                 inbox_rewrite.forget_viewer(deps.store, me, c=c)
