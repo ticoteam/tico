@@ -142,11 +142,8 @@
 
   & .sw-use {
     min-width: 0;
-    overflow: hidden;
     color: var(--muted);
     font-size: var(--t-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   & .sw code,
