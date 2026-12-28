@@ -82,7 +82,7 @@ function ThemeColumn({ theme }: { theme: 'dark' | 'light' }) {
 
 export function ColorArea() {
   return (
-    <Area id="color" title="Color" rule="Grays only. Jade is the Dot. Amber waits on you. Green is done. A goal on Alignment wears green, yellow or red.">
+    <Area id="color" title="Color" rule="Grays only. Jade is the Dot. Amber waits on you. Green is done. A goal on Alignment can wear green, yellow or red.">
       <div className="sg-themes">
         <ThemeColumn theme="dark" />
         <ThemeColumn theme="light" />
@@ -172,7 +172,7 @@ const PEOPLE = (['maya', 'priya', 'jonas', 'qa', 'b1', 'b2'] as const).map((k) =
 
 export function MarksArea() {
   return (
-    <Area id="marks" title="Marks" rule="The Dot is Tico. The Flow mark is what waits on you. Nothing else is jade.">
+    <Area id="marks" title="Marks" rule="The Dot is Tico, and the only jade. The Flow mark is what waits on you.">
       <Section name="The Dot">
         <Specimens>
           {[12, 22, 30, 48].map((n) => (
