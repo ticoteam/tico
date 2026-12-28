@@ -44,7 +44,7 @@ const SWATCHES: readonly (readonly [string, readonly (readonly [string, string])
   ['Ink', [['--ink', 'Titles, names'], ['--ink-2', 'Text'], ['--muted', 'Second lines'], ['--faint', 'Marks']]],
   ['The one button', [['--fill', 'Filled'], ['--on-fill', 'Its label']]],
   ['Color', [['--dot', 'The Dot'], ['--st-ask', 'Waits on you: the Flow mark, a status dot'], ['--st-done', 'Done: a ✓ line, a followed task']]],
-  ['A goal, on Alignment', [['--goal-green', 'Green: on track'], ['--goal-yellow', 'Yellow: at risk'], ['--goal-red', 'Red: off track']]],
+  ['A goal, or a booking request', [['--goal-green', 'Green: on track, or Book'], ['--goal-yellow', 'Yellow: at risk, or Hold'], ['--goal-red', 'Red: off track, or Decline']]],
 ];
 
 /** The Dot is shown as the only thing that wears it; the other colors show as plain swatches. */
@@ -82,7 +82,7 @@ function ThemeColumn({ theme }: { theme: 'dark' | 'light' }) {
 
 export function ColorArea() {
   return (
-    <Area id="color" title="Color" rule="Grays only. Jade is the Dot. Amber waits on you. Green is done. A goal on Alignment can wear green, yellow or red.">
+    <Area id="color" title="Color" rule="Grays only. Jade is the Dot. Amber waits on you. Green is done. A goal, or a booking request on Calendar, can wear green, yellow or red.">
       <div className="sg-themes">
         <ThemeColumn theme="dark" />
         <ThemeColumn theme="light" />
