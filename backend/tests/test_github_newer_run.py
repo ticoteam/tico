@@ -1391,6 +1391,25 @@ def test_a_retry_listed_once_is_not_taken_back_by_an_older_view_of_its_run(compa
         assert (gate.state(), gate.stage()) == ("pending", "Build")
 
 
+def test_a_failed_run_seen_once_counts_before_its_checks_are_listed(company):
+    """The read breaks off, no webhook comes, and the next lists are of before the run."""
+    gh = Actions()
+    gh.workflow(2, "success", GREEN)
+    gate = Gate(company, gh)
+    with company.transaction() as c:
+        save(c, gh)
+    gh.workflow(3, "failure", {"plan": "failure"})
+    inner = in_order(gh, "/check-runs", without("check_runs", lambda x: x["check_suite"]["id"] == 3))
+    in_order(gh, "/actions/runs", None, refused(502), without("workflow_runs", lambda x: x["check_suite_id"] == 3))
+    for minutes in (6, 12):
+        gate.read(H.shift(H.now(), minutes=minutes))
+        assert (gate.state(), gate.stage()) == ("failure", "Build")
+    gh._call = inner
+    gh.workflow(4, "success", GREEN)
+    gate.read(H.shift(H.now(), minutes=18))
+    assert (gate.state(), gate.stage()) == ("success", "Merge")
+
+
 def test_a_newer_pass_that_leaves_the_list_of_runs_clears_nothing(company):
     gh, gate = lint_failed(company)
     gh.workflow(2, "success", {"plan": "success", "lint": "success"})
