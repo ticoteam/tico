@@ -1511,18 +1511,22 @@ late. Nothing depends on the exact 10 seconds.
   when one of its jobs has failed already, and then its result counts. A run started again is running too, from
   GitHub's webhook on. Tico reads the workflow runs to know which workflow each is, so a red run is never hidden behind
   another workflow, nor behind a newer run that was cancelled, skipped or never started. One rule covers what GitHub's
-  lists leave out, refuse or replace: a check or run seen not to have passed at this commit counts until a verified
-  result answers it, whichever webhook or list showed it first. An attempt is verified when it has finished, its own
-  jobs are listed, and every GitHub Actions check of its suite is a job of it or of an attempt before; a check of none
-  of them says that a later attempt has started, and the run is running. It answers a failed check when its job of that
-  name ran to a result, or when it has no such job; a job that was skipped or cancelled answers no failure. A check of
-  the same name alone proves nothing, whatever its id, so the failed one waits beside it as running until the read its
-  webhook asks for. When GitHub refuses the workflow runs or an attempt's jobs, a failure keeps the task from passing
-  and a run started again stays running, with no time limit; so does a run that was deleted. A new commit starts with nothing held. When a run changes during the read, the read starts
-  over; if they keep changing, the task keeps what it had. A cancelled run with a newer check of the same name waits as
-  running until that read. This is the task's Checks pass; a pull request link keeps its own state and can still show
-  the older failure, and the read just before a pull request is queued asks only for the checks and statuses. When
-  every check is skipped or neutral, the task's Checks pass requirement is met.
+  lists leave out, refuse or replace: a check or run seen not to have passed at this commit counts until a complete
+  read verifies the result that answers it, whichever webhook or list showed it first. A read is complete when each
+  list gave as many rows as GitHub says it has (`total_count`) and the last list of runs has every run seen; anything
+  an earlier list of the same read showed still counts when a later one lacks it. When a read fails, is cut short or
+  keeps changing, nothing is cleared, and what it saw first waits as running for the next read. An attempt is verified
+  when it has finished, its own jobs are listed, and every GitHub Actions check seen in its suite is a job of it or of
+  an attempt before; a check of none of them says that a later attempt has started, and the run is running. It answers
+  a failed check when its job of that name ran to a result, or when it has no such job; a job that was skipped or
+  cancelled answers no failure. A check of the same name alone proves nothing, whatever its id, so the failed one waits
+  beside it as running until the read its webhook asks for. When GitHub refuses the workflow runs or an attempt's jobs,
+  or lists a check of a run it does not list, a failure keeps the task from passing and a run started again stays
+  running, with no time limit; so does a run that was deleted. A new commit starts with nothing held. When a run
+  changes during the read, the lists are read again, at most four times. A cancelled run with a newer check of the same
+  name waits as running until that read. This is the task's Checks pass; a pull request link keeps its own state and can
+  still show the older failure, and the read just before a pull request is queued asks only for the checks and statuses.
+  When every check is skipped or neutral, the task's Checks pass requirement is met.
 - **A new commit during Review** puts the review back to Waiting on the reviewer. A commit that lands after the
   review page was attached wakes the reviewer at once, once per commit.
 - **A merge conflict before Merge** is the Builder's (the Build stage's owner bot), whoever holds the stage: "No merge

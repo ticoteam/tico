@@ -2917,10 +2917,15 @@ class GitHubRefused(RuntimeError):
 ACTIONS_LISTED = 1000  # rows read of one of GitHub's Actions lists; a longer one is cut there
 
 
-def _actions(service, repo, path, field, per_page, **params):
-    """Every row of one of GitHub's Actions lists, or None when the App may not read it (an installation that has not
-    accepted Actions: read, or GitHub's 403 or 404). Any other failure, a rate limit too, raises, so the caller keeps
-    what it had."""
+def _whole(rows, total):
+    """Whether `rows` of one of GitHub's lists are all it has: as many as the `total_count` it gives."""
+    return total is not None and len({row.get("id") for row in rows}) >= total
+
+
+def _actions(service, repo, path, field, per_page, found, **params):
+    """Adds the rows of one of GitHub's Actions lists to `found`, page by page, so a failure keeps those read. Whether
+    they are all of them (`_whole`), or None when the App may not read it (an installation that has not accepted
+    Actions: read, or GitHub's 403 or 404). Any other failure, a rate limit too, raises."""
     from .github_app import rate_limited
 
     try:
@@ -2929,7 +2934,7 @@ def _actions(service, repo, path, field, per_page, **params):
         if problem.code != "github_app_permissions":
             raise
         return None
-    found = []
+    total = None
     for page in range(1, ACTIONS_LISTED // per_page + 1):
         response = service._call(
             "GET",
@@ -2941,76 +2946,146 @@ def _actions(service, repo, path, field, per_page, **params):
             return None
         if response.status_code != 200:
             raise GitHubRefused(f"GitHub answered HTTP {response.status_code}")
-        got = response.json().get(field) or []
+        body = response.json()
+        total, got = body.get("total_count"), body.get(field) or []
         found.extend(got)
         if len(got) < per_page:
             break
-    return found
-
-
-def _gate_runs(service, repo, head):
-    """The GitHub Actions workflow runs on `head`; none when the App may not read them, so nothing is replaced."""
-    return _actions(service, repo, "", "workflow_runs", 100, head_sha=head) or []
+    return _whole(found, total)
 
 
 def _attempt_jobs(service, repo, run):
-    """The jobs of the attempt a workflow run is on, as its row says, or None when GitHub does not give them. Forty a
-    page: GitHub answers 502 to a hundred of a run started again."""
+    """The jobs of the attempt a workflow run is on, as its row says, or None when GitHub does not give all of them.
+    Forty a page: GitHub answers 502 to a hundred of a run started again."""
     path = f"/{int(run['id'])}/attempts/{RUNS.attempt(run)}/jobs"
-    return _actions(service, repo, path, "jobs", 40)
+    jobs = []
+    return jobs if _actions(service, repo, path, "jobs", 40, jobs) else None
+
+
+class _Seen:
+    """What one read of a commit's checks has seen, in any list GitHub gave: a later list that lacks it, or a failure,
+    takes nothing back. `saved` are the checks Tico has at the commit."""
+
+    def __init__(self, service, repo, sha, listed, saved):
+        self.service, self.repo, self.sha, self.listed, self.saved = service, repo, sha, listed, list(saved)
+        self.checks = []  # every row of every list of checks
+        self.runs = {}  # run id: the workflow run as its latest attempt was seen
+        self.last = {}  # run id: the workflow run in the last list
+
+    def list_checks(self):
+        from .item_sources import github as GS
+
+        rows = []
+        try:
+            whole = self.listed(rows)
+        finally:
+            self.checks += rows
+        if not whole:
+            raise GitHubRefused(f"GitHub gave part of the checks on {self.repo}")
+        return GS.latest_checks(rows, hold=False)
+
+    def list_runs(self):
+        """The workflow runs, none when the App may not read them, so nothing is replaced."""
+        rows = []
+        try:
+            whole = _actions(self.service, self.repo, "", "workflow_runs", 100, rows, head_sha=self.sha)
+        finally:
+            for run in rows:
+                old = self.runs.get(run["id"])
+                if old is None or RUNS.reached(run) >= RUNS.reached(old):
+                    self.runs[run["id"]] = run
+        self.last = {run["id"]: run for run in rows}
+        if whole is False or (whole is None and self.runs):
+            raise GitHubRefused(f"GitHub gave part of the workflow runs on {self.repo}, or none")
+        return list(self.last.values())
+
+    def current(self, run):
+        """Whether the last list of runs has `run` as it was seen."""
+        return run["id"] in self.last and RUNS.reached(self.last[run["id"]]) == RUNS.reached(run)
+
+    def ids(self, suite):
+        """The Actions checks seen in `suite`, passed ones too: each is of one of its run's attempts."""
+        return {c["id"] for c in [*self.saved, *self.checks] if c["app"] == RUNS.ACTIONS and c["suite"] == suite}
+
+    def undecided(self):
+        """What counts when the read could not be finished: the checks Tico has, with what the read saw as news that waits
+        for the next one, a passed Actions check too: it can be of an attempt that GitHub does not list yet."""
+        from .item_sources import github as GS
+
+        rows = self.saved
+        known = {(c["app"], c["id"]) for c in RUNS.not_passed(rows)}
+        for check in RUNS.not_passed(self.checks):
+            if (check["app"], check["id"]) not in known:
+                rows = GS.latest_checks([*rows, RUNS.held(check) if check["app"] == RUNS.ACTIONS else check])
+        rows = RUNS.with_unsettled(rows, self.runs.values())
+        return [*rows, *RUNS.unread(self.checks, rows)]
 
 
 def _settled(service, repo, sha, listed, saved=()):
-    """A commit's checks (`listed()`, every row GitHub gives) for the task's Checks pass, by one rule: a check or run
-    seen not to have passed stays until a verified result of its workflow accounts for it. `saved` are the checks Tico
-    has at `sha`; what any list of this read said counts like them, whatever a later one leaves out.
+    """A commit's checks for the task's Checks pass, by one rule: a check or run seen not to have passed stays until a
+    complete read verifies the result of its workflow that accounts for it. `listed(rows)` adds every row GitHub gives
+    to `rows` and says whether that is all of them; `saved` are the checks Tico has at `sha`. A read that GitHub fails,
+    cuts short or keeps changing under clears nothing and keeps what it saw (`_Seen.undecided`); it raises when that is
+    nothing new, and the caller keeps what it had."""
+    seen = _Seen(service, repo, sha, listed, saved)
+    try:
+        return _reconciled(seen)
+    except Exception as exc:  # any failure leaves the read unfinished, and what it saw still counts
+        rows = seen.undecided()
+        if rows == seen.saved:
+            raise
+        logging.getLogger("tico.github").warning("The checks on %s were not read to the end: %s", repo, exc)
+        return rows
+
+
+def _reconciled(seen):
+    """A complete read of what `_settled` judges.
 
     GitHub's lists are not one snapshot. When a run ran more than once, the checks are listed again after the runs, and
-    the runs again after those, until the runs say the same on both sides. A finished attempt is verified when its own
-    jobs are listed and every check of its suite is a job of it or of an attempt before (`_as_checked`). Without leave
-    to read the runs or their jobs nothing is replaced and no attempt is verified."""
+    the runs again after those, until the runs say the same on both sides. A finished attempt is verified when the last
+    list of runs has it, its own jobs are listed, and every check seen in its suite is a job of it or of an attempt
+    before (`_as_checked`). Without leave to read the runs or their jobs, or beside a check of a run that is not listed,
+    nothing is replaced and no attempt is verified."""
     from .item_sources import github as GS
 
-    given, seen = {}, RUNS.not_passed(saved)
+    repo, saved, given = seen.repo, seen.saved, {}
 
     def jobs_of(run):
         key = run["id"], RUNS.attempt(run)
         if key not in given:
-            given[key] = _attempt_jobs(service, repo, run)
+            given[key] = _attempt_jobs(seen.service, repo, run)
         return given[key]
 
-    def listing():
-        rows = listed()
-        seen.extend(RUNS.not_passed(rows))
-        return GS.latest_checks(rows, hold=False)
-
     def proven(run):
-        known = RUNS.final(run) and run["check_suite_id"] not in unknown
+        known = RUNS.final(run) and run["check_suite_id"] not in unknown and seen.current(run) and not strays
         return known and RUNS.proven(run, jobs_of(run) or [], whole)
 
     def answers(run, check):
         return proven(run) and RUNS.answered(check, run, _job_checks(run, jobs_of(run)))
 
-    checks, runs = listing(), _gate_runs(service, repo, sha)
+    checks, runs = seen.list_checks(), seen.list_runs()
     for _ in range(4):
         if not RUNS.moment(runs):
             break
-        checks, before, runs = listing(), runs, _gate_runs(service, repo, sha)
+        checks, before, runs = seen.list_checks(), runs, seen.list_runs()
         if RUNS.moment(runs) == RUNS.moment(before):
             break
     else:
-        raise GitHubRefused(f"GitHub's workflow runs on {repo} kept changing")  # the caller keeps what it had
-    checks, unlisted = _with_seen(checks, seen)
+        raise GitHubRefused(f"GitHub's workflow runs on {repo} kept changing")
+    runs = list(seen.runs.values())
+    strays = {c["suite"] for c in seen.checks if c["app"] == RUNS.ACTIONS} - {run["check_suite_id"] for run in runs}
+    listed = {c["id"] for c in checks}
+    checks, unlisted = _with_seen(checks, RUNS.not_passed([*saved, *seen.checks]))
     ran_again = {suite for _, suite, *_ in RUNS.moment(runs)} | {c["suite"] for c in saved if c["app"] == RUNS.RUN}
     unknown = set()  # the suites with a check that no attempt's jobs, as far as GitHub gives them, account for
     for at, run in enumerate(runs):
-        own = RUNS.own_checks(checks, run)
-        lost = run.get("conclusion") in RUNS.LOST and not RUNS.red(own)
-        if RUNS.final(run) and (run["check_suite_id"] in ran_again or lost or any(c["id"] in unlisted for c in own)):
-            runs[at] = _as_checked(run, jobs_of, own)
+        suite = run["check_suite_id"]
+        ids, lost = seen.ids(suite), run.get("conclusion") in RUNS.LOST and not RUNS.red(RUNS.own_checks(checks, run))
+        if RUNS.final(run) and (suite in ran_again or lost or ids - listed):
+            runs[at] = _as_checked(run, jobs_of, ids)
             if runs[at] is None:
                 runs[at] = run
-                unknown.add(run["check_suite_id"])
+                unknown.add(suite)
     whole = checks  # with the runs that are taken out below: one of them can answer an older one
     for run in runs:
         if RUNS.final(run) and any(c["id"] in unlisted for c in RUNS.own_checks(whole, run)):
@@ -3047,13 +3122,15 @@ def _settled(service, repo, sha, listed, saved=()):
         run = RUNS.latest(row, run)
         if not proven(run):
             rows[row["suite"]] = RUNS.joined(row, run, rows.get(row["suite"]))
-    return checks + list(rows.values())
+    left = [c for c in [*saved, *seen.checks] if c["suite"] in unknown]  # the next read has to account for them too
+    return [*checks, *rows.values(), *RUNS.unread(left, checks)]
 
 
-def _as_checked(run, jobs_of, own):
-    """A finished workflow `run` as its `own` checks show it: the same when each is a job of its attempt or of one
-    before, the next attempt, going, when one is of none of them, and None when GitHub does not give the jobs to say."""
-    left, told = {c["id"] for c in own}, True
+def _as_checked(run, jobs_of, ids):
+    """A finished workflow `run` as the `ids` of the checks seen in its suite show it: the same when each is a job of
+    its attempt or of one before, the next attempt, going, when one is of none of them, and None when GitHub does not
+    give the jobs to say."""
+    left, told = set(ids), True
     for number in range(RUNS.attempt(run), 0, -1):
         if not left:
             break
@@ -3306,9 +3383,10 @@ class AppGitHub:
             logging.getLogger("tico.github").info("No checks line read for %s", repo)
         return None
 
-    def _listed_checks(self, repo, sha):
-        """Every check run (`filter=latest`: GitHub's newest run of each name in each check suite) and commit status on
-        `sha`, a row each."""
+    def _listed_checks(self, repo, sha, checks):
+        """Adds every check run (`filter=latest`: GitHub's newest run of each name in each check suite) and commit status
+        on `sha` to `checks`, a row each, page by page, so a failure keeps those read. Whether they are all GitHub has
+        (`_whole`)."""
         from .item_sources import github as GS
 
         slug = ""
@@ -3317,16 +3395,21 @@ class AppGitHub:
             slug = str(row["slug"] or "")
         permissions = {"checks": "read", "statuses": "read", "metadata": "read"}
         base = f"/commits/{quote(sha, safe='')}"
-        checks = []
-        for page in range(1, 11):
-            params = {"per_page": 100, "page": page, "filter": "latest"}
-            runs = self._get(repo, base + "/check-runs", permissions, params).json().get("check_runs") or []
-            checks.extend(GS.run_check(run, slug) for run in runs)
-            if len(runs) < 100:
-                break
-        for status in self._get(repo, base + "/status", permissions, {"per_page": 100}).json().get("statuses") or []:
-            checks.append(GS.status_check(status))
-        return checks
+
+        def read(path, field, row, **params):
+            found, total = [], None
+            for page in range(1, 11):
+                params = {**params, "per_page": 100, "page": page}
+                body = self._get(repo, base + path, permissions, params).json()
+                total, got = body.get("total_count"), body.get(field) or []
+                found.extend(got)
+                checks.extend(row(item) for item in got)
+                if len(got) < 100:
+                    break
+            return _whole(found, total)
+
+        every = read("/check-runs", "check_runs", lambda run: GS.run_check(run, slug), filter="latest")
+        return read("/status", "statuses", GS.status_check) and every
 
     def read_checks(self, repo, sha):
         """The checks and commit statuses on `sha`, one row per check (`item_sources.github.latest_checks`). Two runs
@@ -3334,12 +3417,14 @@ class AppGitHub:
         green one of the same name."""
         from .item_sources import github as GS
 
-        return GS.latest_checks(self._listed_checks(repo, sha), hold=False)
+        checks = []
+        self._listed_checks(repo, sha, checks)
+        return GS.latest_checks(checks, hold=False)
 
     def read_gate_checks(self, repo, sha, saved=()):
         """`read_checks` as the task's Checks pass judges them, by the commit's workflow runs too: only a verified newer
         run of the same workflow replaces a run, and a run going again is pending (`_settled`)."""
-        return _settled(self.service, repo, sha, lambda: self._listed_checks(repo, sha), saved)
+        return _settled(self.service, repo, sha, lambda rows: self._listed_checks(repo, sha, rows), saved)
 
     def read_releases(self, repo):
         response = self._get(repo, "/releases", {"contents": "read", "metadata": "read"}, {"per_page": 100}, (200, 404))

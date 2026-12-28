@@ -21,7 +21,7 @@ PASSING = ("success", "skipped", "neutral")  # how a finished run ends when no j
 UNJUDGED = ("skipped", "cancelled")  # the state of a check that says nothing of what an earlier one found
 ENDS = {"failure": "failure", "timed_out": "failure", "startup_failure": "failure", "cancelled": "cancelled"}
 
-HELD = "held"  # marks a check that had not passed, kept as pending until a full read says what answers it
+HELD = "held"  # marks a check kept as pending until a full read says what answers it, or which attempt it is of
 WAS = "was"  # the state of a `HELD` check before it was held
 KEPT = "kept"  # marks a check that had not passed and that no verified result answers yet: a row of its own, by its id
 
@@ -54,6 +54,11 @@ def final(run: Row) -> bool:
 
 def attempt(run: Row) -> int:
     return int(run.get("run_attempt") or 1)
+
+
+def reached(run: Row) -> tuple[int, bool]:
+    """How far the run has come: of two views of one run, the greater is the newer."""
+    return attempt(run), final(run)
 
 
 def again(run: Row) -> bool:
@@ -111,14 +116,14 @@ def with_news(checks: Iterable[Row], run: Row) -> list[Row]:
     if old is None:
         if ended(run) and not (again(run) and run.get("conclusion") in ("failure", "timed_out")):
             return rows
-    elif (attempt(run), final(run)) < (old["attempt"], bool(old["conclusion"])):
+    elif reached(run) < (old["attempt"], bool(old["conclusion"])):
         return rows
     return [*(c for c in rows if c is not old), run_row(run, old["over"] if old else ())]
 
 
 def latest(row: Row, run: Row | None) -> Row:
     """The workflow run a `RUN` row stands for, as the newer of the row and GitHub's list (`run`) has it."""
-    if run is not None and (attempt(run), final(run)) >= (row["attempt"], bool(row["conclusion"])):
+    if run is not None and reached(run) >= (row["attempt"], bool(row["conclusion"])):
         return run
     return {
         "id": row["run"],
@@ -141,7 +146,7 @@ def own_checks(checks: Iterable[Row], run: Row) -> list[Row]:
 
 
 def held(check: Row) -> Row:
-    """A check that had not passed, kept as pending beside a later one of its name until a full read."""
+    """A check kept as pending beside a later one of its name until a full read."""
     return {**check, "state": "pending", HELD: True, WAS: check.get(WAS) or check.get("state"), KEPT: True}
 
 
@@ -151,8 +156,16 @@ def not_passed(checks: Iterable[Row]) -> list[Row]:
     return [
         {**{k: v for k, v in c.items() if k not in (HELD, WAS, KEPT)}, "state": c.get(WAS) or c.get("state")}
         for c in checks
-        if c.get("state") not in ("success", "skipped") and c.get("app") != RUN and not c.get("tico")
+        if (c.get(WAS) or c.get("state")) not in ("success", "skipped") and c.get("app") != RUN and not c.get("tico")
     ]
+
+
+def unread(seen: Iterable[Row], checks: Iterable[Row]) -> list[Row]:
+    """The Actions checks `seen` that `checks` do not have, held as pending: a full read has to say which attempt each
+    is of."""
+    known = {c.get("id") for c in checks}
+    new = {c["id"]: c for c in seen if c.get("app") == ACTIONS and c.get("id") not in known}
+    return [held(c) for c in new.values()]
 
 
 def answered(check: Row, run: Row, results: Iterable[Row]) -> bool:
@@ -264,3 +277,18 @@ def replaced(runs: Iterable[Row], proof: Callable[[Row], bool]) -> tuple[dict[in
             for at, run in enumerate(group[: judged[-1]]):
                 gone[int(run["check_suite_id"])] = [group[i] for i in reversed(judged) if i > at]
     return gone, going
+
+
+def with_unsettled(checks: Iterable[Row], runs: Iterable[Row]) -> list[Row]:
+    """Metadata `checks` with a row for the newest of each workflow's `runs` that is still going or that failed:
+    the read that saw it could not be finished, so an older run it is to replace can be missing from `runs`."""
+    rows = list(checks)
+    for group in _groups(runs):
+        judged = [run for run in group if not ended(run) or run.get("conclusion") in JUDGED]
+        newest = judged[-1] if judged else {}
+        if newest and (not ended(newest) or newest.get("conclusion") in LOST):
+            suite = newest["check_suite_id"]
+            old = next((c for c in rows if c.get("app") == RUN and c.get("suite") == suite), None)
+            if old is None or reached(newest) > (old["attempt"], bool(old["conclusion"])):
+                rows = [*(c for c in rows if c is not old), run_row(newest, old["over"] if old else ())]
+    return rows
