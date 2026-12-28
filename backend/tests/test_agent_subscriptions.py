@@ -1130,6 +1130,9 @@ def test_a_check_whose_own_plan_is_held_is_paused_while_the_agent_has_room(api, 
     check = post(api, "tasks", {**review, "parent": running["task"]["id"]}, running["token"])["id"]
     other = post(api, "tasks", {"owner": "ops", "title": "Read the notes", "body": "Read them."})["id"]
     assert says(api, check)[:2] == says(api, other)[:2] == ("up_next", "bot")
+    if signs_in == "plan":
+        report(api, box, ["ops"], codex="missing")
+        assert says(api, check)[:2] == ("up_next", "bot"), "its key pays, so the computer's own sign-in is not needed"
 
     with api.app.state.store.transaction() as c:
         if held == "usage_limit":
@@ -1158,10 +1161,15 @@ def test_a_list_reads_its_agents_queued_turns_together_and_says_the_same_as_task
     box, _, running = parent_turn(api)
     company(api)
     assign(api, box, "cpo")
-    claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
-    picks = {"claude": {"kind": "plan", "subscription_id": claude}, "codex": {"kind": "key", "subscription_id": codex}}
+    picks = {}
+    if signs_in == "plan":  # a company key would pay for the checks of a signed-out computer too
+        claude, codex = add(api)["id"], add(api, "openai_key", "sk-acme-fake-test-key-123456")["id"]
+        picks = {
+            "claude": {"kind": "plan", "subscription_id": claude},
+            "codex": {"kind": "key", "subscription_id": codex},
+        }
     for bot in ("ops", "cpo"):
-        put(api, f"bots/{bot}/subscriptions", {"subscriptions": picks if signs_in == "plan" else {}})
+        put(api, f"bots/{bot}/subscriptions", {"subscriptions": picks})
     report(api, box, ["ops", "cpo"], codex=True)
     store = api.app.state.store
     checks, others = [], []

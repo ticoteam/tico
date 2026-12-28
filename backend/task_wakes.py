@@ -468,7 +468,7 @@ LOGIN = "has a login to reconnect"
 # is a person's own label, so neither says it.
 PAYER_WAIT = "can't use its Paid by plan for this turn now"
 PAYER_UPDATE = "can't use its Paid by plan for this turn until its computer is updated"
-PAYER_CAUSES = {"payer_wait": PAYER_WAIT, "payer_update": PAYER_UPDATE}
+TURN_CAUSES = {"payer_wait": PAYER_WAIT, "payer_update": PAYER_UPDATE, "sign_in": LOGIN}
 COMPANY_PAUSED = "The company is paused"
 CLOUD_LOCKED = "Tico Cloud is locked"
 OUT_OF_CREDIT = "Tico Cloud is out of credit"
@@ -555,8 +555,8 @@ def shown_cause(
     if held == "cooling_off":
         return USAGE_LIMIT
     if cause is None:
-        return PAYER_CAUSES.get(held or "")
-    return _cause(conn, bot, usage_limit=False) or PAYER_CAUSES.get(held or "")
+        return TURN_CAUSES.get(held or "")
+    return _cause(conn, bot, usage_limit=False) or TURN_CAUSES.get(held or "")
 
 
 def prime_shown(conn: "sqlite3.Connection", tasks: "Mapping[str, Row]") -> None:
@@ -564,9 +564,9 @@ def prime_shown(conn: "sqlite3.Connection", tasks: "Mapping[str, Row]") -> None:
     from . import queue_refusals
 
     H = _h()
-    owners = {str(H.actor_id(row["owner_id"])) for row in tasks.values() if H.is_bot(row.get("owner_id"))}
+    owners = {tid: str(H.actor_id(row["owner_id"])) for tid, row in tasks.items() if H.is_bot(row.get("owner_id"))}
     if owners:
-        cast("Any", queue_refusals).prime_task_holds(conn, sorted(owners), list(tasks))
+        cast("Any", queue_refusals).prime_task_holds(conn, owners)
 
 
 def _cause(conn: "sqlite3.Connection", bot: str, usage_limit: bool = True) -> str | None:
