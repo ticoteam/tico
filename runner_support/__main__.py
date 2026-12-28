@@ -62,6 +62,7 @@ def main(argv=None):
             cloud_machine.move_at_start()
             # Before the Rust runner starts: it sizes the turns' memory limit once, by what Docker's slice has.
             cloud_machine.ensure_docker_slice_if_needed()
+            cloud_machine.ensure_job_user_if_needed()
         engine.exec_binary(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path.home() / ".config/tico/runner.json")

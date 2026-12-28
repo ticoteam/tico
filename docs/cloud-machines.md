@@ -468,6 +468,17 @@ that only when it starts, so it is restarted, but never while a container runs: 
 Docker's next start, turns and jobs keep the memory, and each runner start tries again. A `daemon.json` that is not a
 JSON object is left alone, with a warning in the runner's log. A machine without the slice still takes `--docker` jobs,
 one at a time: the job's command is in `tico-work.slice`, but its containers have no memory limit.
+
+A cloud machine also has a user `tico-job`, for compute jobs that do not ask for Docker. It is in no other user's group,
+so it cannot open Docker's socket, it has no `sudo` rule, and the runner's home is `0700`, so it cannot read the runner's
+token or a bot's files. Its jobs' folders go in `/var/lib/tico-jobs` (`0750`, `tico-job` and the runner's group, so the
+runner can list them). `/etc/sudoers.d/tico-runner-job` lets the runner run commands as `tico-job` through `setpriv`,
+without a terminal or a PAM session, so a job's data is not changed and it stays in `tico-work.slice`. The base step,
+each boot and each runner start set it up (`cloud_machine job-user`); a runner start calls root only when something is
+missing. The runner does not start jobs as this user yet: they still run as `user`. Because the home is `0700`, a
+service a bot runs as another user (`postgres`, `www-data`) cannot read files under `/home/user`: put them elsewhere,
+such as `/srv`. A home opened again is closed at the next boot or runner start.
+
 `TICO_TURN_MEMORY_MAX` (`12G`, `70%`) and `TICO_TURN_CPU_QUOTA` (`400%`, `0` for none) in the runner's environment
 change the ceiling, and `TICO_TURN_LIMITS=0` turns it off. When the scope cannot be made, the runner logs
 `turn_limits_unavailable` once and turns run without limits, as they do on every other computer
@@ -552,7 +563,7 @@ at most 54 characters. The script:
 
 `base` refuses a computer that is already enrolled (every machine made from it would be that one runner) and a
 checkout that is not on a release tag. It builds the venv and the release's Rust runner as `user` (the same steps as
-`scripts/setup-runner.sh`), writes the sudoers file, turns on lingering so the user's systemd starts at boot, writes
+`scripts/setup-runner.sh`), makes the user `tico-job`, writes the sudoers files, turns on lingering so the user's systemd starts at boot, writes
 the marker and enables the boot service.
 
 ### Point HQ at the new snapshot (a person's step)
