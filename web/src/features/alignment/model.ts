@@ -1,4 +1,4 @@
-import type { Actor, Directory } from '@/data';
+import { bySavedPlace, type Actor, type Directory } from '@/data';
 import type { TreeGoal } from '@/features/company/exports';
 import type { Update } from '@/features/threads/exports';
 
@@ -74,8 +74,8 @@ const order = (a: Actor, b: Actor) => (a.kind === b.kind ? a.name.localeCompare(
     manager of its own under its team's lead or the founder), else, from a directory that does not say, `reportsTo`. */
 const upOf = (a: Actor) => (a.orgParent !== undefined ? a.orgParent : a.reportsTo);
 
-/** The chart top down: each teammate under the one they hang under on the server's chart, people before agents, then
-    by name. Someone whose manager is not on the chart starts a branch of their own. */
+/** The chart top down: each teammate under the one they hang under on the server's chart, in the order someone saved
+    for that manager's reports, else people before agents, then by name. Someone whose manager is not on the chart starts a branch of their own. */
 export function orgRows(actors: readonly Actor[]): OrgRow[] {
   const shown = actors.filter(onChart);
   const ids = new Set(shown.map((a) => a.id));
@@ -88,7 +88,8 @@ export function orgRows(actors: readonly Actor[]): OrgRow[] {
   const out: OrgRow[] = [];
   const seen = new Set<string>();
   const walk = (up: string, depth: number, above: string[]) => {
-    for (const a of [...(kids.get(up) ?? [])].sort(order)) {
+    const placed = bySavedPlace(up);
+    for (const a of [...(kids.get(up) ?? [])].sort((x, y) => placed(x, y) || order(x, y))) {
       if (seen.has(a.id)) continue; // a loop in reports_to draws each teammate once
       seen.add(a.id);
       out.push({ actor: a, depth, above, reports: kids.get(a.id)?.length ?? 0 });

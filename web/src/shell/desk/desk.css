@@ -147,6 +147,7 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-face>.ico{width:16px;height:16px}
 /* a long name takes a second line rather than lose its end; two lines fit the row's own height, so rows stay even and
    none grows as it is first drawn */
+.desk-mate>.pill{flex:none}
 .desk-name{flex:1;min-width:0;line-height:1.15;overflow-wrap:break-word}
 /* a thread's face (tico/ThreadFaces): a spinner on its corner while that teammate works */
 .desk-spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--line-strong);border-top-color:var(--ink);background:var(--ground);

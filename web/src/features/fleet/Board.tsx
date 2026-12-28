@@ -2,6 +2,7 @@ import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
+import { Pill } from '@/kit/Pill';
 import { filtered, forest, labels, type Branch, type Health, type Objective, type Person } from './model';
 import type { FleetSearch } from './routing';
 import './fleet.css';
@@ -181,25 +182,27 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           {owner(n)}
         </span>
       );
+    const label = 'Chat with ' + a.name + (a.paused ? ', paused' : '');
     const identity = (
       <>
         <Face a={a} />
         <span className="mc-copy">
           <b>{a.name}</b>
           {!byGoal && a.team && <small>{a.team}</small>}
+          {a.paused && <Pill flag>Paused</Pill>}
         </span>
       </>
     );
     if (mobile) {
       if (a.id === viewer) return <span className="mc-person">{identity}</span>;
       return (
-        <button className="mc-person" aria-label={'Chat with ' + a.name} onClick={() => message(a)}>
+        <button className="mc-person" aria-label={label} onClick={() => message(a)}>
           {identity}
         </button>
       );
     }
     return (
-      <Link href={chat(a)} className="mc-person" aria-label={'Chat with ' + a.name} title={'Chat with ' + a.name}>
+      <Link href={chat(a)} className="mc-person" aria-label={label} title={'Chat with ' + a.name}>
         {identity}
       </Link>
     );

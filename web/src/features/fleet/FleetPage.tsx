@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
 import { useAction, run, refusal } from '@/actions';
-import { directoryQuery, meQuery, useMyId } from '@/data';
+import { directoryQuery, isPaused, meQuery, useMyId } from '@/data';
 import { faultHides } from '@/data/readFault';
 import { allPlansQuery, orgRows, isLive, isColour, latestByAuthor } from '@/features/alignment/exports';
 import { goalsTreeQuery, goalQuery } from '@/features/company/exports';
@@ -207,6 +207,7 @@ export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
       parent: above.at(-1),
       update: news ? updateTitle(news) : a.status,
       working: a.working,
+      paused: isPaused(a),
       hue: a.hue,
     };
   });
